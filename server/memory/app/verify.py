@@ -27,13 +27,16 @@ Rules, all enforced here rather than trusted from the body:
     The 409 carries the live hash, except for a `high` row.
   * A new ReplacingMergeTree version row is written through
     `build_memory_version_row`, carrying every column forward; the three
-    attestation columns and `content_sha256` are the only deltas. The
-    embeddings' `verified` ranking mirror follows after the answer; the orphan
-    reconcile pass heals it when that write was lost.
+    attestation columns, `content_sha256` and the two recheck columns are the
+    only deltas. The embeddings' `verified` ranking mirror follows after the
+    answer; the orphan reconcile pass heals it when that write was lost.
   * Every attestation writes a version dated now, a repeat by the same actor on
     unchanged content too: a "still true" after a PR merges clears the memory's
     out-of-date mark however often it is given. Revoking a row that has no
     attestation writes nothing.
+  * An attestation confirms the row: it moves a recheck cadence forward and drops a
+    recheck date that has passed (`server/memory/domain/recheck.py`); a revoke leaves
+    the recheck time as it is.
   * A decision's confirmation is its review records (`server.memory.app.decision_review`):
     under the decision's review lease the call reads the head again, records a `confirm`
     (a person), a `process_checked` (a service account) or, for a revoke of a standing
@@ -64,7 +67,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import decision_review, id_namespace
 from server.memory.app.provenance import deciding_actor
-from server.memory.domain import trust
+from server.memory.domain import recheck, trust
 from server.memory.store.rows import identity_key, version_over
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -240,7 +243,13 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             actor = plan.projection.actor
             at = plan.projection.at
             verified_at = to_naive_utc(at.replace(microsecond=0)) if at is not None else None
-            version = await write_attestation(row, actor=actor, verified_at=verified_at, sha=sha)
+            version = await write_attestation(
+                row,
+                actor=actor,
+                verified_at=verified_at,
+                sha=sha,
+                confirmed=not input.revoke,
+            )
     else:
         if input.revoke:
             actor = ""
@@ -250,7 +259,9 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             # out-of-date mark from an event after the earlier attestation.
             actor = _actor_for_caller(input.actor)
             verified_at = naive_utc_now()
-        version = await write_attestation(row, actor=actor, verified_at=verified_at, sha=sha)
+        version = await write_attestation(
+            row, actor=actor, verified_at=verified_at, sha=sha, confirmed=not input.revoke
+        )
 
     after = trust.verification_state(actor, sha if actor else "", sha)
     log.info(
@@ -293,12 +304,18 @@ def _unchanged(row: MemoryRow, before: str, sha: str) -> MemoryVerifyOutput:
 
 
 async def write_attestation(
-    row: MemoryRow, *, actor: str, verified_at: datetime | None, sha: str
+    row: MemoryRow,
+    *,
+    actor: str,
+    verified_at: datetime | None,
+    sha: str,
+    confirmed: bool = False,
 ) -> int:
     """Write the version that carries the attestation `actor` (none when '') at
     `verified_at` on content `sha` over the head `row`, every other column carried
     forward; the embeddings mirror runs after the answer. The version written. Also the
-    projection write of a decision's review records."""
+    projection write of a decision's review records. `confirmed`: a caller's attestation,
+    which moves the recheck time forward; a revoke and a projection keep it."""
     import server.memory.store as memory_repo
 
     version = version_over(row)
@@ -311,6 +328,7 @@ async def write_attestation(
         # Populate the stored hash on the way past so the row's own column
         # agrees with the attestation (a row holding the DEFAULT reads '0').
         content_sha256=sha,
+        **recheck.next_columns(row, confirmed=confirmed, now=naive_utc_now()),
     )
     await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
     # The caller waits for the durable attestation, not for the ranking signal. The

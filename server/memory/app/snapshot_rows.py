@@ -25,7 +25,7 @@ from server.identity.app.request_scope import request_narrowed
 from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, pg_publish
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import identity_key
 from server.settings import settings
@@ -74,7 +74,14 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
 )
 
 _INT_COLUMNS = frozenset(
-    {"version", "evidence_count", "recall_count", "reinforcement_count", "char_limit"}
+    {
+        "version",
+        "evidence_count",
+        "recall_count",
+        "reinforcement_count",
+        "char_limit",
+        "recheck_after_seconds",
+    }
 )
 _LIST_COLUMNS = frozenset({"tags", "entities", "conflict_with", "files", "concepts"})
 
@@ -206,6 +213,14 @@ async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
         raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_value_carried()
 
 
+async def refuse_recheck_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
+    """Under Postgres, refuse a restore whose rows hold a recheck time with the rollout's
+    503 before it creates, reactivates or grants anything
+    (`pg_publish.refuse_recheck_before_rollout`)."""
+    if pg.enabled():
+        await pg_publish.refuse_recheck_before_rollout(rows)
+
+
 async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -231,6 +246,9 @@ async def insert_version_rows(
             await queue_written(batch, ch=ch)
             await hear_new_rows(batch)
         return False
+    # Every row of the call before its first batch: each batch's commit checks only its
+    # own rows, after the batches before it are in.
+    await pg_publish.refuse_recheck_before_rollout(rows)
     publish_now = True
     step = settings.pg_restore_batch_rows
     for start in range(0, len(rows), step):

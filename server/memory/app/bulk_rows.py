@@ -35,7 +35,7 @@ from server.memory.app.projections import entity_list
 from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, recheck
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
@@ -204,6 +204,12 @@ class _BulkWriteState:
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
     # live row instead of vanishing. These are the rows to reinforce.
     restated_ids: list[str] = field(default_factory=list)
+    # The stored rows the batch's restatements only confirm, by key (`_confirm`): each
+    # entry answers unchanged, and once the batch is in, `bulk_set._bulk_confirm` writes
+    # the row again with its recheck time moved, as memory.verify confirms.
+    confirms: dict[str, MemoryRow] = field(default_factory=dict)
+    # The versions `_bulk_confirm` wrote, which the batch's audit row lists.
+    confirmed_rows: list[dict[str, Any]] = field(default_factory=list)
     # One per entry that reaches the replay, in entry order, and each key's latest built step.
     steps: list[_Step] = field(default_factory=list)
     built: dict[str, _Step] = field(default_factory=dict)
@@ -328,7 +334,8 @@ def _full_version_row(
     state: _BulkWriteState, memory_row: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """Every row carries every column (one insert, one column list): a revision
-    carries the live row forward (`build_revision_row`), a first write takes the
+    carries the live row forward (`build_revision_row`) and confirms its recheck time
+    (`recheck.next_columns`; an entry names no recheck field), a first write takes the
     DDL defaults (`build_first_version_row`)."""
     import server.memory.store as memory_repo
 
@@ -336,7 +343,7 @@ def _full_version_row(
     if live is not None:
         return memory_repo.build_revision_row(
             live,
-            memory_row,
+            {**memory_row, **recheck.next_columns(live, confirmed=True, now=now)},
             capture_origin=revision_capture_origin(
                 str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),
@@ -440,6 +447,7 @@ def _bulk_skip_gate(
         _refuse_locked(state, entry.memory_key)
         return True
     if latest is None and restated and _restates_stored_row(state, entry):
+        _confirm(state, entry)
         state.skipped_unchanged += 1
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
@@ -503,9 +511,7 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     counts: an extracted fact names none, and keeps the stored one. The same bytes under
     another scope key are a revision: the user restated the fact with another limit."""
     live = state.existing_rows.get(entry.memory_key)
-    if live is not None and fact_scope.scope_key(
-        entry.tags or (), live.session_id
-    ) != fact_scope.scope_key(live.tags, live.session_id):
+    if live is not None and not _same_scope(entry, live):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -517,6 +523,28 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         and not adds_pin
         and getattr(entry, "ttl_seconds", None) is None
     )
+
+
+def _same_scope(entry: Any, live: Any) -> bool:
+    """Whether `entry`'s tags keep the stored row's scope key (`fact_scope.scope_key`)."""
+    session = live.session_id
+    return fact_scope.scope_key(entry.tags or (), session) == fact_scope.scope_key(
+        live.tags, session
+    )
+
+
+def _confirms(state: _BulkWriteState, live: Any) -> bool:
+    """Whether a restatement of `live` confirms it: a current active row whose recheck
+    time a confirmation moves (a cadence, a one-off date passed). A row of any other
+    status keeps its time, so a replayed batch changes no status. A row past its expiry
+    or its `valid_to` is never due and keeps its time too. A batch under review confirms
+    nothing: its restatement of an accepted fact stays unchanged."""
+    now = state.now_utc
+    if live is None or live.status != "active" or state.review:
+        return False
+    if not recheck.current(live, to_naive_utc(now)):
+        return False
+    return recheck.next_columns(live, confirmed=True, now=now) != recheck.held(live)
 
 
 def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
@@ -663,6 +691,8 @@ def settle_steps(state: _BulkWriteState) -> None:
             landed = step.repeats or step
             held[key] = _held_by(landed)
             rewritten.add(str(landed.row["memory_id"]))
+            # A later value of the key replaces the row a restatement confirmed.
+            state.confirms.pop(key, None)
 
 
 def _settle_step(
@@ -680,7 +710,10 @@ def _settle_step(
         row["pinned"] = 1  # the same bytes keep the pin, as on memory.set
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
-    if same_bytes and not sets_ttl and level == held.level and bool(row["pinned"]) == held.pinned:
+    unchanged = same_bytes and not sets_ttl and level == held.level
+    if unchanged and bool(row["pinned"]) == held.pinned:
+        if held.step is None:  # the stored row: a row the batch built confirms nothing
+            _confirm(state, step.entry)
         return StepOutcome.UNCHANGED
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED
@@ -693,6 +726,15 @@ def _settle_step(
     if verdict in NOT_LANDING and not step.stale:
         return StepOutcome.KEPT_OUT
     return StepOutcome.RELABEL if same_bytes else StepOutcome.LAND
+
+
+def _confirm(state: _BulkWriteState, entry: Any) -> None:
+    """An unchanged restatement of the stored row confirms it when its recheck time would
+    move (`_confirms`) and its tags keep the row's scope: the batch writes nothing for
+    it, and `bulk_set._bulk_confirm` writes the stored row again once the batch is in."""
+    live = state.existing_rows.get(entry.memory_key)
+    if live is not None and _same_scope(entry, live) and _confirms(state, live):
+        state.confirms[entry.memory_key] = live
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:

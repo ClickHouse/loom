@@ -220,6 +220,13 @@ describe("upstream words", () => {
     expect(U.stillTrueDone(1, { moved: ["u2"] })).toBe(
       "Now rests on u2; marked still true; the note from its changed upstream is settled.",
     );
+    // A row past its recheck time is confirmed by the same attestation.
+    expect(U.stillTrueDone(1, { recheck: true })).toBe(
+      "Marked still true; it is no longer due for a recheck, and the note from its changed upstream is settled.",
+    );
+    expect(U.stillTrueDone(2, { outOfDate: true, recheck: true })).toBe(
+      "Marked still true; the out-of-date label is cleared, it is no longer due for a recheck, and the notes from 2 changed upstreams are settled.",
+    );
     expect(U.editLine([change()])).toBe(
       "This memory rests on assumption/pg (revised 12 Dec). Saving a change settles that note too.",
     );

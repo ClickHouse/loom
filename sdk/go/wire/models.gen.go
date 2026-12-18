@@ -7771,6 +7771,7 @@ type GrepLine struct {
 type GuidanceFreshness struct {
 	Source   string  `json:"source"`
 	Code     string  `json:"code"`
+	Recheck  *string `json:"recheck,omitempty"`
 	Event    *string `json:"event,omitempty"`
 	Upstream *string `json:"upstream,omitempty"`
 	Decision *string `json:"decision,omitempty"`
@@ -11971,6 +11972,7 @@ type MemoryAskOutput struct {
 	Abstain                *bool              `json:"abstain,omitempty"`
 	AbstainReason          *string            `json:"abstain_reason,omitempty"`
 	MemoryKeys             *[]string          `json:"memory_keys,omitempty"`
+	RecheckDueKeys         *[]string          `json:"recheck_due_keys,omitempty"`
 	MemoryKeyVersions      *[]string          `json:"memory_key_versions,omitempty"`
 	UpstreamChangedKeys    *[]string          `json:"upstream_changed_keys,omitempty"`
 	Results                *[]MemorySearchHit `json:"results,omitempty"`
@@ -12931,6 +12933,7 @@ type MemoryForFileHit struct {
 	Verification     *string                  `json:"verification,omitempty"`
 	CodeState        json.RawMessage          `json:"code_state,omitempty"`
 	UseGuidance      Optional[UseGuidance]    `json:"use_guidance,omitempty"`
+	RecheckDue       *bool                    `json:"recheck_due,omitempty"`
 	CodeMoved        *[]CodeLink              `json:"code_moved,omitempty"`
 	Event            Optional[EventFlag]      `json:"event,omitempty"`
 	FactScope        *string                  `json:"fact_scope,omitempty"`
@@ -13038,6 +13041,9 @@ type MemoryGetByIDOutput struct {
 	ExpiresAt           Optional[string]            `json:"expires_at,omitempty"`
 	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo             Optional[string]            `json:"valid_to,omitempty"`
+	RecheckAt           Optional[string]            `json:"recheck_at,omitempty"`
+	RecheckAfterSeconds *int64                      `json:"recheck_after_seconds,omitempty"`
+	RecheckDue          *bool                       `json:"recheck_due,omitempty"`
 	Pinned              *bool                       `json:"pinned,omitempty"`
 	ContentSHA256       *string                     `json:"content_sha256,omitempty"`
 	VerifiedBy          *string                     `json:"verified_by,omitempty"`
@@ -13123,6 +13129,9 @@ type MemoryGetOutput struct {
 	ExpireReason        *string                     `json:"expire_reason,omitempty"`
 	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo             Optional[string]            `json:"valid_to,omitempty"`
+	RecheckAt           Optional[string]            `json:"recheck_at,omitempty"`
+	RecheckAfterSeconds *int64                      `json:"recheck_after_seconds,omitempty"`
+	RecheckDue          *bool                       `json:"recheck_due,omitempty"`
 	TemporalAnchor      Optional[string]            `json:"temporal_anchor,omitempty"`
 	TemporalConfidence  *float64                    `json:"temporal_confidence,omitempty"`
 	Pinned              *bool                       `json:"pinned,omitempty"`
@@ -13333,6 +13342,7 @@ type MemoryHistoryRow struct {
 	LockMode        *string           `json:"lock_mode,omitempty"`
 	LockReason      *string           `json:"lock_reason,omitempty"`
 	LockUntil       Optional[string]  `json:"lock_until,omitempty"`
+	RecheckAt       Optional[string]  `json:"recheck_at,omitempty"`
 	Withheld        Optional[string]  `json:"withheld,omitempty"`
 	ValidFrom       Optional[string]  `json:"valid_from,omitempty"`
 	ValidBasis      Optional[string]  `json:"valid_basis,omitempty"`
@@ -14517,6 +14527,7 @@ type MemorySearchHit struct {
 	SourceClass        *string                  `json:"source_class,omitempty"`
 	Verified           *bool                    `json:"verified,omitempty"`
 	UseGuidance        Optional[UseGuidance]    `json:"use_guidance,omitempty"`
+	RecheckDue         *bool                    `json:"recheck_due,omitempty"`
 	Event              Optional[EventFlag]      `json:"event,omitempty"`
 	UpstreamChanged    Optional[bool]           `json:"upstream_changed,omitempty"`
 	UpstreamChange     Optional[UpstreamFlag]   `json:"upstream_change,omitempty"`
@@ -14884,37 +14895,40 @@ type MemorySetFromMessagesOutput struct {
 
 // MemorySetInput is the request to memory.set.
 type MemorySetInput struct {
-	Org              string             `json:"org"`
-	Namespace        string             `json:"namespace"`
-	Agent            string             `json:"agent"`
-	UserID           *string            `json:"user_id,omitempty"`
-	SessionID        *string            `json:"session_id,omitempty"`
-	RunID            *string            `json:"run_id,omitempty"`
-	MemoryKey        string             `json:"memory_key"`
-	MemoryType       *string            `json:"memory_type,omitempty"`
-	Value            json.RawMessage    `json:"value"`
-	Tags             *[]string          `json:"tags,omitempty"`
-	Entities         *[]string          `json:"entities,omitempty"`
-	Relations        *[][3]string       `json:"relations,omitempty"`
-	Files            Optional[[]string] `json:"files,omitempty"`
-	Confidence       *float64           `json:"confidence,omitempty"`
-	SourceTrace      *string            `json:"source_trace,omitempty"`
-	SourceClass      Optional[string]   `json:"source_class,omitempty"`
-	SourceResourceID *string            `json:"source_resource_id,omitempty"`
-	TTLSeconds       Optional[int64]    `json:"ttl_seconds,omitempty"`
-	ClearExpiry      *bool              `json:"clear_expiry,omitempty"`
-	OnExpire         *string            `json:"on_expire,omitempty"`
-	ExpireReason     *string            `json:"expire_reason,omitempty"`
-	ValidAt          Optional[string]   `json:"valid_at,omitempty"`
-	ValidTo          Optional[string]   `json:"valid_to,omitempty"`
-	Pinned           *bool              `json:"pinned,omitempty"`
-	Classify         *bool              `json:"classify,omitempty"`
-	IfMatchSHA256    *string            `json:"if_match_sha256,omitempty"`
-	CharLimit        Optional[int64]    `json:"char_limit,omitempty"`
-	Sensitivity      *string            `json:"sensitivity,omitempty"`
-	DryRun           *bool              `json:"dry_run,omitempty"`
-	Proposed         *bool              `json:"proposed,omitempty"`
-	Citations        *[]Citation        `json:"citations,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	MemoryKey           string             `json:"memory_key"`
+	MemoryType          *string            `json:"memory_type,omitempty"`
+	Value               json.RawMessage    `json:"value"`
+	Tags                *[]string          `json:"tags,omitempty"`
+	Entities            *[]string          `json:"entities,omitempty"`
+	Relations           *[][3]string       `json:"relations,omitempty"`
+	Files               Optional[[]string] `json:"files,omitempty"`
+	Confidence          *float64           `json:"confidence,omitempty"`
+	SourceTrace         *string            `json:"source_trace,omitempty"`
+	SourceClass         Optional[string]   `json:"source_class,omitempty"`
+	SourceResourceID    *string            `json:"source_resource_id,omitempty"`
+	TTLSeconds          Optional[int64]    `json:"ttl_seconds,omitempty"`
+	ClearExpiry         *bool              `json:"clear_expiry,omitempty"`
+	OnExpire            *string            `json:"on_expire,omitempty"`
+	ExpireReason        *string            `json:"expire_reason,omitempty"`
+	ValidAt             Optional[string]   `json:"valid_at,omitempty"`
+	ValidTo             Optional[string]   `json:"valid_to,omitempty"`
+	RecheckAfterSeconds Optional[int64]    `json:"recheck_after_seconds,omitempty"`
+	RecheckAt           Optional[string]   `json:"recheck_at,omitempty"`
+	ClearRecheck        *bool              `json:"clear_recheck,omitempty"`
+	Pinned              *bool              `json:"pinned,omitempty"`
+	Classify            *bool              `json:"classify,omitempty"`
+	IfMatchSHA256       *string            `json:"if_match_sha256,omitempty"`
+	CharLimit           Optional[int64]    `json:"char_limit,omitempty"`
+	Sensitivity         *string            `json:"sensitivity,omitempty"`
+	DryRun              *bool              `json:"dry_run,omitempty"`
+	Proposed            *bool              `json:"proposed,omitempty"`
+	Citations           *[]Citation        `json:"citations,omitempty"`
 }
 
 // MemorySetOutput is the response from memory.set.
@@ -15204,16 +15218,19 @@ type MemoryUnpinOutput struct {
 
 // MemoryUpdateByIDInput is the request to memory.update_by_id.
 type MemoryUpdateByIDInput struct {
-	Org           string             `json:"org"`
-	MemoryID      string             `json:"memory_id"`
-	Value         json.RawMessage    `json:"value,omitempty"`
-	Tags          Optional[[]string] `json:"tags,omitempty"`
-	Concepts      Optional[[]string] `json:"concepts,omitempty"`
-	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
-	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
-	Revive        *bool              `json:"revive,omitempty"`
-	Entities      Optional[[]string] `json:"entities,omitempty"`
-	Relations     *[][3]string       `json:"relations,omitempty"`
+	Org                 string             `json:"org"`
+	MemoryID            string             `json:"memory_id"`
+	Value               json.RawMessage    `json:"value,omitempty"`
+	Tags                Optional[[]string] `json:"tags,omitempty"`
+	Concepts            Optional[[]string] `json:"concepts,omitempty"`
+	IfMatchSHA256       *string            `json:"if_match_sha256,omitempty"`
+	CharLimit           Optional[int64]    `json:"char_limit,omitempty"`
+	Revive              *bool              `json:"revive,omitempty"`
+	Entities            Optional[[]string] `json:"entities,omitempty"`
+	Relations           *[][3]string       `json:"relations,omitempty"`
+	RecheckAfterSeconds Optional[int64]    `json:"recheck_after_seconds,omitempty"`
+	RecheckAt           Optional[string]   `json:"recheck_at,omitempty"`
+	ClearRecheck        *bool              `json:"clear_recheck,omitempty"`
 }
 
 // MemoryUpdateByIDOutput is the response from memory.update_by_id.
@@ -15242,23 +15259,26 @@ type MemoryUpdateCandidate struct {
 
 // MemoryUpdateInput is the request to memory.update.
 type MemoryUpdateInput struct {
-	Org           string             `json:"org"`
-	Namespace     string             `json:"namespace"`
-	MemoryKey     string             `json:"memory_key"`
-	Value         json.RawMessage    `json:"value,omitempty"`
-	Agent         *string            `json:"agent,omitempty"`
-	UserID        *string            `json:"user_id,omitempty"`
-	SessionID     *string            `json:"session_id,omitempty"`
-	RunID         *string            `json:"run_id,omitempty"`
-	Tags          Optional[[]string] `json:"tags,omitempty"`
-	Concepts      Optional[[]string] `json:"concepts,omitempty"`
-	Confidence    Optional[float64]  `json:"confidence,omitempty"`
-	Reason        *string            `json:"reason,omitempty"`
-	IfMatchSHA256 *string            `json:"if_match_sha256,omitempty"`
-	CharLimit     Optional[int64]    `json:"char_limit,omitempty"`
-	Revive        *bool              `json:"revive,omitempty"`
-	Entities      Optional[[]string] `json:"entities,omitempty"`
-	Relations     *[][3]string       `json:"relations,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	MemoryKey           string             `json:"memory_key"`
+	Value               json.RawMessage    `json:"value,omitempty"`
+	Agent               *string            `json:"agent,omitempty"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	Tags                Optional[[]string] `json:"tags,omitempty"`
+	Concepts            Optional[[]string] `json:"concepts,omitempty"`
+	Confidence          Optional[float64]  `json:"confidence,omitempty"`
+	Reason              *string            `json:"reason,omitempty"`
+	IfMatchSHA256       *string            `json:"if_match_sha256,omitempty"`
+	CharLimit           Optional[int64]    `json:"char_limit,omitempty"`
+	Revive              *bool              `json:"revive,omitempty"`
+	Entities            Optional[[]string] `json:"entities,omitempty"`
+	Relations           *[][3]string       `json:"relations,omitempty"`
+	RecheckAfterSeconds Optional[int64]    `json:"recheck_after_seconds,omitempty"`
+	RecheckAt           Optional[string]   `json:"recheck_at,omitempty"`
+	ClearRecheck        *bool              `json:"clear_recheck,omitempty"`
 }
 
 // MemoryUpdateOutput is the response from memory.update.
@@ -15496,6 +15516,9 @@ type ModelMemoryGetOutput struct {
 	ExpireReason        *string                     `json:"expire_reason,omitempty"`
 	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo             Optional[string]            `json:"valid_to,omitempty"`
+	RecheckAt           Optional[string]            `json:"recheck_at,omitempty"`
+	RecheckAfterSeconds *int64                      `json:"recheck_after_seconds,omitempty"`
+	RecheckDue          *bool                       `json:"recheck_due,omitempty"`
 	TemporalAnchor      Optional[string]            `json:"temporal_anchor,omitempty"`
 	TemporalConfidence  *float64                    `json:"temporal_confidence,omitempty"`
 	Pinned              *bool                       `json:"pinned,omitempty"`
@@ -20848,6 +20871,8 @@ type SnapshotMemoryRow struct {
 	LockedAt                   Optional[string] `json:"locked_at,omitempty"`
 	OnExpire                   *string          `json:"on_expire,omitempty"`
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
+	RecheckAt                  Optional[string] `json:"recheck_at,omitempty"`
+	RecheckAfterSeconds        *int64           `json:"recheck_after_seconds,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
 }

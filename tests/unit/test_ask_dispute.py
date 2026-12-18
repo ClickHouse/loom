@@ -525,6 +525,36 @@ async def test_the_verdict_stage_reads_both_claims_as_evidence(
     assert out.consistency == "entailed" and not out.consistency_note
 
 
+async def test_a_due_claim_under_another_definition_is_labelled_and_named_when_cited(
+    namespace: dict[str, Any], ask_env: SimpleNamespace
+) -> None:
+    """Fails when a claim past its recheck time, printed under the window's definition,
+    reads as current to the model, or is left out of `recheck_due_keys` when cited."""
+    from server.memory.domain.ask_budget import trim_to_token_budget
+    from server.memory.domain.recheck import WINDOW_LABEL
+
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    [current] = await _attach(_definition(A, THIRTY))
+    # A time set on the claim is a version of its own.
+    _put(namespace, (B, NINETY), recheck_at=datetime(2026, 9, 1), version=2)
+    [due] = await _attach(_definition(A, THIRTY))
+    # The window's size counts the label the claim's line is printed with.
+    sized = [trim_to_token_budget([hit], None)[1] for hit in (current, due)]
+    assert sized[1] - sized[0] >= len(WINDOW_LABEL) // 5
+    out = await _ask()
+    assert out.source == "synthesized" and out.memory_keys == [A, B]
+    assert out.recheck_due_keys == [B]
+    _, user = ask_env.llm.calls[-1]
+    (line,) = [x for x in user.split("\n") if x.startswith("[undated] [definition/b]")]
+    assert line.startswith(
+        f"[undated] [definition/b] (definition; DISPUTED with definition/a){WINDOW_LABEL} "
+    )
+    # An answer that cites only the window's definition names no due row.
+    ask_env.llm.text = "An active user signed in during the last 30 days [definition/a]."
+    out = await _ask()
+    assert out.memory_keys == [A] and not out.recheck_due_keys
+
+
 async def test_an_unverified_external_claim_is_named_without_its_text(
     namespace: dict[str, Any], ask_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

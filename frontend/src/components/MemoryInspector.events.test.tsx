@@ -59,6 +59,8 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     getMemory: vi.fn(),
     verifyMemory: vi.fn(),
+    pinMemory: vi.fn(async () => ({ version: 4, pinned: true })),
+    setMemory: vi.fn(async () => ({ version: 4, pinned: false })),
     deleteMemory: vi.fn(async () => ({ tombstoned: true, version: 4 })),
     isSingleUser: vi.fn(() => false),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
@@ -258,5 +260,300 @@ describe("MemoryInspector out-of-date events", () => {
     );
     expect(await screen.findByText("the release shipped")).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalledWith("Marked still true; the out-of-date label is cleared.", "ok");
+  });
+});
+
+// A memory past the recheck time its writer set offers Still true and Edit. A verified
+// memory there is confirmed with an attestation that never revokes: Verify would take the
+// attestation away first.
+const DUE: MemoryDetail = {
+  ...MARKED,
+  events: [],
+  verification: "human",
+  verified_by: "human:bob@example.com",
+  verified_at: "2026-11-01T08:00:00Z",
+  recheck_at: "2026-12-09 15:00:00",
+  recheck_after_seconds: 604800,
+  recheck_due: true,
+};
+
+describe("MemoryInspector recheck due", () => {
+  const due = () => screen.getByRole("region", { name: "Due for a recheck" });
+
+  it("says when the time passed, offers Still true and Edit, and nothing while it is not due", async () => {
+    await openDrawer(DUE);
+    expect(
+      within(due()).getByText(
+        "Due for a recheck since 2026-12-09: check it at its source, then mark it still true or edit it.",
+      ),
+    ).toBeVisible();
+    for (const name of ["Still true", "Edit"])
+      expect(within(due()).getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByRole("region", { name: "Out of date" })).toBeNull();
+    expect(await axeViolations(due())).toEqual([]);
+    cleanup();
+
+    await openDrawer({ ...DUE, recheck_due: false });
+    expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
+  });
+
+  it("confirms a verified memory with revoke false and the shown hash, then reads it again", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await openDrawer(DUE);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, recheck_at: "2026-12-17 08:00:00", recheck_due: false });
+    await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Mark as still true, signed as you?",
+      message: "This signs the memory as checked by you now.",
+      confirmLabel: "Still true",
+    });
+    await waitFor(() =>
+      expect(api.verifyMemory).toHaveBeenCalledWith(row, "release/blocker", { revoke: false, ifMatchSha256: "abc" }),
+    );
+    expect(api.verifyMemory).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Marked still true; it is no longer due for a recheck.", "ok"),
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+  });
+
+  it("reads an unverified due memory again after More actions → Verify, so the banner goes", async () => {
+    const unverified: MemoryDetail = { ...DUE, verification: "none", verified_by: "", verified_at: null };
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await openDrawer(unverified);
+    expect(due()).toBeVisible();
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, recheck_at: "2026-12-17 08:00:00", recheck_due: false });
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() =>
+      expect(api.verifyMemory).toHaveBeenCalledWith(row, "release/blocker", { revoke: false, ifMatchSha256: "abc" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+    expect(api.getMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a due memory with no kept tags again after More actions → Pin, so the banner goes", async () => {
+    await openDrawer(DUE);
+    expect(due()).toBeVisible();
+    vi.mocked(api.getMemory).mockResolvedValue({
+      ...DUE,
+      pinned: true,
+      recheck_at: "2026-12-17 08:00:00",
+      recheck_due: false,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin" }));
+    await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+    expect(api.getMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it("adds a tag to a due memory with its own recheck time, which leaves it due", async () => {
+    await openDrawer({ ...DUE, tags: ["release"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({
+          tags: ["release", "ops"],
+          recheckAt: "2026-12-09 15:00:00",
+          recheckAfterSeconds: 604800,
+        }),
+      ),
+    );
+    expect(due()).toBeVisible();
+  });
+
+  it("sends the time a confirmation moved since the drawer read the memory", async () => {
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue({
+      ...DUE,
+      tags: ["release"],
+      recheck_at: "2026-12-23 15:00:00",
+      recheck_due: false,
+    });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({
+          recheckAt: "2026-12-23 15:00:00",
+          recheckAfterSeconds: 604800,
+          ifMatchSha256: "abc",
+        }),
+      ),
+    );
+    // The drawer shows the time the save kept, so the banner goes.
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+  });
+
+  it("refuses a tag or expiry change when the read before it finds other text of the row", async () => {
+    const corrected: MemoryDetail = {
+      ...DUE,
+      tags: ["release"],
+      value: "the release shipped",
+      content_sha256: "def",
+      recheck_at: "2026-12-23 15:00:00",
+      recheck_due: false,
+    };
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(corrected);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(await screen.findByText("the release shipped")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(toast).mockClear();
+
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(corrected);
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+  });
+
+  it("reads the memory again when the text changed after the read before a tag change", async () => {
+    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.setMemory).mockRejectedValueOnce(refused);
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce({ ...DUE, tags: ["release"] })
+      .mockResolvedValue({ ...DUE, tags: ["release"], value: "the release shipped", content_sha256: "def" });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(toastWithId).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+        refused,
+      ),
+    );
+    expect(await screen.findByText("the release shipped")).toBeInTheDocument();
+    expect(screen.queryByText("ops")).toBeNull();
+  });
+
+  it("takes back a refused tag change when the read after it fails too", async () => {
+    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.setMemory).mockRejectedValueOnce(refused);
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce({ ...DUE, tags: ["release"] })
+      .mockRejectedValue(new Error("network"));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(toastWithId).toHaveBeenCalledWith(expect.any(String), "info", refused));
+    await waitFor(() => expect(screen.queryByText("ops")).toBeNull());
+  });
+
+  it("refuses a tag change when the read before it finds another row of the key", async () => {
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, memory_id: "m-2", session_id: "s-2", tags: ["release"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+  });
+
+  it("sends a recheck time set since the drawer read a memory that had none", async () => {
+    await openDrawer({
+      ...DUE,
+      tags: ["release"],
+      recheck_at: null,
+      recheck_after_seconds: undefined,
+      recheck_due: false,
+    });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, tags: ["release"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({ recheckAt: "2026-12-09 15:00:00", recheckAfterSeconds: 604800 }),
+      ),
+    );
+  });
+
+  it("sends two tag changes in the order they were made", async () => {
+    const tagged: MemoryDetail = { ...DUE, tags: ["release", "q3"] };
+    await openDrawer(tagged);
+    let answer: (d: MemoryDetail) => void = () => {};
+    vi.mocked(api.getMemory).mockImplementationOnce(
+      () =>
+        new Promise<MemoryDetail>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    vi.mocked(api.getMemory).mockResolvedValue(tagged);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await userEvent.click(screen.getByRole("button", { name: "Remove q3" }));
+    answer(tagged);
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.setMemory).mock.calls.map((c) => c[3]?.tags)).toEqual([
+      ["release", "q3", "ops"],
+      ["release", "ops"],
+    ]);
+  });
+
+  it("changes the expiry of a due memory with its own recheck time", async () => {
+    await openDrawer(DUE);
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    await waitFor(() =>
+      expect(api.setMemory).toHaveBeenCalledWith(
+        row,
+        "release/blocker",
+        DUE.value,
+        expect.objectContaining({ ttlSeconds: 3600, recheckAt: "2026-12-09 15:00:00", recheckAfterSeconds: 604800 }),
+      ),
+    );
+  });
+
+  it("says it in the Out of date row of a memory an event also marks, with one Still true", async () => {
+    const events = await open({ ...DUE, events: [{ ...MERGED, marks: true }] });
+    expect(
+      within(events).getByText(
+        "Due for a recheck since 2026-12-09: check it at its source, then mark it still true or edit it.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Still true" })).toHaveLength(1);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await userEvent.click(stillTrue(events));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Marked still true; the out-of-date label is cleared, and it is no longer due for a recheck.",
+        "ok",
+      ),
+    );
+  });
+
+  it("shows a viewer Still true and Edit unavailable with the role they need", async () => {
+    await openDrawer(DUE, bob, "viewer");
+    for (const name of ["Still true", "Edit"]) {
+      const button = within(due()).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(W);
+      await userEvent.click(button);
+    }
+    expect(api.verifyMemory).not.toHaveBeenCalled();
   });
 });

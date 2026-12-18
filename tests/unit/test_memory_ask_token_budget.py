@@ -62,6 +62,21 @@ def test_empty_pool() -> None:
     assert trim_to_token_budget([], 500) == ([], 0, 0)
 
 
+def test_the_estimate_charges_the_label_a_due_hit_is_printed_with() -> None:
+    from server.memory.domain.recheck import WINDOW_LABEL
+
+    def due(key: str) -> _MemorySearchHit:
+        hit = _hit(key, "x" * 16)
+        hit.recheck_due = True
+        return hit
+
+    assert estimate_memory_tokens(due("m0")) == round((16 + 2 + 32 + len(WINDOW_LABEL)) / 4.2)
+    # Ten short hits fit 256 tokens; past their recheck time, their lines do not.
+    assert trim_to_token_budget([_hit(f"m{i}", "x" * 16) for i in range(10)], 256)[2] == 0
+    kept, est, dropped = trim_to_token_budget([due(f"m{i}") for i in range(10)], 256)
+    assert dropped > 0 and est <= 256
+
+
 # ---- through the handler ------------------------------------------------------
 
 

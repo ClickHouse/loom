@@ -23,6 +23,7 @@ from server.memory.domain.definition_disputes import (
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.prompt_fence import fence, fence_label
+from server.memory.domain.recheck import WINDOW_LABEL
 from server.memory.domain.use_guidance import DefinitionDisputeDetail, OtherClaim
 
 # What stands for the text of a claim whose body the response does not carry.
@@ -127,7 +128,7 @@ class WindowClaims:
         """The lines printed under the definition at `at`, each claim's text fenced
         under its own key, and last the line that says the claims are cut."""
         lines = [
-            f"[undated] [{other.memory_key}] (definition; {mark}) "
+            f"[undated] [{other.memory_key}] (definition; {mark}){_due(other)} "
             f"{_NO_TEXT if other.body is None else fence(other.memory_key, other.body, nonce)}"
             for other, mark in self.printed.get(at, ())
         ]
@@ -157,9 +158,14 @@ def window_claims(window: list[Any]) -> WindowClaims:
     return claims
 
 
+def _due(other: OtherClaim) -> str:
+    """The label of a claim past its recheck time, as a window row of one carries it."""
+    return WINDOW_LABEL if other._recheck_due else ""
+
+
 def claim_chars(other: OtherClaim) -> int:
-    """The characters of the key and text in the line a window prints for `other`."""
-    return len(other.memory_key) + len(other.body or _NO_TEXT)
+    """The characters of the key, label and text in the line a window prints for `other`."""
+    return len(other.memory_key) + len(_due(other)) + len(other.body or _NO_TEXT)
 
 
 def evidence_rows(window: list[Any], cited: list[str]) -> list[Any]:
@@ -194,5 +200,11 @@ def evidence_rows(window: list[Any], cited: list[str]) -> list[Any]:
                 and (key in want or other.memory_key in want)
             ):
                 printed.add(other.memory_key)
-                out.append(SimpleNamespace(memory_key=other.memory_key, content_excerpt=other.body))
+                out.append(
+                    SimpleNamespace(
+                        memory_key=other.memory_key,
+                        content_excerpt=other.body,
+                        recheck_due=other._recheck_due,
+                    )
+                )
     return out

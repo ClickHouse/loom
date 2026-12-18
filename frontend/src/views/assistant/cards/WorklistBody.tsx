@@ -204,6 +204,7 @@ const KINDS: Record<string, KindSpec> = {
         ? { view: "tasks", query: { inbox: e.label, task: e.ref }, name: `Open the question in ${e.label} on Tasks` }
         : null,
   },
+  recheck_due: { label: "Due for a recheck", opens: "drawer" },
   report: {
     label: "Reports",
     // The Reports tab at the report, where an admin takes, resolves or dismisses it.

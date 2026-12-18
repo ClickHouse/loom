@@ -314,13 +314,20 @@ export function stillTrueLine(n: number, outOfDate?: string): string {
     : `This signs the text as verified by you and settles ${notes}.`;
 }
 /** Still true's done line: what it settled, after the re-points it made first. */
-export function stillTrueDone(n: number, opts: { outOfDate?: boolean; moved?: string[] } = {}): string {
+export function stillTrueDone(
+  n: number,
+  opts: { outOfDate?: boolean; recheck?: boolean; moved?: string[] } = {},
+): string {
   const notes =
     n === 1
       ? "the note from its changed upstream is settled"
       : `the notes from ${n.toLocaleString()} changed upstreams are settled`;
-  const done = opts.outOfDate
-    ? `marked still true; the out-of-date label is cleared, and ${notes}`
+  const cleared = [
+    ...(opts.outOfDate ? ["the out-of-date label is cleared"] : []),
+    ...(opts.recheck ? ["it is no longer due for a recheck"] : []),
+  ];
+  const done = cleared.length
+    ? `marked still true; ${cleared.join(", ")}, and ${notes}`
     : `marked still true; ${notes}`;
   return opts.moved?.length ? `${nowRestsOn(opts.moved)}; ${done}.` : `${capital(done)}.`;
 }

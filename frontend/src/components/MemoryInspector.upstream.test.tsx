@@ -193,6 +193,19 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, Date.parse("2026-12-14T08:00:00Z"));
   });
 
+  it("on a row past its recheck time, signs it as checked now and says the recheck is confirmed", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    const section = await open({ ...FLAGGED, recheck_due: true, recheck_at: "2026-12-01 00:00:00" });
+    await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
+    const message = vi.mocked(confirmAction).mock.calls[0][0].message;
+    expect(message).toMatch(/^This signs the memory as checked by you now\./);
+    expect(message).toMatch(/ It also settles the note from its changed upstream\.$/);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { recheck: true, moved: ["assumption/x2"] }), "ok"),
+    );
+  });
+
   it("verifies nothing when the re-point is refused, and names the refusal", async () => {
     vi.mocked(linkEdge).mockRejectedValue(
       new ApiError({

@@ -246,6 +246,13 @@ export async function setMemory(
      *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
      *  overflow. */
     charLimit?: number | null;
+    /** The recheck time and cadence to store. A restatement with none moves the row's time
+     *  as a confirmation; sending the row's own keeps it where it is. */
+    recheckAt?: string | null;
+    recheckAfterSeconds?: number | null;
+    /** The hash of the text the write restates: a row that holds other text refuses it
+     *  with 409 `PRECONDITION_FAILED`. */
+    ifMatchSha256?: string;
   } = {},
 ): Promise<{ version: number; pinned: boolean }> {
   const body: Record<string, unknown> = {
@@ -267,6 +274,9 @@ export async function setMemory(
   if (opts.charLimit != null) {
     body.char_limit = opts.charLimit;
   }
+  if (opts.recheckAt) body.recheck_at = opts.recheckAt;
+  if (opts.recheckAfterSeconds) body.recheck_after_seconds = opts.recheckAfterSeconds;
+  if (opts.ifMatchSha256) body.if_match_sha256 = opts.ifMatchSha256;
   return post<{ version: number; pinned: boolean }>("/v1/memory.set", body);
 }
 

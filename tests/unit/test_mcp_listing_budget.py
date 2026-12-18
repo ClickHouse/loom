@@ -23,7 +23,7 @@ from server.operations.toolsets import (
     _MCP_HIDDEN_OPS,
 )
 from server.settings import settings
-from server.transport import mcp_op
+from server.transport import arg_check, mcp_op
 from server.transport import mcp_tools as mt
 from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
@@ -712,6 +712,9 @@ def test_listing_budget_chars_over_four():
     # on the coding listing: no curated listing carries the diagram op.
     # `repo_group` on code.search, code.grep and code.symbol, with the code.search
     # sentence that names it and the op its names come from (40 tokens).
+    # The write tool carries the recheck fields on every listing here but `coding` (38
+    # tokens): an agent that writes a fact about the world sets when it wants the fact
+    # looked at again.
     # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
     # `loom_search`'s last sentence names knowledge.grep and knowledge.search (37 tokens),
     # on every listing here: no curated listing carries the op a string or a regex in
@@ -733,13 +736,13 @@ def test_listing_budget_chars_over_four():
     # memory.set's `proposed` and `namespace` field descriptions (45 tokens), on every
     # listing here: a model must tell that a proposal waits for an admin, and where a
     # write lands.
-    assert _tok({"tools": _listing("core", True)}) <= 8_425
+    assert _tok({"tools": _listing("core", True)}) <= 8_463
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 4_957
+    assert _tok({"tools": _listing("core", False)}) <= 4_995
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -761,7 +764,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_353
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_391
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1189,3 +1192,27 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "For a fact about the primer's repository" in description
     assert "`repo:<id>` tag" in description
     assert "omit that tag for unrelated facts" in description
+
+
+def test_a_coding_listing_leaves_the_recheck_fields_out_of_memory_set():
+    """The coding roster sits at its end-state ceiling; the calls still take the fields."""
+    recheck = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
+
+    def props(tools, name):
+        tool = next(t for t in tools if t["name"] == name)
+        return set(tool["inputSchema"]["properties"])
+
+    assert recheck <= props(_listing("core", False), "loom_memory_set")
+    assert recheck <= props(_listing("atomic", False), "loom_memory_set")
+    coding = [_listing("coding", False), _listing("coding", False, "plugin")]
+    for toolset in ("coding+tracker", "core+coding"):
+        coding.append(asyncio.run(mt._tools_descriptor(toolset=toolset)))
+    for tools in coding:
+        assert not recheck & props(tools, "loom_memory_set")
+    # A call checks its arguments against the op's model, whatever the listing: the fields
+    # are neither refused nor answered as ignored.
+    args = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k", "value": "v"}
+    args |= {"recheck_after_seconds": 60, "recheck_at": "2027-01-04T00:00:00Z"}
+    for name in ("memory.set", "memory.pin"):
+        assert arg_check.named_argument_error(OPS[name], args) is None
+        assert "ignored_args" not in arg_check.response_body(OPS[name], args, {"version": 1})

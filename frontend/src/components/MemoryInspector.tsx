@@ -130,11 +130,15 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
+  BOTH_DONE,
   NO_PERSON_HERE,
   outOfDateLines,
   PERSON_ONLY,
+  RECHECK_DONE,
+  recheckLine,
   STILL_TRUE_DONE,
   STILL_TRUE_TITLE,
+  type StillTrueFor,
   stillTrueMessage,
 } from "../lib/outOfDate";
 import { hasWriterClaim } from "../lib/role";
@@ -246,6 +250,10 @@ const AskToRemoveDialog = lazy(() =>
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
 
 type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links" | "why";
+// A tag or expiry change refused because the row it would restate is not the one the
+// drawer shows or holds other text, or could not be read again (`keptRecheck`).
+const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
+
 const SECTIONS_KEY = "loom_inspector_sections_v1";
 const SECTIONS_KEPT_MS = 7 * 24 * 3600_000;
 // Set when the server answered that it does not know the served-revisions read: the
@@ -399,6 +407,8 @@ export function MemoryInspector({
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
+  // The drawer's tag writes, one after another (`persistTags`).
+  const tagWrites = useRef<Promise<unknown>>(Promise.resolve());
   const [links, setLinks] = useState<{ in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] } | null>(null);
   // A decision's documents resting on it, from the same read as its links; null for none.
   const [restingDocs, setRestingDocs] = useState<{ docs: RestingDocument[]; total: number } | null>(null);
@@ -1009,8 +1019,9 @@ export function MemoryInspector({
       }
     }
     // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
-    // its kept tags: read it again to show both.
-    if (detail.kept_tags?.length) await reread();
+    // its kept tags; a pin restates the value, which confirms a recheck time: read it again
+    // to show them.
+    if (detail.kept_tags?.length || (!wasPinned && detail.recheck_at)) await reread();
     else onChanged();
   };
 
@@ -1035,8 +1046,9 @@ export function MemoryInspector({
       }
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
       // A person's attestation decides a row that reads undecided, and a revoke can undo
-      // that: a row with a stage is read again to show it.
-      if (detail.stage) {
+      // that; an attestation also confirms a recheck time, which moves on or goes. Such a
+      // row is read again to show it.
+      if (detail.stage || (!live && detail.recheck_at)) {
         await reread();
         return;
       }
@@ -1058,20 +1070,24 @@ export function MemoryInspector({
     toastError(title, e);
   };
 
-  // Still true signs the text the drawer shows as checked after the event that made it out
-  // of date. It always attests, never revokes: Verify toggles, and on a verified memory it
-  // would take the attestation away. A fresh attestation is dated after the event, so the
-  // mark goes, and the row is read again to show that.
+  // Still true signs the text the drawer shows as checked, after the event that made it out
+  // of date or once its recheck time passed. It always attests, never revokes: Verify
+  // toggles, and on a verified memory it would take the attestation away. A fresh
+  // attestation is dated after the event and confirms the recheck time, so the mark goes,
+  // and the row is read again to show that.
   // On a row that rests on changed upstreams it also settles their notes, after re-pointing
-  // each ticked upstream replaced at another key.
-  const onStillTrue = async () => {
+  // each ticked upstream replaced at another key. The Upstream changes section names no
+  // `what`: it answers for the event, else for the recheck time, the row has.
+  const onStillTrue = async (what?: StillTrueFor) => {
     if (!detail || stillTrueReason) return;
     const outOfDate = outOfDateLines(detail).events.length > 0;
+    const recheck = !!detail.recheck_due;
+    const answers = what ?? (recheck && !outOfDate ? "recheck" : "event");
     const n = upstreamNow.length > 0 ? changedUpstreams(upstreamNow, detail.upstream_changes_more) : 0;
-    const outOfDateMessage = outOfDate || n === 0 ? stillTrueMessage(detail.actor ?? "", attester) : undefined;
+    const signs = outOfDate || recheck || n === 0 ? stillTrueMessage(detail.actor ?? "", attester, answers) : undefined;
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
-      message: n > 0 ? stillTrueLine(n, outOfDateMessage) : (outOfDateMessage ?? ""),
+      message: n > 0 ? stillTrueLine(n, signs) : (signs ?? ""),
       confirmLabel: "Still true",
     });
     if (!ok) return;
@@ -1095,12 +1111,35 @@ export function MemoryInspector({
       setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
-      toast(n > 0 ? stillTrueDone(n, { outOfDate, moved }) : STILL_TRUE_DONE, "ok");
+      // An out-of-date memory past its recheck time too has both settled by the one attestation.
+      const done = answers === "recheck" ? RECHECK_DONE : recheck ? BOTH_DONE : STILL_TRUE_DONE;
+      toast(n > 0 ? stillTrueDone(n, { outOfDate, recheck, moved }) : done, "ok");
       await reread();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
   };
+
+  // Still true (not on a repository's trunk), and the drawer's own Edit where the footer offers
+  // it: what settles a memory that may be out of date.
+  const checkedActions = (what: StillTrueFor) => (
+    <>
+      {!repository && !stillTrueHidden && (
+        <Unavailable reason={stillTrueReason}>
+          <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue(what)}>
+            Still true
+          </Button>
+        </Unavailable>
+      )}
+      {!editing && !renaming && !valueLocked && !discussionReviewed && (
+        <Unavailable reason={setReason}>
+          <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
+            Edit
+          </Button>
+        </Unavailable>
+      )}
+    </>
+  );
 
   // A person's verdict on the fact: it helped, or relying on it went badly.
   const onOutcome = async (outcome: "positive" | "negative") => {
@@ -1377,26 +1416,68 @@ export function MemoryInspector({
     // onStartEdit reads the row this render holds.
   }, [editAsked, detail]);
 
-  // Persist a tag list outside Edit mode — each click is its own commit.
+  // A tag or expiry change restates the value, which would confirm a recheck time nobody
+  // checked: it sends the row's own time back, which keeps it where it is. The row is read
+  // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
+  // that fails, finds another row of the key or other text of this one refuses the change.
+  // The write carries the text's hash, so text changed after that read refuses it too. A
+  // cadence always has a time.
+  const keptRecheck = async (d: MemoryDetail) => {
+    const now = await readMemory().catch(() => null);
+    if (!now?.found || now.memory_id !== d.memory_id || now.content_sha256 !== d.content_sha256)
+      throw new Error(CHANGED_SINCE);
+    return {
+      recheckAt: now.recheck_at,
+      recheckAfterSeconds: now.recheck_at ? now.recheck_after_seconds : undefined,
+      ifMatchSha256: now.content_sha256 || undefined,
+    };
+  };
+
+  // A tag or expiry change refused before or by its write because the row holds other text:
+  // said once, `undo` takes back what the drawer showed of the change, and the row is read
+  // again to show what it holds.
+  const refusedAsChanged = async (e: unknown, undo = () => {}) => {
+    if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
+    else if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED")
+      toastWithId(CHANGED_SINCE, "info", e);
+    else return false;
+    undo();
+    await reread();
+    return true;
+  };
+
+  // Persist a tag list outside Edit mode — each click is its own commit, sent after the one
+  // before it (`tagWrites`): the read of the recheck time comes first, so two clicks' writes
+  // could otherwise land out of order and keep the older list.
   const persistTags = async (nextTags: string[]) => {
     if (!detail) return;
     const prev = detail.tags || [];
     setDetail({ ...detail, tags: nextTags });
-    try {
-      await setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+    let kept: Awaited<ReturnType<typeof keptRecheck>> | undefined;
+    const write = tagWrites.current.then(async () => {
+      kept = await keptRecheck(detail);
+      return setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
         memoryType: detail.memory_type || "semantic",
         tags: nextTags,
         charLimit: detail.char_limit ?? undefined,
+        ...kept,
       });
+    });
+    tagWrites.current = write.catch(() => undefined);
+    try {
+      await write;
     } catch (e) {
+      const undo = () => setDetail((d) => (d ? { ...d, tags: prev } : d));
+      if (await refusedAsChanged(e, undo)) return;
       if (!committedAnyway("Tag update failed", e)) {
-        setDetail((d) => (d ? { ...d, tags: prev } : d));
+        undo();
         return;
       }
     }
-    // The stage and kept_tags follow the tags: read them again before a pin or an edit
-    // writes the kept tags.
-    if (detail.stage) await reread();
+    // The stage and kept_tags follow the tags, and the write kept the recheck time the read
+    // before it found, which a confirmation can have moved: read them again before a pin or
+    // an edit writes the kept tags, and so the drawer shows the time kept.
+    if (detail.stage || detail.recheck_at || kept?.recheckAt) await reread();
     else onChanged();
   };
 
@@ -1425,9 +1506,11 @@ export function MemoryInspector({
         ttlSeconds: ttlSeconds ?? undefined,
         clearExpiry: ttlSeconds === null,
         charLimit: detail.char_limit ?? undefined,
+        ...(await keptRecheck(detail)),
       });
       toast(ttlSeconds === null ? "Expiry cleared — never expires" : "Expiry updated", "ok");
     } catch (e) {
+      if (await refusedAsChanged(e)) return;
       if (!committedAnyway("Expiry update failed", e)) return;
     }
     await reread();
@@ -1884,21 +1967,7 @@ export function MemoryInspector({
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 <CodeLinks links={detail.code ?? []} />
                 <OutOfDateEvents detail={detail}>
-                  {!repository && !stillTrueHidden && (
-                    <Unavailable reason={stillTrueReason}>
-                      <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
-                        Still true
-                      </Button>
-                    </Unavailable>
-                  )}
-                  {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
-                  {!editing && !renaming && !valueLocked && !discussionReviewed && (
-                    <Unavailable reason={setReason}>
-                      <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
-                        Edit
-                      </Button>
-                    </Unavailable>
-                  )}
+                  {checkedActions("event")}
                   {!deleteLocked && !discussionReviewed && (
                     <Unavailable reason={deleteReason}>
                       <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
@@ -1907,6 +1976,7 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
+                <RecheckDue detail={detail}>{checkedActions("recheck")}</RecheckDue>
                 {detail.memory_id && hitRow && (
                   <UpstreamChangesSection
                     key={detail.memory_id}
@@ -1921,7 +1991,7 @@ export function MemoryInspector({
                     stillTrue={
                       stillTrueHidden ? null : (
                         <Unavailable reason={stillTrueReason}>
-                          <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
+                          <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue()}>
                             Still true
                           </Button>
                         </Unavailable>
@@ -3346,6 +3416,8 @@ function RestingDocuments({ docs, total }: { docs: readonly RestingDocument[]; t
 function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children: React.ReactNode }) {
   const { events, verifiedBefore } = outOfDateLines(detail);
   if (events.length === 0) return null;
+  // A memory also past its recheck time says so here: one Still true settles both.
+  const due = recheckLine(detail);
   return (
     <section aria-label="Out of date" className="rounded-xl border border-border bg-surface px-4 py-3">
       <div className="flex items-start gap-2">
@@ -3356,8 +3428,26 @@ function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children:
               {line}
             </p>
           ))}
+          {due && <p className="text-sm font-medium text-warn">{due}</p>}
           {verifiedBefore && <p className="text-xs text-text-muted">{verifiedBefore}</p>}
         </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>
+    </section>
+  );
+}
+
+/** A memory past the recheck time its writer set, with what settles it: Still true, which
+ *  attests and never revokes, so a verified memory need not lose its attestation first.
+ *  A memory an event also makes out of date says it in that row instead. */
+function RecheckDue({ detail, children }: { detail: MemoryDetail; children: React.ReactNode }) {
+  const line = recheckLine(detail);
+  if (!line || outOfDateLines(detail).events.length > 0) return null;
+  return (
+    <section aria-label="Due for a recheck" className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="flex items-start gap-2">
+        <Icon name="clock" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
+        <p className="text-sm font-medium text-warn">{line}</p>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>
     </section>

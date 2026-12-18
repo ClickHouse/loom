@@ -55,6 +55,7 @@ const RECALL_HIT_FIELDS = [
   "source_resource_id",
   "verified",
   "use_guidance",
+  "recheck_due",
   "valid_at",
   "created_at",
   "below_threshold",

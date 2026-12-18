@@ -3892,6 +3892,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `warm_days` UInt16 DEFAULT 0,
     `capture_origin` LowCardinality(String) DEFAULT '',
     `capture_sha256` String DEFAULT '',
+    `recheck_at` Nullable(DateTime) DEFAULT NULL,
+    `recheck_after_seconds` UInt32 DEFAULT 0,
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -4957,6 +4959,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `warm_days` UInt16 DEFAULT 0,
     `capture_origin` LowCardinality(String) DEFAULT '',
     `capture_sha256` String DEFAULT '',
+    `recheck_at` Nullable(DateTime) DEFAULT NULL,
+    `recheck_after_seconds` UInt32 DEFAULT 0,
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
@@ -8773,7 +8777,9 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `org_retention_days` UInt16,
     `warm_days` UInt16,
     `capture_origin` LowCardinality(String),
-    `capture_sha256` String
+    `capture_sha256` String,
+    `recheck_at` Nullable(DateTime),
+    `recheck_after_seconds` UInt32
 )
 AS SELECT
     org,
@@ -8842,7 +8848,9 @@ AS SELECT
     org_retention_days,
     warm_days,
     capture_origin,
-    capture_sha256
+    capture_sha256,
+    recheck_at,
+    recheck_after_seconds
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

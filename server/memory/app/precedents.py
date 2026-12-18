@@ -33,8 +33,23 @@ from server.memory.domain.precedents import (
     validity,
     window_identity,
 )
+from server.memory.domain.search_types import is_shared_row
 
 log = logging.getLogger(__name__)
+
+
+def _has_recheck_time(m: Any) -> bool:
+    """Whether a window row can fall due with no write, which a stored answer cannot see:
+    its head carries a recheck time, or it is a fact row of `loom.memory` whose head no
+    read settled (a shared copy holds no recheck time)."""
+    if getattr(m, "_recheck_at", None) is not None:
+        return True
+    return (
+        getattr(m, "source", "") in ("fact", "anchor")
+        and getattr(m, "_row_identity", None) is not None
+        and not is_shared_row(m)
+        and not getattr(m, "_recheck_read", True)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -58,11 +73,14 @@ async def reuse(
     is recorded as a reuse (fire-and-forget) and, when `retrieved_at` is
     given, moves the row's retrieval time up to this retrieval: the window
     was just proven unchanged as of now, so the next ask can take the fast
-    path against marks older than now."""
+    path against marks older than now. A window row that carries a recheck time misses:
+    it falls due with no write, which the fast path would not see."""
     import asyncio
 
     from server.memory.store import ask_precedents as repo
 
+    if any(_has_recheck_time(m) for m in window):
+        return None
     try:
         prec = await repo.lookup(org, namespace, key)
         if prec is None:
@@ -171,12 +189,15 @@ def schedule_store(
     """Write the answer as a precedent, off the request path. The window is
     hashed NOW, after the answer; a memory edited between retrieval and this
     read leaves a hash the next lookup will not match, which is the safe
-    direction. Nothing is stored when any window row is unhashed."""
+    direction. Nothing is stored when any window row is unhashed, or carries a recheck
+    time: such a row falls due with no write, so the question is answered again."""
     from server.memory.store import ask_precedents as repo
 
     idents = window_identity(window, namespace)
     local = local_evidence(window)
     if (not idents and not local.hashes) or not (answer or "").strip():
+        return
+    if any(_has_recheck_time(m) for m in window):
         return
 
     async def _bg() -> None:

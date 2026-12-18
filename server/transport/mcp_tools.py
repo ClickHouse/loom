@@ -45,6 +45,7 @@ from server.memory.domain.context_layout import (
 )
 from server.memory.domain.cut_mark import rest_mark
 from server.memory.domain.entity_identity import hidden_name_line
+from server.memory.domain.recheck import RECHECK_NOTE
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -704,6 +705,19 @@ _CODE_ONLY_GREP_OMITTED_ARGS = _COMPACT_CODING_GREP_OMITTED_ARGS | {
 # A plugin's listing keeps `namespace`: its session start names the checkout's,
 # and a call may name another repository's.
 _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
+# The `coding` roster sits at its end-state token ceiling, so a listing with a `coding`
+# part leaves the recheck fields out of memory.set; the call accepts them.
+_CODING_OMITTED_RECHECK_ARGS = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
+
+
+def _without_coding_recheck(op_name: str, toolset: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` less the recheck fields where `op_name` is memory.set and the listing has a
+    `coding` part. Not inline: `_tools_descriptor` sits at the function-length limit."""
+    if op_name == "memory.set" and "coding" in toolset_parts(toolset):
+        return _without(schema, _CODING_OMITTED_RECHECK_ARGS)
+    return schema
+
+
 # The compact listings leave out `repo_group`, which only a read across a repository
 # group's members takes; the call accepts it.
 _REPO_GROUP_TOOLS = frozenset(
@@ -846,6 +860,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        input_schema = _without_coding_recheck(op.name, toolset, input_schema)
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
@@ -1150,10 +1165,14 @@ def _memory_section_lines(
         )
         excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
-        # An event's or an upstream label is the line's one parenthetical: no code note
-        # beside it.
+        # An event's or an upstream label is the line's one parenthetical: no code or
+        # recheck note beside it.
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
-        code = "" if quiet else code_change.hit_note(h)
+        notes = (
+            ""
+            if quiet
+            else code_change.hit_note(h) + (RECHECK_NOTE if h.get("recheck_due") else "")
+        )
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
@@ -1163,7 +1182,7 @@ def _memory_section_lines(
             # No item is printed under the hit: the note ends its own text.
             note, read_named = unshown_note(read=not read_named), True
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){notes}{by} {said}"
             f"{excerpt[:200]}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")

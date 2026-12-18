@@ -1,6 +1,7 @@
 // How the dashboard words out-of-date memories: a memory that names a PR or issue as
-// unfinished when it has since merged or closed. The Memory inspector's Events row and its
-// Still true action, and the Memories page's "Out of date" chip and its tooltip.
+// unfinished when it has since merged or closed, and a memory past the recheck time its
+// writer set. The Memory inspector's Events and Recheck rows and their Still true action,
+// and the Memories page's "Out of date" chip and its tooltip.
 import type { MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { parseChTime } from "./chTime";
@@ -11,6 +12,11 @@ import { actorName } from "./grantSubject";
 
 export const STILL_TRUE_TITLE = "Mark as still true, signed as you?";
 export const STILL_TRUE_DONE = "Marked still true; the out-of-date label is cleared.";
+export const RECHECK_DONE = "Marked still true; it is no longer due for a recheck.";
+export const BOTH_DONE = "Marked still true; the out-of-date label is cleared, and it is no longer due for a recheck.";
+/** What Still true answers: an event that made the memory out of date, or a recheck time
+ *  its writer set that has passed. */
+export type StillTrueFor = "event" | "recheck";
 /** Still true where sign-in is off and no single user exists (a container stack): a
  *  verify there must name an actor, which only the agent's keep does. */
 export const NO_PERSON_HERE =
@@ -31,12 +37,24 @@ export function outOfDateLines(detail: MemoryDetail): { events: string[]; verifi
   return { events, verifiedBefore };
 }
 
+/** The Recheck row's line, or null for a memory that is not due: a memory past the
+ *  recheck time its writer set is still served, and asks to be checked at its source. */
+export function recheckLine(detail: MemoryDetail): string | null {
+  if (!detail.recheck_due) return null;
+  const at = parseChTime(detail.recheck_at);
+  const since = at ? ` since ${utcDate(at)}` : "";
+  return `Due for a recheck${since}: check it at its source, then mark it still true or edit it.`;
+}
+
 /** The Still true confirm's message. `writer` is the actor of the memory's current
  *  version and `attester` the actor the attestation records. The second sentence follows
  *  the server's rule for "verified by another person" (a person's attestation whose actor
  *  is not the writer's), so the signer knows the memory will pass that filter. */
-export function stillTrueMessage(writer: string, attester: string): string {
-  const signs = "This signs the memory as checked by you after the event.";
+export function stillTrueMessage(writer: string, attester: string, what: StillTrueFor): string {
+  const signs =
+    what === "event"
+      ? "This signs the memory as checked by you after the event."
+      : "This signs the memory as checked by you now.";
   if (!writer) return `${signs} Because no writer is recorded on it, it will count as verified by another person.`;
   if (writer !== attester)
     return `${signs} Because ${actorName(writer)} wrote it, it will count as verified by another person.`;

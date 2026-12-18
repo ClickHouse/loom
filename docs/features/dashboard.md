@@ -1061,6 +1061,27 @@ In the header search, the Recall tab and **Why this result**, an out-of-date hit
 use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
 merged {day}", in place of the bare reason "event recheck needed".
 
+### Memories due for a recheck
+
+A memory past the recheck time its writer set is still served ([facts to
+recheck](memory/writing.md#facts-to-recheck)). Its drawer says "Due for a recheck since
+{day}: check it at its source, then mark it still true or edit it.", with **Still true**
+and **Edit**. **Still true** asks the same question as on an out-of-date memory, says
+"This signs the memory as checked by you now.", and verifies the text the drawer shows
+without revoking a verification it already has, which confirms the recheck time; the
+drawer then reads "Marked still true; it is no longer due for a recheck." **Verify** (or
+**Re-verify**) under **More actions** confirms the recheck time too, and the drawer then
+reads the memory again to show it: a cadence moves on, and a one-off date that passed
+goes. **Pin** restates the value, which confirms the time as well, and the drawer reads
+the memory again after it. Adding or removing a tag and changing the expiry restate the
+value too, so they read the memory's recheck time again and send it back with the value,
+which leaves the time where it is; when that read fails, finds another memory of the
+key or finds other text, the drawer makes no change and says the memory changed since it
+was opened. The write carries the text's hash, so text changed after that read refuses it
+too, and the drawer then reads the memory again. A memory an event also makes out of date
+shows the recheck line in its **Out of date** row, whose one **Still true** settles both.
+The worklist's **Due for a recheck** group opens these memories.
+
 ### Upstream changes
 
 A memory that rests on another (a `depends_on` or `derived_from` link) has an upstream note
@@ -2284,9 +2305,9 @@ the operation's defaults (served reads over 30 days, 10 rows of each kind). It h
 window control, and **List all** is its one control over how many rows are read. Each
 kind that holds a waiting row is a section (Conflicts, Disputed definitions, Contradicted
 by the user, Evidence changed, Upstream changes, Possibly stale sections, Reports, Stale
-verifications, Reviews, Proposals, Drafted answers, Skill drafts, Draft suite cases,
-Corrections) with why its rows wait and its count; a count the server could only bound
-reads "at least M". A section shows five rows, and **Show the other N listed** shows the
+verifications, Due for a recheck, Reviews, Proposals, Drafted answers, Skill drafts, Draft
+suite cases, Corrections) with why its rows wait and its count; a count the server could only
+bound reads "at least M". A section shows five rows, and **Show the other N listed** shows the
 rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A memory row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity. Under the key a steward line
@@ -2837,10 +2858,10 @@ The To decide tabs, in order:
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, evidence that changed, stale document sections and verifications,
-  overdue stewardship reviews, suite drafts and questions), a section per kind that says
-  why its rows wait, each row opening where it is settled. A kind whose count was cut short
-  before it found any is named ("Evidence changed: the count was cut short before it
-  found any.").
+  rows due for a recheck, overdue stewardship reviews, suite drafts and questions), a
+  section per kind that says why its rows wait, each row opening where it is settled. A
+  kind whose count was cut short before it found any is named ("Evidence changed: the
+  count was cut short before it found any.").
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role
 cannot read opens it with what the role needs. After them come the To decide tabs above

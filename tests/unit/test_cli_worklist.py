@@ -51,7 +51,13 @@ from tests.unit.test_cli_curator import _wired
 NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 AT = "2027-01-12T12:00:00"
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
-TOTALS = {"conflict": 12, "evidence_changed": 2, "stale_verification": 0, "proposal": 3}
+TOTALS = {
+    "conflict": 12,
+    "evidence_changed": 2,
+    "stale_verification": 0,
+    "recheck_due": 1,
+    "proposal": 3,
+}
 # The open conflicts the fake deployment's conflicted rows make.
 CONFLICTS = 7
 # The fake deployment's own kinds are the memory-row kinds; a kind of entries is one a
@@ -293,6 +299,9 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         "stale_verification: 0 waiting, settled by writer (memory.verify)",
         f"  {by_name['stale_verification'].reason}",
         _settle("memory.verify"),
+        "recheck_due: 1 waiting, settled by writer (memory.verify)",
+        f"  {by_name['recheck_due'].reason}",
+        _settle("memory.verify"),
         "proposal: 3 waiting, settled by admin (memory.proposal_decide)",
         f"  {by_name['proposal'].reason}",
         _read("proposals show REF --namespace team", "proposal"),
@@ -312,7 +321,8 @@ def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
     _wired(monkeypatch, tmp_path, _Server())
     code, out, err = _run(capsys)
     assert (code, err) == (0, "")
-    assert list(_headers(out)) == ["conflict", "evidence_changed", "proposal", "nothing waiting"]
+    headers = ["conflict", "evidence_changed", "recheck_due", "proposal", "nothing waiting"]
+    assert list(_headers(out)) == headers
     assert out.split("\n")[-2:] == [
         "nothing waiting: stale_verification, duplicate (-v prints each)",
         "",

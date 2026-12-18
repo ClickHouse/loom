@@ -555,7 +555,7 @@ async def test_ask_pool_searches_name_no_repository(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(pipeline, "_widen_by_question", search)
     for name in ("_order_pool", "_inject_named_evidence", "_complete_options"):
         monkeypatch.setattr(pipeline, name, nothing)
-    for name in ("_complete_bridges", "_complete_facets", "_mark_definitions"):
+    for name in ("_complete_bridges", "_complete_facets", "_mark_definitions", "_mark_recheck"):
         monkeypatch.setattr(pipeline, name, nothing)
     monkeypatch.setattr(pipeline, "_tag_belt", keep)
     monkeypatch.setattr(pipeline, "_served_pool", keep)
