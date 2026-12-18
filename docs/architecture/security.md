@@ -2659,26 +2659,28 @@ The `high` shapes:
   the like), a private-key block, a JWT, a `password=` / `api_key:` assignment of an 8+
   character token, or one of these URL and command-line shapes:
   - a URL whose user info holds an 8+ character password with a letter and a digit
-    (`scheme://user:password@host`; a template such as `{password}` or `${TOKEN}` holds
-    none);
+    (`scheme://user:password@host`, or `scheme://:password@host` with no user; a
+    percent-encoded byte such as `%40` is part of the password, while a template such as
+    `{password}`, `${TOKEN}` or `%s` holds none);
   - a database client's password on its command line: `-p<value>`, `--password` or
-    `--pass` after `mysql`, `mysqldump`, `mysqladmin`, `mariadb`, `psql`, `pg_dump`,
-    `pg_restore`, `redis-cli`, `clickhouse-client` or `mongosh` on the same line, `-a`
-    after `redis-cli`, or an environment name ending in `PASSWORD`, `PASSWD` or `_PWD`
-    (`PGPASSWORD=`), each with a value of 6+ characters that does not start with `$`,
-    `<`, `{`, `%` or `-` (a prompt flag such as `-p --host` holds none);
+    `--pass` after a space or a tab on the same line as `mysql`, `mysqldump`,
+    `mysqladmin`, `mariadb`, `psql`, `pg_dump`, `pg_restore`, `redis-cli`,
+    `clickhouse-client` or `mongosh`, `-a` after `redis-cli`, or an environment name
+    ending in `PASSWORD`, `PASSWD` or `_PWD` (`PGPASSWORD=`), each with a value of 6+
+    characters that does not start with `$`, `<`, `{`, `%` or `-` (a prompt flag such as
+    `-p --host` holds none);
   - a link whose `signature=`, `sig=` or `<name>-signature=` query value is 16+
     characters with a letter and a digit;
-  - a webhook URL: an `https://` link on a `hooks.` or `webhook.` host, or with a
-    `/hooks/` or `/webhooks/` segment, whose last segment is a 16+ character token with a
-    letter and a digit;
+  - a webhook URL: an `https://` link on a `hooks.`, `webhook.` or `webhooks.` host, or
+    with a `/hooks/`, `/webhook/` or `/webhooks/` segment, whose last segment is a 16+
+    character token with a letter and a digit;
   - a link whose `access_token=`, `private_token=`, `token=`, `api_key=`, `apikey=`,
     `key=` or `auth=` query value is 20+ characters with a letter and a digit.
 
   A mask of a URL or command-line shape covers only the value, so the command or link
   around it stays readable; a webhook URL is masked whole, since its path is the secret.
-  The committed-secret gate and the client redactors read these shapes from one set of
-  cases, `sdk/testdata/secret_vectors.json` ([Secrets](#secrets)).
+  The committed-secret gate and the client redactors are tested with the detector on one
+  set of cases, `sdk/testdata/secret_vectors.json` ([Secrets](#secrets)).
 
 - Card number: one ungrouped group of 15 (Amex) or 16 digits, or, in a run of digit
   groups joined by single spaces or dashes, consecutive groups in a printed card grouping

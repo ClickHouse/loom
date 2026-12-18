@@ -321,8 +321,8 @@ _SECRET_ASSIGNMENT = _js(
 # its environment (`PGPASSWORD=…`): the flag or name stays, the value goes.
 _PASSWORD_ARGUMENT = _js(
     r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|psql|pg_dump|pg_restore|redis-cli"
-    r"|clickhouse-client|mongosh)\b[^\n]{0,256}?\s(?:-p|--password[= ]|--pass[= ])"
-    r"|\bredis-cli\b[^\n]{0,256}?\s-a[ \t]{1,8}"
+    r"|clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t](?:-p|--password[= ]|--pass[= ])"
+    r"|\bredis-cli\b[^\n]{0,256}?[ \t]-a[ \t]{1,8}"
     r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)(?![$<{%-])[^\s\"']{6,128}"
 )
 # A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
@@ -334,7 +334,7 @@ _CAPABILITY_URL = _js(
     r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,256}",
     re.I,
 )
-# A webhook URL (a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path) up
+# A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
 # to a last segment of 16 or more characters with a digit and a letter: the scheme and
 # host stay, the path goes.
 _WEBHOOK_TOKEN = r"(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}"
@@ -347,10 +347,10 @@ _WEBHOOK_URL = _js(
 _JWT = _js(r"\beyJ[\w-]{0,512}\.[\w-]{1,8192}\.[\w-]{0,1024}")
 _BEARER = _js(r"\b(Bearer)\s+[^\s\"'\\]+", re.I)
 _BASIC_AUTH = _js(r"(\bAuthorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[^\s\"'\\]+", re.I)
-# `https://user:pass@host`, its slashes escaped or not (`https:\/\/` in JSON text): the
-# scheme and host stay, the credentials go.
+# `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
+# (`https:\/\/` in JSON text): the scheme and host stay, the credentials go.
 _URL_CREDENTIALS = _js(
-    r"\b([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s/@\"']{1,256}:[^\s/@\"']{0,256}@", re.I
+    r"\b([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s/@\"':]{0,256}:[^\s/@\"']{0,256}@", re.I
 )
 # Room past a cut for the longest bounded pattern, so a credential that straddles the
 # cut is still matched whole.

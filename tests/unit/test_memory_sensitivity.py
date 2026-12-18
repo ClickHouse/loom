@@ -57,11 +57,14 @@ _FAKE_CREDENTIALS = [
     "slack " + "xoxb-" + "1234567890-" + "abcdefghij",
     "app token " + "xa" + "pp-1-" + "A0B1C2D3E4F-" + "Ab3" * 12,
     "psql postgres://app:" + "Zq8wV3nT5kLm" + "@db.internal/app",
+    "dsn postgres://app:" + "Tk7%40vR2mXq9L" + "@db.internal/app",
+    "cache redis://:" + "Vb6Nq3Lz8Wk2" + "@cache.internal:6379/0",
     "mysql -h db.internal -u app -p" + "W7xq2Lr9Tz",
     "PGPASS" + "WORD=" + "Vn3Kq8Lz5Wt2" + " psql",
     "https://files.example/o?sig=" + "Qm9Lp2Xr8Tz4Vw6Yb3Nc5Df7",
     "https://hooks.chat.example/services/T0/B0/" + "Xq7Lm2Np9Rt4Vw8Yz3Bc6Df1",
     "https://chat.example/api/webhooks/123456/" + "Ab3dEf" * 8,
+    "https://webhook.ci.example/t/" + "Mn4Bv8Cx2Zl6Kj9Hg3Fd",
     "https://files.example/d/1?token=" + "Rk4Wn8Qz2Lm6Tv9Xb3Pc7Ys5",
 ]
 
@@ -748,6 +751,8 @@ def _read_long_runs(n: int) -> None:
     # each URL, link and command-line shape reads a bounded run from each start
     assert detect_sensitivity("a://a:" * (n // 6)) == ""
     assert detect_sensitivity("x://" + "a1:" * (n // 3)) == ""
+    assert detect_sensitivity("a://:" * (n // 5)) == ""
+    assert detect_sensitivity("a://a:" + "%41" * (n // 3)) == ""
     assert detect_sensitivity("?sig=" + "a" * n) == ""
     assert detect_sensitivity("&sig=a1" * (n // 7)) == ""
     assert detect_sensitivity("https://x.example/webhooks/" + "a1/" * (n // 3)) == ""
@@ -858,7 +863,12 @@ def test_the_sweeps_coarse_filter_needs_a_value_after_a_pin_label() -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["psql against the my-project database", "see https://example.com:8443/users/@acme"]
+    "text",
+    [
+        "psql against the my-project database",
+        "psql -h db.example.com\n-p" + "Zq8wV3nT5kLm",  # a flag on the next line
+        "see https://example.com:8443/users/@acme",
+    ],
 )
 def test_the_sweeps_coarse_filter_needs_a_flag_after_a_space_and_a_password_before_the_host(
     text: str,
@@ -1008,12 +1018,34 @@ _PREFILTER_TEXTS = [
         )["cases"]
         if case["id"] != "prefix_mention"
     ),
-    # a client's password flag on the line after the client
+    # a password flag on the line after its client, a hyphenated word after a client and a
+    # port before an `@` in a path, each left
     "psql -h db.example.com\n-p" + "Zq8wV3nT5kLm",
-    # a hyphenated word after a client and a port before an `@` in a path, both left
     "psql against the my-project database",
     "see https://example.com:8443/users/@acme",
 ]
+
+
+def _html_escaped(value: object) -> str:
+    """JSON text as an encoder that escapes `&`, `=` and `+` for HTML writes it."""
+    return json.dumps(value).replace("&", "\\u0026").replace("=", "\\u003d").replace("+", "\\u002B")
+
+
+# Stored values whose query, flag or assignment an encoder escaped: the detector reads them
+# decoded.
+_HTML_ESCAPED_VALUES = [
+    _html_escaped({"link": "https://files.example/d/1?a=1&token=" + "Rk4Wn8Qz2Lm6Tv9Xb3Pc7Ys5"}),
+    _html_escaped({"link": "https://store.example/c/b?sp=r&sig=" + "Qm9+Lp2Xr8Tz4Vw6Yb3Nc5Df7"}),
+    _html_escaped({"env": "PGPASS" + "WORD=" + "Vn3Kq8Lz5Wt2"}),
+    _html_escaped({"cmd": "clickhouse-client --pass=" + "Hq4mT8vW2zRk"}),
+    _html_escaped({"note": "db password=" + "Tr0ub4dor9xyzQ"}),
+]
+
+
+@pytest.mark.parametrize("stored", _HTML_ESCAPED_VALUES)
+def test_the_sweeps_coarse_filter_reads_an_escaped_query_flag_and_assignment(stored: str) -> None:
+    assert detect_sensitivity(scan_text({"value": stored})) == "high"
+    assert re.search(_HIGH_SHAPE_RE, stored)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1052,10 +1084,10 @@ def test_the_sweeps_prefilter_selects_on_clickhouse_what_the_detector_labels() -
         "r": coarse_shape_re(set()),
         "h": _HIGH_SHAPE_RE,
         "js": [json.dumps(v) for v in _PREFILTER_OBJECTS],
-        "ts": [json.dumps(t) for t in _PREFILTER_TEXTS],
+        "ts": [json.dumps(t) for t in _PREFILTER_TEXTS] + _HTML_ESCAPED_VALUES,
     }
     rows = run([], sql, params)
-    assert len(rows) == len(_PREFILTER_OBJECTS) + len(_PREFILTER_TEXTS)
+    assert len(rows) == len(_PREFILTER_OBJECTS) + len(_PREFILTER_TEXTS) + len(_HTML_ESCAPED_VALUES)
     over_selected = set()
     for row in rows:
         level = detect_sensitivity(scan_text(row))
@@ -1227,29 +1259,47 @@ def test_shapes_past_the_window_overlap(text: str, whole: str, windowed: str) ->
 
 
 # The longest text each URL, link and command-line shape matches: every bounded run at
-# its bound.
-_LONGEST_SHAPES = {
-    "credentialed_url": "s" * 32 + "://" + "u" * 128 + ":" + "Zq8" * 85 + "Z" + "@db",
-    "password_argument": "clickhouse-client" + " -x" * 85 + " " + "--password " + "W7x" * 42 + "Lr",
-    "signed_link": "?" + "abcdefghijklmnop-" * 3 + "signature=" + "Qm9" * 170 + "Lp",
-    "webhook_url": (
-        "https://" + ("h" * 63 + ".") * 3 + "webhooks." + "e" * 200 + "/" + ("s" * 64 + "/") * 4
-    )
-    + "Xq7" * 42
-    + "Lm",
-    "capability_url": "?private_token=" + "Rk4" * 85 + "W",
-}
+# its bound, a webhook URL's in each of its two forms.
+_SEGMENTS = ("s" * 64 + "/") * 4
+_WEBHOOK_TOKEN = "Xq7" * 42 + "Lm"
+_LONGEST_SHAPES = [
+    pytest.param(
+        "credentialed_url",
+        "s" * 32 + "://" + "u" * 128 + ":" + "Zq8" * 85 + "Z" + "@db",
+        id="credentialed_url",
+    ),
+    pytest.param(
+        "password_argument",
+        "clickhouse-client" + " -x" * 85 + " " + "--password " + "W7x" * 42 + "Lr",
+        id="password_argument",
+    ),
+    pytest.param(
+        "signed_link",
+        "?" + "abcdefghijklmnop-" * 3 + "signature=" + "Qm9" * 170 + "Lp",
+        id="signed_link",
+    ),
+    pytest.param(
+        "webhook_url",
+        f"https://{('h' * 63 + '.') * 3}webhooks.{'e' * 200}/{_SEGMENTS}{_WEBHOOK_TOKEN}",
+        id="webhook_url_host_form",
+    ),
+    pytest.param(
+        "webhook_url",
+        f"https://{'e' * 253}/{_SEGMENTS}webhooks/{_SEGMENTS}{_WEBHOOK_TOKEN}",
+        id="webhook_url_path_form",
+    ),
+    pytest.param("capability_url", "?private_token=" + "Rk4" * 85 + "W", id="capability_url"),
+]
 
 
-@pytest.mark.parametrize("kind", sorted(_LONGEST_SHAPES))
-def test_a_window_holds_each_shape_whole(kind: str) -> None:
+@pytest.mark.parametrize(("kind", "text"), _LONGEST_SHAPES)
+def test_a_window_holds_each_shape_whole(kind: str, text: str) -> None:
     from server.memory.domain.sensitivity import (
         SHAPE_SPAN,
         detect_window_sensitivity,
         high_kind_spans,
     )
 
-    text = _LONGEST_SHAPES[kind]
     assert len(text) <= SHAPE_SPAN
     assert {k for _, _, k in high_kind_spans(text)} == {kind}
     assert detect_window_sensitivity(text) == "high"

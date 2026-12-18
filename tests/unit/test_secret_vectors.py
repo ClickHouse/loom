@@ -1,6 +1,7 @@
-"""One secret pattern set: the server detector, the CLI and Python SDK redactors and the
-committed-secret gate each read every case of `sdk/testdata/secret_vectors.json` as it
-says. The TypeScript SDK (`sdk/typescript/src/secret-vectors.test.ts`) and the plugin
+"""The secret patterns' copies agree: the server detector, the CLI and Python SDK
+redactors and the committed-secret gate each read every case of
+`sdk/testdata/secret_vectors.json`, and each database client it names, as it says. The
+TypeScript SDK (`sdk/typescript/src/secret-vectors.test.ts`) and the plugin
 (`integrations/claude-code-plugin/tests/secret-vectors.test.mjs`) run the same cases.
 
 A case's text is its parts joined, so the fixture holds no credential a scan would find;
@@ -23,9 +24,13 @@ from server.cli._transcript_exports import redact_secrets as cli_redact
 from server.memory.domain import sensitivity
 
 ROOT = Path(__file__).resolve().parents[2]
-CASES: list[dict[str, Any]] = json.loads(
+VECTORS: dict[str, Any] = json.loads(
     (ROOT / "sdk/testdata/secret_vectors.json").read_text(encoding="utf-8")
-)["cases"]
+)
+CASES: list[dict[str, Any]] = VECTORS["cases"]
+PASSWORD_CLIENTS: list[str] = VECTORS["password_clients"]
+# A password a client's `-p` carries; joined with its flag only while a test runs.
+_CLIENT_PASSWORD = "Hq4mT8vW2zRk"
 HIGH_KINDS = set(get_args(sensitivity.HighKind))
 # The kinds of the URL, command-line and link shapes, and the chat token's prefixes.
 LINK_AND_COMMAND_KINDS = {
@@ -86,6 +91,22 @@ def test_the_gate_catches_and_passes_as_the_case_says(
     assert bool(found) == (case["gate"] == "catch"), [str(f) for f in found]
     # a finding names the place and the rule, never any part of the value
     assert not [f for f in found if f.value[:4] in str(f) or f.value[-4:] in str(f)]
+    # the gate reads a file only for the patterns whose text it holds, and drops no finding
+    monkeypatch.setattr(gate, "_NEEDLES", {})
+    assert gate._scan("v.txt") == found
+
+
+@pytest.mark.parametrize("client", PASSWORD_CLIENTS)
+def test_every_reader_removes_each_database_clients_password(
+    client: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = f"{client} -h db.internal -p{_CLIENT_PASSWORD} app"
+    assert {kind for _, _, kind in sensitivity.high_kind_spans(text)} == {"password_argument"}
+    for out in (sensitivity.mask_high(text), cli_redact(text), sdk_redact(text)):
+        assert _CLIENT_PASSWORD not in out and out.startswith(f"{client} -h db.internal -p")
+    assert [f.label for f in _gate_findings(tmp_path, monkeypatch, text)] == [
+        "client password argument"
+    ]
 
 
 def test_no_part_of_a_case_is_a_secret_alone(
@@ -120,6 +141,7 @@ def test_the_cases_are_well_formed() -> None:
 # Runs that each URL, link and command-line shape starts on and never completes.
 _LONG_RUNS: dict[str, Callable[[int], str]] = {
     "url": lambda n: "a://a:" * (n // 6),
+    "url_without_user": lambda n: "a://:" * (n // 5),
     "client": lambda n: "mysql -p " * (n // 9),
     "cache_cli": lambda n: "redis-cli -a" + " " * n,
     "env": lambda n: "A_" * (n // 2) + "PASSWORD",
@@ -150,5 +172,5 @@ def test_a_client_redactor_reads_each_long_run_in_linear_time(
     assert _fastest_seconds(redact, make(80_000)) < 8 * _fastest_seconds(redact, make(20_000))
 
 
-def test_the_gate_reads_the_detectors_database_clients() -> None:
-    assert gate.PASSWORD_CLIENTS == sensitivity.PASSWORD_CLIENTS
+def test_the_gate_and_the_cases_name_the_detectors_database_clients() -> None:
+    assert gate.PASSWORD_CLIENTS == sensitivity.PASSWORD_CLIENTS == tuple(PASSWORD_CLIENTS)

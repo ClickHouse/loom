@@ -142,30 +142,39 @@ _COARSE_KEYED = (
 # literal characters, since RE2's `\s` is ASCII and lacks `\v`; or a JSON escape.
 _UNICODE_SPACES = "".join(c for c in map(chr, range(0x3001)) if c.isspace())
 _ASSIGN_SPACE = rf"(?:[{_UNICODE_SPACES}]|\\[bfnrt]|\\u[0-9a-fA-F]{{4}})"
+# An `&` and an `=` as stored: an encoder that escapes them for HTML writes `\u0026` and
+# `\u003d`, which the detector reads decoded.
+_JSON_AMP = r"(?:&|\\u0026)"
+_JSON_EQ = r"(?:=|\\u003[dD])"
 # A `password=…` assignment, as the detector reads one: the word, `:` or `=`, then 8
 # characters of the value, which may start with a quote (`\"` in JSON text). So prose that
 # only names the word ("I forgot my password") is not selected.
 _COARSE_ASSIGNMENT = (
-    rf"(?i:{_JSON_BOUNDARY}(?:{ASSIGNMENT_WORDS})\b{_ASSIGN_SPACE}*[:=]{_ASSIGN_SPACE}*"
+    rf"(?i:{_JSON_BOUNDARY}(?:{ASSIGNMENT_WORDS})\b"
+    rf"{_ASSIGN_SPACE}*(?::|{_JSON_EQ}){_ASSIGN_SPACE}*"
     r"""(?:\\?"|')?[^\s"',;]{8})"""
 )
 
 # The detector's URL, command-line and link credentials, each by what starts it and the
 # first characters of its value. A `/` may be stored escaped (`\/`).
 _COARSE_LINKS = (
-    # a credentialed URL: `://user:`, then a value with a digit before an `@`, neither
-    # holding a `/`, so a port and an `@` later in the path are not one
-    r":\\?/\\?/[^\s/@]+:[^\s/@]*[0-9][^\s/@]*@"
+    # a credentialed URL: `://user:` (the user may be empty), then a value with a digit
+    # before an `@`, neither holding a `/`, so a port and an `@` later in the path are not one
+    r":\\?/\\?/[^\s/@]*:[^\s/@]*[0-9][^\s/@]*@"
     # a password argument: a client name, then on its line a password flag after a space
-    # and 6 characters of a value that starts with no template marker or flag
-    rf"|{_JSON_BOUNDARY}(?:{'|'.join(map(re.escape, PASSWORD_CLIENTS))})[^\n]*{_JSON_SPACE}"
-    r"""(?:-p|--pass(?:word)?[= ]|-a(?:[ \t]|\\t){1,8})[^\s"'$<{%-][^\s"']{5}"""
+    # or a tab and 6 characters of a value that starts with no template marker or flag
+    rf"|{_JSON_BOUNDARY}(?:{'|'.join(map(re.escape, PASSWORD_CLIENTS))})[^\n]*(?:[ \t]|\\t)"
+    rf"(?:-p|--pass(?:word)?(?: |{_JSON_EQ})|-a(?:[ \t]|\\t){{1,8}})"
+    r"""[^\s"'$<{%-][^\s"']{5}"""
     # or an environment name that ends in a password word, then such a value
-    r"""|(?:PASSWORD|PASSWD|_PWD)=(?:\\?"|')?[^\s"'$<{%-][^\s"']{5}"""
-    # a signed link and a capability URL: the query parameter, then its value
-    r"|(?i:[?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=(?:[A-Za-z0-9%+=_.-]|\\?/){16})"
-    r"|(?i:[?&](?:access_token|private_token|token|api_key|apikey|key|auth)=[A-Za-z0-9%_.~-]{20})"
-    # a webhook URL: a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path,
+    rf"""|(?:PASSWORD|PASSWD|_PWD){_JSON_EQ}(?:\\?"|')?[^\s"'$<{{%-][^\s"']{{5}}"""
+    # a signed link and a capability URL: the query parameter, then its value, whose `+`
+    # and `=` may be stored escaped
+    rf"|(?i:(?:\?|{_JSON_AMP})(?:(?:[a-z0-9]{{1,16}}-){{0,3}}signature|sig){_JSON_EQ}"
+    r"(?:[A-Za-z0-9%+=_.-]|\\?/|\\u[0-9a-fA-F]{4}){16})"
+    rf"|(?i:(?:\?|{_JSON_AMP})(?:access_token|private_token|token|api_key|apikey|key|auth)"
+    rf"{_JSON_EQ}[A-Za-z0-9%_.~-]{{20}})"
+    # a webhook URL: a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path,
     # then a digit (its last segment holds one)
     r"|(?i:https:\\?/\\?/(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[^\s\"]*[0-9]"
     r'|https:\\?/\\?/[^\s"]*\\?/(?:webhooks?|hooks)\\?/[^\s"]*[0-9])'

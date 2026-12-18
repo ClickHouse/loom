@@ -84,6 +84,9 @@ CAUGHT = [
     ("chat_app.txt", "token " + _CHAT_APP),
     ("signed_link.md", "<https://files.example/o?X-Store-Signature=" + _HEX + ">"),
     ("webhook.md", "post to https://hooks.chat.example/services/T0/B0/" + _BODY[:24]),
+    ("webhook_host.md", "notify https://webhook.ci.example/t/" + _BODY[:20]),
+    ("webhook_path.md", "notify https://ci.example/api/webhook/" + _BODY[:20]),
+    ("password_only_url.txt", "REDIS_URL=redis://:" + _PASSWORD + "@cache.internal:6379/0"),
     ("capability.md", "https://files.example/d/1?token=" + _BODY[:32]),
 ]
 
@@ -180,10 +183,19 @@ def test_findings_name_no_part_of_the_value(tmp_path: Path, monkeypatch) -> None
 
 
 def test_each_pattern_names_what_a_file_must_hold_for_it() -> None:
-    # a file is read only for the patterns whose text it holds; the CAUGHT rows prove each
-    # entry lets its pattern's matches through
     assert set(mod._NEEDLES) == {label for label, _ in mod.SECRET_PATTERNS}
     assert all(n == n.lower() for needles in mod._NEEDLES.values() for n in needles)
+
+
+@pytest.mark.parametrize("name,content", CAUGHT + IGNORED)
+def test_reading_only_the_patterns_a_file_holds_drops_no_finding(
+    tmp_path: Path, monkeypatch, name: str, content: str
+) -> None:
+    # a file is read only for the patterns whose text it holds (`_NEEDLES`); read for every
+    # pattern, each row has the same findings
+    found = _findings(tmp_path, name, content, monkeypatch)
+    monkeypatch.setattr(mod, "_NEEDLES", {})
+    assert _scan(name) == found
 
 
 def test_password_gate_requires_a_passwords_shape() -> None:

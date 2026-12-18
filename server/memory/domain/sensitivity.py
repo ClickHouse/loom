@@ -19,15 +19,15 @@ deterministic regexes — no LLM, no network:
   ''      everything else (unset). Rows are not labelled 'low' by the
           detector; 'low' is a caller's explicit statement.
 
-The credential kinds (`HIGH_KINDS`) are one pattern set with the committed-secret gate
+The credential kinds (`HIGH_KINDS`) are spelled again in the committed-secret gate
 (`scripts/gates/check_no_secrets.py`) and the client redactors (the CLI's, the SDKs'
-and the coding-agent plugins'): `sdk/testdata/secret_vectors.json` holds the cases each
-of them is tested on. The card, SSN and PIN patterns are not repo secrets and live here
-only. A memory row holding a live key or a card number must never be pulled into a
-prompt by similarity, which is what embedding it would do. Every pattern is a linear
-regex pass; the Luhn check runs on each 15- or 16-digit group and on at most sixteen
-grouped windows per run, and the mod-97 check on at most 55 runs per match, so the work
-stays linear in the text.
+and the coding-agent plugins'), and every copy is tested on the cases in
+`sdk/testdata/secret_vectors.json`. The card, SSN and PIN patterns are not repo secrets
+and live here only. A memory row holding a live key or a card number must never be
+pulled into a prompt by similarity, which is what embedding it would do. Every pattern
+is a linear regex pass; the Luhn check runs on each 15- or 16-digit group and on at most
+sixteen grouped windows per run, and the mod-97 check on at most 55 runs per match, so
+the work stays linear in the text.
 
 The detector is a deterministic lower bound: it reads the label forms and shapes that
 docs/architecture/security.md lists, not every way a person can phrase a secret. The
@@ -100,27 +100,28 @@ _JWT = re.compile(
 _JWT_START = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,1000}\.eyJ[A-Za-z0-9_-]{10}")
 
 
-def _token(chars: str, low: int, high: int) -> str:
-    """A run of `low` to `high` characters of the class body `chars` that holds a digit
-    and a letter. Each lookahead reads only the run's own class, so it stops where the
-    run does, and a start reads at most `high` characters."""
-    run = f"[{chars}]"
+def _token(char: str, low: int, high: int) -> str:
+    """A run of `low` to `high` characters, each one `char` matches, that holds a digit and
+    a letter. Each lookahead reads only `char`, so it stops where the run does, and a start
+    reads at most `high` characters."""
     return (
-        rf"(?={run}{{0,{high - 1}}}?[0-9])(?={run}{{0,{high - 1}}}?[A-Za-z])"
-        rf"{run}{{{low},{high}}}"
+        rf"(?={char}{{0,{high - 1}}}?[0-9])(?={char}{{0,{high - 1}}}?[A-Za-z])"
+        rf"{char}{{{low},{high}}}"
     )
 
 
-# The characters of a URL's password: a template marker (`{`, `$`, `%`) ends it, so
-# `postgres://app:{password}@db` and `https://u:${TOKEN}@h` hold no value.
-_URL_SECRET_CHARS = r"^\s/?#@\"'<>\[\]{}$%"
+# A character of a URL's password: a percent-encoded byte (`%2F`) is part of it, and a
+# template marker (`{`, `$`, a bare `%`) ends it, so `postgres://app:{password}@db`,
+# `https://u:${TOKEN}@h` and `mysql://u:%s@h` hold no value.
+_URL_SECRET_CHAR = r"(?:[^\s/?#@\"'<>\[\]{}$%]|%(?=[0-9A-Fa-f]{2}))"
+# The user may be empty: `redis://:<password>@host` holds only a password.
 _CREDENTIALED_URL = re.compile(
-    r"\b[a-z][a-z0-9+.-]{0,31}://[^\s/?#@:\"'<>]{1,128}:"
-    rf"(?P<secret>{_token(_URL_SECRET_CHARS, 8, 256)})@(?=[A-Za-z0-9\[])",
+    r"\b[a-z][a-z0-9+.-]{0,31}://[^\s/?#@:\"'<>]{0,128}:"
+    rf"(?P<secret>{_token(_URL_SECRET_CHAR, 8, 256)})@(?=[A-Za-z0-9\[])",
     re.I | re.A,
 )
-# The database clients whose `-p<value>`, `--password <value>` or `--pass=<value>` is a
-# password on the command line; `redis-cli` also reads one after `-a`.
+# The database clients whose `-p<value>`, `--password <value>` or `--pass=<value>` after a
+# space or a tab on the client's line is a password; `redis-cli` also reads one after `-a`.
 PASSWORD_CLIENTS: tuple[str, ...] = (
     "mysql",
     "mysqldump",
@@ -135,8 +136,8 @@ PASSWORD_CLIENTS: tuple[str, ...] = (
 )
 _PASSWORD_ARGUMENT = re.compile(
     rf"(?:\b(?:{'|'.join(map(re.escape, PASSWORD_CLIENTS))})\b[^\n]{{0,256}}?"
-    r"\s(?:-p|--password[= ]|--pass[= ])"
-    r"|\bredis-cli\b[^\n]{0,256}?\s-a[ \t]{1,8}"
+    r"[ \t](?:-p|--password[= ]|--pass[= ])"
+    r"|\bredis-cli\b[^\n]{0,256}?[ \t]-a[ \t]{1,8}"
     # `DB_PASSWORD=…`, `PGPASSWORD=…`, `MYSQL_PWD=…`: an environment name that ends in
     # one of these, which the assignment shape's `\b` misses inside a longer name
     r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)"
@@ -148,12 +149,12 @@ _PASSWORD_ARGUMENT = re.compile(
 # `-signature` (`X-Request-Signature=`).
 _SIGNED_LINK = re.compile(
     r"[?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)="
-    rf"(?P<secret>{_token(r'A-Za-z0-9%/+=_.-', 16, 512)})",
+    rf"(?P<secret>{_token(r'[A-Za-z0-9%/+=_.-]', 16, 512)})",
     re.I | re.A,
 )
-# A webhook URL: a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path, then
+# A webhook URL: a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path, then
 # up to four segments and a token-shaped last one.
-_WEBHOOK_TOKEN = _token("A-Za-z0-9_-", 16, 128)
+_WEBHOOK_TOKEN = _token("[A-Za-z0-9_-]", 16, 128)
 _WEBHOOK_URL = re.compile(
     r"https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}"
     r"/(?:[A-Za-z0-9._~@-]{1,64}/){0,4}"
@@ -165,7 +166,7 @@ _WEBHOOK_URL = re.compile(
 # A link that grants access by itself: a token or key in its query.
 _CAPABILITY_URL = re.compile(
     r"[?&](?:access_token|private_token|token|api_key|apikey|key|auth)="
-    rf"(?P<secret>{_token('A-Za-z0-9%_.~-', 20, 256)})",
+    rf"(?P<secret>{_token('[A-Za-z0-9%_.~-]', 20, 256)})",
     re.I | re.A,
 )
 

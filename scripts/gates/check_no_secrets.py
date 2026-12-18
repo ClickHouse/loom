@@ -130,28 +130,31 @@ _CLIENTS = "|".join(map(re.escape, PASSWORD_CLIENTS))
 _PASSWORD = r"(?![$<{%-])([^\s\"']{6,128})"
 _WEBHOOK_TOKEN = r"([A-Za-z0-9_-]{16,128})"
 # The credentials a URL or a command line carries. Each value must also have the shape
-# of a password (`_looks_like_a_password`).
+# of a password (`_looks_like_a_password`). Each pattern is ASCII (`re.A`), as the
+# detector's are, so a letter matches only its own ASCII case.
 CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "credentialed URL",
         re.compile(
-            # its slashes escaped or not (`https:\/\/` in JSON text)
-            r"\b[a-z][a-z0-9+.-]{0,31}:(?:\\?/){2}[^\s/?#@:\"'<>]{1,128}:([^\s/?#@\"'<>]{1,256})@",
-            re.I,
+            # its slashes escaped or not (`https:\/\/` in JSON text), its user possibly empty
+            r"\b[a-z][a-z0-9+.-]{0,31}:(?:\\?/){2}[^\s/?#@:\"'<>]{0,128}:([^\s/?#@\"'<>]{1,256})@",
+            re.I | re.A,
         ),
     ),
     (
         "client password argument",
         re.compile(
-            rf"\b(?:{_CLIENTS})\b[^\n]{{0,256}}?\s(?:-p|--password[= ]|--pass[= ]){_PASSWORD}"
-            rf"|\bredis-cli\b[^\n]{{0,256}}?\s-a[ \t]{{1,8}}{_PASSWORD}"
-            rf"|\b[A-Z][A-Z0-9_]{{0,63}}(?:PASSWORD|PASSWD|_PWD)=[\"']?{_PASSWORD}"
+            rf"\b(?:{_CLIENTS})\b[^\n]{{0,256}}?[ \t](?:-p|--password[= ]|--pass[= ]){_PASSWORD}"
+            rf"|\bredis-cli\b[^\n]{{0,256}}?[ \t]-a[ \t]{{1,8}}{_PASSWORD}"
+            rf"|\b[A-Z][A-Z0-9_]{{0,63}}(?:PASSWORD|PASSWD|_PWD)=[\"']?{_PASSWORD}",
+            re.A,
         ),
     ),
     (
         "signed link",
         re.compile(
-            r"[?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=([A-Za-z0-9%/+=_.-]{16,512})", re.I
+            r"[?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=([A-Za-z0-9%/+=_.-]{16,512})",
+            re.I | re.A,
         ),
     ),
     (
@@ -162,7 +165,7 @@ CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             + _WEBHOOK_TOKEN
             + r"|https://[A-Za-z0-9.-]{1,253}/(?:[A-Za-z0-9._~-]{1,64}/){0,4}(?:webhooks?|hooks)"
             r"/(?:[A-Za-z0-9._~@-]{1,64}/){0,4}" + _WEBHOOK_TOKEN,
-            re.I,
+            re.I | re.A,
         ),
     ),
     (
@@ -170,7 +173,7 @@ CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"[?&](?:access_token|private_token|token|api_key|apikey|key|auth)"
             r"=([A-Za-z0-9%_.~-]{20,256})",
-            re.I,
+            re.I | re.A,
         ),
     ),
 ]
@@ -198,8 +201,9 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 # What a file's lowercased text must hold for each pattern to match in it: a file is
-# read line by line only for the patterns it can match. A pattern with no entry is
-# always read.
+# read line by line only for the patterns it can match, since most files hold the text of
+# none. A pattern with no entry is always read; `test_no_secrets_guard.py` and
+# `test_secret_vectors.py` read every case with and without this table.
 _NEEDLES: dict[str, tuple[str, ...]] = {
     "OpenAI API key": ("sk-",),
     "Anthropic API key": ("sk-ant-",),
@@ -215,7 +219,7 @@ _NEEDLES: dict[str, tuple[str, ...]] = {
     "credentialed URL": (":/", ":\\/"),
     "client password argument": (*PASSWORD_CLIENTS, "passw", "_pwd"),
     "signed link": ("sig=", "signature="),
-    "webhook URL": ("hooks",),
+    "webhook URL": ("hook",),
     "capability URL": ("token=", "key=", "auth="),
 }
 

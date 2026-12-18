@@ -29,8 +29,8 @@ _TOKEN_SHAPES_RE = re.compile(
 # its environment (`PGPASSWORD=…`): the flag or name stays, the value goes.
 _PASSWORD_ARGUMENT_RE = re.compile(
     r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|psql|pg_dump|pg_restore|redis-cli"
-    r"|clickhouse-client|mongosh)\b[^\n]{0,256}?\s(?:-p|--password[= ]|--pass[= ])"
-    r"|\bredis-cli\b[^\n]{0,256}?\s-a[ \t]{1,8}"
+    r"|clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t](?:-p|--password[= ]|--pass[= ])"
+    r"|\bredis-cli\b[^\n]{0,256}?[ \t]-a[ \t]{1,8}"
     r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)(?![$<{%-])[^\s\"']{6,128}",
     re.ASCII,
 )
@@ -44,7 +44,7 @@ _CAPABILITY_URL_RE = re.compile(
     r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,256}",
     re.ASCII | re.I,
 )
-# A webhook URL (a `hooks.` or `webhook.` host, or a `/hooks/` or `/webhooks/` path) up
+# A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
 # to a last segment of 16 or more characters with a digit and a letter: the scheme and
 # host stay, the path goes.
 _WEBHOOK_TOKEN = r"(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}"
@@ -75,9 +75,10 @@ _BASIC_AUTH_RE = re.compile(
     r"(?:[^\S\r\n]|\ufeff)+[^\s\ufeff\"'\\]+",
     re.I,
 )
-# `https://user:pass@host`, its slashes escaped or not (`https:\/\/` in JSON text)
+# `https://user:pass@host` or `redis://:pass@host`, its slashes escaped or not
+# (`https:\/\/` in JSON text)
 _URL_CREDENTIALS_RE = re.compile(
-    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s\ufeff/@\"']{1,256}:[^\s\ufeff/@\"']{0,256}@",
+    r"(?a:\b)([a-z][a-z0-9+.-]{0,31}:(?:\\?/){2})[^\s\ufeff/@\"':]{0,256}:[^\s\ufeff/@\"']{0,256}@",
     re.I,
 )
 
