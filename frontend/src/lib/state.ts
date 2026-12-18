@@ -327,6 +327,17 @@ export function navigationHref(
   return qs ? `${want}?${qs}` : want;
 }
 
+/** `viewHref` for a link the browser may load (a new tab, another namespace's page):
+ *  Documents as `/library`, which every build serves and the page moves to `/documents`. */
+export function loadPath(v: View): string {
+  return v === "knowledge" ? "/library" : viewHref(v);
+}
+
+/** `navigationHref` with `loadPath`'s path. */
+export function loadHref(v: View, query?: Record<string, string>, namespace?: string): string {
+  return navigationHref(v, query, namespace).replace(viewHref(v), loadPath(v));
+}
+
 /** A new history entry for `v`. The entry being left first remembers the place (scroll,
  *  focus, the open memory) so Back can restore it; skipped for a no-op. */
 function pushView(v: View, opts: NavOptions = {}, remember = true): void {

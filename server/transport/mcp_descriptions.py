@@ -2612,6 +2612,46 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Dry run a hypothetical call against the policy rules: the decision "
         "and what enforce mode would do. Blocks nothing."
     ),
+    "org.sso.get": (
+        "The org's own OIDC sign-in connections, each with whether it signs people in now "
+        "and never its client secret; for the org's admins."
+    ),
+    "org.sso.delete": (
+        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
+        "admin of the org on a token of their own, may call it."
+    ),
+    "org.sso.set": (
+        "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
+        "an org admin on a token of their own, may call it."
+    ),
+    "admin.users": (
+        "The org's users, each with their namespace grants, last activity and whether they "
+        "are an org or platform admin; for the org's admins."
+    ),
+    "calibration.get": (
+        "The search score thresholds this namespace runs under, and whether they come from "
+        "its own calibration, the deployment's or the defaults."
+    ),
+    "facts.related": (
+        "The entities that share a relation with `entity` in the namespace's fact graph, "
+        "ranked by how often the two occur together."
+    ),
+    "memory.import_curated": (
+        "Save each section of a curated markdown document as a memory, with a verdict per "
+        "section; a section a pinned memory contradicts is refused."
+    ),
+    "task.unblock": (
+        "Move a blocked task back to todo; the inbox's owner side, or the poster when the "
+        "task is blocked on the sender, may call it."
+    ),
+    "task.cancel": (
+        "Cancel an unfinished task with a reason and drop its lease; the inbox's owner "
+        "side, or the poster while nobody owns it, may call it."
+    ),
+    "task.reopen": (
+        "Move a failed, wont_do or cancelled task back to todo with a reason; only the "
+        "inbox's owner side may call it."
+    ),
 }
 
 

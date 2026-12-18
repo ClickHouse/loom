@@ -148,7 +148,8 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         raise ValidationError("Name the repository with repo (owner/name).")
     rr = await repo_scope.readable_repository(org, repo=ref, namespace="")
     if rr is None:
-        raise NotFoundError(f"No repository {written_ref(ref)} here, or you can't read it.")
+        named = written_ref(ref) or "of that name"
+        raise NotFoundError(f"No repository {named} here, or you can't read it.")
     trunk = rr.repository.code_namespace
     # The namespace the request named: the transport fills an absent one with the code
     # plane's default, which is no target here.
