@@ -71,10 +71,14 @@ function loadTypeScript(typescriptDir) {
   if (scipBinary) {
     try {
       const resolvedBinary = realpathSync(scipBinary);
-      const require = createRequire(resolvedBinary);
-      const resolved = require.resolve("typescript");
-      const ts = tryModule(resolved);
-      if (ts) return { ts, error: null };
+      // Only the emitter package itself is authoritative for the SCIP_TYPESCRIPT
+      // shortcut; a wrapper's ancestors' node_modules must not silently win.
+      if (resolvedBinary.includes("@sourcegraph/scip-typescript")) {
+        const require = createRequire(resolvedBinary);
+        const resolved = require.resolve("typescript");
+        const ts = tryModule(resolved);
+        if (ts) return { ts, error: null };
+      }
     } catch (error) {
       lastError = error;
     }

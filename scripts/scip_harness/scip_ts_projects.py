@@ -479,7 +479,7 @@ def _base_archive_paths(checkout: Path, base_rev: str) -> list[str] | None:
         for suffix in TS_SUFFIXES:
             if decoded.endswith(suffix):
                 patterns.add(f"*{suffix}")
-        if PurePosixPath(decoded).name == "pnpm-workspace.yaml":
+        if decoded == "pnpm-workspace.yaml":
             patterns.add("pnpm-workspace.yaml")
     return sorted(patterns)
 
@@ -508,8 +508,19 @@ def _extract_base_archive(checkout: Path, base_rev: str, temp: Path) -> tuple[bo
         return False, str(err)
     try:
         assert proc.stdout is not None
+        skipped: list[str] = []
+
+        def base_tar_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+            try:
+                return tarfile.data_filter(member, dest)
+            except tarfile.FilterError:
+                skipped.append(member.name)
+                return None
+
         with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
-            archive.extractall(path=temp, filter="data")
+            archive.extractall(path=temp, filter=base_tar_filter)
+        if skipped:
+            _log("the BASE archive skipped unsafe link(s): " + ", ".join(sorted(skipped)))
     except (tarfile.TarError, OSError, EOFError, ValueError) as err:
         if proc.stdout is not None:
             proc.stdout.close()
@@ -2206,7 +2217,7 @@ def main(argv: list[str] | None = None) -> int:
     filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
-    filt.add_argument("--base-rev", help="read the BASE tree from this rev's worktree")
+    filt.add_argument("--base-rev", help="read the BASE tree from this rev's git archive")
     filt.add_argument("--base-tree", type=Path, help="persisted BASE oracle tree")
     filt.add_argument("--tree", type=Path, help="persisted HEAD oracle tree")
     filt.add_argument("--dropped-file-list", type=Path, help="deleted paths the shrink dropped")

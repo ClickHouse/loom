@@ -2401,3 +2401,94 @@ def test_an_error_state_flip_between_base_and_head_selects_both_owners(
     assert full["kept"]["shared/s.ts"] == "b"
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"]["shared/s.ts"] == "b"
+
+
+def test_a_nested_only_pnpm_workspace_file_does_not_break_the_base_archive(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "examples/pnpm-workspace.yaml": "packages: []\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    base_tree = _MOD.build_base_tree(tmp_path, base)
+    assert not base_tree.fallback
+    entry = base_tree.entry("a/tsconfig.json")
+    assert entry is not None
+    assert entry["fileNames"] == ["a/src/a.ts"]
+
+
+def test_the_base_archive_skips_unsafe_links_and_keeps_other_files(
+    tmp_path: Path, compiler: str, capsys: Any
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+        },
+    )
+    (tmp_path / "links").mkdir()
+    os.symlink("/etc/hostname", tmp_path / "links" / "abs.ts")
+    os.symlink("../../outside", tmp_path / "links" / "up.ts")
+    base = _commit(tmp_path, "base with unsafe links")
+    base_tree = _MOD.build_base_tree(tmp_path, base)
+    err = capsys.readouterr().err
+    assert "abs.ts" in err and "up.ts" in err
+    assert not base_tree.fallback
+    entry = base_tree.entry("a/tsconfig.json")
+    assert entry is not None
+    assert entry["fileNames"] == ["a/src/a.ts"]
+
+
+def test_a_non_package_scip_typescript_wrapper_falls_through(
+    tmp_path: Path, compiler: str, monkeypatch: Any
+) -> None:
+    layout = tmp_path / "node_modules"
+    top = layout / "typescript"
+    top.mkdir(parents=True)
+    (top / "package.json").write_text(
+        json.dumps({"name": "typescript", "version": "7.0.2", "main": "index.js"})
+    )
+    (top / "index.js").write_text("module.exports = {version: '7.0.2'};\n")
+    package = layout / "@sourcegraph" / "scip-typescript"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text(
+        json.dumps({"name": "@sourcegraph/scip-typescript", "version": "0.4.0"})
+    )
+    nested = package / "node_modules"
+    nested.mkdir()
+    os.symlink(Path(compiler, "typescript"), nested / "typescript")
+    wrapper_dir = tmp_path / "wrapper"
+    (wrapper_dir / "bin").mkdir(parents=True)
+    wrapper = wrapper_dir / "bin" / "scip-typescript.js"
+    wrapper.write_text("module.exports = {};\n")
+    fake = wrapper_dir / "node_modules" / "typescript"
+    fake.mkdir(parents=True)
+    (fake / "package.json").write_text(
+        json.dumps({"name": "typescript", "version": "9.9.9", "main": "index.js"})
+    )
+    (fake / "index.js").write_text(
+        "module.exports = {version: '9.9.9', "
+        "readConfigFile() { throw new Error('fake'); }, "
+        "parseJsonConfigFileContent() { throw new Error('fake'); }, "
+        "getParsedCommandLineOfConfigFile() {}, "
+        "flattenDiagnosticMessageText() { return ''; }};\n"
+    )
+    repo = tmp_path / "repo"
+    _repo(
+        repo,
+        {"tsconfig.json": json.dumps({"include": ["src"]}), "src/a.ts": "export const a = 1;\n"},
+    )
+    monkeypatch.setenv("SCIP_TYPESCRIPT", str(wrapper))
+    monkeypatch.setenv("SCIP_TS_ORACLE_TYPESCRIPT", str(layout))
+    payload = _oracle(repo, None, "tsconfig.json")
+    assert payload["fallback"] is None
+    assert payload["typescript"] != "9.9.9"
+    assert payload["configs"][0]["fileNames"] == ["src/a.ts"]
