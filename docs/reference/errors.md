@@ -92,8 +92,12 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   `erasure.request` for a speaker, `conversation.delete` and the assistant word themselves,
   after their own check on a namespace the call names, or for `memory.copy_rule.run` the
   source its rule stores, write the org and namespace of that check, a namespace alone and
-  the caller by the same rule, and `conversation.delete` the session id. The refusal of a
-  code operation that checks several namespaces at once, such as a code search, symbol
+  the caller by the same rule, and `conversation.delete` the session id. A text that names
+  an org alone, such as `ORG_SUSPENDED`, `ORG_NOT_FOUND`, `ORG_NAME_RETIRED`, `WRONG_CELL`,
+  the refusal of a token of another org and the `RATE_LIMITED` of an org whose slots are all
+  in use, writes the org by the same rule; the `org` field of an org error holds the org as
+  sent. The refusal of a code operation that checks several namespaces at once, such as a
+  code search, symbol
   presence or grep presence over a `namespaces` list, lists the refused ones between
   brackets, each quoted, or gives their count when they cannot be listed together: when
   one of them would read `(name not shown)`, or when together they are more than 2,046

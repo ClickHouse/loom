@@ -562,7 +562,7 @@ def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
     are named only when they can be listed (`names_fit`)."""
     body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
     if names_fit(keys):
-        named = ", ".join(repr(k) for k in keys)
+        named = ", ".join(quoted_name(k) for k in keys)
         return {"error": f"{reads}, not {named}; nothing ran", **body, "ignored_args": keys}
     return {
         "error": f"{reads}; a key beside them is too large or invalid to name; nothing ran",

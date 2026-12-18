@@ -115,7 +115,9 @@ async def _authorized_namespaces(
     if not star:
         return named, []
     if view_needed and view is None:
-        raise AuthInsufficientError(f"cannot preview {org}: namespace classification unavailable")
+        raise AuthInsufficientError(
+            f"cannot preview {quoted_name(org)}: namespace classification unavailable"
+        )
     found = await docs.discussion_namespaces(org, limit=MAX_ORG_SPEAKER_NAMESPACES + 1)
     if len(found) > MAX_ORG_SPEAKER_NAMESPACES:
         raise ValidationError(_TOO_MANY)

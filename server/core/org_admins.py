@@ -28,6 +28,7 @@ from server.core import leases, pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.listed_names import quoted_name
 from server.settings import settings
 
 _KEY_LABEL = b"loom.org_owner_claim"
@@ -214,9 +215,9 @@ async def _admin_lease(org: str) -> AsyncIterator[None]:
                 )
             )
         except leases.LeaseUnavailable as e:
-            raise LeaseRefused(f"the lease of org {org!r} was not taken; retry") from e
+            raise LeaseRefused(f"the lease of org {quoted_name(org)} was not taken; retry") from e
         if not held:
-            raise LeaseRefused(f"another change of org {org!r} is running; retry")
+            raise LeaseRefused(f"another change of org {quoted_name(org)} is running; retry")
         # Raised inside the block, a LeaseUnavailable may follow a sent insert that can
         # still land, so it is not a refusal.
         yield

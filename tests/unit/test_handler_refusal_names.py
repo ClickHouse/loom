@@ -8,7 +8,8 @@ placeholder where a name stood, and a row that keeps no error line keeps none; a
 gate placed keeps `from_namespace` by the ledger's identifier rule. The index refusal over
 MCP writes the token's subject the same way. The code fan-out lists the namespaces it
 refused between brackets, or gives their count. A text that wrote a plain name between
-quotes reads the same.
+quotes reads the same. A text that names an org alone writes it as a quoted name, and the
+`loom_op` refusal of a key it does not read writes each key as one.
 
 `memory.copy_to`, `memory.cross_promote` and `procedure.fork` run behind the real router,
 the real MCP tool call and the real `/mcp` endpoint (`tests.unit.nesting_transports`),
@@ -42,7 +43,17 @@ from server.auth import delegation
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.app.index import maintainers
-from server.core.errors import AuthInsufficientError, register_exception_handler
+from server.core import scan_slots, tenant_slots
+from server.core.errors import (
+    AuthInsufficientError,
+    LoomServerError,
+    OrgNameRetiredError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+    RateLimitedError,
+    WrongCellError,
+    register_exception_handler,
+)
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
@@ -64,7 +75,7 @@ from server.observability.event_args import bounded_error
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.settings import settings
-from server.transport import access_refusal
+from server.transport import access_refusal, mcp_op
 from server.transport import mcp as mcp_mod
 from tests.unit import test_copy_rule_ops as rule_ops
 from tests.unit import test_copy_rule_preview as rule_preview
@@ -838,3 +849,139 @@ def test_a_plain_name_in_a_text_that_quoted_reads_as_before(
     assert _join_refused(monkeypatch, name) == (
         f"namespace {name!r} is closed to self-join; ask an admin for a grant"
     )
+
+
+def _slots_full(org: str) -> LoomServerError:
+    """The refusal of a call in an org whose one slot is in use."""
+    with pytest.raises(RateLimitedError) as refused:
+        tenant_slots._refuse_when_full({org: 1}, org, 1, "requests in flight")
+    return refused.value
+
+
+# Each refusal that names an org alone, built for an org.
+_ORG_ERRORS: dict[str, Callable[[str], LoomServerError]] = {
+    "tenant-slots": _slots_full,
+    "scan-slots": scan_slots._full,
+    "suspended": lambda org: OrgSuspendedError(org, "suspended"),
+    "not-found": OrgNotFoundError,
+    "retired": OrgNameRetiredError,
+    "wrong-cell": WrongCellError,
+    "wrong-cell-placed": lambda org: WrongCellError(org, cell="cell-b"),
+}
+# The refusals of `_ORG_ERRORS` that carry the org as a field.
+_ORG_FIELD = {"suspended", "not-found", "retired", "wrong-cell", "wrong-cell-placed"}
+# An org with both quote marks, one with characters that render as nothing and one that
+# cannot be listed.
+_EACH_ORG = pytest.mark.parametrize("org_id", ["both-marks", "invisible", "long"])
+
+
+def _names_the_org(message: str, org: str) -> None:
+    """`message` holds `org` as the rule writes it, not as sent, and nothing a reader
+    cannot see; an org that cannot be listed is not shown, in a text of under 2,000
+    characters."""
+    assert quoted_name(org) in message and org not in message, message[:300]
+    assert _holds_nothing_unseen(message), message[:300]
+    if quoted_name(org) == NAME_NOT_SHOWN:
+        assert len(message) < 2_000 and _holds_no_run_of(message, org, 32), message[:300]
+
+
+@_EACH_ORG
+@pytest.mark.parametrize("text", sorted(_ORG_ERRORS))
+def test_an_org_only_text_names_the_org_through_the_rule(text: str, org_id: str) -> None:
+    """Fails when a refusal that names an org alone writes the org another way than the
+    rule does, or when its `org` field stops holding the org as sent."""
+    org = _NAMES[org_id]
+    error = _ORG_ERRORS[text](org)
+    _names_the_org(error.message, org)
+    assert ("org" in error.extra) == (text in _ORG_FIELD)
+    assert error.extra.get("org", org) == org
+
+
+# What the creator of a delegated token lacks in the org, and the words before the org.
+_CREATOR = {
+    "inactive": "the account that created this token is not active in ",
+    "no-grant": "role WRITER required; the account that created this token holds no grant in ",
+}
+
+
+def _creator_refused(monkeypatch: pytest.MonkeyPatch, lacks: str, org: str) -> str:
+    """The refusal of a delegated token's write that names no namespace in `org`, where
+    its creator's account is not active or holds no grant."""
+
+    async def _provisioned(auth: Any, org: str) -> None:
+        return None
+
+    async def _active(org: str, creator: str) -> bool:
+        return lacks != "inactive"
+
+    async def _best(org: str, creator: str) -> Role | None:
+        return None
+
+    monkeypatch.setattr(authz, "_check_provisioning", _provisioned)
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    monkeypatch.setattr(delegation, "creator_best_grant", _best)
+    token = AuthInfo(
+        subject="sa:cli",
+        org=org,
+        namespaces=("n",),
+        roles=(),
+        is_service_account=True,
+        creator="alice",
+    )
+    with pytest.raises(PermissionError) as refused:
+        asyncio.run(authz._check_creator(token, Role.WRITER, org, None))
+    return str(refused.value)
+
+
+@_EACH_ORG
+@pytest.mark.parametrize("lacks", sorted(_CREATOR))
+def test_a_delegated_tokens_creator_refusal_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, lacks: str, org_id: str
+) -> None:
+    """Fails when the refusal of a delegated token whose creator's account is not active
+    in the org, or holds no grant in it, writes the org another way than the rule does."""
+    org = _NAMES[org_id]
+    message = _creator_refused(monkeypatch, lacks, org)
+    assert message == f"{_CREATOR[lacks]}{quoted_name(org)}"
+    _names_the_org(message, org)
+
+
+def test_a_plain_org_in_a_text_that_quoted_reads_as_before() -> None:
+    """Fails when a text that wrote an org between quotes changes a byte for a plain
+    org: each reads as `repr` writes `team-alpha`."""
+    org = "team-alpha"
+    assert repr(org) == quoted_name(org)
+    assert _slots_full(org).message == (
+        f"org {org!r} already has 1 requests in flight on this server; retry shortly"
+    )
+    assert scan_slots._full(org).message == (
+        f"org {org!r} holds all its search slots and the cell's pool; retry shortly"
+    )
+    assert OrgSuspendedError(org, "suspended").message == (
+        f"org {org!r} is suspended, not active: this cell refuses calls in it"
+    )
+    assert OrgNotFoundError(org).message == (
+        f"this cell's org registry, which is required here, has no row for org {org!r}: "
+        "a platform admin creates it with org.create"
+    )
+    assert OrgNameRetiredError(org).message == f"org {org!r} was deleted, and its name is retired"
+    assert WrongCellError(org).message == (
+        f"org {org!r} is not held by this cell. An org reaches a cell through a request "
+        "with a token of that org."
+    )
+    assert WrongCellError(org, cell="cell-b").message == (
+        f"org {org!r} is not held by this cell: it is placed in cell 'cell-b'. Call that cell."
+    )
+
+
+def test_the_loom_op_refusal_of_a_key_it_does_not_read_writes_each_key_quoted() -> None:
+    """Fails when the refusal of a `loom_op` call that carries a key beside the ones it
+    reads writes a key that holds a character that renders as nothing as it is, or when
+    `ignored_args` stops holding the keys as sent."""
+    keys = ["a\u3164b", "plain"]
+    body = mcp_op._envelope_refusal(keys, "loom_op reads only op and arguments", "")
+    assert body["error"] == (
+        "loom_op reads only op and arguments, not 'a\\u3164b', 'plain'; nothing ran"
+    )
+    assert _holds_nothing_unseen(body["error"])
+    assert body["ignored_args"] == keys

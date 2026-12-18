@@ -23,6 +23,7 @@ from server.auth import local_orgs, tenancy
 from server.core import election_fence, object_store, org_admins, org_registry, pg
 from server.core.ch import decision_reads
 from server.core.errors import caller_text
+from server.core.listed_names import quoted_name
 from server.erasure.app import backends
 from server.erasure.store import org_deletions as store
 from server.erasure.store import org_scope
@@ -382,7 +383,9 @@ async def reopen(org: str) -> str:
     already passed; refused for an org neither deleting nor deleted. What was done."""
     state = await store.org_state(org)
     if state not in ("deleting", "deleted"):
-        raise ValueError(f"org {org!r} is {state or 'unknown here'}: only a deleted org is erased")
+        raise ValueError(
+            f"org {quoted_name(org)} is {state or 'unknown here'}: only a deleted org is erased"
+        )
     step = ERASE if org_admins.local() else PG_BATCHES
     if await store.reopen(org, step):
         return f"org {org!r}: its deletion runs again at the next org_delete pass"

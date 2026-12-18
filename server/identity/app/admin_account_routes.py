@@ -459,7 +459,7 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"
     end_user_org = org_of_end_user_revocation(subject)
     if problem is None and end_user_org and end_user_org != org:
-        problem = f"an end user's revocation is their org's: send org {end_user_org!r}"
+        problem = f"an end user's revocation is their org's: send org {quoted_name(end_user_org)}"
     if problem:
         raise _invalid(ValueError(problem))
     if not end_user_org:

@@ -322,7 +322,7 @@ async def _afford(org: str, namespace: str) -> None:
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
     if await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {org!r}")
+        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
     share = float(settings.assistant_budget_share)
     try:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)

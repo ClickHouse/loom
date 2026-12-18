@@ -286,7 +286,9 @@ def _flat_role(
 def _child_org(parent: AuthInfo, org: str) -> str:
     """A child lives in its parent's org; an org-wide (`*`) parent names one."""
     if parent.org not in ("*", org):
-        raise _refuse(f"cannot mint a token for org {org!r} from org {parent.org!r}")
+        raise _refuse(
+            f"cannot mint a token for org {quoted_name(org)} from org {quoted_name(parent.org)}"
+        )
     return org
 
 

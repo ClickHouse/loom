@@ -36,6 +36,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.observability import audit
 from server.settings import settings
 
@@ -132,7 +133,7 @@ async def get(org: str) -> dict[str, Any]:
     """`org`'s row; NotFoundError when it has none."""
     row = await _read(org)
     if row is None:
-        raise NotFoundError(f"the org directory has no org {org!r}")
+        raise NotFoundError(f"the org directory has no org {quoted_name(org)}")
     return answer(row)
 
 
@@ -175,7 +176,7 @@ async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
     ) as held:
         if not held:
             raise OverloadedError(
-                f"another change of org {org!r} is running; retry", retry_after_s=1
+                f"another change of org {quoted_name(org)} is running; retry", retry_after_s=1
             )
         yield await _read(org)
 

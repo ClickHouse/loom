@@ -51,6 +51,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import (
     USER,
@@ -470,7 +471,9 @@ def _accepter(org: str) -> str:
     ):
         raise ValidationError("an invitation is accepted by a person, signed in as themselves")
     if auth.org != org:
-        raise ValidationError(f"this invitation is to {org}: sign in to {org} to accept it")
+        raise ValidationError(
+            f"this invitation is to {quoted_name(org)}: sign in to {quoted_name(org)} to accept it"
+        )
     return subject
 
 

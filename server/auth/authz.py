@@ -838,7 +838,9 @@ def _check_scoped_without_target(
     # Both admissions gate on the token's best role anywhere; the org the op
     # reads must still be the token's own.
     if (row_scoped or deployment_scoped) and org is not None and auth.org not in ("*", org):
-        raise PermissionError(f"scoped token of org {auth.org!r} cannot act in org {org!r}")
+        raise PermissionError(
+            f"scoped token of org {quoted_name(auth.org)} cannot act in org {quoted_name(org)}"
+        )
     if deployment_scoped or row_scoped:
         best = auth.best_ns_role()
         if best is not None and best.value >= required_role.value:
@@ -892,13 +894,15 @@ async def _check_creator(
     account_org = org or auth.org
     await _check_provisioning(auth, account_org)
     if not await creator_account_active(account_org, auth.creator):
-        raise PermissionError(f"the account that created this token is not active in {account_org}")
+        raise PermissionError(
+            f"the account that created this token is not active in {quoted_name(account_org)}"
+        )
     if namespace is None and required_role.value >= Role.WRITER.value:
         best = await creator_best_grant(account_org, auth.creator)
         if best is None or best.value < required_role.value:
             raise PermissionError(
                 f"role {required_role.name} required; the account that created this token "
-                f"holds {best.name if best else 'no grant'} in {account_org}"
+                f"holds {best.name if best else 'no grant'} in {quoted_name(account_org)}"
             )
 
 

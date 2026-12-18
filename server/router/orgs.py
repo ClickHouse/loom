@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import org_names
+from server.core.listed_names import quoted_name
 from server.router import cell_choice, directory
 from server.router.directory import ACTIVE, SUSPENDED
 
@@ -729,7 +730,7 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
         placed = await conn.fetchval("SELECT cell FROM loom_router.placements WHERE org = $1", org)
         if placed != cell_name:
             raise OrgRefused(
-                f"org {org!r} is not placed on cell {cell_name!r} in this directory",
+                f"org {quoted_name(org)} is not placed on cell {cell_name!r} in this directory",
                 status=409,
                 code="ORG_NOT_PLACED",
             )
@@ -738,7 +739,8 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
         )
         if held is not None and held["version"] >= row["version"]:
             raise OrgRefused(
-                f"org {org!r} is at version {held['version']} in the directory: nothing to carry",
+                f"org {quoted_name(org)} is at version {held['version']} in the directory: "
+                "nothing to carry",
                 status=409,
                 code="PRECONDITION_FAILED",
             )

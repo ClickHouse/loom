@@ -104,6 +104,7 @@ from server.code.domain.index.repos import derived_once
 from server.core.background import TaskSet
 from server.core.ch import own_write_reads
 from server.core.errors import LoomServerError
+from server.core.listed_names import quoted_name
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import TurnMap
@@ -1103,7 +1104,7 @@ async def _discover_code(
 
 
 def _held_error(org: str, e: LoomServerError) -> str:
-    return f"model calls for {org} are held ({e.code}); try again later"
+    return f"model calls for {quoted_name(org)} are held ({e.code}); try again later"
 
 
 def source_windows(chunks: list[CorpusChunk], skipped: set[str], window_chars: int) -> list[Window]:

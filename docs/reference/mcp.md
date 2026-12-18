@@ -797,9 +797,10 @@ arguments."` followed by each field error, every unknown key with the field
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every
   other error, listed or not. Each error is one line of the text: a key of its
-  path or a message that holds a line break or another non-printing character
-  is written quoted with that character escaped, or as `(name not shown)` when
-  it cannot be listed (the rule for a name under Transport errors). The example
+  path or a message that holds a line break, another non-printing character or
+  a character that renders as nothing is written quoted with that character
+  escaped, or as `(name not shown)` when it cannot be listed (the rule for a
+  name under Transport errors), and so is an unknown key. The example
   is left out when it cannot be written as UTF-8. In the example, at any depth,
   a non-empty string, array or object under an argument whose name marks a
   credential (such as `password`, `client_secret` or `access_token`) reads `…`,

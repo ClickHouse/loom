@@ -1368,7 +1368,7 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     refuse_foreign_org(info, org, action)
     refused = await _refused_in(info, org)
     if refused is not None:
-        where = "the token's own org" if named(org) is None else f"org {org!r}"
+        where = "the token's own org" if named(org) is None else f"org {quoted_name(org)}"
         message = f"cannot {action} {where}: {tenancy.refused_because(refused, info)}"
         raise HTTPException(
             status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
@@ -1544,7 +1544,7 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
-                    f"cannot {action} org {org!r} from org {info.org!r}",
+                    f"cannot {action} org {quoted_name(org)} from org {quoted_name(info.org)}",
                     authz.wielding_admits(info),
                     info,
                 ),
@@ -1599,8 +1599,8 @@ async def admin_namespace_adopt(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"adopting a namespace of org {input.org!r} needs an org admin "
-                "of it signed in itself, or a platform admin",
+                "message": f"adopting a namespace of org {quoted_name(input.org)} needs an org "
+                "admin of it signed in itself, or a platform admin",
             },
         )
     actor = info.subject if info is not None else (single_user_subject() or "dev-admin")

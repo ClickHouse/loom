@@ -21,6 +21,7 @@ import jwt
 from server.auth import org_host
 from server.auth.authz import Role, grant_role
 from server.core import claim_conditions
+from server.core.listed_names import quoted_name
 from server.core.principals import BLANK_SUBJECT, subject_refusal
 from server.settings import EndUserIssuer, settings
 
@@ -667,7 +668,7 @@ async def _org_issuer_key(claims: dict[str, Any], kid: str) -> tuple[OrgIssuer, 
         found = await org_issuers.for_token(org, iss)
     except LoomServerError as e:  # the index or the rows unread: refused, never honoured stale
         raise OrgIssuersUnavailable(
-            f"the token issuers of org {org!r} cannot be read; retry shortly"
+            f"the token issuers of org {quoted_name(org)} cannot be read; retry shortly"
         ) from e
     if found is None:
         raise TokenError(f"untrusted issuer {iss!r}")
@@ -791,7 +792,7 @@ def _verify_end_user(
     if not isinstance(org, str) or org in ("", "*"):
         raise TokenError("an end-user token names one org")
     if not spec.signs_for(org):
-        raise TokenError(f"{issuer!r} does not sign for the org {org!r}")
+        raise TokenError(f"{issuer!r} does not sign for the org {quoted_name(org)}")
     if not isinstance(decoded.get("jti"), str) or not decoded["jti"]:
         raise TokenError("an end-user token carries a jti, so one token can be revoked")
     if not isinstance(agent, str) or (agent and not principal_id(agent, AGENT)):

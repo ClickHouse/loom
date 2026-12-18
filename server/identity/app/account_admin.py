@@ -22,6 +22,7 @@ from server.auth.grant_claims import (
 )
 from server.core import pg, pg_grants, pg_mirrors, pg_registry
 from server.core.errors import AuthInsufficientError, GrantBusyError
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.core.principals import account_address_refusal
@@ -524,7 +525,7 @@ def bot_from(
         raise ValueError("name: may not end in '-' and six hex digits, as service accounts do")
     # One concrete org: never empty, never the `*` a token reads as every org.
     if not org.strip() or "*" in org or org != org.strip():
-        raise ValueError(f"org must name one org, got {org!r}")
+        raise ValueError(f"org must name one org, got {quoted_name(org)}")
     ns_roles: dict[str, str] = {}
     for item in namespace_roles:
         ns, sep, role = item.partition("=")
