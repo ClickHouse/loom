@@ -25,11 +25,14 @@ from server.insights.app.provider_barrier import HEARTBEAT_S, SHUTDOWN_RETIRE_S
 from server.insights.store import provider_participants
 from server.settings import settings
 
-# What a participant no cell row of the cell's Postgres carries can be, for the refusals.
-CAUSES = (
+# What a participant no cell row of the cell's Postgres carries can be, for the refusals:
+# CAUSES for a live one, STOPPED_CAUSES for one that stopped beating.
+_CAUSES = (
     "a process beating into another Postgres, one under the ClickHouse authority, one "
-    "still booting, or a `loom` command run on this ClickHouse"
+    "{booting}, or a `loom` command run on this ClickHouse"
 )
+CAUSES = _CAUSES.format(booting="still booting")
+STOPPED_CAUSES = _CAUSES.format(booting="that stopped while booting")
 
 
 @dataclass(frozen=True)
@@ -100,29 +103,20 @@ async def writing(ch: Any, *, window_s: float, since: str = "") -> list[Particip
 
 
 async def counted(
-    ch: Any,
-    conn: Any = None,
-    *,
-    window_s: float,
-    since: Since | None = None,
-    carried: set[str] | None = None,
+    ch: Any, conn: Any = None, *, window_s: float, since: Since | None = None
 ) -> list[Participant]:
     """`writing`, each marked `accounted` when a cell row of the cell's Postgres carries it
     (read on `conn`, or else the pool) and that row's last beat is inside the carried window
-    (`_carried_window`). `carried` collects across reads (attach's watch): each read adds
-    the ids it finds carried, and one any read found counts as accounted."""
+    (`_carried_window`)."""
     found = await writing(ch, window_s=window_s, since="" if since is None else since.clickhouse)
-    if not found and carried is None:
+    if not found:
         return []
-    ids = await instances.read_carried_participants(
+    carried = await instances.read_carried_participants(
         window_s=_carried_window(window_s),
         since=None if since is None else since.postgres,
         conn=conn,
     )
-    if carried is not None:
-        carried |= ids
-        ids = carried
-    return [dataclasses.replace(p, accounted=p.participant_id in ids) for p in found]
+    return [dataclasses.replace(p, accounted=p.participant_id in carried) for p in found]
 
 
 async def unaccounted(ch: Any, conn: Any, *, window_s: float) -> list[Participant]:

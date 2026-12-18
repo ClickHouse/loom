@@ -117,24 +117,6 @@ async def test_no_participant_reads_no_cell_row(monkeypatch: pytest.MonkeyPatch)
     assert sent == []
 
 
-async def test_the_watch_reads_the_cell_rows_with_no_participant_and_keeps_them(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Attach's watch passes the ids found so far: a read with no participant still reads
-    the cell rows, adds what they carry, and a participant any read found carried is
-    accounted."""
-    carried = {A}
-    monkeypatch.setattr(provider_participants, "recent", _recent([], []))
-    conn = _conn([json.dumps({"participant_id": B})], [])
-    assert await cell_participants.counted(object(), conn, window_s=30.0, carried=carried) == []
-    assert carried == {A, B}
-    monkeypatch.setattr(provider_participants, "recent", _recent([_row(A)], []))
-    (found,) = await cell_participants.counted(
-        object(), _conn([], []), window_s=30.0, carried=carried
-    )
-    assert found.accounted
-
-
 class _CH:
     """A stopped cell's ClickHouse: no recent worker pass; the participants come from the
     patched store read."""

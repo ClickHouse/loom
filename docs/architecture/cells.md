@@ -1191,8 +1191,9 @@ Postgres holds from before its recovery point carries none.
   retired after it. A retired row keeps the time of the retirement, or, for a death another
   process proved, the participant's last beat, and stays a day
   (`provider_participants.PRUNE_AFTER_H`), longer than the watch's period. The watch refuses
-  one that ran during the rescan and is gone at the end, unless any read found a cell row
-  that carries it.
+  one that ran during the rescan and is gone at the end, unless a read found a cell row that
+  carries it: a `loom` command run on the cell's ClickHouse during step 4 refuses attach at
+  its end ([before attach](../operations/cell-attach.md#before-attach)).
 - Restore refuses while any participant is live, whatever Postgres it beats into.
 
 A process that writes the ClickHouse and never registers, such as a `loom` command that
