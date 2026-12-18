@@ -1721,8 +1721,8 @@ def overlong_refusals(org: str, rows: list[dict[str, Any]]) -> list[str]:
             key = (str(r["scope_kind"]), str(r["scope_value"]), str(r["user_id"]))
             longest[key] = max(size, longest.get(key, 0))
     return [
-        f"{kind} {scope[:100]!r} of user {user[:100]!r} ({size:,} bytes of index text)"
-        for (kind, scope, user), size in longest.items()
+        f"{scope_kind} {scope[:100]!r} of user {user[:100]!r} ({size:,} bytes of index text)"
+        for (scope_kind, scope, user), size in longest.items()
     ]
 
 
