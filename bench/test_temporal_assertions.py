@@ -1,15 +1,12 @@
 """CH-free unit tests for the bi-temporal bench oracle.
 
-Lives under bench/ (not tests/) so it travels with the harnesses it
-guards. Runnable two ways:
+Lives under bench/ (not tests/) so it travels with the harnesses it guards.
+`make test-unit` collects it through `pytest bench`; it also runs alone:
 
     python bench/test_temporal_assertions.py     # standalone, exit 0/1
-    pytest bench/test_temporal_assertions.py      # if pointed at bench/
 
-`testpaths = ["tests"]` means the repo's default `pytest` run does NOT
-collect this file; that is intentional — these benches require a live
-control plane, so only their *pure* core is unit-tested, and it is
-tested here, decoupled from the integration suite.
+The harnesses need a live control plane, so only their pure core is tested,
+decoupled from the integration suite.
 """
 
 from __future__ import annotations
@@ -18,7 +15,9 @@ from datetime import datetime
 
 from bench.fama_forgetting import CORPUS_RELATION, corpus_cases
 from bench.temporal_assertions import (
+    MemoryVersion,
     forgetting_violation,
+    memory_version_as_of,
     step_field_ok,
     triple_visible_as_of,
 )
@@ -31,17 +30,29 @@ def test_open_interval_always_visible() -> None:
     assert not triple_visible_as_of("2026-06-01", None, "2026-01-01")
 
 
-def test_closed_interval_inclusive_both_ends() -> None:
+def test_interval_is_half_open() -> None:
     vf, vt = "2022-01-01", "2024-01-01"
-    # strictly inside
-    assert triple_visible_as_of(vf, vt, "2023-01-01")
-    # both ends inclusive (mirrors valid_from <= as_of AND valid_to >= as_of)
+    # visible at valid_from, one second before valid_to, and strictly inside
     assert triple_visible_as_of(vf, vt, "2022-01-01")
-    assert triple_visible_as_of(vf, vt, "2024-01-01")
-    # strictly after the close -> gone
+    assert triple_visible_as_of(vf, vt, "2023-01-01")
+    assert triple_visible_as_of(vf, vt, "2023-12-31T23:59:59Z")
+    # gone at valid_to itself and after it
+    assert not triple_visible_as_of(vf, vt, "2024-01-01")
     assert not triple_visible_as_of(vf, vt, "2024-01-02")
-    # strictly before the start -> not yet
+    # not yet before valid_from
     assert not triple_visible_as_of(vf, vt, "2021-12-31")
+
+
+def test_handoff_instant_has_one_owner() -> None:
+    handoff = "2026-11-01T00:00:00Z"
+    for at, owner in (
+        ("2026-10-31T23:59:59Z", "first"),
+        (handoff, "second"),
+        ("2026-11-02T00:00:00Z", "second"),
+    ):
+        first = triple_visible_as_of("2026-09-01T00:00:00Z", handoff, at)
+        second = triple_visible_as_of(handoff, None, at)
+        assert (first, second) == ((True, False) if owner == "first" else (False, True)), at
 
 
 def test_forgetting_violation_only_after_close() -> None:
@@ -52,8 +63,35 @@ def test_forgetting_violation_only_after_close() -> None:
     assert not forgetting_violation(valid_from=vf, valid_to=vt, as_of="2023-06-01", surfaced=True)
     # Not surfacing at all is a recall miss, not a forgetting violation.
     assert not forgetting_violation(valid_from=vf, valid_to=vt, as_of="2025-06-01", surfaced=False)
+    # Surfacing the row at its own close instant is a violation too.
+    assert forgetting_violation(valid_from=vf, valid_to=vt, as_of=vt, surfaced=True)
     # Still-open interval surfaced now -> never a violation.
     assert not forgetting_violation(valid_from=vf, valid_to=None, as_of="2026-06-01", surfaced=True)
+
+
+FIRST = MemoryVersion(recorded_at=100, valid_at="2026-09-01T00:00:00Z")
+SECOND = MemoryVersion(
+    recorded_at=200, valid_at="2026-09-01T00:00:00Z", valid_to="2026-11-01T00:00:00Z"
+)
+
+
+def test_memory_version_follows_knowledge_time() -> None:
+    at = "2026-12-01T00:00:00Z"
+    # Before the second version was recorded the key was open-ended.
+    assert memory_version_as_of([FIRST, SECOND], at, known_as_of=150) is FIRST
+    # Current knowledge (and knowledge at the stamp itself) sees the closed version.
+    assert memory_version_as_of([FIRST, SECOND], at) is None
+    assert memory_version_as_of([FIRST, SECOND], "2026-10-01T00:00:00Z") is SECOND
+    assert memory_version_as_of([FIRST, SECOND], "2026-10-01T00:00:00Z", known_as_of=200) is SECOND
+
+
+def test_memory_version_none_when_nothing_known_or_interval_excludes() -> None:
+    assert memory_version_as_of([FIRST, SECOND], "2026-10-01T00:00:00Z", known_as_of=99) is None
+    assert memory_version_as_of([], "2026-10-01T00:00:00Z") is None
+    # The newest known version has ended: an older open one does not answer for it.
+    assert memory_version_as_of([FIRST, SECOND], "2026-11-01T00:00:00Z") is None
+    # Before the interval starts.
+    assert memory_version_as_of([FIRST], "2026-08-31T23:59:59Z") is None
 
 
 def test_datetime_and_string_inputs_interop() -> None:
