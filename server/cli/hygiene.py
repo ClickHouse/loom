@@ -963,7 +963,8 @@ async def _document_people_left(
     naming the user would carry the name into the next version written from it. Then, on
     every `resume`, the saga's copy step takes the user's namespaces out of a
     `loom authority migrate` pre-copy. A document under legal hold keeps the name, as the
-    step keeps it. How many are left; 0 for a namespace, whose documents are erased whole."""
+    step keeps it. How many are left; 0 for a namespace, whose documents are erased
+    whole."""
     from server.erasure.app.saga_steps import beside_holds, forget_copy_by_user
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents, steps_pg
