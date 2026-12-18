@@ -388,7 +388,13 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
     of the three columns, lists one that names another person or holds `<erased>`,
     reads another org, or leaves the block's legal-hold filter out: under a release
     leg's include filter it answers the filter's addresses alone."""
-    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        # Each statement is a clickhouse-local process of its own: a merge between two of
+        # them would fold an address's versions into its newest.
+        "ALTER TABLE loom.documents MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+    )
     ana = "human:Ana@Example.com"
 
     def version(namespace: str, uri: str, version: int, org: str = "acme", **named: str) -> Any:
