@@ -80,12 +80,12 @@ def search(monkeypatch):
 
     async def prepare(org, namespaces):
         state.prepared.append(list(namespaces))
-        return SimpleNamespace(org=org, marked=False)
+        return SimpleNamespace(org=org, marked=False, discovery_sources={})
 
     async def run_checked_search(request, plan):
         if state.indexed is not None:
             return await state.indexed()
-        return SimpleNamespace(output=_indexed(), proofs=None)
+        return SimpleNamespace(output=_indexed(), proofs=None, sources=None)
 
     async def leg(org, namespaces, query, *, top_k, selection=None):
         state.leg.append((org, namespaces, query, top_k, selection))
@@ -282,7 +282,7 @@ async def test_a_served_selection_writes_its_stored_hits_receipts_to_the_private
 
     async def indexed():
         output = KnowledgeSearchOutput(results=[stored], embedding_model="model")
-        return SimpleNamespace(output=output, proofs=None)
+        return SimpleNamespace(output=output, proofs=None, sources=None)
 
     search.indexed = indexed
     search.marks = served
@@ -360,7 +360,7 @@ async def test_no_live_section_without_a_selection(search, monkeypatch):
     starts the leg."""
 
     async def checked(input, **_):
-        return SimpleNamespace(output=_indexed(), proofs=None)
+        return SimpleNamespace(output=_indexed(), proofs=None, sources=None)
 
     monkeypatch.setattr(knowledge_search, "checked_knowledge_search", checked)
     output = await knowledge_search.handle_knowledge_search(_input())
@@ -374,6 +374,14 @@ async def test_no_live_section_without_a_selection(search, monkeypatch):
         "vector_index_skipped": [],
         "lexical_methods": [],
         "tie_shortlisted_legs": [],
+        "coverage": {
+            "complete": True,
+            "legs": [{"leg": "knowledge", "state": "searched", "hits": 0}],
+            "sources": [],
+            "withheld": {},
+            "trimmed": {},
+            "summary": "Searched documents. An empty result is not evidence of absence.",
+        },
         "code_note": "",
     }
     assert output.model_dump() == output.model_dump(mode="json") == expected
@@ -382,7 +390,11 @@ async def test_no_live_section_without_a_selection(search, monkeypatch):
         '{"results":[],"reranked_by":"","embedding_model":"model",'
         '"namespaces_skipped":[],"stale_dropped":0,'
         '"vector_methods":[],"vector_index_skipped":[],'
-        '"lexical_methods":[],"tie_shortlisted_legs":[],"code_note":""}'
+        '"lexical_methods":[],"tie_shortlisted_legs":[],'
+        '"coverage":{"complete":true,"legs":[{"leg":"knowledge","state":"searched","hits":0}],'
+        '"sources":[],"withheld":{},"trimmed":{},'
+        '"summary":"Searched documents. An empty result is not evidence of absence."},'
+        '"code_note":""}'
     )
     assert search.leg == [] and search.published == []
 

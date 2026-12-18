@@ -213,7 +213,7 @@ async def test_a_wider_ranking_over_a_sample_leaves_the_section_incomplete():
     wider = KnowledgeSearchOutput(
         results=[other_rule, hit("a", 0.6), hit("b", 0.5)], embedding_model="m"
     )
-    wider.coverage = knowledge_search._sampled_coverage()
+    wider.coverage = knowledge_search.searched_coverage("capped", hits=3)
     asked = []
 
     async def widen(k):

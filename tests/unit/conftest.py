@@ -2406,6 +2406,25 @@ def _vector_read_state_not_probed() -> Iterator[None]:
     patch_parts.reset()
 
 
+@pytest.fixture(autouse=True)
+def _coverage_sources_not_read() -> Iterator[None]:
+    """A search's coverage reads its namespaces' sources and their sync states beside
+    the search (`coverage_sources`). Unit clients are fakes, so that read answers that
+    no namespace holds a source; a test of the read itself puts back the `_read` the
+    module held when the test file was imported. Set by hand, as
+    `_vector_read_state_not_probed` is: a `monkeypatch` taken here would be undone after
+    `_settings_left_as_found` looks."""
+    from server.knowledge.app import coverage_sources
+
+    async def no_sources(_org: str, namespaces: list[str]) -> dict[str, tuple[()]]:
+        return {namespace: () for namespace in namespaces}
+
+    before = coverage_sources._read
+    coverage_sources._read = no_sources  # type: ignore[assignment]
+    yield
+    coverage_sources._read = before  # type: ignore[assignment]
+
+
 @pytest.fixture
 def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A deployment with the codes switch on, so a read of a coded table is codes first.

@@ -174,6 +174,7 @@ CACHE_NAMES = frozenset(
         "knowledge.bm25_sessions",
         "knowledge.body_marks",
         "knowledge.copy_stamps",
+        "knowledge.coverage_sources",
         "knowledge.decision_links_fleet",
         "knowledge.index_skips",
         "knowledge.query_history_breakers",

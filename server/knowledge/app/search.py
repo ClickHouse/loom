@@ -20,6 +20,7 @@ from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
+from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter, docset_sql
@@ -281,25 +282,39 @@ async def _no_hits() -> list[ChunkHit]:
 
 async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     """One vector-ranked scan over loom.chunks with optional tag + recency
-    filters. Returns top-K by cosineDistance ascending.
+    filters. Returns top-K by cosineDistance ascending. An answer that reports
+    coverage counts the copies the scan withheld (`copy_freshness.counted_rows`).
     """
-    where, params = await _where(q, ch)
+    scope, params, held = await _scope(q, ch)
+    where = _leaving_out(scope, params, held)
+    # The read's settings at each LIMIT it may bind: a statement that counts its withheld
+    # copies reads twice the rows.
+    vector_settings = {
+        n: vector_search_settings(limit=n, table="loom.chunks")
+        for n in (q.top_k, 2 * q.top_k)
+        if n == q.top_k or held
+    }
 
-    sql = f"""
+    async def read(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        filters = where if counted is None else scope
+        columns, rows = counted_columns(counted)
+        sql = f"""
         SELECT
             namespace,
             source_uri,
             chunk_idx,
             doc_version,
             {source_candidates.HIT_FIELDS},
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance{columns}
         FROM loom.chunks
-        WHERE {" AND ".join(where)}
+        WHERE {" AND ".join(filters)}
         ORDER BY distance ASC
-        LIMIT {{top_k:UInt32}}
-        {vector_search_settings(limit=q.top_k, table="loom.chunks")}
+        LIMIT {{top_k:UInt32}}{rows}
+        {vector_settings[q.top_k * (2 if rows else 1)]}
     """
-    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
+        return await ch.query_all(sql, params=params, **lexical.text_index_settings(filters))
+
+    rows = await copy_freshness.counted_rows(held, params, int(q.top_k), read)
     return [vector_hit(r, float(r["distance"])) for r in rows]
 
 
@@ -340,14 +355,30 @@ async def _where(
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
     chunks, without the copies of an assigned source nobody verified within the bound
-    (`copy_freshness`). Every such statement takes its WHERE from here, so none can
-    read without the check. `other_models` turns the scope to the chunks no leg reads:
-    those stored under any embedding model but the request's."""
+    (`copy_freshness`). Every such statement takes its WHERE from here or from `_scope`
+    and `_leaving_out`, so none can read without the check. `other_models` turns the
+    scope to the chunks no leg reads: those stored under any embedding model but the
+    request's."""
+    where, params, held = await _scope(q, ch, other_models=other_models)
+    return _leaving_out(where, params, held), params
+
+
+async def _scope(
+    q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
+) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
+    """`_where` before the term that leaves the withheld copies out, and what that term
+    leaves out: a ranked statement that counts them (`copy_freshness.counted_rows`)
+    selects the term's positive form instead."""
     where, params = _common_where(q, other_models=other_models)
-    withheld = (await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).sql(params)
-    if withheld:
-        where.append(withheld)
-    return where, params
+    return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+
+
+def _leaving_out(
+    where: list[str], params: dict[str, Any], held: copy_freshness.Withheld
+) -> list[str]:
+    """`where` with the term that leaves out the copies `held` names, bound in `params`."""
+    term = held.sql(params)
+    return [*where, term] if term else where
 
 
 def _common_where(
@@ -495,11 +526,22 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     if not q.tokens and q.docset.contains is None:
         return RecentPage([])
     ch = ch or _default_client()
-    where, params = await _where(q, ch)
-    sql, params = source_candidates.recent_statement(
-        where, {**params, "toks": q.tokens}, page_k=q.top_k, after=q.after
-    )
-    page = await ch.query_all(sql, params=params)
+    scope, params, held = await _scope(q, ch)
+    params["toks"] = q.tokens
+    where = _leaving_out(scope, params, held)
+
+    async def ordered(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        sql, bound = source_candidates.recent_statement(
+            where if counted is None else scope,
+            params,
+            page_k=q.top_k,
+            after=q.after,
+            held=counted,
+        )
+        return await ch.query_all(sql, params=bound)
+
+    # An answer that reports coverage counts the copies the order withheld.
+    page = await copy_freshness.counted_rows(held, params, int(q.top_k), ordered)
     cut_at = None
     if page and len(page) >= q.top_k:
         last = page[-1]

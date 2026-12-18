@@ -34,7 +34,7 @@ def world(monkeypatch):
     phases, collected, counts = [], [], []
     pending = {"strong": False}
     final = [[hit("private")], [hit("public")]]
-    plan = SimpleNamespace(org="acme", marked=True)
+    plan = SimpleNamespace(org="acme", marked=True, discovery_sources={})
 
     class Embedder:
         model_name = "fake"

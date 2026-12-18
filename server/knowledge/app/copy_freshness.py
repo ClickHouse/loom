@@ -17,6 +17,12 @@ process's alone and can be lost: a miss reads the store.
 
 Fail closed: stamps that cannot be read withhold every copy address of the namespaces
 asked, for that request, and nothing is kept.
+
+An answer that reports coverage counts the copies its ranked statements withheld
+(`counted_rows`): the statement selects the withheld term's positive form as a column in
+place of filtering on it, reads twice its rows, serves the first rows that are not held
+and counts the copies of those that are, so the count stays inside the statement's own
+candidate head. A request that counts nothing sends the statement unchanged.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
@@ -36,9 +42,16 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
+from server.core.read_envelope import WithheldReason
 from server.core.ttl_cache import TtlCache
+from server.knowledge.app import coverage_tally
 from server.knowledge.domain import source_worker_schedule as schedule
-from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address, withheld_sql
+from server.knowledge.domain.assigned_source import (
+    copy_source_id,
+    held_sql,
+    is_copy_address,
+    withheld_sql,
+)
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources as store
 from server.observability import degradations
@@ -211,6 +224,12 @@ class Withheld:
     pairs: frozenset[tuple[str, str]] = frozenset()
     # The namespaces whose stamps could not be read: every copy address there is left out.
     unread: frozenset[str] = frozenset()
+    # Of `pairs`, those past the copy age bound as well: their copies are due for deletion.
+    stale: frozenset[tuple[str, str]] = frozenset()
+
+    def __bool__(self) -> bool:
+        """Whether anything is left out."""
+        return bool(self.pairs or self.unread)
 
     def hides(self, namespace: str, source_uri: str) -> bool:
         """Whether the address is left out: a copy address of an unread namespace, or
@@ -224,6 +243,71 @@ class Withheld:
         `params`; '' when nothing is left out (`withheld_sql`). The pairs are bound in
         parameters that each fit one form field of a ClickHouse request."""
         return withheld_sql(self.pairs, self.unread, params, fields=ch_params.chunks)
+
+    def held_sql(self, params: dict[str, Any]) -> tuple[str, str]:
+        """The two expressions a counted statement selects as `held` and `stale`: a row
+        `sql` leaves out, and of those a copy past the copy age bound. Bound in `params`
+        under the names `sql` binds, so one statement may carry both."""
+        return held_sql(self.pairs, self.stale, self.unread, params, fields=ch_params.chunks)
+
+
+@dataclass(frozen=True)
+class Served:
+    """The rows a counted statement serves and the copies it withheld."""
+
+    rows: list[dict[str, Any]]
+    # The distinct (namespace, address) of the held rows ranked ahead of the last served
+    # one, by reason.
+    held: dict[WithheldReason, frozenset[tuple[str, str]]]
+    # Fewer rows than asked for were served while the statement returned all it read:
+    # rows the held ones crowded out may follow, so the statement is read again.
+    short: bool
+
+
+def served_and_held(rows: Sequence[dict[str, Any]], window: int) -> Served:
+    """Of the rows of a counted statement, which reads twice `window` with the columns
+    `held` and `stale` (`Withheld.held_sql`): the first `window` rows that are not held,
+    in order, and the copies of the held rows ranked before the last of them, a stale
+    copy under `stale_copy` and any other under `unverified_copy`."""
+    served: list[dict[str, Any]] = []
+    stale: set[tuple[str, str]] = set()
+    unverified: set[tuple[str, str]] = set()
+    for row in rows:
+        if len(served) == window:
+            break
+        if not row["held"]:
+            served.append(row)
+        elif row["stale"]:
+            stale.add((row["namespace"], row["source_uri"]))
+        else:
+            unverified.add((row["namespace"], row["source_uri"]))
+    return Served(
+        served,
+        {"stale_copy": frozenset(stale), "unverified_copy": frozenset(unverified)},
+        short=len(served) < window and len(rows) >= 2 * window,
+    )
+
+
+async def counted_rows(
+    held: Withheld,
+    params: dict[str, Any],
+    window: int,
+    read: Callable[[tuple[str, str] | None], Awaitable[list[dict[str, Any]]]],
+) -> list[dict[str, Any]]:
+    """The rows of one ranked statement that reads `window` rows, counting the copies
+    it withholds into the open tally (`coverage_tally`). `read(None)` sends the
+    statement as it is, its WHERE leaving the withheld copies out; `read(terms)` sends
+    it without that term, selecting `terms` (`Withheld.held_sql`, bound in `params`) as
+    `held` and `stale` and reading twice the rows. With nothing withheld, or no tally
+    open, only `read(None)` runs. The rows served are those `read(None)` returns
+    whenever the held rows leave `window` others in the counted read; otherwise
+    `read(None)` runs as well and its rows are served, with the first read's counts."""
+    if not held or not coverage_tally.counting():
+        return await read(None)
+    served = served_and_held(await read(held.held_sql(params)), window)
+    for reason, addresses in served.held.items():
+        coverage_tally.add_withheld(reason, addresses)
+    return await read(None) if served.short else served.rows
 
 
 async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Withheld:
@@ -242,14 +326,16 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
         degradations.partial("knowledge", "copy_stamps_unread")
         return Withheld(unread=frozenset(ns for ns in namespaces if not is_reserved_name(ns)))
     bound = bound_seconds()
+    max_age = int(settings.knowledge_source_worker_copy_max_age_seconds)
     now = utc_now()
+    ages = [
+        ((namespace, source.source_id), (now - source.stamp).total_seconds())
+        for namespace, sources in found.items()
+        for source in sources
+    ]
     return Withheld(
-        pairs=frozenset(
-            (namespace, source.source_id)
-            for namespace, sources in found.items()
-            for source in sources
-            if (now - source.stamp).total_seconds() > bound
-        )
+        pairs=frozenset(pair for pair, age in ages if age > bound),
+        stale=frozenset(pair for pair, age in ages if age > max_age),
     )
 
 

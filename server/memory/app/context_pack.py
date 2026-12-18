@@ -24,11 +24,15 @@ from server.core import bm25, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
+from server.core.errors import LoomServerError
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
+from server.core.read_envelope import SERVED_STATES, Coverage, LegCoverage, present_coverage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import effective_read_scope
+from server.knowledge.app import coverage_tally
+from server.knowledge.app.coverage_sources import Sources, SourcesUnread, beside
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
     HISTORY_CUE_WORDS,
@@ -119,7 +123,7 @@ from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key
 from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
-from server.observability import degradations
+from server.observability import degradations, metrics
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_discussion import DiscussionHit
@@ -328,6 +332,12 @@ class _PackState:
     # The slot as it resolved once the sections were gathered: the plain value the
     # renders read (`ContextPackOutput.out_of_date`).
     out_of_date_slot: OutOfDateSlot | None = None
+    # Per section, the error code of its producer or renderer that failed: the section's
+    # coverage leg is `unavailable` (`_pack_coverage`).
+    failed: dict[str, str] = field(default_factory=dict)
+    # The coverage sources of the namespaces the knowledge section searched, read beside
+    # its search; None when it did not search.
+    sources: Sources | None = None
 
     async def slot_result(self) -> OutOfDateSlot | None:
         """The startup slot: None when no slot was asked for or its read failed, which
@@ -1968,8 +1978,15 @@ async def _pack_knowledge(
     from server.knowledge.app.knowledge_search import not_noise
     from server.knowledge.app.source_passages import collect
 
-    # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`).
-    return await collect(request, plan, st.input.agent, keep=not_noise())
+    # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`);
+    # the source states of the coverage while the passages are searched.
+    passages, st.sources = await beside(
+        collect(request, plan, st.input.agent, keep=not_noise()),
+        st.input.org,
+        request.namespaces,
+        mirrors=plan.discovery_sources,
+    )
+    return passages
 
 
 def _knowledge_item(
@@ -2143,13 +2160,25 @@ async def _as_listing[T](work: Awaitable[T]) -> T:
         return await work
 
 
-async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
+async def _optional_section(
+    name: str, work: Awaitable[Any], failed: dict[str, str] | None = None
+) -> Any:
+    """`work`'s answer, or None when it raised, which is noted and, in `failed`, recorded
+    under `name` by its error code."""
     try:
         return await work
     except Exception as error:  # noqa: BLE001 — a failed optional section leaves other sections available
         degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
+        if failed is not None:
+            failed[name] = _error_code(error)
         return None
+
+
+def _error_code(error: BaseException) -> str:
+    """A failed section's code in its coverage leg: a Loom error's own, else
+    `INTERNAL_ERROR`, whose text stays in the server log."""
+    return error.code if isinstance(error, LoomServerError) else "INTERNAL_ERROR"
 
 
 # Of a request's `deadline_ms`, the share its sections have, counted from the request's
@@ -2280,7 +2309,7 @@ async def _gather_sections(
     else:
         work = _section_work(st, request, plan)
     sections: dict[str, Awaitable[Any]] = {
-        name: _optional_section(name, task if name in _SEARCHES else _as_listing(task))
+        name: _optional_section(name, task if name in _SEARCHES else _as_listing(task), st.failed)
         for name, task in work.items()
     }
     if not input.reviewed_only:
@@ -2368,6 +2397,8 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         scoped_ended=prefix.scoped_ended,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
+        failed=dict(prefix.failed),
+        sources=prefix.sources,
     )
 
 
@@ -2383,6 +2414,7 @@ def _put_optional(
     except Exception as error:  # noqa: BLE001 — a failed optional renderer leaves its prefix intact
         degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
+        st.failed[name] = _error_code(error)
         return st
     if contributions is not None and staged != st:
         contributions.add(name)
@@ -2429,6 +2461,7 @@ def _render_checked_pack(
     guided = served_item_counts(rendered, shown, require_citation=True)
     # The line is the whole text when no section has any.
     text = "\n\n".join(part for part in (rendered, left_out) if part)
+    section_count = len([v for v in sections.values() if v])
     out = ContextPackOutput(
         procedure_keys=list(dict.fromkeys(st.shown_procedures)),
         procedure_keys_withheld=list(dict.fromkeys(st.withheld_procedures)),
@@ -2448,7 +2481,7 @@ def _render_checked_pack(
             if item is not None
         ],
         section_meta=section_meta,
-        section_count=len([v for v in sections.values() if v]),
+        section_count=section_count,
         truncated=truncated,
         token_budget=input.token_budget,
         mode=input.mode,
@@ -2465,6 +2498,7 @@ def _render_checked_pack(
         ),
         scoped_ended=st.scoped_ended,
         out_of_date=st.out_of_date_slot,
+        coverage=_pack_coverage(st, empty=section_count == 0),
     )
     out._served_rows = served_rows(rendered, shown, st.item_rows)
     # A listed guidance that holds a dispute mark serves the other definitions' text, so
@@ -2481,6 +2515,79 @@ def _render_checked_pack(
         for other in other_claims(item.use_guidance, receipt.namespace)
     ]
     return out
+
+
+# The sections a pack runs, in `_section_work`'s order: the order of its coverage legs.
+_PACK_SECTIONS: tuple[str, ...] = (
+    "skills",
+    "other_namespaces",
+    "working_memory",
+    "profile",
+    "namespace_health",
+    "namespace_guide",
+    "mentor",
+    "memory_stack",
+    "memories",
+    "procedures",
+    "knowledge",
+    "conversations",
+    "runs",
+)
+
+
+# The sections a request narrowed to one user or session never runs: each reads what
+# every user of the namespace wrote or called.
+_NOT_NARROWED: frozenset[str] = frozenset(
+    {"skills", "other_namespaces", "namespace_health", "mentor"}
+)
+
+
+def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
+    """The pack's coverage in the summary view: one leg per section the request asked
+    for (`only_sections`, and the flag of a section served under one) and could run (none
+    of `_NOT_NARROWED` under a narrowed request), in pack order (`_pack_leg`); the sources
+    of the namespaces its knowledge section searched; and the copies that section's reads
+    left out for their state (`coverage_tally`). `empty` says no section rendered
+    anything."""
+    from server.identity.app.request_scope import request_narrowed
+
+    input = st.input
+    narrowed = request_narrowed()
+    legs = [
+        _pack_leg(st, name)
+        for name in _PACK_SECTIONS
+        if st.wanted(name)
+        and ((flag := _ASKED_BY_FLAG.get(name)) is None or getattr(input, flag))
+        and not (narrowed and name in _NOT_NARROWED)
+    ]
+    served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
+    sources = st.sources if served and isinstance(st.sources, list) else []
+    return present_coverage(
+        legs,
+        sources=sources,
+        withheld=coverage_tally.withheld() if served else None,
+        empty=empty,
+        view="summary",
+    )
+
+
+def _pack_leg(st: _PackState, name: str) -> LegCoverage:
+    """Section `name`'s leg: skipped when `reviewed_only` left it out (`filtered_out`) or,
+    for knowledge, when the pack has no query (`no_query`); cut off when the deadline
+    stopped it; unavailable with the code of the error its producer or renderer raised;
+    partly searched when the knowledge section's source states could not be read
+    (`sources_unread`); else searched."""
+    if st.section_meta.get(name, {}).get("skipped") == "reviewed_only":
+        return LegCoverage(leg=name, state="skipped", reason="filtered_out")
+    if name == "knowledge" and not st.input.query:
+        return LegCoverage(leg=name, state="skipped", reason="no_query")
+    if name in st.cut:
+        return LegCoverage(leg=name, state="cut_off", reason="deadline")
+    if name in st.failed:
+        return LegCoverage(leg=name, state="unavailable", reason=st.failed[name])
+    if name == "knowledge" and isinstance(st.sources, SourcesUnread):
+        return LegCoverage(leg=name, state="partial", reason="sources_unread")
+    return LegCoverage(leg=name, state="searched")
 
 
 @dataclass
@@ -2540,6 +2647,7 @@ class CheckedPack:
                     direct = await self._marked(await self._direct.ordinary())
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
+                    self._prefix.failed["knowledge"] = _error_code(exc)
                     self._direct.discard()
                     self._direct = None
             if self._stack is not None:
@@ -2547,6 +2655,7 @@ class CheckedPack:
                     stack = await self._stack.ordinary()
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "memory_stack_dropped", exc)
+                    self._prefix.failed["memory_stack"] = _error_code(exc)
                     self._stack.discard()
                     self._stack = None
             self._output = _render_checked_pack(self._prefix, stack, direct)
@@ -2577,6 +2686,7 @@ class CheckedPack:
                             direct = await self._marked(await self._direct.current())
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
+                            self._prefix.failed["knowledge"] = _error_code(exc)
                             self._direct.discard()
                             self._direct, failed = None, True
                     if self._stack is not None:
@@ -2584,6 +2694,7 @@ class CheckedPack:
                             stack = await self._stack.current()
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "memory_stack_dropped", exc)
+                            self._prefix.failed["memory_stack"] = _error_code(exc)
                             self._stack.discard()
                             self._stack, failed = None, True
                     if failed or not self.fresh():
@@ -2630,6 +2741,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
             degradations.partial("context.pack", "knowledge_scope_dropped", err)
             log.warning("context.pack: knowledge scope unavailable")
+            st.failed["knowledge"] = _error_code(err)
     if input.include_knowledge and st.wanted("memory_stack") and not input.reviewed_only:
         scopes.add(input.namespace)
     plan = (
@@ -2653,10 +2765,15 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
 async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     from server.knowledge.app import source_publication
 
-    checked = await run_checked_pack(input)
-    output = await checked.current()
+    # The knowledge section's reads count the copies they leave out for their state into
+    # the pack's coverage.
+    with coverage_tally.collect():
+        checked = await run_checked_pack(input)
+        output = await checked.current()
     for proof in checked.publication_proofs():
         source_publication.retain(proof)
+    if output.coverage is not None:
+        metrics.record_coverage("context.pack", output.coverage)
     return output
 
 

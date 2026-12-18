@@ -18,6 +18,7 @@ from server.core import pg, request_work
 from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.naming import is_mirror_name, is_reserved_name
+from server.knowledge.app import coverage_tally
 from server.knowledge.domain.access_list import UNREAD, AccessList, allows, from_json
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.serving import Serving
@@ -121,6 +122,18 @@ class ReadPlan:
         at = now()
         if not self.listing_current(item.namespace, item.source_id, at=at):
             return False
+        return self._admits(item, at=at)
+
+    def readable(self, item: Admitted) -> bool:
+        """Whether the item's access list admits the reader with no time bound: its
+        listing and its group reads taken as current however old. A copy `current`
+        refuses is counted withheld for a stale list (`acl_stale`) only when this
+        admits the reader, so a count discloses no copy the reader cannot read."""
+        return self._admits(AccessEvidence.from_admitted(item), at=None)
+
+    def _admits(self, item: AccessEvidence, *, at: datetime | None) -> bool:
+        """Whether `item`'s access list admits the reader, counting the groups read
+        within the bound at `at`, or every group read with `at` None."""
         reader = self.reader
         return allows(
             item.access,
@@ -133,7 +146,7 @@ class ReadPlan:
                 for name, read_at in item.groups
                 if reader
                 and item.reader_emails == reader.emails
-                and fresh(read_at, at, settings.knowledge_source_acl_stale_seconds)
+                and (at is None or fresh(read_at, at, settings.knowledge_source_acl_stale_seconds))
             ),
         )
 
@@ -206,8 +219,6 @@ class ReadPlan:
             sid = source_id(doc["source_uri"], doc["tags"])
             key = (doc["namespace"], sid)
             original = self.sources.get(key)
-            if not self.listing_current(*key):
-                continue
             if not original or (pg.enabled() and not _head_serves(heads[pair], candidate, chunks)):
                 continue
             if chunks and not pg.enabled() and int(candidate["revision"]) != doc["revision"]:
@@ -230,6 +241,9 @@ class ReadPlan:
             )
             if self.current(item):
                 out.append(item)
+            elif self.readable(item):
+                # Refused only for its listing's or a group's age.
+                coverage_tally.add_withheld("acl_stale", [pair])
         return out
 
     async def _groups(
@@ -249,13 +263,11 @@ class ReadPlan:
         rows = await store.group_members(self.org, wanted) if wanted else []
         found: dict[tuple[str, str], dict[str, datetime]] = {}
         requested = set(wanted)
+        # A group read past the bound is kept with its time: `current` leaves it out
+        # and `readable` counts it.
         for row in rows:
             key = (row["namespace"], row["source_id"], row["group"])
-            if (
-                key not in requested
-                or row["deleted"]
-                or not fresh(row["read_at"], now(), settings.knowledge_source_acl_stale_seconds)
-            ):
+            if key not in requested or row["deleted"]:
                 continue
             members = {email.strip().lower() for email in row["members"]}
             if reader.emails.intersection(members):

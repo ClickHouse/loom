@@ -10,6 +10,7 @@ from typing import Any
 from server.auth.context import current_auth
 from server.core import scan_slots, tenant_slots
 from server.core.ch import sequential_reads
+from server.core.read_envelope import Coverage, fanout_leg, present_coverage
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
@@ -90,7 +91,7 @@ from server.memory.app.search.telemetry import (
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
 from server.memory.domain.search_sql import reads_whole_namespace
-from server.observability import degradations
+from server.observability import degradations, metrics
 
 
 async def _run_retrieval_stages(
@@ -207,7 +208,21 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     hits = [*out.results, *(out.taken_up_results or [])]
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
         render_reader_block_again(out)
+    if out.coverage is None:  # an answer for another time carries its own
+        out.coverage = _coverage(input, out)
+        metrics.record_coverage("memory.search", out.coverage)
     return out
+
+
+def _coverage(input: MemorySearchInput, out: MemorySearchOutput) -> Coverage:
+    """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
+    or partly searched with the readable namespaces left unread, past the fan-out's limit
+    or, under `taken_up`, past the third or the scope ceiling. Every path that answers
+    the op (a search, a parked page) passes here."""
+    reason = "scope_ceiling" if input.namespace_scope == "taken_up" else "fanout_limit"
+    leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
+    empty = not out.results and not out.taken_up_results
+    return present_coverage([leg], empty=empty, view=input.coverage)
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:

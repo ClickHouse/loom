@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from server.core.ch import CHClient, get_client, set_query_tag
+from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.docset import HOLDS_NEEDLE
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import lexical
@@ -174,6 +175,7 @@ def recent_statement(
     *,
     page_k: int | None,
     after: tuple[datetime, str, str, int] | None = None,
+    held: tuple[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The order statement of a search by date: the chunks under `where` whose text or
     context holds one of `params["toks"]`, or with no word whose text holds the literal
@@ -194,10 +196,14 @@ def recent_statement(
     position: a deeper page reads fewer bytes, not more. A copy is served under its
     original namespace and address, which its row does not hold, so the pass over a
     mirror's copies keeps the rows dated at or before the position's second, and its
-    caller compares the copies of that second once they are admitted."""
+    caller compares the copies of that second once they are admitted.
+
+    `held` makes the ordinary pass a statement that counts its withheld copies
+    (`assigned_source.counted_columns`)."""
     params = _named(params)
     position = ""
-    constants, limit, tail = "", "LIMIT {page_k:UInt32}", ""
+    columns, rows = counted_columns(held)
+    constants, limit, tail = columns, "LIMIT {page_k:UInt32}" + rows, ""
     if page_k is None:
         constants = ", 1.0 AS distance, 0.0 AS lexical, [] AS matched"
         limit, tail = "", "FORMAT JSONEachRow"

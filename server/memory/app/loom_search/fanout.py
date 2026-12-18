@@ -39,7 +39,14 @@ from server.core.read_envelope import (
     fanout_leg,
 )
 from server.identity.app.request_scope import request_scope
-from server.knowledge.app import live_search, repo_docs, source_publication
+from server.knowledge.app import (
+    coverage_sources,
+    coverage_tally,
+    live_search,
+    repo_docs,
+    source_publication,
+)
+from server.knowledge.app.knowledge_search import knowledge_leg, merged_coverage
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
 from server.live.domain.model import LegResult
@@ -171,9 +178,9 @@ def profile_hit_matches(query: str, label: str, value: str) -> bool:
 
 def knowledge_above_floor(
     knowledge: dict[str, Any], min_similarity: float | None = None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], int]:
     """The knowledge section with hits below `min_similarity` (default
-    `mcp_loom_search_knowledge_min_similarity`) dropped; a hit with no
+    `mcp_loom_search_knowledge_min_similarity`) dropped, and how many were; a hit with no
     similarity field stays."""
     if min_similarity is None:
         from server.settings import settings
@@ -181,7 +188,7 @@ def knowledge_above_floor(
         min_similarity = float(settings.mcp_loom_search_knowledge_min_similarity)
     hits = knowledge.get("results")
     if not isinstance(hits, list) or min_similarity <= 0:
-        return knowledge
+        return knowledge, 0
     kept = [
         h
         for h in hits
@@ -189,7 +196,7 @@ def knowledge_above_floor(
         or h.get("similarity") is None
         or float(h.get("similarity") or 0.0) >= min_similarity
     ]
-    return {**knowledge, "results": kept}
+    return {**knowledge, "results": kept}, len(hits) - len(kept)
 
 
 _FloorMode = Literal["readmit", "ids_only", "drop"]
@@ -273,6 +280,11 @@ async def _run_knowledge(
     return await repo_docs.run_repo_search(prepared, plan)
 
 
+# The key of the knowledge section that counts the hits the similarity floor dropped;
+# absent when none was.
+BELOW_FLOOR_DROPPED = "below_floor_dropped"
+
+
 async def _filtered_knowledge(
     first: KnowledgeSearchOutput,
     widen: Callable[[int], Awaitable[KnowledgeSearchOutput]],
@@ -280,20 +292,27 @@ async def _filtered_knowledge(
     top_k: int,
 ) -> dict[str, Any]:
     know = first.model_dump()
+    covered = first.coverage
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        wider = (await widen(k)).model_dump()
+        nonlocal covered
+        found = await widen(k)
+        wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
         # leaves the answer incomplete; other metadata belongs to the first pass.
         know["reranked_by"] = wider["reranked_by"]
-        if "coverage" in wider:
-            know["coverage"] = wider["coverage"]
+        covered = merged_coverage(covered, found.coverage)
         return list(wider["results"])
 
     know["results"] = await served_hits(
         know["results"], expanded, lambda hit: hit["tags"], request_rule_agent(agent), top_k
     )
-    return knowledge_above_floor(know)
+    if covered is not None:
+        know["coverage"] = covered.model_dump()
+    section, below = knowledge_above_floor(know)
+    if below:
+        section[BELOW_FLOOR_DROPPED] = below
+    return section
 
 
 async def _ordinary_knowledge(
@@ -541,18 +560,37 @@ class _KnowledgeSection:
     async def run(self, plan: SearchPlan) -> SectionResult:
         assert plan.knowledge is not None  # build_plan prepares it whenever the section runs
         prepared, read = plan.knowledge
-        first = await _run_knowledge(prepared, read)
+        # The source states of the coverage are read while the search runs.
+        first, sources = await coverage_sources.beside(
+            _run_knowledge(prepared, read),
+            plan.org,
+            prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
+            mirrors=read.discovery_sources,
+        )
         if read.marked:
-            return _searched(self.name, first)
-        return await _knowledge_result(first, read, plan.agent)
+            return _searched(self.name, (first, sources))
+        return await _knowledge_result(first, read, plan.agent, sources)
 
 
 async def _knowledge_result(
-    first: repo_docs.RepoSearch, read: ReadPlan, agent: str
+    first: repo_docs.RepoSearch, read: ReadPlan, agent: str, sources: coverage_sources.Sources
 ) -> SectionResult:
-    """The knowledge section served from its search `first` and source access `read`."""
+    """The knowledge section served from its search `first` and source access `read`,
+    with the coverage `sources` read beside the search. Its leg is the search's
+    (`knowledge_leg`), and the hits the similarity floor dropped are a trim of the
+    answer; the search's own coverage block is not served in the section."""
     section = await _published_knowledge(first, read, agent)
-    return _searched("knowledge", section, section.get("namespaces_skipped") or [])
+    rendered = section.pop("coverage", None)
+    leg = knowledge_leg(
+        Coverage.model_validate(rendered) if rendered else None,
+        section.get("namespaces_skipped") or [],
+        sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
+    )
+    result = SectionResult("knowledge", section, leg)
+    result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
+    if not isinstance(sources, coverage_sources.SourcesUnread):
+        result.sources = list(sources)
+    return result
 
 
 class _ProfileSection:
@@ -785,17 +823,24 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     reviewed_only = plan.input.reviewed_only
     sections_deadline = deadline if mirrored is None else Earlier(deadline, PUBLICATION_RESERVE_S)
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
-    with nullcontext() if mirrored is None else private_work(), scan_slots.counting(plan.org):
+    with (
+        nullcontext() if mirrored is None else private_work(),
+        scan_slots.counting(plan.org),
+        coverage_tally.collect() as tally,
+    ):
         results = {r.name: r for r in await run_sections(plan, sections_deadline)}
         _raise_fatal(results.values(), reviewed_only=reviewed_only)
         knowledge = results.get("knowledge")
         if mirrored is not None and knowledge is not None and knowledge.leg.state in SERVED_STATES:
-            first, read = knowledge.value, mirrored
+            (first, sources), read = knowledge.value, mirrored
             knowledge = await finish_section(
-                knowledge, lambda: _knowledge_result(first, read, plan.agent), deadline
+                knowledge, lambda: _knowledge_result(first, read, plan.agent, sources), deadline
             )
             _raise_fatal([knowledge], reviewed_only=reviewed_only)
             results["knowledge"] = knowledge
+        if knowledge is not None and knowledge.leg.state in SERVED_STATES:
+            # The copies the documents leg's reads left out for their state.
+            knowledge.withheld = tally.counts()
         note_dropped(results.values())
 
         # The QA verdict leads when the question is a defect report.

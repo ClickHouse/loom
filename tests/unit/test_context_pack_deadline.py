@@ -3,7 +3,10 @@ served, and a section still running then is left out and named."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
+import textwrap
 from datetime import UTC, datetime
 from typing import Any
 
@@ -95,6 +98,12 @@ async def test_a_stopped_memories_section_names_the_decisions_it_would_have_writ
     assert _sections(out) == ["procedures"]
     assert out.partial_reason == "deadline 200 ms: memories, decisions not finished"
     assert legs.stopped == ["memories"]
+    # The coverage names the cut section; `decisions` is written by `memories`, no leg.
+    assert out.coverage is not None and not out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "cut_off", "deadline"),
+        ("procedures", "searched", None),
+    ]
 
 
 async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
@@ -109,6 +118,8 @@ async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
+    assert out.coverage is not None and out.coverage.complete
+    assert [leg.leg for leg in out.coverage.legs] == ["memories", "procedures"]
 
 
 async def test_without_a_deadline_the_pack_waits_for_every_section(
@@ -329,3 +340,32 @@ async def test_a_late_home_answer_is_served_beside_a_slow_taken_up_read(
     assert 0.7 <= waited < 0.75, "the home answer came late, and the pack inside its share"
     assert "taken_up_memories" not in out.sections
     assert "memory.search: taken_up_namespace_dropped (team)" in degradations.current()
+
+
+async def test_a_section_that_raised_is_named_unavailable_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legs = _Legs(monkeypatch)
+    legs.release["memories"].set()
+
+    async def failing(st: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(context_pack, "_pack_procedures", failing)
+    out = await handle_context_pack(_request())
+
+    assert out.coverage is not None and not out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "searched", None),
+        ("procedures", "unavailable", "INTERNAL_ERROR"),
+    ]
+
+
+def test_the_coverage_lists_sections_in_the_order_their_producers_run() -> None:
+    """`_PACK_SECTIONS` is the producers' order; a section added to one and not the
+    other would go unlisted or be listed out of order."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(context_pack._section_work)))
+    [returned] = [n.value for n in ast.walk(tree) if isinstance(n, ast.Return)]
+    assert isinstance(returned, ast.Dict)
+    keys = tuple(k.value for k in returned.keys if isinstance(k, ast.Constant))
+    assert keys == context_pack._PACK_SECTIONS

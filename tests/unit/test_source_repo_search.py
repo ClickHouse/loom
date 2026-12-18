@@ -594,7 +594,7 @@ async def test_a_merged_answer_is_incomplete_when_either_ranking_read_a_sample(
     for ns, score in (("home", 0.9), ("repo", 0.8)):
         output = KnowledgeSearchOutput(results=[hit(ns, score, ns)], embedding_model="m")
         if ns == sampled:
-            output.coverage = search._sampled_coverage()
+            output.coverage = search.searched_coverage("capped", hits=1)
         children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
     out = repo_docs.RepoSearch(request, *children).output
     assert [h.source_uri for h in out.results] == ["home", "repo"]

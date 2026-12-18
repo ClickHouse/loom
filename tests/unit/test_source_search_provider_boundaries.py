@@ -55,6 +55,7 @@ async def test_lost_provider_proof_rebuilds_the_whole_ordinary_search_reply(
 
     plan = SimpleNamespace(
         org="acme",
+        discovery_sources={},
         marked=True,
         failed=False,
         unread=False,

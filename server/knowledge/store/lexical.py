@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from server.core import bm25
 from server.core.vectors.search_settings import vector_search_settings
+from server.knowledge.domain.assigned_source import counted_columns
 
 # The words a chunk is scored in: its context's and its text's, split once.
 WORDS = "arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc))"
@@ -118,25 +119,32 @@ def score_sql() -> str:
 
 
 async def ranked(
-    ch: _Reader, where: list[str], params: dict[str, Any], *, window: int
+    ch: _Reader,
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    window: int,
+    held: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The first `window` candidate keys under `where` by score, then by key: each
     one's key, its score and the score's bits, which say whether two keys tie. The
     table is a plain MergeTree, so one key can hold several rows; the statement keeps
     the best-scored row of each, so a key takes one place of the window. It names
     neither the vector nor `content`; the token guard lets the text indexes skip the
-    parts and granules that hold no query token."""
+    parts and granules that hold no query token. `held` makes it a statement that
+    counts its withheld copies (`assigned_source.counted_columns`)."""
     where, params = guarded(where, params)
+    columns, rows = counted_columns(held)
     return await ch.query_all(
         f"""
         WITH {WORDS} AS words
         SELECT {KEY}, {score_sql()} AS lexical,
-            reinterpretAsUInt64(lexical) AS lexical_bits
+            reinterpretAsUInt64(lexical) AS lexical_bits{columns}
         FROM loom.chunks
         WHERE {" AND ".join([*where, CANDIDATE, HAS_TEXT])}
         ORDER BY lexical DESC, {KEY}
         LIMIT 1 BY {KEY}
-        LIMIT {{window:UInt32}}
+        LIMIT {{window:UInt32}}{rows}
         """,
         # The ranking names no vector: the query's is not sent with it.
         params={**_without(params, "q", "top_k"), "window": int(window)},

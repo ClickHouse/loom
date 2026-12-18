@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
@@ -89,6 +89,16 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "skills": "skills",
     "live": "live sources",
+    # The sections of a context pack that no search names otherwise.
+    "other_namespaces": "other namespaces",
+    "working_memory": "working memory",
+    "namespace_health": "namespace health",
+    "namespace_guide": "the namespace guide",
+    "mentor": "mentor notes",
+    "memory_stack": "the memory stack",
+    "memories": "memories",
+    "procedures": "procedures",
+    "runs": "runs",
 }
 LIVE_LEG_WORDS: Final = "live source"
 # Why a leg is in the state it is, in words. A leg that failed may carry an error code
@@ -407,7 +417,7 @@ def coverage_trim(cov: Coverage, reason: TrimmedReason, n: int) -> None:
         cov.trimmed[reason] = cov.trimmed.get(reason, 0) + n
 
 
-def _selected(legs: Iterable[LegCoverage]) -> list[LegCoverage]:
+def selected_legs(legs: Iterable[LegCoverage]) -> list[LegCoverage]:
     """The legs the request selected: every leg but those it narrowed away."""
     return [leg for leg in legs if not _narrowed(leg)]
 
@@ -441,7 +451,7 @@ def finish_coverage(
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
     out.complete = (
-        all(leg.state == "searched" for leg in _selected(out.legs))
+        all(leg.state == "searched" for leg in selected_legs(out.legs))
         and all(s.state == "current" for s in out.sources)
         and not out.withheld
         and past_complete is not False
@@ -450,6 +460,31 @@ def finish_coverage(
     if view == "summary":
         _summary_view(out, vector_method)
     return out
+
+
+def present_coverage(
+    legs: Iterable[LegCoverage],
+    *,
+    sources: Iterable[SourceCoverage] = (),
+    withheld: Mapping[WithheldReason, int] | None = None,
+    trimmed: Mapping[TrimmedReason, int] | None = None,
+    empty: bool,
+    view: CoverageView,
+    vector_method: str | None = None,
+) -> Coverage:
+    """The finished coverage (`view`) of a read of the present: `legs` in their order,
+    the `sources` it drew on, the copies it `withheld` and the items a request option
+    `trimmed`, by reason. Every read that answers what is held now builds its block
+    here. `empty` says the answer holds no item."""
+    cov = Coverage(complete=True, summary="")
+    for leg in legs:
+        coverage_add_leg(cov, leg)
+    cov.sources.extend(sources)
+    for reason, n in (withheld or {}).items():
+        coverage_withhold(cov, reason, n)
+    for why, n in (trimmed or {}).items():
+        coverage_trim(cov, why, n)
+    return finish_coverage(cov, empty=empty, view=view, vector_method=vector_method)
 
 
 def fanout_leg(
@@ -469,10 +504,7 @@ def fanout_coverage(
     """The finished coverage (`view`) of a read with one leg over the caller's
     namespaces (`fanout_leg`, cut by the fan-out's limit). `hits` counts what the answer
     holds."""
-    one = fanout_leg(leg, unread, hits=hits)
-    return finish_coverage(
-        Coverage(complete=True, legs=[one], summary=""), empty=hits == 0, view=view
-    )
+    return present_coverage([fanout_leg(leg, unread, hits=hits)], empty=hits == 0, view=view)
 
 
 def _summary_view(cov: Coverage, vector_method: str | None) -> None:
@@ -591,7 +623,7 @@ def _folded_live_sources(legs: list[LegCoverage]) -> list[LegCoverage]:
 
 
 def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
-    selected = _selected(legs)
+    selected = selected_legs(legs)
     searched = [leg_words(leg.leg) for leg in selected if leg.state == "searched"]
     partly = [leg_phrase(leg.leg, None, leg.reason) for leg in selected if leg.state == "partial"]
     missed = [

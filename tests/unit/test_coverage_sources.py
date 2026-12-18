@@ -1,0 +1,173 @@
+"""The sources a search's coverage lists (`coverage_sources`): one read per namespace for
+the cache's life, a failed read kept nowhere and answered as unread, a mirrored source
+listed only to a caller whose source access lists it, and the read stopped when the
+search fails."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from server.core.datetimes import utc_now
+from server.knowledge.app import coverage_sources
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import sources as store
+from server.observability import degradations
+from server.settings import settings
+
+# The module's own read: the unit conftest swaps it for one that finds no source.
+REAL_READ = coverage_sources._read
+ORG = "acme"
+
+
+def _src(name: str, namespace: str = "team", **changes: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org=ORG, namespace=namespace, name=name, kind="web", source_id=f"id-{name}", **changes
+    )
+
+
+class _Store:
+    """The two store reads `_read` makes, counted."""
+
+    def __init__(self, sources: list[KnowledgeSource], states: dict[str, str]) -> None:
+        self.sources = sources
+        self.states = states
+        self.calls: list[str] = []
+        self.fail: Exception | None = None
+
+    async def active_sources_in(self, org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        self.calls.append("sources")
+        if self.fail is not None:
+            raise self.fail
+        return [s for s in self.sources if s.namespace in namespaces]
+
+    async def read_states_of(
+        self, org: str, sources: dict[tuple[str, str], str]
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        self.calls.append("states")
+        return {
+            (ns, name): {"state_value": "", "detail": self.states[name]}
+            for ns, name in sources
+            if name in self.states
+        }
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    synced = json.dumps({"status": "ok", "last_synced_at": utc_now().isoformat()})
+    old = (utc_now() - timedelta(days=30)).isoformat()
+    held = _Store(
+        [_src("wiki"), _src("archive"), _src("drive", access=MIRRORED_ACCESS), _src("x", "ops")],
+        {
+            "wiki": synced,
+            "archive": json.dumps({"status": "ok", "last_synced_at": old}),
+            "drive": synced,
+        },
+    )
+    monkeypatch.setattr(coverage_sources, "_read", REAL_READ)
+    monkeypatch.setattr(store, "active_sources_in", held.active_sources_in)
+    monkeypatch.setattr(store, "read_states_of", held.read_states_of)
+    return held
+
+
+async def test_sources_list_not_current_first_then_by_name(fake: _Store) -> None:
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert isinstance(got, list)
+    assert [(s.name, s.state) for s in got] == [("archive", "behind"), ("wiki", "current")]
+
+
+async def test_a_warm_cache_reads_nothing(fake: _Store) -> None:
+    await coverage_sources.coverage_sources(ORG, ["team", "ops"])
+    assert fake.calls == ["sources", "states"]
+    again = await coverage_sources.coverage_sources(ORG, ["team", "ops"])
+    assert fake.calls == ["sources", "states"]
+    assert [s.name for s in again] == ["archive", "x", "wiki"]  # type: ignore[union-attr]
+
+
+async def test_a_namespace_with_no_source_is_kept_too(fake: _Store) -> None:
+    assert await coverage_sources.coverage_sources(ORG, ["empty"]) == []
+    assert await coverage_sources.coverage_sources(ORG, ["empty"]) == []
+    assert fake.calls == ["sources"]
+
+
+async def test_states_are_judged_on_every_call(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept row is judged again, so a changed interval applies without a read."""
+    await coverage_sources.coverage_sources(ORG, ["team"])
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 86_400 * 30)
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert {s.name: s.state for s in got} == {"archive": "current", "wiki": "current"}  # type: ignore[union-attr]
+    assert fake.calls == ["sources", "states"]
+
+
+async def test_the_cache_lives_as_long_as_the_runtime_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "runtime_overrides_refresh_seconds", 7)
+    assert coverage_sources._cache.ttl_s == 7
+
+
+async def test_a_failed_read_answers_unread_and_keeps_nothing(fake: _Store) -> None:
+    fake.fail = ConnectionError("store down")
+    degradations.begin()
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert isinstance(got, coverage_sources.SourcesUnread)
+    assert any("coverage_sources_unread" in n for n in degradations.current())
+    fake.fail = None
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert isinstance(got, list) and len(got) == 2
+    assert fake.calls == ["sources", "sources", "states"]
+
+
+async def test_a_mirrored_source_is_listed_only_when_the_caller_reads_it(fake: _Store) -> None:
+    unlisted = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert "drive" not in {s.name for s in unlisted}  # type: ignore[union-attr]
+    listed = await coverage_sources.coverage_sources(
+        ORG, ["team"], mirrors={("mirror-1", "id-drive"): "team"}
+    )
+    assert "drive" in {s.name for s in listed}  # type: ignore[union-attr]
+    elsewhere = await coverage_sources.coverage_sources(
+        ORG, ["team"], mirrors={("mirror-1", "id-drive"): "ops"}
+    )
+    assert "drive" not in {s.name for s in elsewhere}  # type: ignore[union-attr]
+
+
+async def test_a_reserved_namespace_holds_no_source(fake: _Store) -> None:
+    assert await coverage_sources.coverage_sources(ORG, ["acl-" + "0" * 24]) == []
+    assert fake.calls == []
+
+
+async def test_beside_answers_the_work_and_the_sources(fake: _Store) -> None:
+    async def work() -> str:
+        return "found"
+
+    found, sources = await coverage_sources.beside(work(), ORG, ["team"])
+    assert found == "found"
+    assert [s.name for s in sources] == ["archive", "wiki"]  # type: ignore[union-attr]
+
+
+async def test_beside_stops_the_read_when_the_work_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def slow(org: str, namespaces: list[str]) -> dict[str, tuple[()]]:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+        return {}
+
+    async def failing() -> None:
+        await started.wait()
+        raise RuntimeError("search failed")
+
+    monkeypatch.setattr(coverage_sources, "_read", slow)
+    with pytest.raises(RuntimeError, match="search failed"):
+        await coverage_sources.beside(failing(), ORG, ["team"])
+    assert stopped.is_set()

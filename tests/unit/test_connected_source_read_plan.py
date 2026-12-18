@@ -10,8 +10,10 @@ import httpx
 import pytest
 
 from server.auth.context import current_auth_var
+from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
 from server.knowledge.app import connected_accounts as accounts
+from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.operations.base import Role, grant_rank
@@ -203,3 +205,80 @@ async def test_a_replaced_registration_cannot_join_an_existing_discovery_plan(wo
         assert await plan.check([_candidate()], chunks=True) == []
         assert not plan.current(admitted)
         assert plan.discovery_sources == {(_MIRROR, _SID): "shared-space"}
+
+
+def _group_read(state: Any, monkeypatch: pytest.MonkeyPatch, *, members: list[str]) -> None:
+    """The document readable through one group, whose members were read a year ago."""
+    state.document["access_json"] = to_json(AccessList(groups=("staff@example.com",)))
+
+    async def group_members(org: str, wanted: list[tuple[str, str, str]]) -> list[dict]:
+        return [
+            {
+                "namespace": ns,
+                "source_id": sid,
+                "group": group,
+                "members": members,
+                "deleted": False,
+                "read_at": datetime(2020, 1, 1, tzinfo=UTC),
+            }
+            for ns, sid, group in wanted
+        ]
+
+    monkeypatch.setattr(app.store, "group_members", group_members)
+
+
+async def test_a_copy_refused_for_its_group_reads_age_is_counted_withheld(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader the access list admits is told its copy was held back for a stale list;
+    fails when the age check drops the copy before the count, or counts it twice."""
+    state, _bag = world
+    _group_read(state, monkeypatch, members=["reader@example.com"])
+    with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
+        plan = await app.prepare("team", ["shared-space"])
+        assert await plan.check([_candidate()], chunks=True) == []
+        assert await plan.check([_candidate()], chunks=True) == []
+    assert tally.counts() == {"acl_stale": 1}
+
+
+async def test_a_stale_copy_the_reader_could_not_read_is_counted_nowhere(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count discloses nothing: a copy whose access list leaves the reader out is
+    not counted, however old its group read."""
+    state, _bag = world
+    _group_read(state, monkeypatch, members=["someone@example.com"])
+    with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
+        plan = await app.prepare("team", ["shared-space"])
+        assert await plan.check([_candidate()], chunks=True) == []
+    assert tally.counts() == {}
+
+
+async def test_a_current_copy_is_counted_nowhere(world) -> None:
+    with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
+        plan = await app.prepare("team", ["shared-space"])
+        assert len(await plan.check([_candidate()], chunks=True)) == 1
+    assert tally.counts() == {}
+
+
+def test_a_stale_group_read_still_reads_as_readable() -> None:
+    """`readable` takes every group read as current, so a copy refused only for its
+    group's age is counted; `current` still refuses it."""
+    at = datetime(2025, 1, 1, tzinfo=UTC)
+    reader = ReaderIdentity("lee", frozenset({"lee@example.com"}), frozenset())
+    plan = app.ReadPlan("acme", listing_starts={(_MIRROR, _SID): at}, reader=reader)
+    document = {"namespace": _MIRROR, "source_uri": _URI, "tags": ["source-id:" + _SID]}
+
+    def item(groups: tuple[str, ...]) -> app.Admitted:
+        return app.Admitted(
+            "team",
+            _candidate(),
+            document,
+            AccessList(groups=groups),
+            groups=(("staff@example.com", at),),
+            reader_emails=reader.emails,
+        )
+
+    assert plan.readable(item(("staff@example.com",)))
+    assert not plan.current(item(("staff@example.com",)))
+    assert not plan.readable(item(("other@example.com",)))

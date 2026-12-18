@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, CoverageView
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
@@ -516,6 +516,9 @@ class MemorySearchInput(BaseModel):
     # Keep only rows dated at or before this time, by the date `since` compares; one
     # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
     until: AwareDatetime | None = None
+    # How much the coverage block lists: `summary` keeps it within 1,000 characters,
+    # `full` lists every namespace; default `summary`.
+    coverage: CoverageView = "summary"
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
@@ -976,7 +979,7 @@ class MemorySearchOutput(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.reinforcement is None:
             data.pop("reinforcement", None)
-        # `coverage` only on an answer to a request that sent a time field.
+        # `coverage` only on an answer that sets it: the op's own answer always does.
         if self.coverage is None:
             data.pop("coverage", None)
         if not self.identity:
@@ -999,8 +1002,9 @@ class MemorySearchOutput(BaseModel):
     # took up, highest similarity first, each with its `namespace` and `author`. They
     # are apart from `results`, which are those of scope "this". Empty otherwise.
     taken_up_results: list[_MemorySearchHit] = Field(default_factory=list)
-    # What an answer for another time covers and what it may leave out; only on an
-    # answer to a request that sent a time field.
+    # What the answer covers and may leave out: the memory leg, partly searched with the
+    # readable namespaces a limit left unread, and one sentence. An answer to a request
+    # that sent a time field carries the past-time block instead.
     coverage: Coverage | None = None
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,

@@ -8130,6 +8130,11 @@ fn context_pack() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "context.pack:out_of_date"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "context.pack:coverage"
+    );
 }
 #[test]
 fn context_offload() {

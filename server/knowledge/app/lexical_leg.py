@@ -89,12 +89,12 @@ _Id = tuple[int, int]
 # every chunk's text) or `capped` (a sample of a namespace's postings). The first held
 # names a merged page or a request.
 LexicalPath = Literal["capped", "pruned", "exhaustive"]
-_PATHS: tuple[LexicalPath, ...] = ("capped", "pruned", "exhaustive")
+PATHS: tuple[LexicalPath, ...] = ("capped", "pruned", "exhaustive")
 
 
 def _first_path(paths: Iterable[LexicalPath | None]) -> LexicalPath | None:
     held = set(paths)
-    return next((path for path in _PATHS if path in held), None)
+    return next((path for path in PATHS if path in held), None)
 
 
 @dataclass(frozen=True)
@@ -379,7 +379,8 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     statement returns rows, so a key repeated among a group's nearest rows fills its
     places once and the page is shorter by the repeats."""
     # served: hidden_text.served
-    where, common = await search._where(q, ch)
+    scope, common, held = await search._scope(q, ch)
+    where = search._leaving_out(scope, common, held)
     scored = {
         **common,
         "toks": q.tokens,
@@ -387,7 +388,15 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         "avgdl": float(q.avgdl),
     }
     window = _PAGES_RANKED * int(q.top_k)
-    ranking = await lexical.ranked(ch, where, scored, window=window)
+
+    async def rank(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        # served: hidden_text.served
+        return await lexical.ranked(
+            ch, where if counted is None else scope, scored, window=window, held=counted
+        )
+
+    # An answer that reports coverage counts the copies the ranking withheld.
+    ranking = await copy_freshness.counted_rows(held, scored, window, rank)
     plan = ranked_page.plan(
         [int(r["lexical_bits"]) for r in ranking], top_k=int(q.top_k), window=window
     )

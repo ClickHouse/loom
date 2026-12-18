@@ -313,6 +313,19 @@ cut); both are `null` on a row of another operation and on a pack row that holds
 The dashboard's Flow page shows the median `out_pack_tokens` of an agent's packs in a
 namespace over seven days.
 
+A successful `search.query`, `knowledge.search`, `memory.search` or `context.pack` row
+carries its answer's coverage in `args`:
+
+| Ledger key              | Meaning                                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `out_coverage_complete` | `true` or `false`: the block's `complete`                                                                                                                          |
+| `out_coverage_legs`     | Each leg as `leg=state` or `leg=state:reason`, joined by `,` (`memory=searched,knowledge=partial:fanout_limit`), bounded at 400 characters with `,+N` for the rest |
+
+The keys hold leg names, states and reason codes, never a namespace or source name: a
+named live source's leg is `live`. A row marked private holds neither key.
+`loom.search.coverage_incomplete` counts the same incomplete answers by reason
+([retrieval quality](#retrieval-quality)).
+
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval
 handler's trace snapshot, including inline lesson reads. Concurrent spans can
@@ -730,6 +743,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
 | `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
 | `loom.search.lexical_capped`            | counter   | requests whose document search ranked a sample: a needed word held more postings in a namespace than the cap; once a request                                                                    |
+| `loom.search.coverage_incomplete`       | counter   | answers of `search.query`, `knowledge.search`, `memory.search` and `context.pack` whose coverage is not complete, by `loom.operation` and `reason`, once per reason                             |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
 | `loom.knowledge.keys_tie_group`         | counter   | ranked exact-key pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                          |
 | `loom.knowledge.lexical_rank`           | counter   | namespaces the lexical leg of `knowledge.search` ranked, by `method`: `postings` or `text`                                                                                                      |
@@ -767,6 +781,15 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   A request counts once, however many document searches it ran: `search.query` searches
   the repository's documents beside the addressed namespace's and can search again
   wider. Raising the setting reads more of the word's postings for each search.
+- `reason` of `loom.search.coverage_incomplete`: `leg_<state>` for a corpus the request
+  selected that was not fully searched (`leg_partial`, `leg_cut_off`, `leg_unavailable`
+  and the other leg states), `source_<state>` for a source that is not current
+  (`source_behind`, `source_not_syncing`, `source_paused`, `source_unknown`) and
+  `withheld_<reason>` for copies left out for their state (`withheld_unverified_copy`,
+  `withheld_stale_copy`, `withheld_acl_stale`). An answer counts once for each of its
+  reasons; a complete answer counts nothing
+  ([read envelope](../../reference/read-envelope.md#coverage)). The same answers carry
+  `out_coverage_complete` and `out_coverage_legs` in `loom.agent_events`.
 
 ### Memory writes
 

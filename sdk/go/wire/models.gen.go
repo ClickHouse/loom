@@ -4768,6 +4768,7 @@ type ContextPackOutput struct {
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
 	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
 	OutOfDate             Optional[OutOfDateSlot]                `json:"out_of_date,omitempty"`
+	Coverage              Optional[Coverage]                     `json:"coverage,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -10359,6 +10360,7 @@ type KnowledgeSearchInput struct {
 	Glossary           *bool            `json:"glossary,omitempty"`
 	GlossaryNamespaces *[]string        `json:"glossary_namespaces,omitempty"`
 	LiveSources        *[]LiveSourceRef `json:"live_sources,omitempty"`
+	Coverage           *string          `json:"coverage,omitempty"`
 	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
 }
 
@@ -15083,6 +15085,7 @@ type MemorySearchInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
+	Coverage                      *string            `json:"coverage,omitempty"`
 }
 
 // MemorySearchOutput is the response from memory.search.
@@ -15225,6 +15228,7 @@ type MemorySearchTraceInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
+	Coverage                      *string            `json:"coverage,omitempty"`
 }
 
 // MemorySearchTraceLogInput is the request to memory.search_trace_log.

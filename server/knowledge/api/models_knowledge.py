@@ -23,7 +23,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, CoverageView, SourceCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -656,6 +656,9 @@ class KnowledgeSearchInput(BaseModel):
             "each. Empty runs no live search."
         ),
     )
+    # How much the coverage block lists: `summary` keeps it within 1,000 characters,
+    # `full` lists every source and namespace; default `summary`.
+    coverage: CoverageView = "summary"
     # Hidden text
     # Also return text the original file hid (white text, hidden runs, invisible PDF
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
@@ -790,8 +793,10 @@ class KnowledgeSearchOutput(BaseModel):
     # when the request named none. It is not paged: a request that sends `cursor` and
     # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
-    # What an answer covers and may leave out; only on an answer to a request that sent
-    # `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`).
+    # What the answer covers and may leave out: the documents leg, the sources of the
+    # namespaces read and how current each is, the copies left out for their state, and
+    # one sentence. An answer to a request that sent `known_as_of` carries the past-time
+    # block instead.
     coverage: Coverage | None = None
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
@@ -804,6 +809,10 @@ class KnowledgeSearchOutput(BaseModel):
     _missed: bool = PrivateAttr(default=False)
     # The live legs of the `live` section, as served: its read receipts. Not served.
     _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
+    # Not on the wire: the sources of the namespaces searched, read beside the search,
+    # and whether that read failed; the op's handler puts them in `coverage`.
+    _sources: list[SourceCoverage] = PrivateAttr(default_factory=list)
+    _sources_unread: bool = PrivateAttr(default=False)
 
     @property
     def query_vec(self) -> list[float]:
@@ -822,7 +831,7 @@ class KnowledgeSearchOutput(BaseModel):
         # carries the key.
         if "next_cursor" not in self.model_fields_set:
             data.pop("next_cursor", None)
-        # `coverage` only on an answer that sets it.
+        # `coverage` only on an answer that sets it: a search's own answer always does.
         if self.coverage is None:
             data.pop("coverage", None)
         if self.glossary is None:

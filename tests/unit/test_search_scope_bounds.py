@@ -1794,6 +1794,21 @@ async def test_a_count_at_the_ceiling_serves_and_one_past_it_refuses(
         await _op_search(_whole())
 
 
+async def test_every_memory_search_answer_carries_its_coverage(ceiling: SimpleNamespace) -> None:
+    """The op's answer ends with one finished block: its memory leg, and for an empty
+    answer the sentence that says so."""
+    from server.core.read_envelope import ABSENCE_SENTENCE
+
+    await _keep(ceiling.counts, 10)
+    out = await _op_search(_whole())
+    assert out.coverage is not None and out.coverage.complete
+    assert [(leg.leg, leg.state, leg.hits) for leg in out.coverage.legs] == [
+        ("memory", "searched", 0)
+    ]
+    assert out.coverage.summary.endswith(ABSENCE_SENTENCE)
+    assert "coverage" in out.model_dump()
+
+
 @pytest.mark.parametrize(
     "fields",
     [
