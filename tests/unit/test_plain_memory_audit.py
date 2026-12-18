@@ -375,45 +375,59 @@ async def test_a_non_searchable_write_answers_its_row_active(plain: Any, kind: s
     assert out.status == "active"
 
 
+_EPISODIC_LINE = (
+    "not_searchable: memory_type 'episodic' is stored without an embedding, so "
+    "memory.search never returns it; memory.get reads it by key. Write 'semantic' for "
+    "a memory to recall by search."
+)
+_PROFILE_LINE = (
+    "not_searchable: memory.search leaves out memory_type 'profile'; profile.render "
+    "and search.query (loom_search over MCP) serve it, and memory.get reads it by key."
+)
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize(
-    ("kind", "said"),
+    ("sent", "classified", "said"),
     [
-        (
-            "episodic",
-            "not_searchable: memory_type 'episodic' is stored without an embedding, so "
-            "memory.search never returns it; memory.get reads it by key. Write 'semantic' for "
-            "a memory to recall by search.",
-        ),
-        (
-            "profile",
-            "not_searchable: memory.search leaves out memory_type 'profile'; profile.render "
-            "and search.query (loom_search over MCP) serve it, and memory.get reads it by key.",
-        ),
-        ("semantic", None),
+        ("episodic", "", _EPISODIC_LINE),
+        ("profile", "", _PROFILE_LINE),
+        ("semantic", "", None),
+        ("semantic", "episodic", _EPISODIC_LINE),
+        ("episodic", "semantic", None),
     ],
 )
 async def test_a_write_says_when_memory_search_leaves_its_type_out(
-    monkeypatch: pytest.MonkeyPatch, kind: str, said: str | None, dry_run: bool
+    monkeypatch: pytest.MonkeyPatch, sent: str, classified: str, said: str | None, dry_run: bool
 ) -> None:
-    """Where only the server log said so, a dry run included: an episodic row belongs in
-    `semantic` to be recalled, while a profile row has its own readers, so it is not told
-    to become a duplicate semantic row."""
-    from server.memory.api.models_crud import MemorySetOutput
-    from server.memory.app import write
+    """Where only the server log said so, a dry run included, by the type the classify
+    hook resolved: an episodic row belongs in `semantic` to be recalled, while a profile
+    row has its own readers, so it is not told to become a duplicate semantic row."""
+    from server.memory.app import classify, namespace_types, write
+    from tests.unit.memory_store import MemoryStore, wire_memory_store
 
-    async def handled(input: Any, **kwargs: Any) -> MemorySetOutput:
-        return MemorySetOutput(version=0 if dry_run else 7, noop=dry_run, dry_run=dry_run)
+    wire_memory_store(monkeypatch, MemoryStore())
 
-    monkeypatch.setattr(write, "_handle_memory_set", handled)
-    monkeypatch.setattr(write.scan_ceiling, "flag_write", lambda *a: None)
+    async def config(org: str, ns: str) -> tuple[str, str]:
+        return "https://classify.example", "t"
+
+    async def types(org: str, ns: str) -> list[Any]:
+        return [{"memory_type": "semantic"}, {"memory_type": "episodic"}]
+
+    async def resolved(**_: Any) -> str:
+        return classified
+
+    monkeypatch.setattr(classify, "get_namespace_classify_config", config)
+    monkeypatch.setattr(namespace_types, "list_type_configs", types)
+    monkeypatch.setattr(classify, "classify", resolved)
     input = MemorySetInput(
         org="o",
         namespace="n",
         agent="a",
         memory_key="k",
         value="v",
-        memory_type=kind,
+        memory_type=sent,
+        classify=bool(classified),
         dry_run=dry_run,
     )
     out = await write.handle_memory_set(input)

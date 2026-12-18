@@ -76,24 +76,6 @@ def oversized_value_advisory(value: Any, memory_type: str) -> str | None:
     return OVERSIZED_ADVISORY.format(size=size, excerpt=_EXCERPT_CHARS)
 
 
-def not_searchable_advisory(memory_type: str) -> str | None:
-    """The line for a `memory.set` of a type memory.search leaves out: an episodic row has
-    no vector, so a memory to recall belongs in `semantic`; a profile row has its own
-    readers, so it is not told to become a duplicate semantic row. None for any other."""
-    if memory_type == "episodic":
-        return (
-            "not_searchable: memory_type 'episodic' is stored without an embedding, so "
-            "memory.search never returns it; memory.get reads it by key. Write 'semantic' "
-            "for a memory to recall by search."
-        )
-    if memory_type == "profile":
-        return (
-            "not_searchable: memory.search leaves out memory_type 'profile'; profile.render "
-            "and search.query (loom_search over MCP) serve it, and memory.get reads it by key."
-        )
-    return None
-
-
 def value_shape_advisories(value: Any, memory_type: str) -> list[str]:
     """Every advisory a `memory.set` value earns: base64, double-encoded
     JSON, oversized. A base64 envelope sent as a JSON string is both of the

@@ -115,7 +115,6 @@ def _finalize_abstain(
     abstain_threshold: float,
     query_text: str = "",
     work: dict[str, Any] | None = None,
-    note: str = "",
 ) -> tuple[bool, str, str]:
     """Decide the abstain envelope for a finished hit list; `hits` arrive in the gates'
     order (`gate_order`).
@@ -172,7 +171,7 @@ def _finalize_abstain(
         no_match_reason="no memories matched the query above the noise floor",
         grounding_reason=grounding_reason,
     )
-    return abstain, code, (reason + note) if abstain else reason
+    return abstain, code, reason
 
 
 def _calibrate_final_hits(
@@ -235,8 +234,9 @@ def _calibrate_final_hits(
         abstain_threshold=abstain_threshold,
         query_text=input.query,
         work=actual_work,
-        note=agent_filter_note(input.agent, input.scope),
     )
+    if abstain:
+        abstain_reason += agent_filter_note(input.agent, input.scope)
     return calibration, (abstain, abstain_code, abstain_reason)
 
 
