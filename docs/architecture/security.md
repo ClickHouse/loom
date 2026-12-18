@@ -123,11 +123,12 @@ the address a redirect names: a transcript's download link that
 answers a redirect to another of the store's hosts is read there once, without the token.
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
-configure the address it redirects to. The rule does not
+configure the address it redirects to. The cloud credential refresh follows no redirect:
+one fails the refresh as a credential service that cannot be reached does. The rule does not
 cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver, the cloud credential
-refresh and the object store. `tests/unit/test_server_senders_follow_no_redirect.py` reads
-the server, the extractor and the source worker for a sender that asks otherwise.
+hash, or the senders inside libraries, such as the database driver and the object store.
+`tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
+commands, the extractor and the source worker for a sender that asks otherwise.
 
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the
@@ -485,11 +486,17 @@ one across namespaces (`erasure.request`), lists the org's legal holds, adopts a
 namespace (`/v1/admin/namespace.adopt`), nor pushes the org's SCIM groups
 (`/scim/v2/Groups`, where the deployment's SCIM token still does), and `erasure.status` and
 `erasure.list` show it the sagas of the namespaces its claim and grants reach, not the
-org's. Such a token of the org keeps the role for the org's other ops that name no
-namespace, such as its accounts, settings and policies (`authz.org_admin_of`); a token of
-`*` is the org admin of no org and passes none of them, nor, on an org host, does a platform
+org's. An impersonated token or a third-party client's session of the org keeps the role for
+the org's other ops that name no namespace, such as its accounts, settings and policies
+(`authz.org_admin_of`); a scoped token passes none of them, its authority being its
+namespaces, and Loom's delegation never gives a token `org_admin`. A token of `*` is the org
+admin of no org: it passes none of them, nor a handler's own check for an org admin of the
+org (the org's extraction rules, an org-scoped blacklist pattern's sweep or removal, a
+source's registration and its stored approval); on an org host, neither does a platform
 admin's token of `*`, which counts as `org_admin` there. The org-wide rollups show such a
-token what its claim and grants reach. The reach never covers:
+token what its claim and grants reach, and a token of `*` what they show a member, whatever
+its claim: the namespaces its claim names and its grants reach
+(`context.reads_every_namespace`). The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
   restricted gate runs first and asks for a token that names the namespace and a direct

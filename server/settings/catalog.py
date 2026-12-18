@@ -92,6 +92,11 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # The online answer judge's input token budget, which its fingerprint names
+    # (`answer_judge.fingerprint_in_force`).
+    answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
+        default=32_000, ge=1_000, le=200_000
+    )
 
 
 # ===== Auth ===================================================================
@@ -5084,6 +5089,9 @@ class ModelSettings(BaseModel):
     # different model from the ones answering: a same-model judge measures
     # agreement, not quality.
     retrieval_judge_model: str = "gpt-6.1-sol"
+    # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
+    # family other than the answering model's: a same-family judge measures agreement.
+    answer_judge_model: Annotated[str, LIVE] = ""
 
     @model_validator(mode="after")
     def _check_assistant_provider(self) -> ModelSettings:
@@ -8969,6 +8977,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # session.brief: one window's revision (about 600-1,500 tokens); a cut-off answer is
     # salvaged key by key.
     "session_brief_revision": 3000,
+    # the online answer judge: one criterion's reply, its reason then its verdict. Part
+    # of the judge's fingerprint.
+    "answer_judge": 400,
     # memory.ask: the judge of an answer against its evidence.
     "ask_consistency": 200,
     # memory.ask: the split of a question into sub-questions.

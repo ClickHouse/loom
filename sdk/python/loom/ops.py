@@ -11426,7 +11426,7 @@ class CodeRepoPrDecisionsEffects(TypedDict, total=False):
 
 
 class CodeRepoSetSourceInput(TypedDict, total=False):
-    "A maintainer sets the trackers this repository reads (records of issues, PRs,"
+    "A maintainer sets the trackers this repository reads (the registered records of its"
 
     org: Required[str]
     namespace: Required[str]
@@ -11434,7 +11434,7 @@ class CodeRepoSetSourceInput(TypedDict, total=False):
 
 
 class CodeRepoSetSourceBody(TypedDict, total=False):
-    "A maintainer sets the trackers this repository reads (records of issues, PRs,"
+    "A maintainer sets the trackers this repository reads (the registered records of its"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

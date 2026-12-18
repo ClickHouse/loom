@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from server.operations.toolsets import _MCP_HIDDEN_OPS
+from server.operations.toolsets import _MCP_HIDDEN_OPS, CREDENTIAL_INPUT_OPS
 from server.transport import mcp_op
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
 
@@ -343,7 +343,8 @@ def _source_call(
             "params": {"name": "loom_op", "arguments": {"op": op_name, "arguments": body}},
         }
         rewritten, early = mcp_op.route(req, toolset=None, auth=tokens["alice"])
-        assert early is None
+        if early is not None:  # `loom_op` refuses a hidden op itself
+            return early["result"], reached
         params = rewritten["params"]
     out = asyncio.run(mcp_call._call_tool(1, params, auth=tokens["alice"]))
     return out["result"], reached
@@ -357,31 +358,65 @@ _SOURCE_ADD = {
 
 
 @pytest.mark.parametrize("loom_op", [False, True])
-def test_an_attestation_only_a_person_gives_is_refused_on_mcp(
-    monkeypatch: pytest.MonkeyPatch, loom_op: bool
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"members_notified": True, "dry_run": True},
+        {"members_notified": False},
+        {"members_notified": True},
+    ],
+    ids=["dry-run", "without-attestation", "with-attestation"],
+)
+def test_an_add_is_refused_on_mcp_whatever_it_carries(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool, extra: dict
 ) -> None:
+    """An add takes the source's credential: neither its tool nor `loom_op` runs it, a
+    dry run included, and the refusal says where the user adds the source."""
     res, reached = _source_call(
         monkeypatch,
         "knowledge.source.add",
-        {**_SOURCE_ADD, "credential": "xoxb-x", "members_notified": True},
+        {**_SOURCE_ADD, "credential": "xoxb-x", **extra},
         loom_op=loom_op,
     )
     body = res["structuredContent"]
-    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
-    assert body["fields"] == ["members_notified"] and "--members-notified" in body["instead"]
-    assert "Don't look for another route" in body["instead"] and reached == []
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP" and reached == []
+    assert body["instead"] == mcp_op._INSTEAD["knowledge.source.add"]
 
 
-@pytest.mark.parametrize(
-    "extra", [{"members_notified": True, "dry_run": True}, {"members_notified": False}]
-)
-def test_a_dry_run_or_an_add_without_the_attestation_reaches_the_handler(
-    monkeypatch: pytest.MonkeyPatch, extra: dict
+@pytest.mark.parametrize("name", sorted(CREDENTIAL_INPUT_OPS))
+def test_an_op_whose_input_carries_a_credential_is_refused_on_mcp_and_served_over_http(
+    name: str,
 ) -> None:
-    res, reached = _source_call(
-        monkeypatch, "knowledge.source.add", {**_SOURCE_ADD, "credential": "xoxb-x", **extra}
-    )
-    assert len(reached) == 1 and res["structuredContent"]["code"] == "RESOURCE_NOT_FOUND"
+    """Neither `loom_op` nor the tool name runs an op that takes a credential, the catalog
+    lists none, and the refusal opens with why and names where the user sets it. HTTP
+    still serves the op."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME[name]
+    res = _call(name, {"org": "acme", "namespace": "team", "name": "eng"})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    opening = f"{mcp_op._CREDENTIAL_INPUT}; "
+    ending = f". Tell the user. {mcp_op._NO_WORKAROUND}"
+    assert body["instead"].startswith(opening) and body["instead"].endswith(ending)
+    assert body["instead"].removeprefix(opening).removesuffix(ending)  # where the user sets it
+    direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
+    assert direct["result"]["structuredContent"]["instead"] == body["instead"]
+    listed = mcp_op.catalog(name.replace(".", " "), limit=500)["ops"]
+    assert name not in {row["op"] for row in listed}
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
+def test_each_kind_of_credential_names_its_own_place() -> None:
+    """A document source, a tracker and an org's sign-in connection take their credential
+    in different places, so their refusals differ."""
+    texts = {
+        mcp_op._INSTEAD[name]
+        for name in ("knowledge.source.add", "tracker.source.add", "org.sso.set")
+    }
+    assert len(texts) == 3
 
 
 @pytest.mark.parametrize(
@@ -399,8 +434,13 @@ def test_an_update_with_the_attestation_is_refused_on_mcp_and_the_rest_reach_it(
     res, reached = _source_call(
         monkeypatch, "knowledge.source.update", {"name": "eng", **arguments}
     )
-    code = res["structuredContent"]["code"]
-    assert (code, len(reached)) == (("OP_NOT_ON_MCP", 0) if refused else ("RESOURCE_NOT_FOUND", 1))
+    body = res["structuredContent"]
+    assert (body["code"], len(reached)) == (
+        ("OP_NOT_ON_MCP", 0) if refused else ("RESOURCE_NOT_FOUND", 1)
+    )
+    if refused:
+        assert body["fields"] == ["members_notified"]
+        assert "loom knowledge source update --members-notified" in body["instead"]
 
 
 @pytest.mark.parametrize("loom_op", [False, True])

@@ -2,8 +2,9 @@
 
 A message, a repr, a printed line and a printed command that name a server show its
 address through `server_shown`: without any `user:password@`, query or fragment, where
-a credential can ride. `sendable` is the check a transport makes of its base address:
-an `http` or `https` URL with a host that holds no `@`, and no `%40` in its host part.
+a credential can ride. `sendable` is the check a transport, a bot login and a sign-in
+client make of their server's address: an `http` or `https` URL with a host that holds
+no `@`, and no `%40` in its host part; `not_sendable` words its refusal.
 `op_path` is the check a call by name makes of its op name. The refusal of a value
 that is no op name repeats it only as `op_name_shown` shows it, and the refusal of a
 route that is no path on the server only as `path_shown` does.
@@ -65,6 +66,16 @@ def sendable(url: str) -> bool:
     `user:password@` of an address. A `%40` after the host part is an `@` of a path as
     the refusal says to write it."""
     return "@" not in url and not _at_in_host_part(url) and parses(url)
+
+
+def not_sendable(subject: str, url: str) -> str:
+    """What refuses `url`, a value `sendable` does not take, as the address `subject`
+    names: an http(s) URL with a host is refused for its `@`, or for the `%40` of its
+    host part. The text holds no part of the value."""
+    if not parses(url):
+        return f"{subject} must be an http(s) URL with a host"
+    escaped = "; an @ in its path is written %40" if server_shown(url) == SERVER_PLACEHOLDER else ""
+    return f"{subject} must be an http(s) URL without user:password@{escaped}"
 
 
 def server_shown(server: str) -> str:

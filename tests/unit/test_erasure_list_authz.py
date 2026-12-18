@@ -886,6 +886,31 @@ async def test_a_namespace_admin_lists_no_speaker_saga_while_its_repositories_ar
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", BACKEND_NOT_NOW)
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"), [("namespace", "mine"), ("session", _session("mine", "s1"))]
+)
+async def test_a_namespace_or_session_status_whose_check_fails_is_refused_as_the_servers(
+    monkeypatch, error, scope_type, scope_value
+) -> None:
+    """A namespace or session saga whose row check meets a backend failure (the repository
+    registry, a SCIM read, a collection's grants) is refused as the server's, never a 503
+    or 504 that would tell the id exists."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.auth import authz
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _OPS)
+    failing = AsyncMock(side_effect=error("the repository registry could not be read"))
+    monkeypatch.setattr(authz, "check_authorized", failing)
+    row = {"org": "dev", "scope_type": scope_type, "scope_value": scope_value}
+    for requester in ("human:root", "human:ops"):
+        assert await _decided({**row, "requester": requester}) == (False, True), requester
+    failing.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", BACKEND_NOT_NOW)
 async def test_a_speaker_status_whose_grant_map_is_unread_is_refused_as_the_servers(
     monkeypatch, classified, error
 ) -> None:

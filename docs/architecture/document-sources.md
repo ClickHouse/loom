@@ -2719,7 +2719,8 @@ naming each, and an update refuses each added one. A real `add`, and an update t
 channels to add, needs `members_notified: true`, the caller's statement that the notice
 `notice_text` builds was posted in each channel; without it the call answers the notice
 (`detail.notice`) and writes nothing, even when every channel it names is already held,
-so the dashboard's check can carry the mining switch the notice describes. MCP refuses
+so the dashboard's check can carry the mining switch the notice describes. MCP serves no
+`knowledge.source.add`, since its input can carry a credential, and refuses an update's
 `members_notified: true` before any handler runs (`Operation.person_fields`), so every
 recorded statement came over HTTP; the audit row records it with the SHA-256 of the
 notice, never the text. A confirmed call whose notice cannot be built, because the
@@ -3445,8 +3446,8 @@ Each implementing pull request lists its own; these pin the model:
     update; a lost config written back.
   - The turn's status table, its `next_due_at`, and the workspace check after an older
     build's rewrite of the row.
-  - MCP refusing `members_notified: true` and `optout_reaction` before the handler
-    (`tests/unit/test_hidden_op_says_why.py`).
+  - MCP refusing every `add`, and an update's `members_notified: true` and
+    `optout_reaction`, before the handler (`tests/unit/test_hidden_op_says_why.py`).
 - Unit: governance on a Slack source (`tests/unit/test_knowledge_source_slack_gate.py`,
   `tests/unit/test_knowledge_source_slack_optout.py`, `tests/unit/test_slack_rule_meta.py`,
   `tests/unit/test_slack_speaker_suppression.py`, `tests/unit/test_slack_release.py`):

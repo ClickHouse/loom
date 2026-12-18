@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { tokenRefusal } from "../lib/loom-client.mjs";
 import { confirmationText } from "../lib/session-switches.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -252,4 +253,24 @@ test("loom-status names every row the client check emits, in its order, and refe
   for (const row of rows) {
     assert.ok(reference.includes(`\n| \`${row}\``), `reference.md has a row for ${row}`);
   }
+});
+
+test("the status reference says what to do about a token that is not printable ASCII", () => {
+  // The words of the line the `token` check fails with and the principal check warns with.
+  const words = "must be printable ASCII";
+  assert.ok(tokenRefusal("sk-made\tup-key", "env").includes(words));
+  const reference = fs.readFileSync(path.join(here, "..", "skills", "loom-status", "reference.md"), "utf8");
+  const cells = (name) =>
+    reference
+      .split("\n")
+      .find((line) => line.startsWith(`| \`${name}\``))
+      .split(" | ");
+  const [, means, action] = cells("token");
+  assert.ok(means.includes(words), "the token row names the line");
+  // The fix for that line is the source it names: a new token from the same source fails the same way.
+  const fix = action.split(";").find((part) => part.includes("printable ASCII"));
+  assert.ok(fix, "the token row has a next action for the line");
+  assert.match(fix, /correct the token at the source the line names/);
+  assert.doesNotMatch(fix, /new (writer )?token/);
+  assert.ok(cells("code hook: principal")[1].includes(words), "the principal row names the line");
 });

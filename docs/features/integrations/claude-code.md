@@ -68,7 +68,10 @@ end of this section are the exceptions. The plugin sends:
   memory are tagged with the checkout's directory name and a hash of the repository, and
   observations also carry the working subdirectory. A remote's URL is read as
   [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
-  so none of the user info it holds is sent, stored or shown;
+  so none of the user info it holds is sent, stored or shown. One longer than 1,024
+  characters once read (its user info is not counted) names no repository, and at most
+  eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
+  configured one, then the other remotes in `git remote` order;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
   (`context.pack`) and, where this Loom holds the checkout's own repository in its code
   index, to search that index (`code.search`; `prompt_pack=off` stops it);
@@ -1471,7 +1474,7 @@ Code SessionStart removes the file once its client has exited ([Data
 handling](#data-handling)).
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
-rest) through `code.repos`. The plugin names a remote on github.com as
+rest, eight repositories at most with the configured one) through `code.repos`. The plugin names a remote on github.com as
 `github.com/<owner>/<name>` and any other by owner and name alone. The server looks the
 names up among the repositories it indexes. When none has an index you can read, it asks
 GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of

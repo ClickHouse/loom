@@ -5,6 +5,8 @@
  "adoption_telemetry_enabled": true,
  "adoption_telemetry_postgres_hosting": "auto",
  "allow_insecure": false,
+ "answer_judge_max_input_tokens": 32000,
+ "answer_judge_model": "",
  "anthropic_base_url": "https://api.anthropic.com",
  "assistant_answer_ceiling_usd": 0.1,
  "assistant_answer_ttl_s": 600,

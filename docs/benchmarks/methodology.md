@@ -75,6 +75,51 @@ simplification they grade verbosity: a wrong date can outscore a correct sentenc
 ([reference values](./results.md#lexical-scoring-reference-values)). They never replace
 the judge.
 
+### Judge fingerprints
+
+Every judge carries a fingerprint, `jf1:` and 32 hex characters, over its inputs: its
+pinned models in tier order, its prompt text, its rubric files, its request budgets, the
+functions that build its prompt, send its request and read its reply (the shared request
+of `bench/judges.py`, with its temperature and JSON mode, included), and the other
+constants those functions read. A function counts by its own logic tokens, so a comment
+or a docstring leaves the fingerprint alone while an inline `max_tokens` or label word
+moves it; a function it calls counts only when it is registered too. Two judged scores
+compare only under one fingerprint.
+
+`bench/judge_configs.py` registers each harness that grades with a model, and the
+server's online answer judge: its prompt, its rubric sections, its user-message template
+with the bounds on the question and the excerpts, its scoring table with the rule that
+reads a reply, its model and its two budgets (`answer_judge_max_input_tokens` and the
+`answer_judge` entry of the output budgets). That judge's model is a setting, so its pin
+holds the placeholder model `-` and the catalogue's default budgets.
+`bench/fixtures/judge_fingerprints.json` pins every fingerprint, and
+`tests/unit/test_judge_fingerprints.py` fails when an input changes without a new pin:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --check   # the default
+PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --write   # after an intended change
+```
+
+The registry reads named inputs, each a module-level object or a method
+(`Class.method`) of the harness or, written `package.module:name`, of another module, so a
+harness keeps them where it can find them:
+
+- prompt text in module constants or files, and a rubric file's bytes as the judge reads
+  them (the formatter skips `bench/rubrics/` and the online judge's Markdown);
+- budgets in int module constants;
+- the other constants its functions read, such as a label set or a reply pattern, as JSON
+  values, sets or compiled regexes. The test fails when a registered function reads a
+  non-text module constant its entry does not name;
+- the pinned judge model in a literal constant. An environment override such as
+  `BENCH_JUDGE_MODEL` changes the run's model, never the pin. A judge whose model is
+  chosen per run pins none, and its run's fingerprint adds the model it ran.
+
+The same test scans every module under `bench/`, subpackages included, for a module-level
+name like a judge's or a `--judge` / `--judge-model` option. Each module it finds is
+registered or listed in `NOT_A_JUDGE` with the reason it has no judge of its own. In a
+module an entry only reads a helper from, each such name must be named by an entry or
+listed in `NOT_A_JUDGE` as `package.module:name`, so a new judge cannot go unpinned.
+
 ## Metrics
 
 | Metric                     | Definition                                                                                                                                                  | Computed in                                      |
@@ -658,6 +703,8 @@ raises `ValueError`.
   `t_interval`, `two_sample_cluster_bootstrap`, `welch_t_interval`.
 - `bench/raw_sessions.py`: `analyse`, `stage_check`, `decide`, `DECISION_RULES`.
 - `bench/judge_calibration.py`: `build_probes`.
+- `bench/judge_configs.py`: `REGISTRY`, `NOT_A_JUDGE`, `config_of`, `fingerprint_of`;
+  `server/observability/judge_trust.py`: `JudgeConfig`, `fingerprint`.
 - `bench/bench_namespaces.py`: `register_body`, `erase_on_exit`, `erase_on_exit_sync`.
 - `bench/failure_taxonomy.py`: `classify_answer_failure`.
 - `bench/answer_scoring.py`: `token_f1`, `bleu1`, `rouge_l`, `cohen_kappa`.
