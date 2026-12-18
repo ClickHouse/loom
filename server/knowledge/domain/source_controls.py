@@ -405,11 +405,13 @@ def newly_eligible(item: Item, kind: str, before: Controls, after: Controls, at:
 
 
 class Thread(NamedTuple):
-    """A stored chat thread: its first and last messages' times (its item time)."""
+    """A stored chat thread: its first and last messages' times (its item time), and the
+    tags a hold's coverage tests when the read gives them."""
 
     uri: str
     first_at: datetime
     item_time: datetime
+    tags: tuple[str, ...] = ()
 
 
 def shortened(
@@ -454,9 +456,6 @@ def new_pass_id() -> str:
 
 GOVERNANCE_KEY_PREFIX = "knowledge_source_governance:"
 COUNT_KEYS = ("retention_pending", "retention_pending_held", "retention_unknown_time")
-# An `unsettled` entry that is no change id: a thread retention rewrote whose earlier
-# versions are still to purge, `purge_below:<revision>:<address>`. No change id takes it.
-PURGE_OWED = "purge_below:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +475,11 @@ class StateDelta:
     rule_removed_add: Mapping[str, int] = field(default_factory=dict)  # added to stored counts
     retention_after: Mapping[str, Any] | None = None  # replaces when given; {} drops
     thread_after: Mapping[str, Any] | None = None  # the same, for the thread leg
+    # Thread purges owed, address -> the revision below which its versions go: an address
+    # keeps the higher of the stored and the added one, and leaves once a purge at or
+    # above its stored one is dropped.
+    owed_add: Mapping[str, int] = field(default_factory=dict)
+    owed_drop: Mapping[str, int] = field(default_factory=dict)
     reset: bool = False  # a source's removal: every field but `unsettled` emptied
 
     def __post_init__(self) -> None:
@@ -492,28 +496,18 @@ def unsettled_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("unsettled"))
 
 
-class Owed(NamedTuple):
-    """A rewrite's purge still to run: every version of `uri` below `revision`."""
-
-    entry: str  # as `unsettled` holds it
-    uri: str
-    revision: int  # -1 for an entry that does not read: settled with nothing purged
-
-
-def owed_entry(uri: str, revision: int) -> str:
-    return f"{PURGE_OWED}{revision}:{uri}"
-
-
-def purge_owed(detail: Mapping[str, Any]) -> list[Owed]:
-    """The `unsettled` entries a thread rewrite left to purge."""
-    out: list[Owed] = []
-    for entry in unsettled_of(detail):
-        if not entry.startswith(PURGE_OWED):
-            continue
-        revision, _, uri = entry.removeprefix(PURGE_OWED).partition(":")
-        ok = revision.isascii() and revision.isdigit() and int(revision) > 0 and bool(uri)
-        out.append(Owed(entry, uri, int(revision) if ok else -1))
-    return out
+def purge_owed(detail: Mapping[str, Any]) -> dict[str, int]:
+    """The purges thread rewrites still owe (`purge_owed`): address -> the revision below
+    which its versions go. An entry that does not read is left out, and the row's next
+    write drops it."""
+    raw = detail.get("purge_owed")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        uri: rev
+        for uri, rev in raw.items()
+        if uri and isinstance(rev, int) and not isinstance(rev, bool) and rev > 0
+    }
 
 
 def apply_state_delta(
@@ -560,6 +554,15 @@ def apply_state_delta(
             out.pop(key, None)
             if after:
                 out[key] = dict(after)
+    owed = purge_owed(out)  # an entry that does not read leaves at any write
+    for uri, rev in delta.owed_add.items():
+        owed[uri] = max(rev, owed.get(uri, 0))
+    for uri, rev in delta.owed_drop.items():
+        if owed.get(uri, rev + 1) <= rev:
+            del owed[uri]
+    out.pop("purge_owed", None)
+    if owed:
+        out["purge_owed"] = owed
     return {"v": 1, **out, "unsettled": unsettled}
 
 

@@ -37,10 +37,10 @@ retired with the source's other rows by the erasure step `knowledge_sources.reti
 The governance pass keeps one row per governed source in `loom.code_index_state` under
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
 its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose
-candidate records are not settled yet, the purges a chat thread's rewrite still owes
-(`purge_below:<revision>:<address>` in the same `unsettled` list), where the retention
-and thread legs stopped, and for exclusion rules the rules swept, where an unfinished
-sweep goes on, and what each rule deleted. A recording source's store check keeps its
+candidate records are not settled yet, the purges chat thread rewrites still owe
+(`purge_owed`, each address with the revision below which its versions go), where the
+retention and thread legs stopped, and for exclusion rules the rules swept, where an
+unfinished sweep goes on, and what each rule deleted. A recording source's store check keeps its
 row under `knowledge_source_store_check:<source name>`
 ([follow-the-store](#follow-the-store)). Neither prefix is `knowledge_source:`, so no
 sync state read finds them.
@@ -61,11 +61,13 @@ version below the new revision is purged with its chunks and vectors in the same
 whatever the retired-version purge waits. A channel-day is kept or removed whole. A held
 thread is left as it is and records no deferral, since a release removes a deferred
 document whole; it counts in `retention_pending` and `retention_pending_held` until the
-hold ends, and the next pass rewrites it then. The preview counts these threads as
-`would_delete.shortened`, apart from the documents it deletes, and the count is in the
-hash. The confirm and the pending hour stay tied to deleted documents, so a change that
-only shortens threads is in force at once; the dashboard shows the count before the save,
-and `loom sources retention` at a terminal asks for the source's name first.
+hold ends, and the next pass rewrites it then. A hold covers a thread by its address,
+by its own source, or by any other source the thread is tagged with, and the sync, the
+preview, the counts and the pass test it the same way. The preview counts the threads no
+hold keeps as `would_delete.shortened`, apart from the documents it deletes, and the
+count of every such thread is in the hash. The cut cannot be undone, so a change that
+shortens a thread takes the confirm and the pending hour, as one that deletes documents
+does ([preview, confirm and the pending hour](#preview-confirm-and-the-pending-hour)).
 
 The retention that deletes a source's documents first is answered as
 `effective_retention`: the source's own (counted from item time), or its namespace's or
@@ -189,16 +191,19 @@ deletes them with the table's other rows (`knowledge_sources.retire`).
 
 `knowledge.source.set_retention` is a partial update. A change that deletes nothing (a
 longer retention, turning it off) is in force at once and answers `previous`. A change
-that deletes stored documents takes three calls:
+that deletes stored documents, or cuts older messages from a chat thread no hold keeps,
+takes three calls:
 
 1. A dry run answers `would_delete`: documents by item type, the mined decisions deleted
    with them and those a person kept, the documents in scope with no item time, the held
-   documents (admins), and a `preview_sha256`.
+   documents (admins), the chat threads that lose older messages (`shortened`), and a
+   `preview_sha256`.
 2. The confirm sends the source's name in `confirm` and the hash. Without the name it
    answers `CONFIRM_REQUIRED` with the counts in `detail.would_delete`. A hash that no
    longer matches answers `PRECONDITION_FAILED` (`preview_stale`) with fresh counts.
 3. The change waits one hour as a pending change. `cancel_pending` with its id, sent
-   alone, cancels it and answers `restored`, a sentence of what stays.
+   alone, cancels it and answers `restored`, a sentence of what stays. A change that only
+   shortens threads is a pending change of no documents and records no candidate.
 
 The hash covers the change's values and the addresses it deletes, as of a 5-minute
 bucket. The confirm recomputes the plan for each bucket of the last hour and accepts the
@@ -297,19 +302,24 @@ For each source, under its turn lease:
    is stored through the document funnel against the version read, with the head's
    description, the first kept message's time, the kept count and the new text's hash,
    and audited as `knowledge.document.rewritten` with `cause` `retention`, the pass id and
-   counts, never a word of the text. Then `document_purge.purge_documents` purges every
-   version below it with `vectors="now"`. A head that moved since the read waits for the
-   next sweep; a head whose map keeps no message is removed through `privacy_remove`.
-   Each rewrite's purge is recorded as `purge_below:<revision>:<address>` in `unsettled`
-   before the page's writes and leaves once the purge ran, so a visit that ends between
-   the two (an error, a stopped worker) leaves it to the next. A purge that fails stays
-   owed, and so does a write whose delivery to ClickHouse is still owed under the
-   Postgres authority, since a purge then would leave ClickHouse no live row of the
-   thread. The next visit runs each owed purge first, once no delivery of the head is
-   owed and no hold covers the thread; one whose document is gone, or whose head is below
-   its revision (the write never committed), is settled with nothing purged. The thread
-   page leaves out the held addresses and sources' documents in its statement, so held
-   threads never fill a page.
+   counts, never a word of the text. Once the leg stops, `document_purge.purge_documents`
+   purges every version below each of the visit's rewrites with `vectors="now"`, at most
+   1,000 addresses (`document_purge.MAX_ADDRESSES`) to a call; after a call that fails,
+   the rest wait for the next visit. A head that moved since the read waits for the next
+   sweep; a head whose map keeps no message is removed through `privacy_remove`.
+   Each rewrite's purge is recorded in `purge_owed` before the page's writes and leaves
+   once the purge ran, so a visit that ends between the two (an error, a stopped worker)
+   leaves it to the next. A purge that fails stays owed, and so does a write whose
+   delivery to ClickHouse is still owed under the Postgres authority, since a purge then
+   would leave ClickHouse no live row of the thread. Each visit runs the owed purges
+   first, in calls of the same bound, once no delivery of the head is owed and no hold
+   covers the thread; one whose document is gone, or whose head is below its revision
+   (the write never committed), is settled with nothing purged. A thread whose purge is
+   still owed is not rewritten again until it ran, and while more than 1,000 purges are
+   owed (`OWED_MAX`) the leg rewrites nothing, so a row owes at most that many and one
+   visit's rewrites. A non-empty `purge_owed` makes the source due at every pass. The
+   thread page leaves out the held addresses and sources' documents in its statement, so
+   held threads never fill a page.
 3. Sweep each active exclusion rule not swept yet whose change is not pending. The rules,
    then their pending changes, are read again with sequential consistency, so a rule
    whose change the namespace read missed waits. A sweep scans the stored copies from
@@ -327,8 +337,7 @@ For each source, under its turn lease:
    step 5 cancels those candidates. A follow id in `unsettled` is a turn-off governance
    has not settled yet: step 5 cancels it, again if the op's own cancel finished, before
    the leg reads it again.
-5. Settle each of the row's `unsettled` change ids (an owed purge is the thread leg's,
-   above): an applied rule change once its rule is swept or no longer active (removed, or
+5. Settle each of the row's `unsettled` change ids: an applied rule change once its rule is swept or no longer active (removed, or
    never written); another applied change once the visit's legs, the store leg among
    them, have finished (a short page, or nothing to remove); either once it is more than
    8 days old; a cancelled change, or an id with no change row that reads (such as the
@@ -677,6 +686,12 @@ it cannot decode and blocks the source, so no profile row may be written while s
 build serves. A replica without
 follow-the-store keeps the switch as stored but neither checks Zoom nor removes what Zoom
 deleted (rule 401).
+
+The thread cut needs no gate (rule 483). Its two keys of the governance row,
+`thread_after` and `purge_owed`, hold no change id, and a build a release behind keeps
+both as stored when it writes the row, so an owed purge waits for this build's next pass
+rather than being lost. That build writes a thread whole and applies a change that only
+cuts threads at once; this build's next pass cuts them.
 
 ## Memory authorities
 

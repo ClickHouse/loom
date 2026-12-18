@@ -9929,6 +9929,30 @@ in ClickHouse as before.
      `tests/unit/test_org_list_unregistered.py` and `frontend/src/views/admin/Orgs.test.tsx`
      check N's side; the mixed-version gate does not check this rule.
 
+483. **A chat thread's messages past retention are cut on N only** (no migration; the
+     governance row's `thread_after` and `purge_owed` keys, `would_delete.shortened`): N's
+     sync writes a thread whose last message is within retention without its messages
+     past it, and N's governance pass rewrites a stored one so and purges every version
+     below the new revision ([source governance](source-governance.md#retention-and-its-scope)).
+     N-1 does neither: its sync writes such a thread whole, and N's next pass cuts it
+     again. N keeps where the thread leg stopped in `thread_after` and each purge a
+     rewrite owes in `purge_owed`, keys of the governance row that N-1 does not read.
+     N-1's writes of the row keep every key of a row of the same source id as stored, so
+     an owed purge outlives them; N-1's pass neither runs it nor counts it as work, so it
+     waits for N's next pass. Neither key holds a change id: N-1's settle step, which
+     cancels candidates by each id in `unsettled`, never sees them. N asks for the typed
+     confirm and the pending hour for a change that only cuts threads. N-1 knows no such
+     change and applies it at once when it answers the save; N's pass then cuts the
+     threads. A dashboard page or an SDK from an earlier release does not read
+     `would_delete.shortened`, so it saves such a change without the confirm, and N
+     answers `CONFIRM_REQUIRED` with the counts: N's dashboard and CLI ask for the name,
+     and an earlier CLI sends it with `--confirm` and the dry run's `--preview-sha256`. A
+     rollback leaves the threads already cut as they are and both keys in the rows, which
+     N-1 keeps untouched; an earlier version whose purge is still owed then stays until
+     the thread is removed or N runs again. `tests/unit/test_source_controls.py` checks
+     that a delta that does not name the owed purges keeps them; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

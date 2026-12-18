@@ -1277,8 +1277,10 @@ export function previewSentences(
   const shortened = w.shortened ?? 0;
   if (shortened > 0) {
     const one = shortened === 1;
+    // The line of deleted documents says how to stop the change; without one, this does.
+    const stop = w.documents > 0 ? "" : " Until then, Cancel on the source's row stops it.";
     lines.push(
-      `${plural(shortened, "thread")} ${one ? "keeps its" : "keep their"} newer messages and ${one ? "loses" : "lose"} those older than ${plural(days, "day")}, from every earlier version too.`,
+      `${plural(shortened, "thread")} ${one ? "keeps its" : "keep their"} newer messages. ${one ? "Its" : "Their"} messages older than ${plural(days, "day")} will be deleted 1 hour after you confirm, from every earlier version too, and cannot be restored.${stop}`,
     );
   }
   if (w.unknown_time > 0)
@@ -1289,9 +1291,9 @@ export function previewSentences(
 }
 
 /** Whether a preview asks for the typed confirm: it deletes at least one document, a held
- *  one included. */
+ *  one included, or older messages of a chat thread. */
 export function previewDeletes(w: WouldDelete): boolean {
-  return w.documents + (w.documents_on_hold ?? 0) > 0;
+  return w.documents + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) > 0;
 }
 
 /** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
@@ -1313,11 +1315,15 @@ export function waitingLine(change: Pick<PendingChange, "by_type" | "documents" 
 }
 
 /** The toast after a retention was saved: the days, and the deletion it opened, which the
- *  row's Cancel stops. */
-export function retentionSavedToast(days: number, change: PendingChange | null | undefined): string {
+ *  row's Cancel stops; `shortened`, the chat threads its preview said lose older messages. */
+export function retentionSavedToast(days: number, change: PendingChange | null | undefined, shortened = 0): string {
   const set = `Retention set to ${plural(days, "day")}.`;
   if (!change) return set;
-  return `${set} ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  const what =
+    change.documents === 0 && shortened > 0
+      ? `Older messages of ${plural(shortened, "thread")}`
+      : typedCounts(change.by_type, change.documents);
+  return `${set} ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** What retiring a source keeps of its retention when its documents stay: the retention

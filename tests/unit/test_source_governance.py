@@ -25,7 +25,6 @@ from server.knowledge.domain.source_controls import (
     StateDelta,
     apply_state_delta,
     epoch_after,
-    owed_entry,
 )
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_governance as gov_store
@@ -348,8 +347,6 @@ def test_ids_added_during_a_visit_and_other_writers_fields_survive_it(w: GovWorl
 def test_the_rows_of_removed_sources_are_settled_and_emptied(w: GovWorld) -> None:
     for n, name in enumerate(("gone-a", "gone-b", "gone-c"), start=2):
         w.states[(ORG, NS, name)] = (sid(n), {"v": 1, "unsettled": [f"pc_{n}"]})
-    # A thread purge is no change id: dropped with no candidate records to cancel.
-    w.states[(ORG, NS, "gone-a")][1]["unsettled"].append(owed_entry("slack://T1/C1/1.0", 2))
     w.states[(ORG, "erased", "gone-d")] = (sid(9), {"v": 1, "unsettled": ["pc_9"]})
     w.inactive.add((ORG, "erased"))
     tally, _ = _pass(w)
@@ -377,6 +374,7 @@ def _row(**kw: Any) -> gov_store.OrderRow:
         "unsettled": 0,
         "more": False,
         "blocked": 0,
+        "owed": 0,
     }
     return gov_store.OrderRow(**(fields | kw))
 
@@ -394,6 +392,7 @@ KEY = (ORG, NS, "calls", sid(1))
         (_row(more=True), False, False, gov.WORK),
         (_row(blocked=1), False, False, gov.WORK),
         (_row(unsettled=1), False, False, gov.WORK),
+        (_row(owed=1), False, False, gov.WORK),  # a thread purge still owed
         (_row(), False, True, gov.WORK),
         (_row(pass_at=NOW - timedelta(minutes=10)), True, False, ""),
         (_row(pass_at=NOW - timedelta(minutes=14)), True, False, gov.RECHECK),

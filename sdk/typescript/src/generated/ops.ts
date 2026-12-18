@@ -10112,7 +10112,7 @@ export interface KnowledgeSourceSetRetentionInput {
   cancel_pending?: string;
   /** Answer would_delete and a preview_sha256, and write nothing. */
   dry_run?: boolean;
-  /** The source's name; needed when the change deletes at least one document. */
+  /** The source's name; needed when the change deletes at least one document or older messages of a chat thread. */
   confirm?: string;
   /** The hash of an unexpired dry run of the same values. */
   preview_sha256?: string;

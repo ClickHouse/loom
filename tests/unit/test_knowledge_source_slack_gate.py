@@ -149,6 +149,31 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
     assert docs.removals == [("optout", [_thread_uri(DESIGN, opted)])]
 
 
+def test_with_retention_a_thread_another_held_source_tags_is_written_whole(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the sync cuts, and queues the purge of, a thread whose stored copy a
+    hold covers through another source's tag, which the governance pass leaves as it
+    is."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=100)
+    recent = world.now[0] - timedelta(days=2)
+    tagged = _thread(world, DESIGN, start, [recent])
+    free = _thread(world, DESIGN, start + timedelta(hours=2), [recent])
+    for ts in (tagged, free):
+        docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
+    uri = _thread_uri(DESIGN, tagged)
+    docs.rows[uri]["last_message_ts"] = slack_domain.ts_of(recent)  # as its write stored it
+    docs.heads[uri] = docs.heads[uri]._replace(tags=(f"source:{src.name}", "source:board-chat"))
+    world.held = HeldSet({"board-chat": (3,)}, {})
+    result = _turn(world, src, monkeypatch)
+    items = {i.meta.address: i for _, i, _ in docs.items}
+    assert len(items[uri].turn_map.turns) == 2
+    assert len(items[_thread_uri(DESIGN, free)].turn_map.turns) == 1
+    assert uri not in result.kind_state["slack_purge_below"]
+
+
 def _removed_days(
     monkeypatch: pytest.MonkeyPatch, days: list[tuple[str, date]]
 ) -> list[tuple[str, date]]:

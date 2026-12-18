@@ -289,7 +289,8 @@ export function SourcePrivacyDialog({
       const out = await setSourceRetention(id, name, body);
       if (!mounted.current) return;
       const days = body.retention_days ?? detail?.retention_days ?? 0;
-      await finish(days === 0 ? retentionOffToast(name) : retentionSavedToast(days, out.pending_change));
+      const shortened = from.kind === "confirming" ? (from.would.shortened ?? 0) : 0;
+      await finish(days === 0 ? retentionOffToast(name) : retentionSavedToast(days, out.pending_change, shortened));
     } catch (e) {
       if (!mounted.current) return;
       // The counts moved since the preview, or a quiet change found documents to delete:

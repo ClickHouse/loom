@@ -407,36 +407,46 @@ def _stop_line(
 
 
 def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
-    """What a change deletes, then what it keeps."""
-    deleted = int(would.get("decisions_deleted") or 0)
-    decisions = f"{'at least ' if would.get('decisions_exact') is False else ''}{deleted}"
-    lines = [
-        f"  Would delete {typed_counts(would.get('by_type'))} and {decisions} decisions mined "
-        "only from them, for good, 1 hour after you confirm."
-    ]
-    if kept := int(would.get("decisions_kept") or 0):
-        lines.append(f"  {_plural(kept, 'decision')} a person kept stay, marked 'Source gone'.")
-    if held := int(would.get("documents_on_hold") or 0):
+    """What a change deletes and the threads it cuts, then what it keeps."""
+    lines: list[str] = []
+    found = _found(would)
+    if found:
+        deleted = int(would.get("decisions_deleted") or 0)
+        decisions = f"{'at least ' if would.get('decisions_exact') is False else ''}{deleted}"
         lines.append(
-            f"  {_plural(held, 'document')} on legal hold are deleted when the hold is released."
+            f"  Would delete {typed_counts(would.get('by_type'))} and {decisions} decisions "
+            "mined only from them, for good, 1 hour after you confirm."
         )
-    lines += shortened_lines(_shortened(would))
+        if kept := int(would.get("decisions_kept") or 0):
+            lines.append(f"  {_plural(kept, 'decision')} a person kept stay, marked 'Source gone'.")
+        if held := int(would.get("documents_on_hold") or 0):
+            lines.append(
+                f"  {_plural(held, 'document')} on legal hold are deleted when the hold is "
+                "released."
+            )
+    lines += shortened_lines(_shortened(would), timed=not found)
     if unknown := int(would.get("unknown_time") or 0):
         lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
     return lines
+
+
+def _found(would: Mapping[str, Any]) -> int:
+    """The documents a preview deletes, the held ones included."""
+    return int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
 
 
 def _shortened(would: Mapping[str, Any]) -> int:
     return int(would.get("shortened") or 0)
 
 
-def shortened_lines(n: int) -> list[str]:
-    """The `n` chat threads a change keeps that lose their messages past retention."""
+def shortened_lines(n: int, *, timed: bool = False) -> list[str]:
+    """The `n` chat threads a change keeps that lose their messages past retention;
+    `timed` says when, where no line of deleted documents says it."""
     if not n:
         return []
-    if n == 1:
-        return ["  1 thread loses older messages, from every earlier version too."]
-    return [f"  {n:,} threads lose older messages, from every earlier version too."]
+    what = "1 thread loses" if n == 1 else f"{n:,} threads lose"
+    when = ", 1 hour after you confirm" if timed else ""
+    return [f"  {what} older messages, from every earlier version too{when}."]
 
 
 def refusal_lines(e: LoomError, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
@@ -535,9 +545,8 @@ def follow_preview_lines(
         f"Delete the transcripts Zoom has deleted, for {_line(name)}: Zoom no longer has "
         f"{missing} of {total} transcripts."
     ]
-    found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
     flags = ["--follow-store"]
-    if found:
+    if _found(would):
         lines += would_delete_lines(would)
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
@@ -581,17 +590,11 @@ def preview_lines(
     now = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
     lines = [f"Retention of {_line(name)}: {asked} (now: {now})."]
     would = answer.get("would_delete") or {}
-    found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
-    if found:
-        lines += would_delete_lines(would)
-    else:
-        lines += shortened_lines(_shortened(would))
-        if unknown := int(would.get("unknown_time") or 0):
-            lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    lines += would_delete_lines(would)
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     flags = _value_flags(args)
-    if found:
+    if _found(would) or _shortened(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
         expires = f" This preview expires at {_when(would.get('expires_at'))}."
@@ -610,8 +613,8 @@ def answer_lines(
     *,
     shortened: int = 0,
 ) -> list[str]:
-    """What an applied call did; `shortened`, the threads its preview counted as losing
-    older messages."""
+    """What an applied call did; `shortened`, the threads its confirmed preview counted
+    as losing older messages."""
     name = str(answer.get("name") or args.name)
     lines: list[str] = []
     change = answer.get("pending_change") if args.cancel_pending == "" else None
@@ -635,16 +638,18 @@ def answer_lines(
             if change.get("cause") == "store_check"
             else f"Retention change {change_id}"
         )
-        lines.append(
-            f"{lead}: {typed_counts(change.get('by_type'))} "
-            f"will be deleted at {_when(change.get('deletes_at'))}."
-        )
+        when = _when(change.get("deletes_at"))
+        if shortened and not int(change.get("documents") or 0):
+            lines.append(f"{lead} applies at {when}.")
+        else:
+            lines.append(
+                f"{lead}: {typed_counts(change.get('by_type'))} will be deleted at {when}."
+            )
         lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
     elif answer.get("changed"):
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
         lines.append(f"Retention of {_line(name)}: {clause}.")
-        lines += shortened_lines(shortened)
     else:
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
         lines.append(f"Retention of {_line(name)} already reads {clause}; nothing was changed.")
@@ -672,11 +677,9 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                     return _not_applied(missed)
                 kind = await _kind(agent, args.name)
                 would = preview.get("would_delete") or {}
-                found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
                 shortened = _shortened(would)
-                # A change that only shortens threads is in force at once: shown and
-                # confirmed here as one that deletes documents is.
-                if found or shortened:
+                # Cutting older messages from threads takes the confirm, as deleting does.
+                if _found(would) or shortened:
                     _say(out, preview_lines(preview, namespace, args, kind)[:-2])
                     with contextlib.redirect_stdout(out):  # input() prompts there
                         prompt = "Type the source's name to confirm: "

@@ -72,7 +72,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
-from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.source_controls import PENDING_DELAY
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
@@ -1420,7 +1420,7 @@ async def _write_thread(
     reactions: tuple[str, ...],
 ) -> str:
     ts = str(f["id"]).split("/", 1)[1]
-    cutoff = _rewrite_cutoff(t, uri)
+    cutoff = await _rewrite_cutoff(t, uri)
     rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
         if prior is not None:
@@ -1436,11 +1436,17 @@ def _reply_count(messages: list[dict[str, Any]]) -> int:
     return _count(messages[0].get("reply_count")) or max(len(messages) - 1, 0)
 
 
-def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
+async def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
     """The retention cut-off a thread's write leaves its older messages out by; None
-    without retention, or while a legal hold keeps the thread as it is."""
+    without retention, or while a legal hold keeps the thread as it is: by its address,
+    this source, or another source its stored copy is tagged with (one head read, only
+    while another source is held), as the governance pass tests it."""
     if not t.gate.controls.rewrites_threads(t.src.kind) or t.held.covers(t.src.name, uri):
         return None
+    if t.held.has_sources():
+        head = (await document_state.head_facts(t.src.org, t.ns, [uri])).get(uri)
+        if head is not None and t.held.covers(source_names_of(head.tags), uri):
+            return None
     return t.cutoff()
 
 
@@ -2248,7 +2254,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         t.result.fail("failed", sync.client_error(e))
         return "skipped"
     t.fetched.add(d["file_id"])
-    cutoff = _rewrite_cutoff(t, uri)
+    cutoff = await _rewrite_cutoff(t, uri)
     rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
         t.remove(uri, cause=_empty_cause(t, messages, cutoff))

@@ -1691,7 +1691,7 @@ Set, preview or cancel one source's retention: a partial update.
 | `retention_scope` | `Literal['discussions', 'all'] \| None` | `None` | discussions or all; unset leaves it. |
 | `cancel_pending` | `str` | `''` | The id of the source's pending retention change to cancel; nothing else may be sent with it; default none. |
 | `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
-| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document. |
+| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document or older messages of a chat thread. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
 | `follow_store` | `bool \| None` | `None` | Recording sources: delete copies of transcripts Zoom deleted; turning it on needs a finished store check; unset leaves it. |
 | `start_store_check` | `bool` | `False` | Recording sources: start a store check, or answer the one running; writes nothing else; default false. |

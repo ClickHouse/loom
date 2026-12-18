@@ -41,18 +41,21 @@ STATE_TABLE = "loom.code_index_state"
 PLAN_ROWS = MAX_DOCUMENTS_CEILING
 _PASS_ORDER_READ = 100_000  # not a setting: one row per governed source of the deployment
 
-# A JSON string only, as lineage.item_time_of reads it: JSONExtractString answers a number's
-# digits, which the parse would read as a Unix time.
-_RAW_TIME = (
-    "if(JSONType(metadata, 'source_modified_at') = 'String', "
-    "JSONExtractString(metadata, 'source_modified_at'), '')"
-)
-_PARSED_TIME = f"parseDateTime64BestEffortOrNull({_RAW_TIME}, 3, 'UTC')"
-# The same bound as lineage.item_time_of; a comparison with NULL keeps NULL.
-ITEM_TIME_SQL = (
-    f"if({_PARSED_TIME} >= toDateTime64('1970-01-01 00:00:00', 3, 'UTC') "
-    f"AND {_PARSED_TIME} < toDateTime64('2100-01-01 00:00:00', 3, 'UTC'), {_PARSED_TIME}, NULL)"
-)
+
+def _time_sql(key: str) -> str:
+    """The time `metadata` holds at `key`, NULL when it does not parse or falls outside
+    lineage.item_time_of's bound; a comparison with NULL keeps NULL. A JSON string only,
+    as item_time_of reads it: JSONExtractString answers a number's digits, which the
+    parse would read as a Unix time."""
+    raw = f"if(JSONType(metadata, '{key}') = 'String', JSONExtractString(metadata, '{key}'), '')"
+    parsed = f"parseDateTime64BestEffortOrNull({raw}, 3, 'UTC')"
+    return (
+        f"if({parsed} >= toDateTime64('1970-01-01 00:00:00', 3, 'UTC') "
+        f"AND {parsed} < toDateTime64('2100-01-01 00:00:00', 3, 'UTC'), {parsed}, NULL)"
+    )
+
+
+ITEM_TIME_SQL = _time_sql("source_modified_at")
 ITEM_TYPE_SQL = (
     "multiIf(JSONExtractString(metadata, 'source_item_type') IN "
     "('meeting_transcript', 'slack_thread', 'slack_channel_day', "
@@ -71,14 +74,11 @@ OWN_COPIES = (
 _ITEMS = (
     f"SELECT source_uri, {ITEM_TIME_SQL} AS item_time, {ITEM_TYPE_SQL} AS item_type {OWN_COPIES}"
 )
-# A chat thread's first message time, as the sync writes it; NULL when it does not parse.
-FIRST_AT_SQL = (
-    "parseDateTime64BestEffortOrNull(if(JSONType(metadata, 'source_first_message_at') = "
-    "'String', JSONExtractString(metadata, 'source_first_message_at'), ''), 3, 'UTC')"
-)
+# A chat thread's first message time, as the sync writes it, bounded as its item time is.
+FIRST_AT_SQL = _time_sql("source_first_message_at")
 # The source's chat threads: a channel-day is kept or removed whole, never rewritten.
 _THREADS = (
-    f"SELECT source_uri, {FIRST_AT_SQL} AS first_at, {ITEM_TIME_SQL} AS item_time "
+    f"SELECT source_uri, tags, {FIRST_AT_SQL} AS first_at, {ITEM_TIME_SQL} AS item_time "
     f"{OWN_COPIES} AND JSONExtractString(metadata, 'source_item_type') = 'slack_thread'"
 )
 # A thread retention rewrites: its first message past the cut-off, its last within it.
@@ -149,13 +149,16 @@ async def counts(
     held: Sequence[str] = (),
     whole_source_held: bool = False,
     threads: bool = False,
+    held_tags: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> Counts:
     """In-scope items with no item time, past `cutoff`, and past it among the `held`
     addresses (all of them when a hold covers the whole source); with `threads`, the
     held chat threads whose first message is past `cutoff` and whose last is not, which
-    retention leaves as they are. One statement, and one more for each further list of
-    addresses one parameter carries; with `threads` and a hold, as many again."""
+    retention leaves as they are: by address, or tagged with one of `held_tags` (the
+    held sources' tags), as the thread page leaves them out. One statement, and one more
+    for each further list of addresses one parameter carries; with `threads` and a hold,
+    as many again."""
     client = ch or _default_client()
     parts = [] if whole_source_held else list(ch_params.chunks(sorted(set(held))))
     unknown = past = past_held = 0
@@ -173,14 +176,21 @@ async def counts(
             unknown, past = int(row.get("unknown_time") or 0), int(row.get("past") or 0)
         past_held += int(row.get("past_held") or 0)
     straddling = 0
-    if threads and (parts or whole_source_held):
-        held_sql = "" if whole_source_held else " AND source_uri IN {held:Array(String)}"
-        for part in parts or [[]]:
+    tags = sorted({*held_tags, *([tag] if whole_source_held else [])})
+    if threads and (parts or tags):
+        # A tagged thread is counted by the first statement alone, an address by its own.
+        for i, part in enumerate(parts or [[]]):
             found = await client.query_one(
-                f"SELECT count() AS n FROM ({_THREADS}) WHERE {_STRADDLES}{held_sql}",
-                params=own_params(org, namespace, tag, cutoff=cutoff, held=part),
+                "SELECT countIf(hasAny(tags, {held_tags:Array(String)})) AS by_tag, "
+                "countIf(source_uri IN {held:Array(String)} "
+                "AND NOT hasAny(tags, {held_tags:Array(String)})) AS by_uri "
+                f"FROM ({_THREADS}) WHERE {_STRADDLES}",
+                params=own_params(org, namespace, tag, cutoff=cutoff, held=part, held_tags=tags),
             )
-            straddling += int((found or {}).get("n") or 0)
+            found = found or {}
+            straddling += int(found.get("by_uri") or 0) + (
+                int(found.get("by_tag") or 0) if i == 0 else 0
+            )
     return Counts(unknown, past, past if whole_source_held else past_held, straddling)
 
 
@@ -225,7 +235,12 @@ async def retention_page(
 
 def _threads(rows: Sequence[Mapping[str, Any]]) -> list[Thread]:
     return [
-        Thread(str(r["source_uri"]), utc_instant(r["first_at"]), utc_instant(r["item_time"]))
+        Thread(
+            str(r["source_uri"]),
+            utc_instant(r["first_at"]),
+            utc_instant(r["item_time"]),
+            tuple(r.get("tags") or ()),
+        )
         for r in rows
     ]
 
@@ -278,10 +293,11 @@ async def plan_threads(
     ch: _CHClient | None = None,
 ) -> list[Thread]:
     """The source's chat threads with a first message before `first_before` and a last
-    one at or after `last_from`, in address order: every thread a preview's buckets may
-    count as shortened. ScopeTooLargeError past PLAN_ROWS."""
+    one at or after `last_from`, in address order, each with its tags (what hold coverage
+    tests): every thread a preview's buckets may count as shortened. ScopeTooLargeError
+    past PLAN_ROWS."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT source_uri, first_at, item_time FROM ({_THREADS}) "
+        f"SELECT source_uri, tags, first_at, item_time FROM ({_THREADS}) "
         "WHERE first_at < {first_before:DateTime64(3, 'UTC')} "
         "AND item_time >= {last_from:DateTime64(3, 'UTC')} "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
@@ -580,6 +596,7 @@ class OrderRow(NamedTuple):
     unsettled: int  # ids in `unsettled`
     more: bool  # the last visit left removals
     blocked: int  # reasons governance found at its last visit
+    owed: int  # thread purges in `purge_owed`
 
 
 async def pass_order(*, ch: _CHClient | None = None) -> dict[tuple[str, str, str], OrderRow]:
@@ -591,7 +608,7 @@ async def pass_order(*, ch: _CHClient | None = None) -> dict[tuple[str, str, str
         "parseDateTime64BestEffortOrNull(JSONExtractString(detail, 'pass_at'), 3, 'UTC') "
         "AS pass_at, "
         "JSONLength(detail, 'unsettled') AS unsettled, JSONExtractBool(detail, 'more') AS more, "
-        "JSONLength(detail, 'blocked') AS blocked "
+        "JSONLength(detail, 'blocked') AS blocked, JSONLength(detail, 'purge_owed') AS owed "
         f"FROM {STATE_TABLE} FINAL WHERE startsWith(state_key, 'knowledge_source_governance:') "
         f"LIMIT {_PASS_ORDER_READ}"
     )
@@ -606,5 +623,6 @@ async def pass_order(*, ch: _CHClient | None = None) -> dict[tuple[str, str, str
             int(r.get("unsettled") or 0),
             bool(r.get("more")),
             int(r.get("blocked") or 0),
+            int(r.get("owed") or 0),
         )
     return out

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.domain.source_controls import Item, epoch_after, utc_instant
+from server.knowledge.domain.source_controls import Item, Thread, epoch_after, utc_instant
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import source_governance as gov
 from server.memory.domain import lineage
@@ -231,6 +231,8 @@ NOT_STRADDLING = [
     _thread("slack://t/gone", FIRST, LAST, superseded_at="2026-12-01 00:00:00"),
     _thread("slack://t/other", FIRST, LAST, tags=["source:other"]),
     _document("slack://t/unread", LAST, tags=[CHAT_TAG]),  # no first message time
+    # A first message time out of the item time's bound reads as none.
+    _thread("slack://t/bogus", datetime(1969, 12, 31, tzinfo=UTC), LAST),
 ]
 
 
@@ -240,7 +242,7 @@ def test_the_thread_page_walks_the_straddling_threads_held_ones_aside(tmp_path: 
     """Fails when a channel-day, a thread wholly past or within the cut-off, another
     writer's copy or a held thread is rewritten, or the keyset skips or repeats one."""
 
-    async def scenario() -> tuple[list[list[str]], list[str], gov.Counts, gov.Counts]:
+    async def scenario() -> tuple[list[list[str]], list[Thread], gov.Counts, gov.Counts]:
         ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
         await ch.insert("loom.documents", STRADDLING + NOT_STRADDLING)
         pages: list[list[str]] = []
@@ -274,7 +276,9 @@ def test_the_thread_page_walks_the_straddling_threads_held_ones_aside(tmp_path: 
             ORG,
             NS,
             CHAT_TAG,
-            held=["slack://t/held", "slack://t/past"],
+            # The tagged thread held by address too is counted once.
+            held=["slack://t/held", "slack://t/past", "slack://t/tagged"],
+            held_tags=[HELD_TAG],
             ch=ch,  # type: ignore[arg-type]
             **kw,
         )
@@ -286,11 +290,12 @@ def test_the_thread_page_walks_the_straddling_threads_held_ones_aside(tmp_path: 
             ch=ch,  # type: ignore[arg-type]
             **kw,
         )
-        return pages, [t.uri for t in planned], held, whole
+        return pages, planned, held, whole
 
     pages, planned, held, whole = asyncio.run(scenario())
     assert pages == [["slack://t/a", "slack://t/b"], ["slack://t/c"]]
-    # A preview counts every straddling thread; holds are judged apart.
-    assert planned == sorted(str(d["source_uri"]) for d in STRADDLING)
-    assert (held.past, held.past_held, held.straddling_held) == (1, 1, 1)
+    # A preview counts every straddling thread, each with the tags its holds are judged by.
+    assert [t.uri for t in planned] == sorted(str(d["source_uri"]) for d in STRADDLING)
+    assert {t.uri: t.tags for t in planned}["slack://t/tagged"] == (CHAT_TAG, HELD_TAG)
+    assert (held.past, held.past_held, held.straddling_held) == (1, 1, 2)
     assert whole.straddling_held == len(STRADDLING)

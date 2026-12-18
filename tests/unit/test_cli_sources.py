@@ -151,14 +151,23 @@ def test_at_a_terminal_it_previews_asks_and_sends_the_confirm(
 def test_at_a_terminal_a_change_that_only_shortens_threads_shows_them_and_asks(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Nothing is deleted, so the server applies it at once: the terminal shows the
-    # threads and asks before the one request that applies it.
+    # Cutting older messages takes the confirm and the pending hour, as deleting does: the
+    # terminal shows the threads, asks, and says when the change applies and how to stop it.
     would = _would(documents=0) | {"shortened": 3}
     server = wired(
         ScriptedServer(
             knowledge_source_set_retention=[
                 _answer(would_delete=would),
-                _answer(changed=True, retention_days=30, retention_scope="discussions"),
+                _answer(
+                    changed=True,
+                    pending_change={
+                        "id": "pc_32",
+                        "cause": "retention",
+                        "documents": 0,
+                        "by_type": {},
+                        "deletes_at": "2026-12-13T15:05:00Z",
+                    },
+                ),
             ],
             knowledge_source_inspect=[_inspect(kind="slack")],
         )
@@ -170,13 +179,38 @@ def test_at_a_terminal_a_change_that_only_shortens_threads_shows_them_and_asks(
     preview, applied = _sent(server)
     assert preview["dry_run"] is True
     assert applied == {"name": NAME, "retention_days": 30, "confirm": NAME, "preview_sha256": HASH}
-    threads = "  3 threads lose older messages, from every earlier version too."
-    assert out.splitlines() == [
+    lines = out.splitlines()
+    assert lines[:3] == [
         "Retention of board-calls: 30 days after the conversation (now: none).",
-        threads,
-        "Retention of board-calls: 30 days after the conversation.",
-        threads,
+        "  3 threads lose older messages, from every earlier version too, 1 hour after you "
+        "confirm.",
+        "Retention change pc_32 applies at 2026-12-13 15:05 UTC.",
     ]
+    assert lines[3] == "  3 threads lose older messages, from every earlier version too."
+    assert "--cancel-pending pc_32" in lines[4]
+
+
+def test_a_dry_run_that_only_shortens_threads_prints_the_confirm_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    would = _would(documents=0) | {"shortened": 1}
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=would)],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", "--dry-run")
+    assert code == 0
+    assert "  1 thread loses older messages, from every earlier version too, 1 hour after" in out
+    assert "Would delete" not in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {
+        "name": NAME,
+        "retention_days": 30,
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
 
 
 def test_a_mismatched_name_at_the_terminal_sends_nothing(

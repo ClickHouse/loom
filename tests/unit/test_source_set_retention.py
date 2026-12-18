@@ -462,12 +462,16 @@ def test_a_slack_source_takes_retention(world: World) -> None:
     assert call(retention_days=30).retention_days == 30
 
 
-def _chat(w: World, *spans: tuple[float, float]) -> None:
-    """A chat source with threads whose first and last messages are `spans` days old."""
+def _chat(w: World, *spans: tuple[float, float], tags: tuple[str, ...] = ()) -> None:
+    """A chat source with threads whose first and last messages are `spans` days old, each
+    tagged with `tags` beside its own source's tag."""
     w.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="slack", source_id=SID)
     w.threads = [
         Thread(
-            f"slack://T0123ABCD/C0123ABCD/17{n}", NOW - timedelta(days=a), NOW - timedelta(days=b)
+            f"slack://T0123ABCD/C0123ABCD/17{n}",
+            NOW - timedelta(days=a),
+            NOW - timedelta(days=b),
+            (f"source:{NAME}", *tags),
         )
         for n, (a, b) in enumerate(spans)
     ]
@@ -481,11 +485,43 @@ def test_a_dry_run_counts_the_chat_threads_that_lose_older_messages(world: World
     world.held = HeldSet({}, {world.threads[0].uri: (7,)})
     would = call(retention_days=30, dry_run=True).would_delete
     assert (would.shortened, would.documents_on_hold) == (1, 0)
+    # So is one tagged with another source a hold covers, as the governance pass tests it.
+    _chat(world, (40, 2), (45, 1), tags=("source:board-chat",))
+    world.held = HeldSet({"board-chat": (8,)}, {})
+    assert call(retention_days=30, dry_run=True).would_delete.shortened == 0
+
+
+def test_a_change_that_only_shortens_threads_takes_the_confirm_and_the_pending_hour(
+    world: World,
+) -> None:
+    """Fails when a change that cuts messages for good, with every earlier version, is in
+    force at once, with no typed confirm and no hour in which Cancel stops it."""
+    _chat(world, (40, 2))
+    with pytest.raises(ValidationError) as e:
+        call(retention_days=30)
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED"
+    assert "these messages" in str(e.value)
+    assert e.value.extra["would_delete"]["shortened"] == 1
+    assert world.writes() == 0
+    out = _confirmed(world)
+    change = out.pending_change
+    assert out.changed and change.id == "pc_1" and change.documents == 0
+    assert out.retention_days == 0  # the controls change when the hour is over
+    assert world.candidates == []  # no document is deleted: no candidate record
+    assert call(cancel_pending="pc_1").restored == "Retention goes back to none."
+
+
+def test_a_change_that_shortens_only_held_threads_is_in_force_at_once(world: World) -> None:
+    _chat(world, (40, 2), tags=("source:board-chat",))
+    world.held = HeldSet({"board-chat": (8,)}, {})
+    out = call(retention_days=30)
+    assert out.changed and out.retention_days == 30 and out.pending_change is None
 
 
 def test_a_shorter_retention_counts_only_what_it_cuts_and_a_longer_none(world: World) -> None:
+    _chat(world, (25, 1))
+    assert call(retention_days=30).retention_days == 30  # cuts nothing: at once
     _chat(world, (40, 2), (25, 1))
-    assert call(retention_days=30).retention_days == 30  # deletes no document: at once
     assert call(retention_days=20, dry_run=True).would_delete.shortened == 2
     assert call(retention_days=365, dry_run=True).would_delete.shortened == 0
 

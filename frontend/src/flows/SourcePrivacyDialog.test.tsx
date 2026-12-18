@@ -222,6 +222,35 @@ describe("SourcePrivacyDialog: retention", () => {
     expect(dialog()).toHaveTextContent("At least 5 decisions a person kept");
   });
 
+  // Fails when a change that cuts older messages from chat threads is saved without the
+  // typed name and the hash, or its toast says no document is deleted and nothing of them.
+  it("confirms a change that only cuts older messages from threads with the source's name", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ kind: "slack" }));
+    const change = { ...PENDING, documents: 0, by_type: {} };
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(
+        answer({
+          would_delete: would({ documents: 0, by_type: {}, decisions_deleted: 0, decisions_kept: 0, shortened: 2 }),
+        }),
+      )
+      .mockResolvedValueOnce(answer({ changed: true, pending_change: change }));
+    const { user, onClose } = open("slack");
+    await user.click(await screen.findByRole("switch", { name: "Delete automatically" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("heading", { name: `Apply retention to ${NAME}?` });
+    expect(dialog()).toHaveTextContent(
+      "2 threads keep their newer messages. Their messages older than 30 days will be deleted 1 hour after you confirm, from every earlier version too, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    );
+    await user.type(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Delete and save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(sent()[1]).toEqual({ retention_days: 30, confirm: NAME, preview_sha256: HASH });
+    expect(toast).toHaveBeenCalledWith(
+      "Retention set to 30 days. Older messages of 2 threads will be deleted at 14:00 UTC (in 1 hour). Until then, Cancel on the source's row stops it.",
+      "ok",
+    );
+  });
+
   // Fails when a change that deletes nothing asks for the name, or its save carries a
   // confirm or a dry run.
   it("saves a change that deletes nothing without a confirm", async () => {
