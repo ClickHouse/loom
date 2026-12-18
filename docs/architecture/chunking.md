@@ -98,18 +98,19 @@ turns instead of at text boundaries:
   above, each one naming that turn's speaker.
 - **The speakers line.** Each window's context ends with `Speakers: A, B`: the labels of
   the turns it holds, as the text shows them, in the order they first speak, an empty
-  label left out, at most 8 and then `and N more`. The line counts toward the budget, so
-  a range that fits without a new speaker can stop fitting with one. A context longer
-  than half the budget is cut before the line, which is cut only when it alone is longer.
-  Speakers are never resolved to emails for the line.
+  label left out and two spellings of one name (case, spacing) named once, in the first,
+  as a search hit names them; at most 8 and then `and N more`. The line counts toward
+  the budget, so a range that fits without a new speaker can stop fitting with one. A
+  context longer than half the budget is cut before the line, which is cut only when it
+  alone is longer. Speakers are never resolved to emails for the line.
 
 The map comes from the write: a source sync hands each item's map to its write; a write of
 a discussion head's own text again (a reindex, `loom rechunk`, a bulk add of the same
 text) carries the head's map, read once before the source's claim; an uploaded
 transcript's ingest snaps to the map it converted; a hidden-text recheck that cuts a
-synced document again reads its live map; `namespace.tune` cuts sampled chats at their
-maps, in one read. A document whose map write was deferred is windowed without snapping
-until its next write.
+synced document again reads its live map; `namespace.tune` cuts sampled chats and
+uploaded transcripts at their maps, in one read. A document whose map write was deferred
+is windowed without snapping until its next write.
 
 ## Settings
 

@@ -37,13 +37,14 @@ from __future__ import annotations
 import re
 import sys
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Final, TypedDict
 
 from server.core.token_counter import TRUNCATION_MARK, TokenCounter, fit_text, longest_fit
 from server.knowledge.domain.content_class import ContentClass
-from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.discussion import TurnMap, speakers_of
 from server.knowledge.domain.hidden_text import blank_ranges
 from server.knowledge.domain.section_split import (
     SEPARATOR,
@@ -90,8 +91,8 @@ class Window:
     header: str
     # Context and text as `embedding_text` joins them, by the embedder's own count.
     tokens: int
-    # The speakers of the turns it holds, in the order they first speak; () when it holds
-    # no turn with a label.
+    # The speakers of the turns it holds (`speakers_of`: one per name, in its first
+    # spelling), in the order they first speak; () when it holds no turn with a label.
     speakers: tuple[str, ...] = ()
 
 
@@ -337,7 +338,7 @@ def _units(n: int, turns: Sequence[TurnSpan]) -> list[_Unit]:
 def _turned(
     seg: str,
     base: int,
-    header: str,
+    context: Callable[[tuple[str, ...]], str],
     turns: Sequence[TurnSpan],
     counter: TokenCounter,
     budget: int,
@@ -348,21 +349,15 @@ def _turned(
     (in its offsets, `_units`): each holds whole units, from a turn's start (or the
     segment's) to the next turn's start (or the segment's end), as many as fit, and the
     next one starts `share` of its units later. A unit that does not fit alone is cut into
-    plain windows that name its speaker. Each window's context is `header` and then a line
-    naming its speakers, cut to half a window in `header` first (`_fit_context`): the line
-    counts toward the budget. At most one past `max_windows`."""
+    plain windows that name its speaker. Each window's context is `context` of its
+    speakers (`speakers_of` its units' labels), which counts toward the budget. At most
+    one past `max_windows`."""
     units = _units(len(seg), turns)
     ends = [b for _, b, _ in units]
     n = len(units)
-    contexts: dict[tuple[str, ...], str] = {}
-
-    def context(speakers: tuple[str, ...]) -> str:
-        if (found := contexts.get(speakers)) is None:
-            found = contexts[speakers] = _fit_context(header, speakers, counter, budget)
-        return found
 
     def fits(k: int) -> bool:
-        speakers = tuple(dict.fromkeys(s for _, _, s in units[i:k] if s))
+        speakers = speakers_of(s for _, _, s in units[i:k])
         a, b, said = units[i][0], units[k - 1][1], context(speakers)
         w = tried[k] = Window(
             base + a, base + b, said, counter.count_tokens(embedding_text(said, seg[a:b])), speakers
@@ -383,7 +378,7 @@ def _turned(
             continue
         if k == i:  # one unit alone is too long: cut it, each part naming its speaker
             a, b, speaker = units[i]
-            speakers = (speaker,) if speaker else ()
+            speakers = speakers_of((speaker,))
             left = max_windows - len(out)
             out += _plain(
                 seg[a:b], base + a, context(speakers), counter, budget, share, left, speakers
@@ -426,16 +421,22 @@ def window_plan(
         raise ValueError(f"a window holds at least {MIN_WINDOW_TOKENS} tokens, not {budget_tokens}")
     if not 0.5 <= stride_share <= 1.0:
         raise ValueError(f"a window's stride share is from 0.5 to 1.0, not {stride_share}")
-    fitted = fit_header(header, counter, budget_tokens)
+
+    @cache
+    def context(speakers: tuple[str, ...]) -> str:
+        """`header` and the line naming `speakers`, cut to half a window (`_fit_context`);
+        `header` alone cut by `fit_header` for none. Fitted once per set of speakers."""
+        return _fit_context(header, speakers, counter, budget_tokens)
+
     out: list[Window] = []
     for base, seg in _segments(text, 0, len(text), apart):
         if len(out) > max_windows:
             break
         left = max_windows - len(out)
         if inside := _clipped(turns, base, base + len(seg)):
-            out += _turned(seg, base, header, inside, counter, budget_tokens, stride_share, left)
+            out += _turned(seg, base, context, inside, counter, budget_tokens, stride_share, left)
         else:
-            out += _plain(seg, base, fitted, counter, budget_tokens, stride_share, left)
+            out += _plain(seg, base, context(()), counter, budget_tokens, stride_share, left)
     return out
 
 

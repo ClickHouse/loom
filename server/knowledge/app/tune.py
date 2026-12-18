@@ -11,8 +11,10 @@ Nothing is applied and no model is called.
 The chunking evidence is a bounded sample of the live documents, each classed as its
 write path classes it (`content_class`) and cut again in process at its class's window in
 the serving embedder's tokens and at each candidate, by the chunker its write path uses: a
-text document's text through `chunk_document`, an ingested one's stored artifact through
-`chunk_artifact`. Nothing is written and no text leaves this module. A draft is made by
+text document's text, and the text an uploaded transcript's stored artifact renders,
+through `chunk_document`, a discussion's at the turns of its map; any other ingested
+one's stored artifact through `chunk_artifact`. Nothing is written and no text leaves this
+module. A draft is made by
 one rule (version 2), judged on the sample's class with the most documents:
 
 - sections cut: the class's window cuts more than a quarter of its sampled sections into
@@ -273,7 +275,7 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
             if data is None:
                 unread += 1
                 continue
-            doc.artifact = await asyncio.to_thread(
+            artifact = await asyncio.to_thread(
                 parse_artifact,
                 data,
                 fmt=str(r["doc_format"]),
@@ -284,15 +286,20 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
             log.warning("namespace.tune: artifact of %s not read: %s", doc.uri, type(e).__name__)
             unread += 1
             continue
+        # An uploaded transcript's write cuts the text its artifact renders, at its turns.
+        if doc.shape.kind:
+            doc.text = render_text(artifact).content
+        else:
+            doc.artifact = artifact
         docs.append(doc)
     return docs, unread
 
 
 async def _snap_turns(org: str, namespace: str, docs: list[_Doc], guarded: Guarded) -> None:
-    """Each sampled text discussion's turns, which its write snaps its windows to: the map
-    of its revision, every one in one read. A failed read leaves them unsnapped and names
-    the read in `skipped`."""
-    talks = {(d.uri, d.revision): d for d in docs if d.shape.kind and d.artifact is None}
+    """Each sampled discussion's turns, which its write snaps its windows to: the map of
+    its revision, every one in one read. A failed read leaves them unsnapped and names the
+    read in `skipped`."""
+    talks = {(d.uri, d.revision): d for d in docs if d.shape.kind}
     if not talks:
         return
     maps = await guarded(

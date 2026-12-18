@@ -15,6 +15,7 @@ import pytest
 
 from server.knowledge.app import writes
 from server.knowledge.domain.chunking import Chunk, TextShape, TurnSpan, embedding_text
+from server.knowledge.domain.discussion import speakers_of
 from tests.unit.embedder_tokens import TokenEmbedder, set_windows
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "windows"
@@ -57,7 +58,7 @@ def test_chat_windows_turn_snapped(
             assert tokens == c.tokens <= min(budget, 57), (a, tokens)
             if a in {*starts, first} and b in {*starts, *(t.char_end for t in turns), last}:
                 said = [t.speaker for t in turns if a <= t.char_start < b]
-                assert c.speakers == tuple(dict.fromkeys(said)), (a, b)
+                assert c.speakers == speakers_of(said), (a, b)
                 whole += 1
             else:  # a part of one turn too long for a window
                 (turn,) = [t for t, end in units if t.char_start <= a and b <= end]

@@ -14,6 +14,7 @@ test_namespace_tune_documents_sql.py.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -1006,3 +1007,38 @@ async def test_an_unread_turn_map_cuts_the_chats_unsnapped_and_says_so(
     out, skipped = await _drafts()
     assert [s for s in skipped if s.startswith("chunking")] == ["chunking.turns: RuntimeError"]
     assert out.chunking.classes == {"chat": 5} and seen and not any(seen)
+
+
+async def test_an_uploaded_transcript_is_cut_from_its_rendered_text_at_its_turns(
+    docs: Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, chat = _chat("files/standup.vtt")
+    tm = replace(chat, kind="meeting", item_type="meeting_transcript")
+    # Its stored artifact: a paragraph block per turn, which renders back to its text.
+    blocks = tuple(Block(f"b{i}", "paragraph", p) for i, p in enumerate(row["text"].split("\n\n")))
+    docs.artifacts["c" * 64] = Artifact(
+        "transcript", "ref", "1", blocks, Coverage("turns", 10, 10)
+    ).to_json()
+    docs.sample = [
+        {
+            **row,
+            "text": "",
+            "metadata": '{"ingested_format": "transcript"}',
+            "ingestion_id": "j1",
+            "artifact_sha256": "c" * 64,
+            "doc_format": "transcript",
+        }
+    ]
+    reads: list[list[tuple[str, int]]] = []
+
+    async def turn_maps(org: str, ns: str, pairs: list[tuple[str, int]]) -> Any:
+        reads.append(list(pairs))
+        return {("files/standup.vtt", 1): tm}
+
+    monkeypatch.setattr(tune.discussion_reads, "turn_maps", turn_maps)
+    monkeypatch.setattr(tune, "chunk_artifact", None)  # its write never cuts the artifact
+    seen = _cut_turns(monkeypatch)
+    out, _ = await _drafts()
+    assert reads == [[("files/standup.vtt", 1)]]
+    assert out.chunking.classes == {"transcript": 1} and out.chunking.documents == 1
+    assert seen and set(seen) == {turn_spans(tm)}

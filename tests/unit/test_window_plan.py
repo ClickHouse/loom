@@ -301,6 +301,12 @@ def test_an_empty_label_and_a_repeat_are_left_out_of_the_speakers() -> None:
     assert alone.header == "Channel" and alone.speakers == ()
 
 
+def test_two_spellings_of_one_speaker_are_named_once_in_the_first() -> None:
+    text, spans = _chat(("Ana Ruiz", "hi"), ("ben", "hello"), ("ana  ruiz", "again"), (" ", "ok"))
+    (window,) = _turned(text, spans, 64)
+    assert window.header == "Speakers: Ana Ruiz, ben" and window.speakers == ("Ana Ruiz", "ben")
+
+
 def test_a_long_context_is_cut_before_its_speakers_line() -> None:
     text, spans = _chat(("ana", "one two"), ("ben", "three four"))
     (window,) = _turned(text, spans, 64, header="Operations\n" + "background " * 40)

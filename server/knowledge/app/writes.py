@@ -486,9 +486,10 @@ def chunk_text(
 ) -> list[Chunk]:
     """Chunk a document into the windows of its content class (`content_class`) in the
     tokens of `counter`, the serving embedder by default, with `shape`'s title and
-    description in each chunk's context and each passage of `marks` (the text's hidden
-    passages) apart. Empty content is one empty chunk. Counting is CPU work: an async
-    caller uses `plan_text`.
+    description in each chunk's context, each passage of `marks` (the text's hidden
+    passages) apart, and the windows snapped to whole turns of `shape.turns` (a chat's or
+    a transcript's turn spans). Empty content is one empty chunk. Counting is CPU work: an
+    async caller uses `plan_text`.
     More chunks than `knowledge_ingest_max_chunks` refuse the write (422, reason
     `too_large`, the message naming `what`) before anything is embedded or stored, as the
     ingest job refuses them; planning stops at the first chunk past the cap."""
