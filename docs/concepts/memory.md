@@ -350,7 +350,8 @@ carries `conflict_verdict`, up to five `peers`, and a `next` hint.
   and duplicate thresholds come from the embedder's own similarity distribution at boot
   (`server/memory/app/embedder_calibration.py`). The scalars `LOOM_CONFLICT_THRESHOLD`
   (0.85) and `LOOM_DUPLICATE_THRESHOLD` (0.97) are the fallback. A namespace's own
-  conflict and duplicate thresholds and a memory type's `dedup_threshold` outrank them;
+  `conflict_threshold` and `duplicate_threshold` outrank calibration and the scalars,
+  and a memory type's `dedup_threshold` outranks all of them for the conflict threshold;
   `calibration.get` reports the calibrated values and which tier set them.
 - **The conflict resolver.** Cosine says two statements are about the same thing, not
   whether they agree. A leader-only worker judges each write with a close peer after it

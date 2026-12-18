@@ -8622,11 +8622,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
        `/documents`, which can reach N-1 and answer the 404.
 
      An N-1 tab's `/library` entries open Documents on N after the ReloadBar's reload.
-     After a rollback every open N tab shows the ReloadBar, and any reload of a tab on
-     Documents, the stale-chunk reload among them, and any Back or Forward to a
-     `/documents` entry the browser no longer holds always reaches N-1 and answers the
-     404, as do the `/documents` addresses people kept; every link a server built and
-     every address the dashboard gives the browser to load still opens.
+     After a rollback every open N tab shows the ReloadBar. Each case above then always
+     reaches N-1 and answers the 404, as do the `/documents` addresses people kept;
+     every link a server built and every address the dashboard gives the browser to
+     load still opens.
      `tests/unit/test_dashboard_routes.py`, `frontend/src/lib/state.test.ts`,
      `frontend/src/components/PageLink.test.tsx`,
      `frontend/src/components/MemoryInspector.decision.test.tsx`,

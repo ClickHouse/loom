@@ -1,4 +1,4 @@
-"""Calibration client — the similarity thresholds in effect for a namespace
+"""Calibration client — the similarity thresholds calibration gives a namespace
 and where they came from (`source`: `namespace` = a per-namespace corpus,
 `cluster` = the boot probe, `scalar` = no probe ran, the settings apply).
 
