@@ -925,9 +925,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 - **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
   deployment serves: `minilm-l6` by default, `minilm-l6,minilm-l12` for both, and empty
   to turn it off. A request or namespace naming another gets a 422 naming the setting,
-  and a code or knowledge search default naming one stops startup; a namespace row or a
-  default set while Loom runs that names one keeps each search's fused order and says so
-  in `degraded`, with no model loaded. The image carries `minilm-l6` (92 MB of files),
+  and a code or knowledge search default naming one stops startup; a live change of the
+  knowledge default naming one is refused, and a stored override a replica cannot run is
+  ignored there. A namespace row stored before its alias left the list keeps each
+  search's fused order and says so in `degraded`, with no model loaded. The image carries `minilm-l6` (92 MB of files),
   beside `bge-small`: it reranks with no network, under the chart's read-only root
   filesystem and behind a gateway with no egress. `minilm-l12` (134 MB) is fetched at
   its pinned revision into `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/minilm-l12/` when a

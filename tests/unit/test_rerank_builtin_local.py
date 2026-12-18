@@ -279,6 +279,14 @@ async def _loaded(alias: str = "minilm-l6") -> None:
     await asyncio.wait([reranker._loading])
 
 
+async def _until(condition: Any) -> None:
+    """Yield to the loop until `condition()` holds (an inference thread appends its call),
+    bounded so a broken wait fails rather than hangs."""
+    async with asyncio.timeout(5):
+        while not condition():  # noqa: ASYNC110 — an inference thread changes it
+            await asyncio.sleep(0)
+
+
 async def _local(cands: list[R.RerankCandidate], **kw: Any) -> list[R.RerankCandidate]:
     return await R.rerank(
         endpoint=kw.pop("endpoint", "builtin:local"),
@@ -358,14 +366,21 @@ async def test_only_the_inference_counts_as_provider_wait(
     loading, waited, _ = await _search()
     assert loading is cands and waited == 0  # kept at once
     await _loaded()
-    stub_model.delay_s = 0.15
-    first = asyncio.create_task(_search())
-    await asyncio.sleep(0.02)  # the first holds the slot
-    (out1, wait1, took1), (out2, wait2, took2) = await asyncio.gather(first, _search())
+    stub_model.delay_s = 0.15  # after the hold: each inference takes at least this
+    stub_model.hold = threading.Event()
+    try:
+        first = asyncio.create_task(_search())
+        second = asyncio.create_task(_search())
+        await _until(lambda: len(stub_model.calls) == 1 and local_rerank._waiting == 1)
+    finally:
+        stub_model.hold.set()
+    (out1, wait1, took1), (out2, wait2, took2) = await asyncio.gather(first, second)
     assert [c.content_excerpt for c in out1] == [c.content_excerpt for c in out2] == ["b 2", "a 1"]
     assert 150 <= wait1 <= took1
-    # the second waited for the slot, which is not a provider wait
-    assert 150 <= wait2 and took2 - wait2 >= 100
+    assert 150 <= wait2 <= took2
+    # The second waited at least the first's 150 ms sleep for the slot, which is no
+    # provider wait.
+    assert took2 - wait2 >= 150
 
 
 @pytest.mark.asyncio
@@ -387,13 +402,14 @@ async def test_one_search_runs_one_waits_and_the_rest_keep_their_order_at_once(
 
     try:
         running = asyncio.create_task(_search())
-        await asyncio.sleep(0.02)
+        await _until(lambda: len(stub_model.calls) == 1)
         waiting = asyncio.create_task(_search())
-        await asyncio.sleep(0.02)
-        assert len(stub_model.calls) == 1
+        await _until(lambda: local_rerank._waiting == 1)
         for _ in range(3):
-            out, notes = await asyncio.wait_for(_search(), timeout=1)  # at once
+            # at once: nothing it awaits waits on the held inference
+            out, notes = await asyncio.wait_for(_search(), timeout=5)
             assert out is cands and notes == ["rerank:local: input_order_kept (busy)"]
+        assert len(stub_model.calls) == 1
     finally:
         stub_model.hold.set()
     for task in (running, waiting):
@@ -404,20 +420,16 @@ async def test_one_search_runs_one_waits_and_the_rest_keep_their_order_at_once(
 
 
 @pytest.mark.asyncio
-async def test_an_alias_the_setting_no_longer_lists_keeps_the_order_and_never_loads(
+async def test_a_stored_alias_the_setting_no_longer_lists_keeps_the_order_and_never_loads(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, installed: None
 ) -> None:
-    """A namespace row, or a default set while Loom runs, naming an alias the setting
-    does not list: the order is kept and named in `degraded`, with no provider failure."""
-    from server.knowledge.app import knowledge_search as ks
-
+    """A namespace row stored before its alias left LOOM_LOCAL_RERANKERS: the order is kept
+    and named in `degraded`, with no provider failure and no model loaded."""
     failures: list[str] = []
     monkeypatch.setattr(
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
     )
-    monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:local:minilm-l12")
-    request = KnowledgeSearchInput(org="o", namespace="n", query="q")
-    assert ks._rerank_endpoint(request) == "builtin:local:minilm-l12"
+    assert is_rerank_choice("builtin:local:minilm-l12")  # the stored row stays a reranker
     degradations.begin()
     cands = _cands("a 1", "b 2")
     for _ in range(2):
@@ -427,8 +439,66 @@ async def test_an_alias_the_setting_no_longer_lists_keeps_the_order_and_never_lo
         " LOOM_LOCAL_RERANKERS lists minilm-l6)"
     ]
     assert failures == [] and stub_model.made == [] and local_rerank._RERANKERS == {}
-    monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:local:nope")
-    assert ks._rerank_endpoint(request) == ""  # not pinned: not used, as before
+
+
+def test_a_live_knowledge_default_this_install_cannot_run_is_refused(installed: None) -> None:
+    """A live change is judged with the settings in force (`Settings.validated`), so a
+    knowledge default never names an alias the setting does not list."""
+    from server.core import settings_overrides
+    from server.core.errors import ValidationError as Refused
+
+    with pytest.raises(Refused, match="LOOM_LOCAL_RERANKERS lists minilm-l6"):
+        settings_overrides.check("knowledge_search_rerank_default", "builtin:local:minilm-l12")
+    assert (
+        settings_overrides.check("knowledge_search_rerank_default", "builtin:local")
+        == "builtin:local"
+    )
+
+
+@pytest.fixture
+def in_memory_spans(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A private TracerProvider routed through `traced()`'s tracer name."""
+    from opentelemetry import trace as _trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    real_get_tracer = _trace.get_tracer
+
+    def _get_tracer(name: str, *a: Any, **kw: Any) -> Any:
+        if name == "loom.handlers":
+            return provider.get_tracer(name)
+        return real_get_tracer(name, *a, **kw)
+
+    monkeypatch.setattr(_trace, "get_tracer", _get_tracer)
+    return exporter
+
+
+@pytest.mark.asyncio
+async def test_a_loading_or_busy_search_ends_its_span_without_an_error(
+    stub_model: type[_StubCrossEncoder], in_memory_spans: Any
+) -> None:
+    from opentelemetry.trace import StatusCode
+
+    cands = _cands("a 1", "b 2")
+    assert await _local(cands) is cands  # loading
+    await _loaded()
+    stub_model.hold = threading.Event()
+    try:
+        running = asyncio.create_task(_local(cands, timeout_s=5))
+        await _until(lambda: len(stub_model.calls) == 1)
+        waiting = asyncio.create_task(_local(cands, timeout_s=5))
+        await _until(lambda: local_rerank._waiting == 1)
+        assert await _local(cands) is cands  # busy
+    finally:
+        stub_model.hold.set()
+    await asyncio.gather(running, waiting)
+    spans = [s for s in in_memory_spans.get_finished_spans() if s.name == "rerank.local"]
+    assert len(spans) == 4
+    assert all(s.status.status_code is not StatusCode.ERROR for s in spans)
 
 
 @pytest.mark.asyncio

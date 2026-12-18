@@ -183,7 +183,9 @@ def test_fetch_refuses_a_pin_its_files_do_not_state(
     )
     monkeypatch.setitem(PINNED, "toy", _pinned(stated_256, limit=512))
     monkeypatch.setattr(local_models, "check_listing", lambda: None)
-    monkeypatch.setattr(local_models, "_embeds", lambda alias, where: None)
+    monkeypatch.setitem(
+        local_models._CHECKS, "fetch", (local_models.EMBEDDERS, lambda alias, where: None)
+    )
     with pytest.raises(ModelFileMismatch, match="pins max_input_tokens 512; its files state 256"):
         local_models.main(["fetch", "toy"])
 
@@ -203,7 +205,6 @@ def toy_reranker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
         return io.BytesIO(_RERANKER_BODY[name])
 
     monkeypatch.setitem(PINNED_RERANKERS, "toy", _pinned(_RERANKER_BODY))
-    monkeypatch.setitem(RERANKERS.names, "toy", "org/toy-reranker")  # type: ignore[index]
     monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
     monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
     monkeypatch.setattr(local_models._OPENER, "open", urlopen)

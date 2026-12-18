@@ -24,6 +24,7 @@ from typing import Protocol
 
 from server.core import request_work
 from server.core.background import detached_task
+from server.core.slots import LoopSemaphores, loop_semaphore
 from server.embedding import local_models
 from server.embedding.local import onnx_threads
 from server.settings.catalog import LOCAL_RERANK_MODELS
@@ -59,25 +60,11 @@ class Busy(Exception):
         super().__init__(f"builtin:local:{alias} is busy")
 
 
-class _Slot:
-    """One inference at a time per process (per event loop: a server process runs one),
-    since an inference holds every thread the process has (`onnx_threads`), and one
-    search waiting for it: a queue would hold each search behind every earlier one."""
-
-    def __init__(self) -> None:
-        self.free = asyncio.Semaphore(1)
-        self.waiting = 0
-
-
-_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Slot] = weakref.WeakKeyDictionary()
-
-
-def _inference_slot() -> _Slot:
-    loop = asyncio.get_running_loop()
-    slot = _SLOTS.get(loop)
-    if slot is None:
-        slot = _SLOTS[loop] = _Slot()
-    return slot
+# One inference at a time per process (per event loop: a server process runs one), since
+# an inference holds every thread the process has (`onnx_threads`), and one search waiting
+# for it: a queue would hold each search behind every earlier one.
+_SLOTS: LoopSemaphores = weakref.WeakKeyDictionary()
+_waiting = 0  # searches waiting for the slot now
 
 
 class LocalReranker:
@@ -146,21 +133,18 @@ class LocalReranker:
         def _run() -> list[float]:
             return [float(s) for s in model.rerank(query, passages)]
 
-        slot = _inference_slot()
-        if slot.free.locked() and slot.waiting:
+        global _waiting
+        slot = loop_semaphore(_SLOTS, 1)
+        if slot.locked() and _waiting:
             raise Busy(self.alias)
-        slot.waiting += 1
+        _waiting += 1
         try:
-            await slot.free.acquire()
+            await slot.acquire()
         finally:
-            slot.waiting -= 1
-        try:
-            work = asyncio.ensure_future(asyncio.to_thread(_run))
-        except BaseException:
-            slot.free.release()
-            raise
+            _waiting -= 1
+        work = asyncio.ensure_future(asyncio.to_thread(_run))
         # released when the inference ends, whether or not its caller still waits
-        work.add_done_callback(lambda _: slot.free.release())
+        work.add_done_callback(lambda _: slot.release())
         with request_work.provider_wait():
             return await asyncio.shield(work)
 

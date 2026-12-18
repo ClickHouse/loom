@@ -72,7 +72,7 @@ from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
 from server.observability import degradations
-from server.settings import local_rerank_alias, settings
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -747,23 +747,18 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
     """The reranker this call uses: the request's, else the deployment default; '' for
     none ("none" turns the default off). An LLM-free read reranks only as its request
     names, and never with the builtin LLM reranker; a default that is not a reranker a
-    request may name (a URL, an unconfigured name, Cohere behind a gateway) is none. A
-    pinned builtin:local this install cannot run is kept: its rerank keeps the order and
-    says why in `degraded`."""
+    request may name (a URL, an unconfigured name, Cohere behind a gateway) is none."""
     from server.core.llm_free import reads_llm_free
     from server.memory.domain.rerank_names import BUILTIN_OPENAI, check_rerank_name
 
     endpoint = input.rerank
     if not endpoint and not reads_llm_free():
-        default = settings.knowledge_search_rerank_default
         try:
-            endpoint = check_rerank_name(default)
+            endpoint = check_rerank_name(settings.knowledge_search_rerank_default)
         except ValueError as e:
-            endpoint = default.strip()
-            if local_rerank_alias(endpoint) is None:
-                if _BAD_DEFAULT_LOGGED.first(default):
-                    log.warning("knowledge_search_rerank_default is not used: %s", e)
-                endpoint = ""
+            if _BAD_DEFAULT_LOGGED.first(settings.knowledge_search_rerank_default):
+                log.warning("knowledge_search_rerank_default is not used: %s", e)
+            endpoint = ""
     if endpoint == "none" or (endpoint.startswith(BUILTIN_OPENAI) and reads_llm_free()):
         return ""
     return endpoint

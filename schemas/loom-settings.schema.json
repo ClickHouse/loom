@@ -4184,7 +4184,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no fastembed) fails the load; one set while Loom runs keeps each search's order and says why in `degraded`."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no fastembed) fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,

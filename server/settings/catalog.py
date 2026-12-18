@@ -2889,8 +2889,8 @@ class KnowledgeSettings(BaseModel):
     # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
     # rerank="none" turns it off for a call). Empty = no default rerank.
     # A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not
-    # list, or no fastembed) fails the load; one set while Loom runs keeps each search's
-    # order and says why in `degraded`.
+    # list, or no fastembed) fails the load; a live change naming one is refused, and a
+    # stored override a replica cannot run is ignored there.
     knowledge_search_rerank_default: Annotated[str, LIVE] = ""
     # How many fused hits a rerank reads (the legs fetch at least this many).
     knowledge_search_rerank_top: Annotated[int, LIVE] = Field(default=30, ge=2, le=100)

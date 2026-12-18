@@ -156,10 +156,12 @@ after them. A deployment serves the aliases `LOOM_LOCAL_RERANKERS` lists (`minil
 by default; empty turns it off), where the `local-embedder` extra is installed (the
 image and Loom Lite have it). A name the server cannot run, an alias it does not serve or
 no fastembed, is refused (422), as is a code or knowledge search default naming one at
-start. Its files are pinned by sha256: the image carries `minilm-l6`, and `minilm-l12`
-is fetched when first named. While a model loads, or while one search's inference runs
-and another waits for it, a search keeps its fused order at once and says so in
-`degraded` ([local reranker](../operations/deployment.md#providers)).
+start. Its files are pinned by sha256, and only the image carries `minilm-l6`: on Loom
+Lite and a source install it is fetched from `huggingface.co` the first time a search
+names it, as `minilm-l12` is everywhere, and searches keep their fused order until it
+lands. While a model loads, or while one search's inference runs and another waits for
+it, a search keeps its fused order at once and says so in `degraded`
+([local reranker](../operations/deployment.md#providers)).
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`
