@@ -340,14 +340,20 @@ def _env_file(data: Path) -> str | None:
     return (named or None) if named is not None else str(data / SETTINGS_FILE)
 
 
-def _already_running(data: Path) -> str | None:
-    """The URL of the Loom Lite serving `data`: the server `RUNNING_FILE` names,
-    when the process answering at its URL is that server."""
+def _running_file(data: Path) -> dict[str, Any] | None:
     try:
         known = json.loads((data / RUNNING_FILE).read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(known, dict) or not isinstance(known.get("server_pid"), int):
+        return None
+    return known
+
+
+def _already_running(data: Path) -> str | None:
+    """The URL of the Loom Lite serving `data`: the server `RUNNING_FILE` names,
+    when the process answering at its URL is that server."""
+    if (known := _running_file(data)) is None:
         return None
     url = str(known.get("url", ""))
     body = _running(url) if url else None
@@ -443,6 +449,12 @@ def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extra
     return extractor
 
 
+def _prepare_data(data: Path) -> None:
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not _WINDOWS:
+        os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
+
+
 def run(args: argparse.Namespace) -> int:
     if _WINDOWS:
         # Piped output from an SDK launch can have a legacy Windows encoding.
@@ -454,9 +466,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
     url = f"http://127.0.0.1:{args.port}"
     data = Path(settings.chdb_path).expanduser().resolve()
-    data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not _WINDOWS:
-        os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
+    _prepare_data(data)
     try:
         lock, known = _held_by_another_start(data)
     except KeyboardInterrupt:  # Ctrl-C while another start held the directory

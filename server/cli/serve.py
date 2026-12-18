@@ -63,6 +63,37 @@ def _cmd_lite(args: argparse.Namespace) -> int:
     return lite.run(args)
 
 
+def _cmd_lite_service(args: argparse.Namespace) -> int:
+    from server.cli import lite_service
+
+    return lite_service.run(args)
+
+
+def _lite_location(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--port", type=int, default=7777, help="Loopback port to serve on (default: 7777)"
+    )
+    parser.add_argument(
+        "--path", default=None, help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)"
+    )
+
+
+def _add_lite_service(parser: argparse.ArgumentParser) -> None:
+    service = parser.add_subparsers().add_parser(
+        "service", help="Run Lite at login with launchd or systemd for this user."
+    )
+    service.set_defaults(func=_cmd_lite_service)
+    commands = service.add_subparsers(dest="subcommand", required=True)
+    _lite_location(commands.add_parser("install", help="Install and start the user service."))
+    commands.add_parser("status", help="Show the service, its data directory and server health.")
+    commands.add_parser("start", help="Start the installed service.")
+    commands.add_parser("stop", help="Stop the service until the next login or start.")
+    commands.add_parser("restart", help="Restart the service to read loom.env again.")
+    commands.add_parser("uninstall", help="Stop and remove the service, keeping the data.")
+    logs = commands.add_parser("logs", help="Show recent service logs.")
+    logs.add_argument("--follow", action="store_true", help="Keep printing new log lines.")
+
+
 # `loom migrate` mirrors server/core/schema/migrate.py's flags explicitly:
 # an argparse.REMAINDER positional after a subparser rejects a leading
 # `--status`, so the help advertised flags the command could not take.
@@ -173,12 +204,7 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "lite",
         help="Run Loom Lite: the server on embedded chDB, for one user on this machine.",
     )
-    p_lite.add_argument(
-        "--port", type=int, default=7777, help="Loopback port to serve on (default: 7777)"
-    )
-    p_lite.add_argument(
-        "--path", default=None, help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)"
-    )
+    _lite_location(p_lite)
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
     )
@@ -194,6 +220,7 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"
     )
     p_lite.set_defaults(func=_cmd_lite)
+    _add_lite_service(p_lite)
 
     p_migrate = sub.add_parser(
         "migrate",
