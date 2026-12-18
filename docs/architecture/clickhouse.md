@@ -3045,8 +3045,9 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census, the org
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
-snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
-permission check, the source retirement listing and the idempotency replay read
+snapshot and the keyed and outright revocation reads, the grant load, the provisioning
+decision of a cell that requires SCIM provisioning, a mirror's per-row permission check,
+the source retirement listing and the idempotency replay read
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the

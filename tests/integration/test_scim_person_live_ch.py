@@ -327,6 +327,7 @@ async def versions_kept(people: People) -> AsyncIterator[None]:
         await people.client.execute("SYSTEM START MERGES loom.namespaces")
 
 
+@pytest.mark.destructive
 @pytest.mark.usefixtures("versions_kept")
 @pytest.mark.parametrize("by", ["cli:operator", "self", "password-link"])
 async def test_another_org_reads_the_newest_link_of_the_persons_password_accounts(

@@ -153,7 +153,8 @@ async def refuses_subject(
         )
         try:
             async with asyncio.timeout(seconds):
-                with ch.own_write_reads(), ch.query_tag("auth.scim_people"):
+                # A short answer admits: the link-time read refuses on a row it finds.
+                with ch.own_write_reads(), ch.decision_reads(), ch.query_tag("auth.scim_people"):
                     return await decision.refuses((primary, *extra))
         except _Refused:
             return True

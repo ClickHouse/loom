@@ -708,9 +708,9 @@ in the token's org. The compare is in whole seconds, and a token issued inside a
 margin is refused (`scim_people.link_margin_seconds`). The margin is one second for
 the whole-second compare, the clock skew of a cutoff (`revocation.CLOCK_SKEW_S`), and
 the longer of `grant_cache_ttl_seconds` and the decision's deadline: a process that did
-not write the link answers that long from a decision it read before it, kept or in
-flight, and a refresh it answers so mints a token. At the defaults the margin is 36
-seconds. An unlinked row, a row of an address its account no longer
+not write the link answers that long from a decision it read before the link, kept or in
+flight, and a refresh answered from that decision mints a token. At the defaults the
+margin is 36 seconds. An unlinked row, a row of an address its account no longer
 names, a passwordless account's row and a row of another owner, an inactive account or
 another org do not count. A principal with no issue time is refused by every org but its
 own, and the token's own org reads no link time. An
