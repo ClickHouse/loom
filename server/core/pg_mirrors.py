@@ -419,6 +419,48 @@ async def landed(org: str, seqs: Sequence[int]) -> None:
         await asyncio.sleep(POLL_S)
 
 
+# not a setting: head rows a page of a rebuild reads and sends
+_REBUILD_PAGE = 1000
+
+
+async def rebuild(
+    ch: Any,
+    mirror: Mirror,
+    columns: Sequence[str],
+    convert: Callable[[Any], dict[str, Any]],
+    *,
+    left_out: Sequence[str] = (),
+) -> int:
+    """Make `mirror` equal its Postgres head of the same name, with every process stopped,
+    and return the rows sent: the head rows' `columns` (`*`: every one), each through
+    `convert`, into a twin made from the live table less its `left_out` columns, exchanged
+    for it, the old table dropped, and then every delivery of the table, which the rebuild
+    satisfied, deleted."""
+    twin = f"{mirror.table}_rebuild"
+    key = ("org", *mirror.key)
+    marks = ", ".join(f"${i}" for i in range(1, len(key) + 1))
+    sql = (
+        f"SELECT {', '.join(columns)} FROM {mirror.table} WHERE ({', '.join(key)}) > ({marks}) "
+        f"ORDER BY {', '.join(key)} LIMIT ${len(key) + 1}"
+    )
+    sent = 0
+    after = [""] * len(key)
+    # The twin's CREATE names the mirror, and the EXCHANGE writes it.
+    with publishing():
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+        await ch.execute(f"CREATE TABLE {twin} AS {mirror.table}")
+        for column in left_out:
+            await ch.execute(f"ALTER TABLE {twin} DROP COLUMN IF EXISTS {column}")
+        while rows := await pg.fetch(sql, *after, _REBUILD_PAGE):
+            await ch.insert(twin, [convert(r) for r in rows], settings={"async_insert": 0})
+            sent += len(rows)
+            after = [str(rows[-1][c]) for c in key]
+        await ch.execute(f"EXCHANGE TABLES {mirror.table} AND {twin}")
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+    await pg.execute("DELETE FROM loom.mirror_deliveries WHERE tbl = $1", mirror.table)
+    return sent
+
+
 # -- the sender -------------------------------------------------------------------------
 
 

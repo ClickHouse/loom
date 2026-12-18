@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
@@ -528,3 +529,6 @@ async def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
         ch_client.command(
             "DELETE FROM loom.code_repos WHERE org = {o:String}", parameters={"o": org}
         )
+        if pg.enabled():  # the registry's head, under the Postgres authority
+            async with stores():
+                await pg.execute("DELETE FROM loom.code_repos WHERE org = $1", org)

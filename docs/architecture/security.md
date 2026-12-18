@@ -511,14 +511,29 @@ The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `knowledge.legal_hold.list` across the org, and the hold waits of `erasure.status` and
 `erasure.list`. Each leaves out what the reach does not cover: the restricted namespaces
 the org admin holds no grant and claim for, the collections it cannot read, and every
-repository that its claim, a grant or the repository's org-wide readability does not
-admit (`context.repositories_hidden`). A rollup whose repository registry cannot be read
-answers nothing. `ops.incidents`, and `ops.health` with no namespace, read only the whole
-org, since a caller that reads part of it could subtract the namespaces it reads from the
-org's counts: they answer `not_permitted` where a restricted namespace or a repository is
-left out and `unread` where the registry cannot be read. A request
-reads the org's repositories once (`directory.repositories_read_once`), then makes one gate
-check per repository.
+repository that its claim, a grant or the repository's org-wide readability does not admit
+(`context.repositories_hidden`). An erasure that spans namespaces files its audit rows
+under `-`, which the reach admits, so `audit.list` across the org or of `-`, and the audit
+rows of `erasure.export`, decide each `erasure.*` row there apart
+(`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
+its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
+`erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
+subject names none (an export's record keeps the one name the export read, or a list sent
+as an array or an object); a speaker saga's, request's or preview's row also needs every
+collection it names to be one the caller reads, as `erasure.list` decides a speaker saga.
+A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
+to a platform admin alone, while its audit rows, which name none of them, show to an org
+admin too. A user's request, export and export record, and the record of an export of `-`,
+name no namespace and show. Any other `erasure.*` row under `-`, such as a namespace or
+namespace-list request whose subject keeps the scope as a hash that a short list of names
+would reverse, shows only to a caller from whom no namespace or repository is hidden. None
+shows when what the reach leaves out cannot be told. A rollup whose repository registry
+cannot be read answers nothing. `ops.incidents`, and `ops.health` with no namespace, read
+only the whole org, since a caller that reads part of it could subtract the namespaces it
+reads from the org's counts: they answer `not_permitted` where a restricted namespace or a
+repository is left out and `unread` where the registry cannot be read. A request reads the
+org's repositories once (`directory.repositories_read_once`), then makes one gate check per
+repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,
@@ -529,14 +544,15 @@ any flat token of the org reads a namespace-list saga only where it names none o
 namespaces this read hides from that token. A delegated token reads a repository only
 through its creator's live grant, whatever its claim: a `*` claim does not spare it the
 gate there, and `erasure.list` shows it the sagas of the namespaces its creator holds a
-live grant on, as for a delegated token that names them. An export that cannot tell what to leave out is
-refused with a retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does not
-leave them out: `erasure.request` of a user reaches every namespace that holds the user's
-rows, repositories included, and a speaker erasure's own check admits a repository it names
-(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
-of them and an erasure must be complete. The request's answer says what it found, and a
-speaker saga that names such a repository then stays hidden from the org admin in
-`erasure.status` and `erasure.list`, as every read of the repository does.
+live grant on, as for a delegated token that names them. An export of a user or a namespace
+list that cannot tell what to leave out is refused with a retryable 403 `AUTH_INSUFFICIENT`.
+An org admin's org-wide erasure does not leave them out: `erasure.request` of a user reaches
+every namespace that holds the user's rows, repositories included, and a speaker erasure's
+own check admits a repository it names (`speaker_authz.org_wide_view` with `erasing`), since
+deleting a person's rows reads none of them and an erasure must be complete. The request's
+answer says what it found, and a speaker saga that names such a repository then stays hidden
+from the org admin in `erasure.status` and `erasure.list`, as every read of the repository
+does.
 
 A namespace, session or namespace-list erasure by an org admin's org-wide view needs every
 namespace it names to be one an org-wide read shows the caller
@@ -1496,8 +1512,9 @@ HTTP to act as another principal. The header's subject becomes the effective sub
 `impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
 or deprovisioned, in any case and under any spelling it holds in the org the request acts
 in (itself, and the handle and email of each active account of it whose email is
-verified), is not acted for (403), nor is a bot that is revoked outright or disabled, nor
-any of its agents (a disable leaves their grants). Of the `sa:` subjects, only an active bot
+verified, less an address that spells another subject), is not acted for (403), nor is a
+bot that is revoked outright or disabled, nor any of its agents (a disable leaves their
+grants). Of the `sa:` subjects, only an active bot
 and its agents are acted for: any other is a token's own subject, whose direct grants belong
 to the token and must end with it, and a token ends in ways its directory row does not record
 (an expiry, a revoke by `jti`, a cutoff on its maker or on itself). A trusted caller acting
@@ -1548,7 +1565,17 @@ address is revoked: offboarding stands, and a squatter's account is released
 Grants follow the same rule: an account's email is another spelling of its owner, and a
 grant written under it admits the account, only when the account is an SSO account or a
 linked one (`VERIFIED_EMAIL_SQL` in `server/core/grant_sql.py`, read by
-`server/auth/aliases.py`, the grant map and `grants.list`). An unverified pair still caps
+`server/auth/aliases.py`, the grant map and `grants.list`). A stored address that spells
+another subject (a grant principal's spelling, an end user's revocation key
+`<org>/user:<id>`, a service account's subject, which starts with `sa:`, or one with a
+NUL; `server.core.principals.account_address_refusal`) names another principal: the alias
+reads tie nothing to it or by it and the acted-for check does not hold it, so revoking that
+name leaves the owner in standing and revoking the owner writes no such key. The grant map
+still counts a grant written under it for the account until the account is linked or
+released. `sso.link` refuses such an address and a sign-in counts a provider's as not
+verified. A link of an account that stores one leaves the grants and requests under the
+address in place, as that principal's, and carries each to the account's subject revoked
+([SSO](../operations/sso.md#accounts)). An unverified pair still caps
 the account's claims and is still reached by a subject revocation
 (`/v1/admin/revoke_subject`), where reaching further fails closed. So revoking the subject
 of an account that registered someone else's address also revokes that address; release
@@ -3017,9 +3044,11 @@ its isolation lives in ClickHouse:
   closed.
 - A namespace classified restricted in `loom.namespaces` or `loom.code_repos` is in no
   view, whatever the grant: every admitted read of one writes an audit row, which a view
-  cannot. The code repo configuration is outside ClickHouse, so `loom sql-access` checks
-  it instead: it refuses a grant naming one or a wildcard reaching one, and `list` names a
-  grant that a later configuration makes reach one.
+  cannot. Under the Postgres authority both are the Postgres heads' mirrors, and the
+  `code_repos` mirror holds no sealed fetch token. The code repo configuration is outside
+  ClickHouse, so `loom sql-access` checks it instead: it refuses a grant naming one or a
+  wildcard reaching one, and `list` names a grant that a later configuration makes reach
+  one.
 - The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high`
   row's value and hash, a redacted value and every value of a key that was ever `high` are
   NULL, rejected and deleted rows are absent. A conversation turn has no label and is

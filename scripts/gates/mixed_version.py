@@ -1591,8 +1591,9 @@ class Scenario:
         """A namespace whose `decision` schema N-1 registered with the fields it knows:
         N's `decision.record` and `decision.outcome` add the optional provenance fields to
         that schema, never a second schema of the name, and N-1 records into it after
-        them. What N reads of its decision after N-1 records an outcome on it is printed,
-        not checked: a base build that knows the fields keeps them (rule 287)."""
+        them. N reads the decision's record as `memory.chain`'s seed (rule 449); what it
+        reads after N-1 records an outcome on it is printed, not checked: a base build that
+        knows the fields keeps them (rule 287)."""
         scope = {"org": self.org, "namespace": "mixed-decisions"}
         token = mint(self.org, scope["namespace"])
         decision = {
@@ -1622,8 +1623,9 @@ class Scenario:
         answered("N", "decision.outcome", outcome)
         answered("N-1", "decision.record", {**decision, "scenario": "which image N-1 pins next"})
         answered("N-1", "decision.outcome", {**outcome, "realized_outcome": "held again"})
-        chain = answered("N", "decision.chain", {**scope, "memory_key": key})
-        seed = chain.get("seed_decision") or {}
+        why = {**scope, "memory_key": key, "direction": "why", "depth": 1}
+        seed = answered("N", "memory.chain", why).get("seed_decision") or {}
+        self.check(seed.get("memory_key") == key, "N reads the decision's record as the seed")
         print(f"  after an N-1 outcome N reads answered_via {seed.get('answered_via', '')!r}")
         listed = answered("N", "memory_schema.list", scope)
         schemas = [s for s in listed.get("schemas") or [] if s.get("name") == "decision"]

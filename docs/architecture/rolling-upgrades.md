@@ -8433,10 +8433,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 427. **`memory.chain` reads the typed path through a row** (no migration, no stored
      form): N serves `memory.chain`, which walks a row's edges up to four hops over every
      relation and serves each shown row's kind, status, label and assessments. N-1 answers
-     it as an unknown operation; no caller in this release sends it, and a client that
-     does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
-     over its four relations, as N-1 does under one 200-key cap for both directions and
-     reading on past a hop whose edges fill a read, so its answer is the one N-1 serves.
+     it as an unknown operation, and a client that sends it succeeds on a retry that
+     reaches N (N's callers: the memory drawer's Why section and those rule 449 names).
+     N walks `decision.chain` with the same walk over its four relations, as N-1 does
+     under one 200-key cap for both directions and reading on past a hop whose edges fill
+     a read, so its answer is the one N-1 serves.
      Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
      reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
      by both builds. `tests/unit/test_memory_chain_walk.py`,
@@ -8552,21 +8553,31 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      namespace an org-wide read hides from the caller, which N-1 lists to an org admin and
      serves by id to any flat token of the org; a platform admin that the restricted gate
      does not admit to a restricted namespace other than a repository no longer sees its own
-     namespace-list saga naming it, as for a namespace saga. N's `erasure.export` that
-     cannot tell what to leave out refuses with a retryable 403, N-1's with one that is not.
-     N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s `add_org_admin` and
-     `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown, names
-     `add_org_admin` in `ignored_args` and refuses that update as one that makes no change,
-     and lists no `is_org_admin`, so the dashboard offers no org admin change on an answer
-     from N-1. Both builds read and write the same `loom.org_admins` rows, so an org admin N
-     made carries `org_admin` from a sign-in on either; after a rollback it reaches what N-1
-     gives the role. No fleet gate.
+     namespace-list saga naming it, as for a namespace saga. N's `erasure.export` of a user
+     or a namespace list that cannot tell what to leave out refuses with a retryable 403,
+     N-1's with one that is not. N also serves `org.admin.add`, `org.admin.remove`,
+     `org.update`'s `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two
+     ops as unknown, names `add_org_admin` in `ignored_args` and refuses that update as one
+     that makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
+     change on an answer from N-1. Both builds read and write the same `loom.org_admins`
+     rows, so an org admin N made carries `org_admin` from a sign-in on either; after a
+     rollback it reaches what N-1 gives the role. On N, `audit.list` across the org or of
+     `-`, and the audit rows of `erasure.export`, show an `erasure.*` row filed under `-`
+     only where it names nothing an org-wide read hides from the caller: a saga's row by its
+     `erasure.started` row, and a speaker request's, a speaker preview's or a namespace-list
+     export's record by its own subject, a speaker one also leaving out a collection the
+     caller cannot read. A user's request, export and export record, and the record of an
+     export of `-`, always show; any other such row shows only to a caller from whom no
+     namespace or repository is hidden, and while the hidden set cannot be read `audit.list`
+     of `-` and an export of `-` show no erasure row under `-`. N-1 shows them all. No fleet
+     gate.
      `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
      `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
-     `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,
+     `tests/unit/test_erasure_export_restricted.py`,
+     `tests/unit/test_audit_namespace_authz.py`, `tests/unit/test_speaker_authz.py`,
      `tests/unit/test_speaker_preview.py`, `tests/unit/test_ops_incidents.py` and
-     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 431. **A run takes one close from its client, and `run.get` answers a run's writes in
      its row** (no migration): N's `run.get` answers the live list of what a run wrote
@@ -9020,6 +9031,61 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      and `tests/unit/test_mentor_session_state.py` check N's side; the mixed-version gate
      does not check this rule.
 
+448. **An account's address spells no subject key** (`sso.link`, a sign-in; no migration,
+     no stored form): N refuses at the link, with the 422 of an address that has no `@`,
+     an address that spells a grant principal, an end user's revocation key
+     (`<org>/user:<id>`) or a service account's subject (one that starts with `sa:`), or
+     holds a NUL (`principals.account_address_refusal`), and counts such an address from
+     an identity provider as not verified, so the sign-in is answered as one with no
+     verified email. N-1 stores it as the account's `contact_email`. A hand-off to an org
+     host, an org choice or a link offer that N finishes for a callback N-1 answered
+     takes the address N-1 saved and stores it as N-1 does, and a session N-1 made
+     refreshes until it ends. N's alias reads leave out a stored row whose address the
+     rule refuses and N's grant read leaves the address out of the spellings the
+     acted-for check holds; N-1's readers tie the address to the account's owner. N's
+     link takes a password account that stores such an address, leaves the grants and
+     requests under the address in place and carries each to the account's subject
+     revoked; N-1's link refuses that account while a live grant or a pending request is
+     stored under the address. A call is answered by the build of the replica it
+     reaches, so this holds for every call once every replica runs N. N's readers leave
+     out a row N-1 stores during the upgrade the same way, and no statement rewrites it:
+     the [SSO page](../operations/sso.md#accounts) has the statement that lists such
+     accounts and the command for each. Nothing N writes is new to N-1, so a rollback
+     needs no step. `tests/unit/test_account_admin.py`,
+     `tests/unit/test_admin_account_routes.py`, `tests/unit/test_oidc_hardening.py`,
+     `tests/unit/test_admin_revoke_subject.py`,
+     `tests/unit/test_connected_account_cleanup.py`, `tests/unit/test_trusted_caller.py`
+     and `tests/unit/test_aliases_verified_email_sql.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+449. **A decision's record is read through `memory.chain`** (no migration, no stored
+     form): N's dashboard (a question's panel and **Edit and confirm**),
+     `loom review correct` and `loom memory chain` send `memory.chain`, which N-1
+     answers as an unknown operation. While both builds serve:
+     - N's dashboard sends a read an N-1 replica refused once more. When both sends reach
+       N-1, a question's panel shows the answer's label alone and **Edit and confirm**
+       says "Couldn't read this decision's record. Reload to try again."; a reload that
+       reaches N reads it.
+     - `loom review correct` from N's SDK against an N-1 server prints each current field
+       as `(could not be read)`, and `loom memory chain` exits 1 with the server's
+       refusal.
+     - N-1's dashboard and SDK read `decision.chain`, which both builds serve.
+
+     N's callers read no record at a key that holds no served row of type `decision`,
+     where `decision.chain` served the active record: `memory.chain` answers 404
+     `NOT_FOUND` there, or `seed_decision: null` beside rows of another type. For a record
+     written alone, or one whose writer's row was cleared, rolled back, moved with a
+     redirect, superseded, expired with `on_expire` `tombstone` (or `anonymize`, until the
+     expiry sweep runs) or rewritten with another `memory_type`, a question's panel on N
+     shows the answer's label alone, **Edit and confirm** says it couldn't read the
+     record, and `loom review correct` prints `(could not be read)`.
+
+     **Rollback**: N-1's callers read `decision.chain` again; nothing is stored.
+     `frontend/src/api/decisions.test.ts`, `tests/unit/test_sdk_review_command.py` and
+     `tests/unit/test_cli_memory_chain.py` check N's side, and the mixed-version gate
+     checks that N serves a decision's record as `memory.chain`'s seed
+     (`decision_schema_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -9095,10 +9161,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   judge them: a base build without the bound serves it;
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
-  provenance fields, and the base build records a decision into it after them. What N
-  reads of its decision after the base build records an outcome on it is printed and not
-  judged: a base build that knows the fields keeps them (`decision_schema_across`,
-  rule 287);
+  provenance fields, and the base build records a decision into it after them. N serves
+  that decision's record as `memory.chain`'s seed (rule 449); what it reads there after
+  the base build records an outcome on it is printed and not judged: a base build that
+  knows the fields keeps them (`decision_schema_across`, rule 287);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

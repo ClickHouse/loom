@@ -3705,10 +3705,12 @@ routes serve the dashboard; they are not an integration surface.
 - `memory.chain`: the memory drawer's [Why section](#kinds-and-the-why-section) reads it
   when it is opened, at **Show what rests on it** and at **Retry**, three edges out, with
   the viewer role on the memory's namespace. It counts the linked rows the caller cannot
-  read or that do not exist, and names none of them.
-- `decision.chain`: an answered question's panel reads the decision its answer recorded,
-  one hop upstream, for the answer's own words, its reasoning and who answered, with the
-  viewer role on the decision's namespace.
+  read or that do not exist, and names none of them. An answered question's panel reads
+  the decision its answer recorded as the seed of its chain one edge deep, for the
+  answer's own words, its reasoning and who answered, and **Edit and confirm** reads the
+  outcome, reasoning and alternatives it edits the same way, with the viewer role on the
+  decision's namespace. A read of a decision that reaches a replica a release behind,
+  which does not serve the op, is sent once more.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

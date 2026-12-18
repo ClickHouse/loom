@@ -11,8 +11,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import org_quota, pg, usage_counts
+from server.core import org_quota, pg, pg_cursors, usage_counts
 from server.core.errors import QuotaExceededError
+from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -29,8 +30,15 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         monkeypatch.setattr(settings, "cell", "")
         monkeypatch.setattr(settings, "org_default_max_memories", 0)
         monkeypatch.setattr(settings, "org_default_max_documents", 0)
+        monkeypatch.setattr(pg_cursors, "_done", set())
         org_quota.reset()
         try:
+            await pg.execute(
+                "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+                "VALUES ('', $1, '', '', $2)",
+                SYNC_STATE_COPY,
+                pg_cursors.DONE,
+            )
             yield target
         finally:
             org_quota.reset()
