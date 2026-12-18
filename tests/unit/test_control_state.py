@@ -931,6 +931,24 @@ def test_the_body_validator_accepts_string_keyed_json_and_names_nested_paths() -
     assert "$.a['b-c'][0][2]" in str(err.value)
 
 
+async def test_a_dict_or_list_subclass_body_is_validated_and_canonicalized() -> None:
+    class _Map(dict):
+        pass
+
+    class _Seq(list):
+        pass
+
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    body = _Map({"n": _Map({"x": 1e20}), "xs": _Seq([-0.0, 1.0])})
+    assert await state.create("f:k", body) == 1
+    written = json.loads(ch.sent[-1][1]["body"])
+    assert written == {"n": {"x": 100000000000000000000}, "xs": [0.0, 1.0]}
+    assert [type(v) for v in written["xs"]] == [float, float]
+    with pytest.raises(ValueError, match="must be a string"):
+        await state.create("f:k2", _Map({"bad": _Map({1: "a"})}))
+
+
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e309])
 async def test_a_non_finite_number_is_refused_with_the_validators_own_message(
     monkeypatch: pytest.MonkeyPatch, value: float

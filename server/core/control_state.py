@@ -364,11 +364,9 @@ class KeeperControlState:
         decides again from the key it reads next, so `decide` must be idempotent given the
         key as read."""
         _reject_tombstone_body(body)
-        if not isinstance(body, _CanonicalBody):
-            _validate_body(body)
         by = _nonce()
         gen = _nonce()
-        params = {"key": key, "by": by, "gen": gen, "body": _body_json(body)}
+        params = {"key": key, "by": by, "gen": gen, "body": _body_text(body)}
         try:
             await self.ch.execute(INSERT, params=params)
             return 1
@@ -387,15 +385,13 @@ class KeeperControlState:
     ) -> int | Literal[False]:
         from server.core.ch import checked_attempts
 
-        if not isinstance(body, _CanonicalBody):
-            _validate_body(body)
         params = {
             "key": key,
             "rev": tombstone.rev,
             "old_gen": tombstone.gen,
             "gen": gen,
             "by": by,
-            "body": _body_json(body),
+            "body": _body_text(body),
             "tombstone": TOMBSTONE_JSON,
         }
         write_deadline.check("a control-state revive")
@@ -424,15 +420,13 @@ class KeeperControlState:
         from server.core.ch import checked_attempts
 
         _reject_tombstone_body(body)
-        if not isinstance(body, _CanonicalBody):
-            _validate_body(body)
         by = _nonce()
         params = {
             "key": key,
             "rev": rev,
             "gen": gen,
             "by": by,
-            "body": _body_json(body),
+            "body": _body_text(body),
             "tombstone": TOMBSTONE_JSON,
         }
         write_deadline.check("a control-state write")
@@ -558,36 +552,110 @@ def _canonical_body(value: Any) -> Any:
 
 
 class _CanonicalBody(dict):
-    """A body `mutate` already validated and canonicalized: a backend write entry skips
-    the second validation and canonicalization pass over it."""
+    """A body already validated and in the canonical form, optionally carrying the JSON
+    text its write sends: a backend write entry skips the second validation and
+    canonicalization pass over it."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, value: dict[str, Any], text: str | None = None) -> None:
+        super().__init__(value)
+        self.text = text
 
 
-def _body_json(body: dict[str, Any]) -> str:
-    """The JSON text a backend writes: canonical numbers and sorted keys."""
+def _fast_body_ok(
+    value: Any,
+    _type=type,
+    _str=str,
+    _int=int,
+    _bool=bool,
+    _float=float,
+    _dict=dict,
+    _list=list,
+    _copysign=math.copysign,
+) -> bool:
+    """Whether `value` is ready to be dumped as the body's canonical JSON: every object
+    key is a plain string, every value a plain JSON value, and every float already in
+    the canonical form (`-0.0` and a float from 1e16 up are the ones that change, and a
+    non-finite float falls through to the validator). Anything else (a subclass, a
+    non-string key, a float to canonicalize) sends the body down the full path."""
+    tx = _type(value)
+    if tx is _dict:
+        for k, v in value.items():
+            if _type(k) is not _str:
+                return False
+            tv = _type(v)
+            if tv is _dict:
+                if not _fast_body_ok(v):
+                    return False
+            elif tv is _list:
+                if not _fast_body_ok(v):
+                    return False
+            elif tv is _float:
+                if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
+                    return False
+            elif not (tv is _str or tv is _int or tv is _bool or v is None):
+                return False
+        return True
+    if tx is _list:
+        for v in value:
+            tv = _type(v)
+            if tv is _dict:
+                if not _fast_body_ok(v):
+                    return False
+            elif tv is _list:
+                if not _fast_body_ok(v):
+                    return False
+            elif tv is _float:
+                if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
+                    return False
+            elif not (tv is _str or tv is _int or tv is _bool or v is None):
+                return False
+        return True
+    return False
+
+
+def _validated_canonical(body: Any) -> Any:
+    """`body` validated, and in the canonical form of `_canonical_number` when a number
+    needed rewriting: one walk, and a body already in that form is returned as it is.
+    `_fast_body_ok` checks every object key, value type and float in one pass; anything it
+    does not accept goes through `_validate_body` (whose refusals name the path) and
+    `_canonical_body`."""
+    if _fast_body_ok(body):
+        return body
+    _validate_body(body)
+    return _canonical_body(body)
+
+
+def _body_text(body: dict[str, Any]) -> str:
+    """The JSON text a Keeper write sends for `body`: validated, canonical numbers, sorted
+    keys, the text cached on a body `mutate` prepared."""
     if isinstance(body, _CanonicalBody):
-        return json.dumps(body, sort_keys=True)
-    return json.dumps(_canonical_body(body), sort_keys=True)
+        if body.text is not None:
+            return body.text
+        return json.dumps(body, sort_keys=True, check_circular=False)
+    canonical = _validated_canonical(body)
+    return json.dumps(canonical, sort_keys=True, check_circular=False)
 
 
-def _body_key(value: Any) -> Any:
-    """A decoded JSON body in the shape two readings of one document compare equal in:
-    object key order and the number round trip (jsonb renders `1e20` as an integer and a
-    floating zero without sign) do not matter, while a boolean is never a number and an
-    integer is distinct from a float whose scale the round trip keeps (`1` is not `1.0`)."""
-    if isinstance(value, bool):
-        return ("bool", value)
-    if value is None:
-        return ("null",)
-    if isinstance(value, (int, float)):
-        n = _canonical_number(value)
-        return ("int", n) if isinstance(n, int) else ("float", n)
-    if isinstance(value, str):
-        return ("str", value)
-    if isinstance(value, dict):
-        return ("obj", tuple((k, _body_key(v)) for k, v in sorted(value.items())))
-    if isinstance(value, list):
-        return ("arr", tuple(_body_key(v) for v in value))
-    raise TypeError(f"not a JSON body value: {type(value).__name__}")
+def _body_jsonb_text(body: dict[str, Any]) -> str:
+    """The JSON text a Postgres write sends for `body`: validated and canonical; jsonb
+    stores the value, not the text, so keys need no order and the text can stay compact."""
+    if isinstance(body, _CanonicalBody):
+        if body.text is not None:
+            return body.text
+        return json.dumps(body, separators=(",", ":"), ensure_ascii=False, check_circular=False)
+    canonical = _validated_canonical(body)
+    return json.dumps(canonical, separators=(",", ":"), ensure_ascii=False, check_circular=False)
+
+
+def _canonical_json(value: Any) -> str:
+    """The canonical JSON text of a body read back from a backend, for comparing a
+    decision's body with the body read: the same shape the canonical form writes, so two
+    bodies compare equal when their canonical forms are the same document."""
+    if not _fast_body_ok(value):
+        value = _canonical_body(value)
+    return json.dumps(value, sort_keys=True, check_circular=False)
 
 
 async def mutate[T](
@@ -620,14 +688,15 @@ async def mutate[T](
     that must know the write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
-        original = None if cur is None else _body_key(cur.body)
+        original = None if cur is None else _canonical_json(cur.body)
         change = await decide(cur)
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
-            _validate_body(body)
-            body = _CanonicalBody(_canonical_body(body))
-        if body is None or (cur is not None and _body_key(body) == original):
+            body = _CanonicalBody(_validated_canonical(body))
+            if cur is not None:
+                body.text = json.dumps(body, sort_keys=True, check_circular=False)
+        if body is None or (cur is not None and body.text == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()
