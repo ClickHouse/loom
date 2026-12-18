@@ -1360,8 +1360,9 @@ def test_an_http_call_and_an_mcp_call_that_names_another_agent_keep_the_label_th
     body = {"org": "o", "namespace": "n", **_FAMILIES[name][0]}
     families.send("http", name, body)  # `memory.list` requires an agent: not validated
     assert families.row().agent == "-"
-    assert {decision["agent"] for decision in rules.decisions} <= {"-"}
-    assert set(_event_agents(rules)) <= {"-"}
+    judged = set() if name == "memory.list" else {"-"}
+    assert {decision["agent"] for decision in rules.decisions} == judged
+    assert set(_event_agents(rules)) == judged
     rules.decisions.clear()
     rules.leaves.clear()
 
