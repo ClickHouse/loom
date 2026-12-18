@@ -265,7 +265,7 @@ async def _send(ch: Any, out: Reconciled, *, missing_only: bool, since: int | No
                 if head.released_by is not None:
                     await _remove_released(ch, head, head.released_by)
                     out.released += 1
-                elif head.user_id not in ("-", ""):
+                elif head.user_id != "-":
                     await _resave_embeddings(ch, head)
                     out.resaved += 1
         after = _full(heads[-1])
