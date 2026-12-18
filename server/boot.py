@@ -680,6 +680,22 @@ def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
     return sources_boot.mirrors_step(ch, org_deletions.past_batches)
 
 
+def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import scope_reads
+    from server.memory.app import shared_boot
+
+    async def summaries(org: str, user_id: str) -> set[str]:
+        return set((await scope_reads.user_summary_rows(org, user_id, ch=ch)).sources)
+
+    return shared_boot.copy_step(ch, unfinished, summaries)
+
+
+def _shared_unpartition(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import shared_boot
+
+    return shared_boot.unpartition_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -742,6 +758,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_sources": _knowledge_sources,
     "heads_copied:knowledge_source_push": _knowledge_source_push,
     "heads_copied:knowledge_mirrors": _knowledge_mirrors,
+    # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
+    "shared_copy": _shared_copy,
+    "shared_unpartition": _shared_unpartition,
 }
 
 
