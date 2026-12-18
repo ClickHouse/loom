@@ -177,7 +177,7 @@ describe("upstream words", () => {
 
   it("reports a run and each refusal", () => {
     expect(U.progressLine("still", 4, 12)).toBe("4 of 12 re-affirmed");
-    expect(U.progressLine("remove", 1, 2)).toBe("1 of 2 re-affirmed");
+    expect(U.progressLine("remove", 1, 2)).toBe("1 of 2 removed");
     expect(U.progressLine("aside", 4, 12)).toBe("4 of 12 set aside");
     expect(U.resultLine("still", 12, 1)).toBe("12 re-affirmed, 1 refused");
     expect(U.resultLine("repoint", 1, 0)).toBe("1 re-affirmed");

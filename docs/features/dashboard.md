@@ -1094,20 +1094,20 @@ change kind without a wording of its own is printed as words, never as its wire 
 header is followed by a note that quotes the upstream's text, cut at 80 characters, or names
 its key when the text cannot be read:
 
-- "Rests on "Ledger p99 stays under 50 ms", refuted by exp:latency-run on 14 Dec. Does
-  this still hold?", naming the experiment, or "its writer" when its writer stated it;
-- "Rests on "Use the ledger cache", set aside on 15 Dec (a premise changed), though it may
-  still be right. Is this still needed?", with the reason's words, or the note's first
+- `Rests on "Ledger p99 stays under 50 ms", refuted by exp:latency-run on 14 Dec. Does
+this still hold?`, naming the experiment, or "its writer" when its writer stated it;
+- `Rests on "Use the ledger cache", set aside on 15 Dec (a premise changed), though it may
+still be right. Is this still needed?`, with the reason's words, or the note's first
   words for the reason other.
 
 Inside a group the memories are split by the text of the upstream they last stood behind,
 and each step has **Compare** (the text they stood behind, beside the text now or what
 replaced it, for a revision, a supersession or a retirement), **Open upstream**, and, with
-two memories or more, its actions for all of them. The tab prints its days in UTC, and a time beside a day ("3 Dec
-15:30 UTC") wherever two texts of one day would otherwise read the same. A revision's
-**Compare** labels its two versions **Before** and **After**, each with its writer and
-its written time in UTC. Each memory's row has the settles its entry offers, **Edit**
-and **Open**:
+two memories or more, its actions for all of them. The tab prints its days in UTC, and a
+time beside a day ("3 Dec 15:30 UTC") wherever two texts of one day would otherwise read
+the same. A revision's **Compare** labels its two versions **Before** and **After**, each
+with its writer and its written time in UTC. Each memory's row has the settles its entry
+offers, **Edit** and **Open**:
 
 - **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
 - **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to
@@ -1134,19 +1134,19 @@ background.
 a release behind lists nothing: "This list becomes available when every server runs this
 release."
 
-**The drawer.** A memory with upstream notes has an **Upstream changes** section that names
-each changed upstream, with the same notes, **Open upstream**, **Compare** and the same
-settles. After **Set this aside too** it announces the memory's new label, such as
+**The drawer.** A memory with upstream notes has an **Upstream changes** section that
+names each changed upstream, with the same notes, **Open upstream**, **Compare** and the
+same settles. After **Set this aside too** it announces the memory's new label, such as
 `decisions/ledger (set aside: a premise changed, "hyp:x", 15 Dec)`, and focus moves to the
 memory's status under Metadata. **Still true** and **Save** on an edit settle every note
-of the row without a question per upstream: Still true's confirm says which notes go, and a
-line above **Save** says what an edit settles (opened with **Edit** from a group of the
-tab, it names the other upstreams the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key} instead
-of {upstream}** re-points the edge first, so its next change is watched. When a re-point
-leaves the edge on the old key because other rows replaced it too, the tab and the section
-offer **Rest on {key} too** for each of them. A row whose upstream notes could not be read
-says "Could not check what this rests on." A superseded memory's status names the row that
-superseded it.
+of the row without a question per upstream: Still true's confirm says which notes go, and
+a line above **Save** says what an edit settles (opened with **Edit** from a group of the
+tab, it names the other upstreams the memory rests on). For an upstream replaced at
+another key, a ticked **Rest on {key} instead of {upstream}** re-points the edge first, so
+its next change is watched. When a re-point leaves the edge on the old key because other
+rows replaced it too, the tab and the section offer **Rest on {key} too** for each of
+them. A row whose upstream notes could not be read says "Could not check what this rests
+on." A superseded memory's status names the row that superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
 confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the

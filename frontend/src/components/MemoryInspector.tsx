@@ -412,6 +412,10 @@ export function MemoryInspector({
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
+  // A set-aside or its restore takes away the button that held focus: the row's Status
+  // value, and whether it takes focus once the row is read again.
+  const statusValue = useRef<HTMLElement>(null);
+  const focusStatus = useRef(false);
   const [editing, setEditing] = useState(false);
   // The upstream whose group on the Upstream changes tab opened the editor, or null.
   const [editFrom, setEditFrom] = useState<string | null>(null);
@@ -628,6 +632,7 @@ export function MemoryInspector({
     setBringingBack(null);
     setStewardOf(null);
     setRestoring(false);
+    focusStatus.current = false;
     setRestoreHold(null);
     setDetail(null);
     setHistory(null);
@@ -1603,10 +1608,7 @@ export function MemoryInspector({
     }
   };
 
-  // A set-aside or its restore takes away the button that held focus: once the row is read
-  // again, focus goes to its Status value.
-  const statusValue = useRef<HTMLElement>(null);
-  const focusStatus = useRef(false);
+  // Once the row is read again after a set-aside or its restore, focus goes to its Status value.
   useEffect(() => {
     if (!focusStatus.current || !statusValue.current) return;
     focusStatus.current = false;
@@ -1614,26 +1616,22 @@ export function MemoryInspector({
   });
   const onStateChanged = async () => {
     focusStatus.current = true;
-    if (!(await reread())) focusStatus.current = false;
+    // A row gone, or not read, shows no Status value to take focus.
+    const row = await reread();
+    if (!row?.found) focusStatus.current = false;
   };
   // Restore a set-aside row: its status stays; the notes its set-aside settled show again.
   const onRestoreAside = async () => {
-    if (!detail?.memory_id || restoring || asideReason) return;
+    if (!detail?.memory_id || !hitRow || restoring || asideReason) return;
     if (!(await confirmAction(restoreConfirm(memoryKey)))) return;
     const mine = inspection.current;
     setRestoring(true);
     try {
-      await restoreRow(identity, {
-        key: memoryKey,
-        memory_id: detail.memory_id,
-        agent: detail.agent || identity.agent,
-        user_id: detail.user_id || "-",
-        session_id: detail.session_id || "-",
-      });
+      await restoreRow(identity, { ...hitRow, memory_id: detail.memory_id });
       toast(`Restored ${memoryKey}`, "ok");
       await onStateChanged();
     } catch (e) {
-      toast(errorLine(e), "error");
+      toastError(`Restore of ${memoryKey} failed`, e);
     } finally {
       if (inspection.current === mine) setRestoring(false);
     }
@@ -2118,7 +2116,7 @@ export function MemoryInspector({
                     {detail.status === "superseded" ? (
                       <>
                         <dt className="text-text-muted">Status</dt>
-                        <dd className="text-text flex items-center gap-2 flex-wrap">
+                        <dd ref={statusValue} tabIndex={-1} className="text-text flex items-center gap-2 flex-wrap">
                           {detail.superseded_by ? (
                             <SupersededBy
                               org={identity.org}

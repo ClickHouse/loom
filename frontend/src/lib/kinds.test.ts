@@ -200,6 +200,28 @@ describe("useExcerpts", () => {
     expect(getMemoryById).toHaveBeenCalledWith("acme", "u-1", { omit_high_value: true });
   });
 
+  it("keeps four reads out at once over many upstreams", async () => {
+    const gone = {
+      found: false,
+      memory_id: "",
+      namespace: "team",
+      memory_key: "",
+      value: null,
+      version: 0,
+      pinned: false,
+      created_at: null,
+    };
+    const waiting: (() => void)[] = [];
+    vi.mocked(getMemoryById).mockImplementation(() => new Promise((answer) => waiting.push(() => answer(gone))));
+    const changes = Array.from({ length: 6 }, (_, i) => upstream({ memory_id: `u-${i}` }));
+    const { result } = renderHook(() => useExcerpts("acme", changes));
+    await waitFor(() => expect(getMemoryById).toHaveBeenCalledTimes(4));
+    for (const answer of waiting.splice(0)) answer();
+    await waitFor(() => expect(getMemoryById).toHaveBeenCalledTimes(6));
+    for (const answer of waiting.splice(0)) answer();
+    await waitFor(() => expect(result.current.size).toBe(6));
+  });
+
   it("answers null for a failed read and for a row served without its value", async () => {
     vi.mocked(getMemoryById).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce({
       found: true,

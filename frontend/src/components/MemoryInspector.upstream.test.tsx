@@ -53,7 +53,7 @@ import { memoryBacklinks } from "../api/memoryLifecycle";
 import { searchMemory } from "../api/search";
 import { linkEdge } from "../api/upstream";
 import { confirmAction } from "./ConfirmDialog";
-import { toast } from "./Toast";
+import { toast, toastError } from "./Toast";
 
 const successor = { key: "assumption/x2", memory_id: "u-2", agent: "a", user_id: "-", session_id: "-" };
 const change = (over: Partial<UpstreamChange> = {}): UpstreamChange => ({
@@ -379,13 +379,7 @@ describe("MemoryInspector settles of a row of the four kinds", () => {
     vi.mocked(api.getMemory).mockResolvedValue({ ...aside, kind_state: undefined });
     await userEvent.click(within(status).getByRole("button", { name: "Restore" }));
     expect(confirmAction).toHaveBeenCalledWith(restoreConfirm("decisions/db"));
-    expect(restoreRow).toHaveBeenCalledWith(identity, {
-      key: "decisions/db",
-      memory_id: "m-1",
-      agent: "claude-code",
-      user_id: "-",
-      session_id: "-",
-    });
+    expect(restoreRow).toHaveBeenCalledWith(identity, { ...hitRow, memory_id: "m-1" });
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored decisions/db", "ok"));
     await waitFor(() => expect(screen.getByText("Active")).toHaveFocus());
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
@@ -418,6 +412,50 @@ describe("MemoryInspector settles of a row of the four kinds", () => {
     );
     const status = await screen.findByText('Active · set aside: a premise changed, "hyp:x", 15 Dec');
     await waitFor(() => expect(status).toHaveFocus());
+  });
+
+  it("toasts a refused Restore as a failed restore of the key", async () => {
+    const refused = new ApiError({ status: 500, code: "INTERNAL", message: "boom" });
+    vi.mocked(restoreRow).mockRejectedValue(refused);
+    await open(
+      kindRow({
+        memory_type: "decision",
+        kind_state: { ...decided, set_aside: { reason: "scope", note: "", on: "2026-12-15" } },
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Restore of decisions/db failed", refused));
+  });
+
+  it("moves no focus on the next memory after a Restore whose re-read finds the row gone", async () => {
+    const asideState: KindState = { ...decided, set_aside: { reason: "scope", note: "", on: "2026-12-15" } };
+    vi.mocked(restoreRow).mockResolvedValue({
+      memory_key: "decisions/db",
+      rows: [{ memory_id: "m-1", agent: "claude-code", user_id: "-", session_id: "-", changed: true }],
+      kind_state: decided,
+      notes_settled: [],
+    });
+    vi.mocked(api.getMemory).mockResolvedValue(kindRow({ memory_type: "decision", kind_state: asideState }));
+    useStore.setState({ authed: true, whoami: bob, myNamespaces: [writer], identity });
+    const view = render(
+      <MemoryInspector identity={identity} memoryKey="decisions/db" onClose={() => {}} onChanged={() => {}} />,
+    );
+    await screen.findByText(FLAGGED.value as string);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...FLAGGED, found: false });
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await screen.findByText("Memory not found. It may have been deleted.");
+    const other = kindRow({
+      memory_id: "m-2",
+      value: "we stay on MySQL",
+      memory_type: "decision",
+      kind_state: asideState,
+    });
+    vi.mocked(api.getMemory).mockResolvedValue(other);
+    view.rerender(
+      <MemoryInspector identity={identity} memoryKey="decisions/mq" onClose={() => {}} onChanged={() => {}} />,
+    );
+    await screen.findByText("we stay on MySQL");
+    expect(screen.getByText("Active · set aside: out of scope, 15 Dec")).not.toHaveFocus();
   });
 
   it("restores nothing when the confirm is cancelled", async () => {

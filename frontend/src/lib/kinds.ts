@@ -7,6 +7,7 @@ import { getMemoryById } from "../api";
 import type { Kind, KindState } from "../api/kinds";
 import type { UpstreamChange } from "../api/upstream";
 import { formatValue } from "./format";
+import { sharedTurn } from "./inTurn";
 import { shared } from "./sharedReads";
 import { dayOf } from "./upstream";
 
@@ -94,11 +95,15 @@ const NOTED = new Set(["refuted", "set_aside"]);
 const EXCERPT_CHARS = 80;
 
 const excerptId = (org: string, memoryId: string) => `excerpt:${org}:${memoryId}`;
+// A tab of 100 groups asks for up to 100 excerpts: a few reads out at once.
+const excerptTurn = sharedTurn(4);
 
 /** The upstream's text as a note line quotes it, or null when it cannot be read or comes
  *  without its value (a high row): one read per row for 30 s, whoever asks. */
 const readExcerpt = (org: string, memoryId: string): Promise<string | null> =>
-  shared(excerptId(org, memoryId), 30_000, () => getMemoryById(org, memoryId, { omit_high_value: true }))
+  shared(excerptId(org, memoryId), 30_000, () =>
+    excerptTurn(() => getMemoryById(org, memoryId, { omit_high_value: true })),
+  )
     .then((r) => (r.found && r.value != null ? firstWords(formatValue(r.value), EXCERPT_CHARS) : null))
     .catch(() => null);
 

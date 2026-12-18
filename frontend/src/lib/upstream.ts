@@ -254,13 +254,16 @@ export function confirmOf(
   };
 }
 
+/** What a settle did to each row, as its progress and result lines say it. */
+const settledWord = (kind: SettleKind) =>
+  kind === "remove" ? "removed" : kind === "aside" ? "set aside" : "re-affirmed";
+
 export const progressLine = (kind: SettleKind, done: number, total: number) =>
-  `${done.toLocaleString()} of ${total.toLocaleString()} ${kind === "aside" ? "set aside" : "re-affirmed"}`;
+  `${done.toLocaleString()} of ${total.toLocaleString()} ${settledWord(kind)}`;
 
 /** The result a settle announces: "12 re-affirmed, 1 refused". */
 export function resultLine(kind: SettleKind, done: number, refused: number): string {
-  const what = kind === "remove" ? "removed" : kind === "aside" ? "set aside" : "re-affirmed";
-  const said = `${done.toLocaleString()} ${what}`;
+  const said = `${done.toLocaleString()} ${settledWord(kind)}`;
   return refused > 0 ? `${said}, ${refused.toLocaleString()} refused` : said;
 }
 
@@ -686,7 +689,7 @@ export const alsoRestOnCall = (
 ): KeepCallArguments => ({ ...keepCall(c, fromKey, namespace), successor_key: other });
 
 /** The `memory.set_aside` call Set this aside too sends for `row`: reason `premise`, with the
- *  upstream's key `to_key` as its note, so the row hears if that upstream comes back. */
+ *  upstream's key `to_key` as its note, which the row's set-aside label quotes. */
 export type AsideCall = { namespace: string; from_key: string; to_key: string; row: RowRef };
 export type SettleCall = LinkCall | AsideCall;
 

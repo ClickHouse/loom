@@ -228,8 +228,8 @@ export function UpstreamChangesSection({
   // state run on a refuted one.
   const asideable = isKind(memoryType) && pursuit(kindState) === "";
 
-  // Set this aside too: for its premise, with the upstream's key as the note, so the row
-  // hears if that upstream comes back.
+  // Set this aside too: for its premise, with the upstream's key as its note, which the
+  // row's set-aside label quotes.
   const setAsideToo = async (c: UpstreamChange) => {
     if (busy || asideReason) return;
     if (!(await confirmAction(asideConfirm(memoryKey, 1)))) return;

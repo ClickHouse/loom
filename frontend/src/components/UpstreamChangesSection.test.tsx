@@ -303,8 +303,14 @@ describe("the drawer's Upstream changes section", () => {
   });
 
   it("offers Set this aside too after Still holds on a row of the four kinds that is pursued", async () => {
-    for (const memoryType of ["decision", "hypothesis"]) {
-      const { container, unmount } = section({ changes: [refuted], memoryType, kindState: decided, onStateChanged });
+    const openHypothesis: KindState = { kind: "hypothesis", status: "open", status_by: "", status_on: "" };
+    for (const kindState of [decided, openHypothesis]) {
+      const { container, unmount } = section({
+        changes: [refuted],
+        memoryType: kindState.kind,
+        kindState,
+        onStateChanged,
+      });
       const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
       expect(names.slice(-2)).toEqual([U.lineNames.stillHolds("hyp:x"), ASIDE]);
       expect(await axeViolations(container)).toEqual([]);

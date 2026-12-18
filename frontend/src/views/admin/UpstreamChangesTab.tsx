@@ -253,7 +253,7 @@ export function UpstreamChangesPanel() {
       )}
       {(c.change === "retired" || c.change === "expired") &&
         act(label(U.noLongerRestsOn(c.key)), names("remove"), "remove", rows, at, c.key)}
-      {/* The note is the upstream's key, so the row hears if that upstream comes back. */}
+      {/* The note is the upstream's key, which the row's set-aside label quotes. */}
       {rows.every(asideable) && act(label(U.SET_ASIDE_TOO), names("aside"), "aside", rows, at)}
     </>
   );
