@@ -12,6 +12,8 @@ import html
 import re
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import jwt as pyjwt
 import pytest
@@ -789,6 +791,19 @@ def test_a_password_posted_for_an_org_with_its_own_connection_is_refused(
     assert r.status_code == 302 and "code=" in r.headers["location"]
 
 
+def test_a_code_redirect_names_the_issuer_of_the_host_the_client_called(
+    monkeypatch: pytest.MonkeyPatch, namespaces: _Namespaces
+) -> None:
+    monkeypatch.setattr(scim, "refuses_subject", AsyncMock(return_value=False))
+    form = {"identifier": "alice@example.com", "password": "same"}
+    for base, named in ((ACME, {}), (OWN, {"org": "beta"})):
+        c = _client(base)
+        r = c.post("/oauth/authorize", data=_client_registered(c) | form | named)
+        assert r.status_code == 302, r.text
+        issuer = c.get("/.well-known/oauth-authorization-server").json()["issuer"]
+        assert parse_qs(urlsplit(r.headers["location"]).query)["iss"] == [issuer] == [base]
+
+
 def _boot_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, org: str) -> dict[str, str]:
     """The dashboard boot snippet's sign-in flags on `org`'s host ('' : the own host)."""
     from starlette.requests import Request as StarletteRequest
@@ -862,6 +877,9 @@ def test_no_cookie_names_a_domain() -> None:
 CENSUS = {
     "server/auth/oauth.py:own_issuer": "c",
     "server/auth/oauth.py:issuer": "b",
+    "server/auth/oauth.py:idp_return_issuer": "b",
+    "server/auth/oauth.py:authorize_submit": "b",
+    "server/auth/oauth.py:connect_approve": "b",
     "server/auth/oauth.py:as_metadata": "b",
     "server/auth/oauth.py:prm_metadata": "b",
     "server/auth/platform_signin.py:start_hand_off": "c",
