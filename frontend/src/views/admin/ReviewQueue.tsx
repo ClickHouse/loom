@@ -361,8 +361,10 @@ export function ReviewQueue() {
   // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
   // count. The suggestions' panel reads within the token's scope.
   const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
-  // The pending suggestions, read with the worklist's counts and after each decision: the
-  // namespace counted, and its count, null when it could not be read.
+  // The pending suggestions: the namespace counted, and its count, null when it could not be
+  // read. Read again with each worklist answer (`held`), so the count moves with the other
+  // tabs' on the sidebar's five-minute read as after a decision; the 25 s share keeps the
+  // page load and a decision to one count each.
   const [suggested, setSuggested] = useState<{ scope: string; n: number | null } | null>(null);
   useAbortableEffect(
     (_signal, live) => {
@@ -373,7 +375,7 @@ export function ReviewQueue() {
         () => live() && setSuggested({ scope, n: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace],
+    [identity.org, identity.namespace, decisions, wholeNamespace, held],
   );
   const suggestedHere = suggested?.scope === scopeKey ? suggested.n : undefined;
   const work: Work = useMemo(

@@ -44,7 +44,8 @@ export interface Suggestion {
 export interface SuggestionsPage {
   suggestions?: Suggestion[];
   next_cursor?: string;
-  /** The suggestions this page read past that name a memory the caller cannot read. */
+  /** The suggestions this page read past that name a memory the caller cannot read, or one
+   *  that changed or left since the suggestion was made. */
   hidden?: number;
   /** Why no new suggestions are being made (`cost_cap`, `off`); null while they are. */
   paused_reason?: string | null;

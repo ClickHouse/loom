@@ -2893,8 +2893,9 @@ namespace switch opens the first queue of the new namespace where something wait
 counts come from one `namespace.worklist` read with `count_only`, the read the rail's
 badge sums, made again after each decision taken in the Review queue, a draft review or
 a skill's page with `fresh`, so the count holds that decision. The worklist does not
-count suggestions: the page reads their count with `memory.suggestions` and `count_only`,
-again after each decision with `fresh`, and the rail's badge leaves them out. Conflicts
+count suggestions: the page reads their count with `memory.suggestions` and `count_only`
+again each time a worklist answer arrives, the rail's included, so it moves with the
+other counts, with `fresh` after a decision; the rail's badge leaves them out. Conflicts
 are counted as a person decides them: two memories that are flagged against each other
 are one conflict, not two. A queue whose count could not be read, was cut short before it
 found any, or whose kind a server a release behind does not know, shows with no count,
@@ -2943,8 +2944,9 @@ The To decide tabs, in order:
   text read, and an item it did not apply is listed with why ("Changed since you loaded
   it; reload"). **From my sessions** lists the suggestions from the caller's own sessions.
   Lines say when suggestions are paused and why, and how many suggestions name a memory
-  the caller cannot read. While a replica still runs a build without suggestions, their
-  count reads 0 and the tab, opened by its address, says so.
+  the caller cannot read or one that changed since the suggestion was made. While a
+  replica still runs a build without suggestions, their count reads 0 and the tab, opened
+  by its address, says so.
 - **Skills**: the skill drafts that wait for review.
 - **Document drafts**: for a writer, the agents' document drafts that wait for review,
   each opening its [draft review](#draft-review).

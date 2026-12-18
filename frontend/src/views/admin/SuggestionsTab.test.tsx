@@ -421,6 +421,45 @@ describe("the Suggestions tab", () => {
     await waitFor(() => expect(screen.getByText(EMPTY)).toHaveFocus());
   });
 
+  // Fails if a decision on a row that Load more listed reads back only the first page, which
+  // drops that row's neighbours and sends focus to a row on the first page.
+  it("reads the loaded pages again after a decision, and keeps focus beside the row", async () => {
+    const a = kind("k1", "decisions/db");
+    const b = kind("k2", "decisions/cache");
+    const c = kind("k3", "decisions/queue");
+    vi.mocked(listSuggestions)
+      .mockResolvedValueOnce(page([a], { next_cursor: "c-2" }))
+      .mockResolvedValueOnce(page([b, c]))
+      .mockResolvedValueOnce(page([a], { next_cursor: "c-2" }))
+      .mockResolvedValueOnce(page([c]));
+    vi.mocked(decideSuggestions).mockResolvedValue([decided("k2")]);
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept 1: .* for decisions\/cache$/ }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 3, name: /^decisions\/queue/ })).toHaveFocus());
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "decisions/db text of decisions/db",
+      "decisions/queue text of decisions/queue",
+    ]);
+    const calls = vi.mocked(listSuggestions).mock.calls.map((call) => call[1]);
+    expect(calls[2]).toMatchObject({ limit: 50, fresh: true, cursor: undefined });
+    expect(calls[3]).toMatchObject({ limit: 49, fresh: true, cursor: "c-2" });
+  });
+
+  // Fails if focus is lost when a decision leaves no row listed while the list goes on.
+  it("moves focus to Load more when a decision leaves no row but more to read", async () => {
+    vi.mocked(listSuggestions)
+      .mockResolvedValueOnce(page([kind("k1", "decisions/db")]))
+      .mockResolvedValue(page([], { hidden: 500, next_cursor: "c-2" }));
+    vi.mocked(decideSuggestions).mockResolvedValue([decided("k1")]);
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept 1/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more" })).toHaveFocus());
+    expect(screen.queryByText(EMPTY)).toBeNull();
+  });
+
   // Fails if the filter is not sent, or another filter's page is kept.
   it("sends From my sessions as mine", async () => {
     vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")]));
@@ -496,18 +535,29 @@ describe("the Suggestions tab", () => {
     expect(screen.getByText(EMPTY)).toBeVisible();
   });
 
-  // Fails if suggestions the caller cannot read are not counted, or "more" is said with
-  // nothing listed.
-  it("counts the suggestions that name a memory the caller cannot read", async () => {
+  // Fails if the suggestions not shown are not counted, the line blames the reader's access
+  // alone for those whose memory changed, or "more" is said with nothing listed.
+  it("counts the suggestions that name a memory the caller cannot read or that changed", async () => {
     vi.mocked(listSuggestions).mockResolvedValue(page([], { hidden: 2 }));
     seed("viewer");
     const first = render(<SuggestionsPanel />);
-    expect(await screen.findByText("2 suggestions name memories you cannot read.")).toBeVisible();
+    expect(await screen.findByText("2 suggestions name memories you cannot read or that changed since.")).toBeVisible();
     first.unmount();
     vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")], { hidden: 1 }));
     render(<SuggestionsPanel />);
     expect(await screen.findByText(hiddenLine(1, true))).toHaveTextContent(
-      "1 more suggestion names a memory you cannot read.",
+      "1 more suggestion names a memory you cannot read or that changed since.",
     );
+  });
+
+  // Fails if a page that showed none of what it read says nothing waits while the list goes
+  // on, or offers no Load more.
+  it("says nothing waits only when the list has ended", async () => {
+    vi.mocked(listSuggestions).mockResolvedValue(page([], { hidden: 500, next_cursor: "c-2" }));
+    seed("viewer");
+    render(<SuggestionsPanel />);
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeVisible();
+    expect(screen.getByText(hiddenLine(500, false))).toBeVisible();
+    expect(screen.queryByText(EMPTY)).toBeNull();
   });
 });

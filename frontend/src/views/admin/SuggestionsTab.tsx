@@ -66,10 +66,10 @@ const CODE_UNKNOWN = "Reload and try again";
 export const rejectTitle = (k: number) => `Reject ${k} suggestion${k === 1 ? "" : "s"}?`;
 export const rejectBody = (k: number) => `Loom will not suggest ${k === 1 ? "it" : "them"} again in this namespace.`;
 
-/** The suggestions read past that name a memory the caller cannot read; "more" only after
- *  a listed one. */
+/** The suggestions read past that name a memory the caller cannot read, or one that changed
+ *  or left since the suggestion was made; "more" only after a listed one. */
 export const hiddenLine = (n: number, more: boolean) =>
-  `${n}${more ? " more" : ""} ${n === 1 ? "suggestion names a memory" : "suggestions name memories"} you cannot read.`;
+  `${n}${more ? " more" : ""} ${n === 1 ? "suggestion names a memory" : "suggestions name memories"} you cannot read or that changed since.`;
 
 /** What a decision did: how many suggestions it decided, then the words of those it left. */
 export function resultLine(decision: "accept" | "reject", done: number, notApplied: readonly string[]): string {
@@ -154,6 +154,8 @@ function groupsOf(items: readonly Suggestion[]): { workstream: string; rows: Row
 }
 
 const PAGE = 50;
+// The most suggestions one `memory.suggestions` call lists.
+const LIST_MAX = 100;
 
 /** The pages read, in order, and what the last one said. */
 interface Loaded {
@@ -161,6 +163,8 @@ interface Loaded {
   next: string;
   hidden: number;
   paused: string | null;
+  /** The calls that read them. */
+  calls: number;
 }
 
 const loadedOf = (page: SuggestionsPage, before?: Loaded): Loaded => ({
@@ -168,10 +172,12 @@ const loadedOf = (page: SuggestionsPage, before?: Loaded): Loaded => ({
   next: page.next_cursor ?? "",
   hidden: (before?.hidden ?? 0) + (page.hidden ?? 0),
   paused: page.paused_reason ?? null,
+  calls: (before?.calls ?? 0) + 1,
 });
 
 /** Where focus goes once a decision's list is read again: the Accept of the item now at
- *  `item` in row `row`, else the heading of the row now at `index`, else the empty line. */
+ *  `item` in row `row`, else the heading of the row now at `index`, else Load more when the
+ *  list goes on, else the empty line. */
 type FocusAt = { row: string; index: number; item: number };
 
 /**
@@ -217,19 +223,27 @@ export function SuggestionsPanel() {
     [org, namespace, mine, reads],
   );
 
-  /** Reads the page after the list (`more`), or the first page in place of the list. Only a
-   *  decision reads the first page again, so that read is fresh: a replica that has not seen
-   *  the decision would list what it decided. */
-  const read = async (more: boolean, cursor = "") => {
+  /** Reads the page after the list (`more`), or, after a decision, the list again in place of
+   *  it: as many suggestions as it held, in at most as many calls as read them, so the rows
+   *  around the decided one stay listed. That read is fresh: a replica that has not seen the
+   *  decision would list what it decided. */
+  const read = async (more: boolean) => {
     const asked = mine;
+    let got = more ? (loaded ?? undefined) : undefined;
+    // How many the list holds once read.
+    const want = (got?.items.length ?? 0) + (more ? PAGE : Math.max(PAGE, loaded?.items.length ?? 0));
+    let calls = more ? 1 : (loaded?.calls ?? 1);
     setReading(true);
     try {
-      const page = await listSuggestions(
-        { org, namespace },
-        { mine, limit: PAGE, fresh: !more, ...(more ? { cursor } : {}) },
-      );
+      do {
+        const page = await listSuggestions(
+          { org, namespace },
+          { mine, limit: Math.min(LIST_MAX, want - (got?.items.length ?? 0)), fresh: !more, cursor: got?.next },
+        );
+        got = loadedOf(page, got);
+      } while (--calls > 0 && got.next && got.items.length < want);
       if (mineNow.current !== asked) return;
-      setLoaded((before) => loadedOf(page, more ? (before ?? undefined) : undefined));
+      setLoaded(got);
       setUnread(null);
     } catch (e) {
       if (mineNow.current === asked) setUnread({ more, error: e });
@@ -251,7 +265,9 @@ export function SuggestionsPanel() {
       ? `accept:${row.items[Math.min(at.item, row.items.length - 1)].id}`
       : rows.length
         ? `row:${rows[Math.min(at.index, rows.length - 1)].id}`
-        : "empty";
+        : loaded.next
+          ? "more"
+          : "empty";
     for (const el of box.current?.querySelectorAll<HTMLElement>("[data-focus-target]") ?? [])
       if (el.dataset.focusTarget === target) return el.focus();
   });
@@ -323,8 +339,8 @@ export function SuggestionsPanel() {
   if (absent) return <p className="m-0 text-sm text-text-muted">{UNKNOWN}</p>;
 
   /** One decision's button, gated on the writer role and quiet while a decision or a read
-   *  runs: a decision's read of the first page would race a Load more. */
-  const act = (text: string, name: string, onClick: () => void, focusTarget?: string) => (
+   *  runs: a decision's read of the list would race a Load more. */
+  const decisionButton = (text: string, name: string, onClick: () => void, focusTarget?: string) => (
     <Unavailable reason={decideReason}>
       <Button
         type="secondary"
@@ -372,13 +388,17 @@ export function SuggestionsPanel() {
               <li key={s.id} className="text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="[overflow-wrap:anywhere]">{itemLine(s)}</span>
-                  {act(
+                  {decisionButton(
                     "Accept",
                     acceptName,
                     () => void decide("accept", [s, ...(needs ?? [])], row, at),
                     `accept:${s.id}`,
                   )}
-                  {act("Reject", `Reject ${n}: ${line}, for ${row.key}`, () => void decide("reject", [s], row, at))}
+                  {decisionButton(
+                    "Reject",
+                    `Reject ${n}: ${line}, for ${row.key}`,
+                    () => void decide("reject", [s], row, at),
+                  )}
                 </div>
                 {note && <p className="m-0 text-text-muted [overflow-wrap:anywhere]">{note}</p>}
                 {needs === null && <p className="m-0">{CODE_WORDS.needs_kind}</p>}
@@ -388,12 +408,12 @@ export function SuggestionsPanel() {
         </ol>
         {row.items.length > 1 && (
           <div className="flex flex-wrap gap-2">
-            {act(
+            {decisionButton(
               "Accept all",
               `Accept all ${row.items.length} for ${row.key}`,
               () => void decide("accept", withNeeds(row.items), row, { row: row.id, index, item: 0 }),
             )}
-            {act(
+            {decisionButton(
               "Reject all",
               `Reject all ${row.items.length} for ${row.key}`,
               () => void decide("reject", row.items, row, { row: row.id, index, item: 0 }),
@@ -431,26 +451,27 @@ export function SuggestionsPanel() {
               ))}
             </ul>
           )}
-          {groups.length === 0 ? (
+          {/* A page may show none of the suggestions it read and still have more after it. */}
+          {groups.length === 0 && !loaded.next && (
             <p tabIndex={-1} data-focus-target="empty" className="m-0 text-sm text-text-muted">
               {EMPTY}
             </p>
-          ) : (
-            groups.map((g, gi) => (
-              <section key={g.workstream} aria-labelledby={`suggestions-work-${gi}`} className="space-y-3">
-                <h2 id={`suggestions-work-${gi}`} className="m-0 text-sm font-medium [overflow-wrap:anywhere]">
-                  {g.workstream || NO_WORKSTREAM}
-                </h2>
-                {g.rows.map(rowSection)}
-              </section>
-            ))
           )}
+          {groups.map((g, gi) => (
+            <section key={g.workstream} aria-labelledby={`suggestions-work-${gi}`} className="space-y-3">
+              <h2 id={`suggestions-work-${gi}`} className="m-0 text-sm font-medium [overflow-wrap:anywhere]">
+                {g.workstream || NO_WORKSTREAM}
+              </h2>
+              {g.rows.map(rowSection)}
+            </section>
+          ))}
           {loaded.next && !unread && (
             <Button
               type="secondary"
               htmlType="button"
               disabled={reading || running !== null}
-              onClick={() => void read(true, loaded.next)}
+              data-focus-target="more"
+              onClick={() => void read(true)}
             >
               Load more
             </Button>
@@ -464,7 +485,7 @@ export function SuggestionsPanel() {
                 type="secondary"
                 htmlType="button"
                 disabled={reading || running !== null}
-                onClick={() => void read(unread.more, loaded.next)}
+                onClick={() => void read(unread.more)}
               >
                 Retry
               </Button>

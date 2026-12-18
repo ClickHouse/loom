@@ -53,8 +53,8 @@ class MemorySuggestionsInput(BaseModel):
     # Answer `total` and `paused_reason` alone, with no suggestion read; default false.
     count_only: bool = False
     # Read with sequential consistency, so a list or count asked right after a decision
-    # holds it on whichever replica answers, as the dashboard asks after its own; default
-    # false.
+    # holds it on whichever replica answers (the dashboard sends it after a decision it
+    # made); default false.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # At most this many suggestions returned; default 20.
     limit: int = Field(default=20, ge=1, le=100)

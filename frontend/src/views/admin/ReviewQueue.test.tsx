@@ -1215,6 +1215,25 @@ describe("ReviewQueue", () => {
     expect(vi.mocked(countSuggestions).mock.calls.map((c) => c[1])).toEqual([false, true]);
   });
 
+  // Fails if the suggestions count stays at the page load's while the other tabs' counts move
+  // with the sidebar's next worklist read: suggestions made since then never show the tab.
+  it("counts the suggestions again with the sidebar's next worklist read", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
+    expect(countSuggestions).toHaveBeenCalledTimes(1);
+    invalidateShared();
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    vi.mocked(countSuggestions).mockResolvedValue(3);
+    await act(async () => {
+      await readReviewCounts({ org: ORG, namespace: "ns-a" });
+    });
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions3"]), WAIT);
+    expect(vi.mocked(countSuggestions).mock.calls.map((c) => c[1])).toEqual([false, false]);
+  });
+
   // Fails if a viewer, who decides no suggestion, is not told who does.
   it("tells a viewer a writer decides the suggestions", async () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
