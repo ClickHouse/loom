@@ -3,12 +3,13 @@ the test's own (LOOM_PG_DSN): a write stores the whole row and owes its mirror d
 access change keeps every other column, a token a reseal rewrote included; a removal keeps
 every column but `active` and the token. With a ClickHouse database of the test's own
 (LOOM_CH_*), cut from the test ClickHouse's tables, the boot step copies each row with its
-token and version, but those of an org whose deletion has passed its Postgres batches, and
-swaps in a mirror without the token, a restricted add answers once the sender landed it, the
-step run again over the rebuilt table, as after a Postgres restored to before it, takes the
-mirror's rows without a token and logs their keys, `loom reconcile` records the step only
-over a mirror without the token, and the name-in-use check refuses before the step and then
-reads the head and waits on no delivery of the mirror."""
+version and an active row's token, but those of an org whose deletion has passed its
+Postgres batches, and swaps in a mirror without the token, a restricted add answers once
+the sender landed it, the step run again over the rebuilt table, as after a Postgres
+restored to before it, takes the mirror's rows without a token and logs their keys,
+`loom reconcile` records the step only over a mirror without the token, and the name-in-use
+check refuses before the step and then reads the head and waits on no delivery of the
+mirror."""
 
 from __future__ import annotations
 
@@ -187,6 +188,9 @@ async def client(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHC
     rebuild swaps no table another test reads; no mirror is registered yet (as at the boot
     copy)."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    # Cleared before the CREATE statements below: under the Postgres authority the guard is
+    # already wired, and refuses a statement that names a registered mirror.
+    monkeypatch.setattr(pg_mirrors, "_mirrors", {})
     name = f"loom_it_repos_{uuid.uuid4().hex[:10]}"
     conn = CHClient()
     await conn.connect()
@@ -203,7 +207,6 @@ async def client(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHC
             if table != TABLE:
                 await conn.execute(f"CREATE TABLE {name}.{table.split('.')[1]} AS {table}")
         monkeypatch.setattr(settings, "ch_database", name)
-        monkeypatch.setattr(pg_mirrors, "_mirrors", {})
         monkeypatch.setattr(ch, "get_client", lambda: conn)
         monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [pg_mirrors.guard])
         yield conn
@@ -255,7 +258,8 @@ async def test_the_step_copies_each_row_and_swaps_in_a_mirror_without_the_token(
         [
             _source(org, "code-app", version, repo="acme/older"),
             _source(org, "code-app", version + 1, classification="restricted"),
-            _source(org, "code-gone", version, active=False, github_token_enc=""),
+            # A removal an older build served copied the token into the retired row.
+            _source(org, "code-gone", version, active=False, github_token_enc="sealed:leftover"),
             _source(deleting, "code-app", version),
         ],
         settings={"async_insert": 0},
@@ -278,6 +282,8 @@ async def test_the_step_copies_each_row_and_swaps_in_a_mirror_without_the_token(
     for want in source:
         head = await pg_code_repos.row(org, str(want["namespace"]))
         assert head is not None
+        if not want["active"]:
+            want = {**want, pg_code_repos.TOKEN: ""}  # the head keeps no retired token
         for column in pg_code_repos.NAMES:
             assert head[column] == want[column], (want["namespace"], column)
     assert pg_code_repos.TOKEN not in await _columns(client)

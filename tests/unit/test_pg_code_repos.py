@@ -474,7 +474,8 @@ async def test_the_copy_keeps_every_row_and_version_then_rebuilds_without_the_to
 ) -> None:
     rows = [
         _source_row("code-a", github_token_enc="sealed"),
-        _source_row("code-b", active=False, row_kind="page"),
+        # A removal an older build served copied the token into the retired row.
+        _source_row("code-b", active=False, row_kind="page", github_token_enc="sealed:leftover"),
         _source_row("code-c", created_by="a\x00b"),
     ]
     ch = _SourceClickHouse(rows, list(pg_code_repos.NAMES))
@@ -487,6 +488,7 @@ async def test_the_copy_keeps_every_row_and_version_then_rebuilds_without_the_to
     assert all("ON CONFLICT (org, namespace) DO NOTHING" in s for s, _ in sent)
     first = dict(zip(pg_code_repos.NAMES, sent[0][1], strict=True))
     assert first["version"] == 1_700_000_000_000_000_123 and first["github_token_enc"] == "sealed"
+    assert dict(zip(pg_code_repos.NAMES, sent[1][1], strict=True))["github_token_enc"] == ""
     assert dict(zip(pg_code_repos.NAMES, sent[2][1], strict=True))["created_by"] == "ab"
     assert "without text Postgres cannot hold" in caplog.text
     assert (await step.page([ORG, "code-c"])).last is None

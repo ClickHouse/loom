@@ -386,10 +386,11 @@ async def _clickhouse_columns(ch: Any) -> list[str]:
 
 def copy_step(ch: Any, past_batches: Callable[[], Awaitable[frozenset[str]]]) -> mode_steps.Step:
     """The one-time step that copies ClickHouse's rows into the head, a page at a time in
-    key order, inactive and page rows included and each version kept, then rebuilds the
-    ClickHouse table from the head without the token (`rebuild_mirror`). Each page reads
-    the ClickHouse table as its source (`pg_mirrors.source_read`), so it waits on no
-    delivery. A row already in the head is left as it is.
+    key order, inactive and page rows included (an inactive row without its token) and each
+    version kept, then rebuilds the ClickHouse table from the head without the token
+    (`rebuild_mirror`). Each page reads the ClickHouse table as its source
+    (`pg_mirrors.source_read`), so it waits on no delivery. A row already in the head is
+    left as it is.
 
     The rows of an org whose deletion has passed its Postgres batches (`past_batches()`,
     read once) are left out: the deletion would delete no row copied now, and its count
@@ -444,6 +445,10 @@ async def _copy_page(conn: Any, rows: list[dict[str, Any]], *, tokens: bool) -> 
             )
         clean, changed = pg_registry.sanitized(source)
         head = head_values(clean)
+        if TOKEN in head and not head.get("active"):
+            # An older build's removal copied the token into the retired row: the head
+            # keeps none, as `deactivate` writes it.
+            head[TOKEN] = ""
         got = await conn.fetchval(
             f"INSERT INTO loom.code_repos ({', '.join(head)}) "
             f"VALUES ({', '.join(f'${i}' for i in range(1, len(head) + 1))}) "

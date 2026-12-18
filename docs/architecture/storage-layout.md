@@ -832,13 +832,13 @@ landed, and the sender lands them either way.
 
 The `code_repos` mirror is made by the first Postgres-mode boot of the full stop: its
 one-time step (`head_copied:code_repos`, `server/core/pg_code_repos.py`) copies
-ClickHouse's rows into the head, versions kept, then rebuilds the ClickHouse table from
-the head without `github_token_enc` and exchanges it in. It leaves out the rows of an
-org whose deletion has passed its Postgres batches, which that deletion would no longer
-delete. A Postgres restored to before the step passed copies from that mirror: a row the
-head lacks comes back with no token, and an active entry's key is logged so its token is
-entered again. Until the step has passed every statement on the head refuses, since it
-would find the registry empty.
+ClickHouse's rows into the head, versions kept and a removed row's token left out, then
+rebuilds the ClickHouse table from the head without `github_token_enc` and exchanges it
+in. It leaves out the rows of an org whose deletion has passed its Postgres batches,
+which that deletion would no longer delete. A Postgres restored to before the step passed
+copies from that mirror: a row the head lacks comes back with no token, and an active
+entry's key is logged so its token is entered again. Until the step has passed every
+statement on the head refuses, since it would find the registry empty.
 
 A rebuild swaps in a complete table and never empties the live one. Every projection of
 a Postgres head that is not journaled (the mirrors, `agent_runs`, `operator_edges`,
