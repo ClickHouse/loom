@@ -28,19 +28,21 @@ field, with the past-time ones optional.
 `coverage_add_leg`, `coverage_withhold` and `coverage_trim`, then finishes the block once.
 The summary sentence reads codes through three word maps, `LEG_WORDS`, `STATE_WORDS` and
 `REASON_WORDS`, so a person reads words while an agent reads the codes in `legs`. A leg
-that was not fully searched reads `<leg words> (<state words>[: <reason words>])`
+that was not searched reads `<leg words> (<state words>[: <reason words>])`; a partly
+searched leg, or one the request skipped, reads `<leg words> (<reason words>)`. A state or
+a reason with no words adds nothing, and with neither the parenthesis is left out
 (`leg_phrase`). A new leg reason needs its words in the same change;
 `tests/unit/test_read_envelope.py` fails otherwise.
 
 The words live only in `read_envelope.py`. The dashboard bundle cannot import the module,
-so `scripts/codegen/coverage_words.py` writes the word maps, `NARROWING_REASONS`,
-`ABSENCE_SENTENCE` and the ports of `leg_words` and `leg_phrase` to
+so `scripts/codegen/coverage_words.py` writes the word maps, `LIVE_LEG_WORDS`,
+`NARROWING_REASONS`, `ABSENCE_SENTENCE` and the ports of `leg_words` and `leg_phrase` to
 `frontend/src/lib/coverageWords.ts`, and writes `tests/fixtures/coverage_phrases.json`,
 `leg_phrase` over every leg, state and reason, which each port is tested against
-(`frontend/src/lib/coverageWords.test.ts`). The dashboard takes coverage words from that
-module rather than a table of its own, so a leg reads the same in the summary sentence and
-on a page. A change that adds or rewords a leg, a state or a reason reruns the generator;
-its `--check` in `make lint` and CI fails on a stale module.
+(`frontend/src/lib/coverageWords.test.ts`). A dashboard page that names a leg, a state or
+a reason imports that module rather than keeping a table of its own. A change that adds or
+rewords a leg, a state or a reason reruns the generator; its `--check` in `make lint` and
+CI fails on a stale module.
 
 ## Coverage counts only what the caller may read
 

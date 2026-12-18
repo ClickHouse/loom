@@ -12,6 +12,12 @@ and an item whose access list excludes the caller is counted nowhere.
 `principal_set_digest` names who asks, so a stored continuation is served to that
 principal set only; the caller-side builder is `server.auth.context.principal_of`.
 
+`ABSENCE_SENTENCE`, `NARROWING_REASONS`, `LEG_WORDS`, `LIVE_LEG_WORDS`, `REASON_WORDS` and
+`STATE_WORDS` are the one wording of coverage, here and outside the server:
+`scripts/codegen/coverage_words.py` copies them, with ports of `leg_words` and
+`leg_phrase`, to the dashboard's module and to the phrase fixture its ports test against,
+so a change to any of them reruns it.
+
 No I/O: every plane's domain and api code may import this module.
 """
 
@@ -67,10 +73,6 @@ SUMMARY_NAMES_MAX = 5
 
 # The one wording of the absence rule; tool descriptions that state it start with it.
 ABSENCE_SENTENCE: Final = "An empty result is not evidence of absence."
-# The leg, state and reason words below are the one wording of coverage, here and outside
-# the server: `scripts/codegen/coverage_words.py` copies them to the dashboard's module and
-# to the phrase fixture its ports test against, so a change here reruns it.
-#
 # A leg as the summary sentence names it. `live:<name>` reads `LIVE_LEG_WORDS` and the
 # name, and a leg with no entry reads as its own name.
 LEG_WORDS: Final = {
@@ -82,6 +84,7 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "live": "live sources",
 }
+LIVE_LEG_WORDS: Final = "live source"
 # Why a leg is in the state it is, in words. A leg that failed may carry an error code
 # instead, which has no words and adds none.
 REASON_WORDS: Final = {
@@ -114,7 +117,6 @@ STATE_WORDS: Final = {
     "refused": "refused",
     "not_found": "not found",
 }
-LIVE_LEG_WORDS: Final = "live source"
 _SOURCE_STATE_LEADS: Final = {
     "behind": "Behind",
     "not_syncing": "Not syncing",

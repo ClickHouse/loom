@@ -23,17 +23,22 @@ def test_generated_files_are_current() -> None:
 
 def test_fixture_covers_every_word() -> None:
     """Fails when a leg, state or reason with words has no case, or the cases leave out
-    a live leg, an unlisted leg, an error-code reason or a leg with no state."""
+    a live leg, an unlisted leg, an error-code reason, or a case with no state or reason."""
     cases = json.loads(_FIXTURE.read_text(encoding="utf-8"))["cases"]
     legs = {c["leg"] for c in cases}
     states = {c["state"] for c in cases}
     reasons = {c["reason"] for c in cases}
-    assert set(LEG_WORDS) <= legs and set(STATE_WORDS) <= states and set(REASON_WORDS) <= reasons
-    assert any(leg.startswith("live:") for leg in legs)
-    assert legs - set(LEG_WORDS) - {leg for leg in legs if leg.startswith("live:")}
-    assert reasons - set(REASON_WORDS) - {None}
-    assert None in states and None in reasons
-    assert all(c["phrase"] == leg_phrase(c["leg"], c["state"], c["reason"]) for c in cases)
+    assert set(LEG_WORDS) <= legs
+    assert set(STATE_WORDS) <= states
+    assert set(REASON_WORDS) <= reasons
+    live = {leg for leg in legs if leg.startswith("live:")}
+    unlisted = legs - set(LEG_WORDS) - live
+    error_codes = reasons - set(REASON_WORDS) - {None}
+    assert live
+    assert unlisted
+    assert error_codes
+    assert None in states
+    assert None in reasons
 
 
 @pytest.mark.parametrize(

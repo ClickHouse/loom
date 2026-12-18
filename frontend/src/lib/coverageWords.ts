@@ -61,7 +61,7 @@ export const LIVE_LEG_WORDS = "live source";
 
 // A code's words, or undefined when it has none. Own keys only, as a Python dict reads:
 // "constructor" has no words.
-function wordsFor(words: Readonly<Record<string, string>>, code?: string | null) {
+function wordsFor(words: Readonly<Record<string, string>>, code: string | null) {
   return code && Object.hasOwn(words, code) ? words[code] : undefined;
 }
 
@@ -76,7 +76,7 @@ export function legWords(leg: string): string {
 // `<leg words> (<state words>[: <reason words>])`. A state with no words (searched,
 // partial or none) and a reason with no words (an error code or none) add nothing; with
 // neither, the parenthesis is left out.
-export function legPhrase(leg: string, state?: string | null, reason?: string | null): string {
+export function legPhrase(leg: string, state: string | null, reason: string | null): string {
   const words = [wordsFor(STATE_WORDS, state), wordsFor(REASON_WORDS, reason)];
   const detail = words.filter(Boolean).join(": ");
   return detail ? `${legWords(leg)} (${detail})` : legWords(leg);
