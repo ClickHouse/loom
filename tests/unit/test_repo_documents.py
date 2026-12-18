@@ -44,7 +44,8 @@ from server.core.errors import (
     ValidationError,
 )
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
-from server.knowledge.app import address_copies, writes
+from server.knowledge.app import address_copies, document_removals, legal_holds, writes
+from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import STICKY_COLUMNS, StoredCopy
 from server.observability import audit
@@ -186,6 +187,13 @@ class World:
         self.owed = False
         self.holds: set[str] = set()  # the addresses a legal hold covers
         self.holds_unread = False  # the namespace's holds cannot be read
+        self.holds_version = 0  # the newest version of the namespace's holds
+        self.holds_version_reads = 0
+        self.held_set_reads = 0
+        # the deferral records written: address -> (source name, hold numbers, change id,
+        # actor), and the addresses each `deferred_uris` read answered
+        self.deferrals: dict[str, tuple[str, tuple[int, ...], str, str]] = {}
+        self.deferral_reads = 0
         self.counter: _Counter | None = None  # set by `counted`
         monkeypatch.setattr(leg, "repo_members", lambda org, repo: self.members)
         for name in ("ls_tree_blobs", "show_file", "last_commit"):
@@ -199,6 +207,11 @@ class World:
         monkeypatch.setattr(writes, "handle_knowledge_upsert", self._upsert)
         monkeypatch.setattr(writes, "handle_knowledge_delete", self._delete)
         monkeypatch.setattr(audit, "emit", self._audit)
+        monkeypatch.setattr(legal_holds, "holds_version", self._holds_version)
+        monkeypatch.setattr(legal_holds, "held_set", self._held_set)
+        monkeypatch.setattr(legal_holds, "held_documents", self._held_documents)
+        monkeypatch.setattr(document_removals, "deferred_uris", self._deferred_uris)
+        monkeypatch.setattr(document_removals, "defer_restorable", self._defer_restorable)
 
     # ---- the repository
     def _git(self, *args: str) -> str:
@@ -322,6 +335,48 @@ class World:
         if self.holds_unread:
             return []
         return [uri for uri in uris if uri not in self.holds]
+
+    async def _holds_version(self, org: str, ns: str) -> int:
+        assert (org, ns) == (ORG, self.cfg.namespace)
+        self.holds_version_reads += 1
+        return self.holds_version
+
+    async def _held_set(self, org: str, ns: str) -> HeldSet:
+        """The namespace's held set, which `_held_documents` answers by `holds` alone."""
+        assert (org, ns) == (ORG, self.cfg.namespace)
+        self.held_set_reads += 1
+        if self.holds_unread:
+            raise HoldsUnreadable("the holds cannot be read")
+        return EMPTY
+
+    async def _held_documents(
+        self, org: str, ns: str, uris: Sequence[str], **_: Any
+    ) -> dict[str, tuple[int, ...]]:
+        assert (org, ns) == (ORG, self.cfg.namespace)
+        if self.holds_unread:
+            raise HoldsUnreadable("the holds cannot be read")
+        return {uri: (3,) for uri in uris if uri in self.holds}
+
+    async def _deferred_uris(self, org: str, ns: str, *, source_name: str) -> set[str]:
+        self.deferral_reads += 1
+        return {uri for uri, (name, *_) in self.deferrals.items() if name == source_name}
+
+    async def _defer_restorable(
+        self,
+        org: str,
+        ns: str,
+        held: dict[str, tuple[int, ...]],
+        *,
+        cause: str,
+        source_name: str,
+        pass_id: str,
+        actor: str,
+        change_id: str = "",
+    ) -> int:
+        assert (org, ns, cause) == (ORG, self.cfg.namespace, "store_retired") and pass_id
+        for uri, nos in held.items():
+            self.deferrals[uri] = (source_name, nos, change_id, actor)
+        return len(held)
 
     async def _count(self, delta: int, uri: str) -> None:
         """The commit's counter statement, for a write that changes the org's live
@@ -1434,17 +1489,20 @@ async def test_a_held_document_under_a_former_id_is_kept_and_retired_once_free(
     await world.run()
     held = _uri("docs/runbook.md")
     holds = world.holds = {held}
+    world.holds_version = 5
     rid = world.move(MOVED)
     current = [docs.address(rid, p) for p in _FILES]
     with caplog.at_level("INFO", logger=leg.logger.name):
         await world.run()
     assert sorted(world.docs) == sorted([*current, held])
     assert world.retired == [_uri("README.md"), _uri("docs/design/storage.md")]
-    assert f"repo document {held} kept: LEGAL_HOLD" in caplog.text
+    assert f"repo document {held} kept: legal hold" in caplog.text
     assert "3 written, 2 retired, 0 unchanged" in caplog.text  # the held one is not counted
     assert (world.brought.head, world.brought.count, world.brought.repo_id) == (world.head, 3, rid)
+    read = world.holds_version_reads
     await world.run()
-    assert not world.calls  # the hold repeats no comparison
+    # the hold repeats no comparison while it is unchanged: one read of its version
+    assert not world.calls and world.holds_version_reads == read + 1
 
     # A held document whose file left the tree is kept, and not counted, as well.
     left = docs.address(rid, "docs/design/storage.md")
@@ -1640,10 +1698,10 @@ async def test_a_pass_cut_off_between_a_write_and_its_retirement_is_ended_by_the
     retire = leg._retire
     stops = [pass_context.PassStopped()]
 
-    async def retire_or_stop(cfg: Any, uri: str) -> bool:
+    async def retire_or_stop(cfg: Any, uri: str, keeps: Any) -> bool:
         if stops:
             raise stops.pop()
-        return await retire(cfg, uri)
+        return await retire(cfg, uri, keeps)
 
     monkeypatch.setattr(leg, "_retire", retire_or_stop)
     with pytest.raises(pass_context.PassStopped):
@@ -1727,7 +1785,7 @@ async def test_the_retirement_names_the_revision_it_read_to_the_delete(
     cfg = SimpleNamespace(org="o", namespace="n")
 
     after_read.append(a_title_is_edited)
-    assert await leg._retire(cfg, URI) is True
+    assert await leg._retire(cfg, URI, leg._Keeps(CodeIngestResult())) is True
     gone = store.documents[URI]
     assert (gone.revision, gone.title, gone.superseded_at is not None) == (1, "New", True)
     assert audits == [("knowledge.delete", leg.ACTOR, {"source_uri": URI})]
@@ -1736,7 +1794,7 @@ async def test_the_retirement_names_the_revision_it_read_to_the_delete(
     live = store.documents[URI]
     store.documents[URI] = live.model_copy(update={"actor": leg.ACTOR})
     after_read.append(another_writer_lands)
-    assert await leg._retire(cfg, URI) is False
+    assert await leg._retire(cfg, URI, leg._Keeps(CodeIngestResult())) is False
     head = store.documents[URI]
     assert (head.content, head.actor, head.superseded_at) == (
         "theirs",

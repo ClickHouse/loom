@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.auth import authz
 from server.auth.authz import unwielded_note
+from server.clients._http import new_client
 from server.core import pg
 from server.core.ch import set_query_tag
 from server.core.error_summary import error_summary
@@ -1103,7 +1104,7 @@ async def admin_prompts_evaluate(input: PromptsEvaluateInput) -> PromptsEvaluate
     )
     tag = f"prompt:{name}:{version}"
     try:
-        async with httpx.AsyncClient(timeout=settings.langfuse_timeout_s) as c:
+        async with new_client(timeout=settings.langfuse_timeout_s) as c:
             trace_ids = await backend.find_trace_ids(c, tags=[tag], first=_EVAL_TRACES)
             scores = await _rubric_scores(c, backend, trace_ids, rubric)
     except (ErasureBackendError, httpx.HTTPError, ValueError) as e:

@@ -750,7 +750,7 @@ A namespace's legal holds, newest first, with what each covers.
 
 ## `knowledge.legal_hold.place`
 
-Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes) and each document target stay undeletable and unmovable until a namespace admin…
+Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes, a mirrored source's copies in the namespace's mirror included), each document target…
 
 `POST /v1/knowledge.legal_hold.place` · MCP `loom_knowledge_legal_hold_place` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
@@ -759,7 +759,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
-| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address, repositories' document sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
 | `dry_run` | `bool` | `False` | Answer what the hold would cover; write nothing. |
 
 | Output field | Type | Meaning |
@@ -1331,7 +1331,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
-| `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |
+| `coverage` | `Coverage \| None` | What an answer covers and may leave out; only on an answer to a request that sent `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`). |
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 

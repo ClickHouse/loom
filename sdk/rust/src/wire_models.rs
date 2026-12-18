@@ -10607,6 +10607,19 @@ pub struct ExtractorRoute {
     pub hidden_text: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputEgress {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -10622,6 +10635,8 @@ pub struct OpsCapabilitiesOutput {
     pub extractors: Vec<ExtractorRoute>,
     #[serde(default = "default_ops_capabilities_output_hidden_text_unchecked")]
     pub hidden_text_unchecked: Vec<String>,
+    #[serde(default = "default_ops_capabilities_output_egress")]
+    pub egress: OpsCapabilitiesOutputEgress,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42817,6 +42832,8 @@ pub enum HoldTargetOutKind {
     Source,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "repository")]
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42844,6 +42861,8 @@ pub struct HoldTargetOut {
 pub struct TargetCoverage {
     pub target: String,
     pub documents: Integer,
+    #[serde(default = "default_target_coverage_mirrored")]
+    pub mirrored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42928,6 +42947,8 @@ pub enum HoldTargetInputKind {
     Source,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "repository")]
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103050,6 +103071,9 @@ fn default_ops_capabilities_output_extractors() -> Vec<ExtractorRoute> {
 fn default_ops_capabilities_output_hidden_text_unchecked() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -109144,6 +109168,9 @@ fn default_hold_released_by() -> String {
 }
 fn default_hold_released_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_target_coverage_mirrored() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_hold_deferred_deletions() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")

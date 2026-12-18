@@ -16687,6 +16687,7 @@ type OpsCapabilitiesOutput struct {
 	ConsumerField       *string            `json:"consumer_field,omitempty"`
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
+	Egress              *string            `json:"egress,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.
@@ -21465,6 +21466,7 @@ type SynthesizeCalculation struct {
 type TargetCoverage struct {
 	Target    string `json:"target"`
 	Documents int64  `json:"documents"`
+	Mirrored  *bool  `json:"mirrored,omitempty"`
 }
 
 // TaskAcceptInput is the request to task.accept.

@@ -1470,7 +1470,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "ops.capabilities": ("sdk_method",),
+    "ops.capabilities": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "ops.health": (
         "sdk_method",
         "dashboard",

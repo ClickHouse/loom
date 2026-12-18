@@ -76,8 +76,9 @@ def _taken(tree: ast.Module) -> list[str]:
 def test_the_standard_library_opens_a_request_in_one_module_only() -> None:
     """Fails when a module names a function or class of the standard library that
     opens a request, called or not: such a request follows a redirect with every
-    header it holds. `local_models.py` reads pinned model files with no credential and
-    checks each by hash; `py_library_methods.py` holds the names as text, in a table
+    header it holds. `local_models.py` reads pinned model files with no credential,
+    checks each by hash and each redirect's host before it follows it;
+    `py_library_methods.py` holds the names as text, in a table
     of library names. The client commands are left to the scan of
     `test_cli_no_redirect.py`, which holds the openers they name."""
     found = {
@@ -92,7 +93,7 @@ def test_the_standard_library_opens_a_request_in_one_module_only() -> None:
             "urlopen",
             "urlretrieve",
         ],
-        "server/embedding/local_models.py": ["urlopen()"],
+        "server/embedding/local_models.py": ["build_opener()"],
     }
 
 

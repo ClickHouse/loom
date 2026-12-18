@@ -303,6 +303,22 @@ class EventEmitter:
                     event.operation,
                 )
 
+    def emit_threadsafe(self, event: AgentEvent) -> None:
+        """`emit` from any thread (a botocore send, a credential refresh): the queue is the
+        event loop's, so off the loop the event is handed to the drain task's loop, and
+        dropped while no drain runs. Never raises."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            task = self._task
+            if task is not None and not task.done():
+                try:
+                    task.get_loop().call_soon_threadsafe(self.emit, event)
+                except RuntimeError:  # the loop closed meanwhile
+                    pass
+            return
+        self.emit(event)
+
     def stats(self) -> dict[str, int]:
         return {
             "queued": self.queue.qsize(),

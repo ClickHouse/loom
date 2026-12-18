@@ -545,6 +545,9 @@ class PreconditionFailedError(LoomServerError):
     document changed since the preview: show the person's documents again and preview
     again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
     erased people out of later syncs: remove entries no longer needed, then erase again.
+    `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
+    for a value that waits for every live process to run the release that applies it
+    (`outbound_hosts_mode=enforce`): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1201,7 +1204,11 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
-    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written).
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
+    that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
+    source rule or control, and a legal hold on a mirrored source or a repository's
+    documents.
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1241,6 +1248,17 @@ class GatewayRequiredError(LoomServerError):
     the input order, stays."""
 
     code = "GATEWAY_REQUIRED"
+    status_code = 503
+
+
+class EgressRefused(LoomServerError):
+    """503 — an outbound call named a host the outbound host allowlist does not list
+    while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing
+    was sent to it. A setting to fix, not an outage: never retried, and no provider is
+    marked failing for it. A webhook or tracker host check answers the same sentence
+    through its own refusal."""
+
+    code = "EGRESS_REFUSED"
     status_code = 503
 
 
@@ -1722,6 +1740,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
     "MODEL_ENDPOINT_INSECURE": ("configuration", False),
+    "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),

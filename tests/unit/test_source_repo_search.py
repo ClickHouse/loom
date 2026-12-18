@@ -580,3 +580,32 @@ async def test_a_served_pass_lists_its_legs_notes_once(monkeypatch):
         "knowledge: lexical_leg_dropped (TimeoutError)",
         "rerank: input_order_kept (TimeoutError)",
     ]
+
+
+@pytest.mark.parametrize("sampled", ["home", "repo", None])
+async def test_a_merged_answer_is_incomplete_when_either_ranking_read_a_sample(
+    monkeypatch, sampled
+):
+    """Fails when the merged answer drops the coverage of a ranking over a sample, the
+    repository's included, or gains one when neither ranking read a sample."""
+    install(monkeypatch)
+    request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
+    children = []
+    for ns, score in (("home", 0.9), ("repo", 0.8)):
+        output = KnowledgeSearchOutput(results=[hit(ns, score, ns)], embedding_model="m")
+        if ns == sampled:
+            output.coverage = search._sampled_coverage()
+        children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
+    out = repo_docs.RepoSearch(request, *children).output
+    assert [h.source_uri for h in out.results] == ["home", "repo"]
+    if sampled is None:
+        assert out.coverage is None
+        return
+    assert out.coverage is not None and out.coverage.complete is False
+    [leg] = out.coverage.legs
+    assert (leg.leg, leg.state, leg.reason, leg.lexical) == (
+        "knowledge",
+        "partial",
+        "lexical_capped",
+        "capped",
+    )

@@ -265,9 +265,10 @@ async def deferred_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str,
     return {(str(r["org"]), str(r["namespace"])): int(r["v"]) for r in rows}
 
 
-# Deferred records no active hold of their namespace covers: by the address, by any
-# `source:` tag of its head, or by the source the record names. `{held_ns}` is the one
-# namespace; a hold target of a kind this build does not know fails the statement.
+# Deferred records no active hold of their namespace covers (a mirror's: its namespace's
+# source targets): by the address, by any `source:` tag of its head, or by the source the
+# record names. `{held_ns}` is the one namespace; a hold target of a kind this build does
+# not know fails the statement.
 _FREE: Final = f"NOT {covered_sql()}"
 
 
@@ -275,6 +276,7 @@ async def free_deferred(
     org: str,
     namespace: str,
     *,
+    holds: Mapping[str, Any],
     after: Key,
     upto: str,
     limit: int,
@@ -282,7 +284,9 @@ async def free_deferred(
 ) -> list[Removal]:
     """One page of the namespace's deferred records no active hold covers, in key order
     after `after` and below the address hash `upto` ("g" sorts above every hash): what a
-    hold release may run. Read past every cache, as the holds are."""
+    hold release may run. `holds`: the namespace's hold parameters
+    (`legal_holds.held_params_of`), read once for its pages. Read past every cache, as
+    the holds are."""
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
@@ -290,9 +294,8 @@ async def free_deferred(
             f" AND address_sha256 < {{upto:String}} AND {_FREE}"
             " ORDER BY address_sha256, removal_id LIMIT {lim:UInt32}",
             {
-                "org": org,
+                **holds,
                 "ns": namespace,
-                "held_ns": [namespace],
                 "a_hash": after[0],
                 "a_id": after[1],
                 "upto": upto,

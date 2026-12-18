@@ -141,6 +141,13 @@ def _remote_parts(value: str) -> tuple[str, int | None, str] | None:
     return parsed.hostname, port, parsed.path
 
 
+def remote_host(remote: str) -> str:
+    """The host a URL or `user@host:path` remote names, '' for a local path or anything
+    else: the host a git job talking to it connects to."""
+    parts = _remote_parts((remote or "").strip())
+    return parts[0] if parts else ""
+
+
 def _host_key(host: str) -> str:
     host = host.lower()
     try:

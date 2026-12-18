@@ -141,6 +141,9 @@ class RequestWork:
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
     mirror_event_registered: bool = False
+    # The counts made once a request (`count_once`): a search's scoped and wider passes
+    # reach the same count, which the first of them makes.
+    counted: set[str] = field(default_factory=set)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -433,6 +436,18 @@ def replayed() -> bool:
     return bag is not None and bag.replayed
 
 
+def count_once(name: str) -> bool:
+    """Whether this is the request's first `count_once(name)`: a count that several
+    passes of one request reach is made once. True each time outside a request."""
+    bag = _current.get()
+    if bag is None:
+        return True
+    if name in bag.counted:
+        return False
+    bag.counted.add(name)
+    return True
+
+
 def bound() -> bool:
     """Whether a request bag is bound, so that `mark_mirrored` would mark it."""
     return _current.get() is not None
@@ -654,6 +669,7 @@ __all__ = [
     "admitted_scope",
     "begin",
     "connection_agent",
+    "count_once",
     "current",
     "drop_policy_call",
     "drop_row_namespace",

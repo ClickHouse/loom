@@ -29,6 +29,21 @@ async def mirrors_of(org: str, namespaces: Sequence[str], *, live_only: bool) ->
     return {str(r["mirror"]): str(r["namespace"]) for r in rows}
 
 
+async def owners_of(keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """The namespace of each (org, mirror) of `keys` with a row, `deleted` or not."""
+    keys = [k for k in dict.fromkeys(keys) if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        f"SELECT m.org, m.mirror, m.namespace FROM {TABLE} AS m "
+        "JOIN unnest($1::text[], $2::text[]) AS k(org, mirror) "
+        "ON m.org = k.org AND m.mirror = k.mirror",
+        [o for o, _ in keys],
+        [m for _, m in keys],
+    )
+    return {(str(r["org"]), str(r["mirror"])): str(r["namespace"]) for r in rows}
+
+
 async def any_live() -> bool:
     return await pg.fetchval(f"SELECT 1 FROM {TABLE} WHERE NOT deleted LIMIT 1") is not None
 

@@ -458,6 +458,19 @@
    }
   ]
  ],
+ "slack_team_ids": [
+  [
+   "query_all",
+   "SELECT DISTINCT team_id FROM (SELECT JSONExtractString(config_json, 'team_id') AS team_id FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} UNION ALL SELECT JSONExtractString(detail, 'slack_config', 'team_id') AS team_id FROM loom.code_index_state FINAL WHERE org = {org:String} AND namespace = {ns:String} AND startsWith(state_key, {p:String})) WHERE team_id != '' ORDER BY team_id LIMIT {lim:UInt32}",
+   "",
+   {
+    "lim": 20,
+    "ns": "team",
+    "org": "acme",
+    "p": "knowledge_source:"
+   }
+  ]
+ ],
  "worker_restore_inventory": [
   [
    "query_all",
@@ -646,6 +659,21 @@
    "SELECT 1 AS live FROM loom.knowledge_mirrors FINAL WHERE NOT deleted LIMIT 1",
    "",
    {}
+  ]
+ ],
+ "mirror_owners": [
+  [
+   "query_all",
+   "SELECT org, mirror, namespace FROM loom.knowledge_mirrors FINAL WHERE (org, mirror) IN {keys:Array(Tuple(String, String))}",
+   "",
+   {
+    "keys": [
+     [
+      "acme",
+      "acl-1"
+     ]
+    ]
+   }
   ]
  ],
  "forget_mirrors": [

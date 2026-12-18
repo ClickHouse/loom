@@ -98,10 +98,16 @@ async def document(
 
 
 async def install(
-    org: str, namespace: str, content: str, access: Any, *, embed: str = ""
+    org: str,
+    namespace: str,
+    content: str,
+    access: Any,
+    *,
+    embed: str = "",
+    tags: tuple[str, ...] = (),
 ) -> MirroredCopy:
     """Register the source and its mirror and write the copy under `access`, embedded
-    as `embed`, or as its own text."""
+    as `embed`, or as its own text, with `tags` beside its `source-id:` tag."""
     from server.core.naming import new_mirror_name
     from server.knowledge.domain.access_list import to_json
     from server.knowledge.domain.sources import KnowledgeSource
@@ -132,7 +138,7 @@ async def install(
         title="Mirrored copy",
         embed=embed,
         access_json=to_json(access),
-        tags=("source-id:" + copy.source,),
+        tags=("source-id:" + copy.source, *tags),
     )
     return copy
 
