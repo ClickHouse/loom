@@ -205,6 +205,17 @@ function judgesNoCall(rule: PolicyRule): string {
   return rule.unjudged_actions?.length ? `Judges no call: ${rule.unjudged_actions.join(", ")}` : "";
 }
 
+/** A rule's actions in its row and, under them, the note of the entries that judge no call. */
+function RuleActions({ rule }: { rule: PolicyRule }) {
+  const note = judgesNoCall(rule);
+  return (
+    <div className="text-xs">
+      <div className="font-mono">{rule.actions.join(", ")}</div>
+      {note && <div className="text-text-muted">{note}</div>}
+    </div>
+  );
+}
+
 function parseJsonObject(text: string, what: string): Record<string, unknown> {
   let v: unknown;
   try {
@@ -382,12 +393,7 @@ export function Policies() {
                         ),
                       },
                       {
-                        label: (
-                          <div className="text-xs">
-                            <div className="font-mono">{r.actions.join(", ")}</div>
-                            {judgesNoCall(r) && <div className="text-text-muted">{judgesNoCall(r)}</div>}
-                          </div>
-                        ),
+                        label: <RuleActions rule={r} />,
                         overflowMode: "wrap",
                       },
                       {
@@ -494,9 +500,11 @@ function AddRuleDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
       );
       const saved = `Rule "${out.rule.policy_id}" saved (${out.leaf_count} leaf${out.leaf_count === 1 ? "" : "s"})`;
       const note = judgesNoCall(out.rule);
-      // The note is read, not glanced at: it stays as long as an error does.
-      if (note) toast(`${saved}. ${note}`, "info", { durationMs: errorToastMs(note) });
-      else toast(saved, "ok");
+      if (note) {
+        // The note is read, not glanced at: the line stays as long as an error does.
+        const noted = `${saved}. ${note}`;
+        toast(noted, "info", { durationMs: errorToastMs(noted) });
+      } else toast(saved, "ok");
       reset();
       onSaved();
     } catch (e) {
@@ -678,7 +686,12 @@ function DryRunPanel({ onRan }: { onRan: () => void }) {
           <div className="flex items-center gap-2 flex-wrap text-xs text-text-muted">
             <DecisionChip decision={result.decision} />
             {result.judged === false ? (
-              <span>No call to this operation is judged by a namespace's rules</span>
+              // A name no operation has is answered with no write shape.
+              <span>
+                {result.write_shaped == null
+                  ? "No operation has this name"
+                  : "No call to this operation is judged by a namespace's rules"}
+              </span>
             ) : (
               <span>
                 Would block <Bool v={result.would_enforce} />

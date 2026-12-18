@@ -336,7 +336,8 @@ describe("Policies mode before a read answers", () => {
 });
 
 // Fails if the page hides that an entry of a rule's actions matches no operation whose
-// calls are judged, or draws a dry run of such an operation as a call the rules let pass.
+// calls are judged, draws a dry run of such an operation as a call the rules let pass, or
+// draws a name no operation has as an operation that is not judged.
 describe("Policies, an operation no call of which is judged", () => {
   // A rule and a dry run as a server that reports neither field answers them.
   const unreported: PolicyRule = {
@@ -400,6 +401,19 @@ describe("Policies, an operation no call of which is judged", () => {
     expect(await screen.findByText("No call to this operation is judged by a namespace's rules")).toBeInTheDocument();
     expect(screen.queryByText(/^Would block/)).toBeNull();
     expect(screen.queryByText(/^No rule matches/)).toBeNull();
+    // An operation that exists and is not judged is not called a name no operation has.
+    expect(screen.queryByText("No operation has this name")).toBeNull();
+  });
+
+  it("says no operation has the name when the answer gives it no write shape", async () => {
+    vi.mocked(api.listPolicies).mockResolvedValueOnce({ rules: [], mode: "enforce" });
+    vi.mocked(api.checkPolicy).mockResolvedValueOnce({ ...unsaid, judged: false, write_shaped: null });
+    const user = userEvent.setup();
+    render(<Policies />);
+    await user.click(await screen.findByRole("button", { name: "Check" }));
+    expect(await screen.findByText("No operation has this name")).toBeInTheDocument();
+    expect(screen.queryByText(/No call to this operation is judged/)).toBeNull();
+    expect(screen.queryByText(/^Would block/)).toBeNull();
   });
 
   it.each([
