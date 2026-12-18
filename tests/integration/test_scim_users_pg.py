@@ -8,10 +8,11 @@ and no second live user takes it; a userName, email or subject longer than an in
 holds is copied, written and found; SCIM's create, patch, deactivation, reactivation and
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
 provisioned after the copy and refuses one deactivated after it; `_held_by_another_inactive`
-reads its halves from the two stores; the export carries a person deactivated after the
+answers with its halves in the two stores; the export carries a person deactivated after the
 upgrade; the cell token's deactivation still reaches every org; and the reads use their
 indexes (`server/auth/pg_scim.py`). Every server statement here runs under the Postgres
-authority: the run's moved-table check counts any on a copied ClickHouse table."""
+authority: the run's moved-table check counts any on a copied ClickHouse table but the copy
+step's own."""
 
 from __future__ import annotations
 
@@ -376,7 +377,9 @@ async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
     assert await refused(home, frank)
 
 
-async def test_another_inactive_user_is_read_from_the_two_stores(admin: Any, ch: Any) -> None:
+async def test_another_inactive_user_holds_the_subject_its_email_reaches(
+    admin: Any, ch: Any
+) -> None:
     # The answers ClickHouse-only gives on the same rows: test_scim_person_live_ch.py.
     u = uuid.uuid4().hex[:8]
     subject = f"gina-{u}"
