@@ -2053,9 +2053,11 @@ leave out a coding-agent plugin's reads of a repository's test cost row (key `re
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
-A search, get or pack across agents is filed under `*`, or `-` when it names no agent (the SDKs'
-`Agent` searches every agent's rows, and MCP's cross-agent reads are filed under `*`), so the
-agent's calls do not hold it. `writes_never_read` alone adds to the agent's reads the ones made in
+A search, get or pack sent across agents over HTTP is filed under `*`, or `-` when it names no agent
+(the SDKs' `Agent` searches every agent's rows), so the agent's calls do not hold it. An MCP call
+that names no agent is filed under the agent of its session, a read across agents included
+([sessions and identity](../reference/mcp.md#sessions-and-identity)), so the agent's calls hold
+it. `writes_never_read` alone adds to the agent's reads the ones made in
 the namespace by the subjects the agent called under: at most eight of them, the first by name, and
 with authentication off, where no subject is recorded, the reads that carry none. No other rule
 and no count in `usage` includes them. When they cannot be read, `skipped` names
@@ -2159,10 +2161,11 @@ rungs are read at each brief, not from the cached profile, over the window the b
 reports. Those read from the call ledger
 (`attempt`, `success`, `committed_write`, `returned_hit` and the `memory.outcome` labels)
 count the rows it records under the agent, which is the agent a call's body names (for a
-call by key, the row's writer, whoever calls): a call whose body names no agent (a read by
-id, an MCP `memory.update`, the Python SDK's `memory.update` by default) or that reads
-across agents and is recorded under `*` (`memory.search` and `memory.ask` from the SDKs,
-MCP's cross-agent reads, a `memory.outcome` that names no agent) is not counted. The
+call by key, the row's writer, whoever calls) and, over MCP, the agent of the session for
+a call that names none: an HTTP call whose body names no agent (a read by id, the Python
+SDK's `memory.update` by default) or that reads across agents and is recorded under `*`
+(`memory.search` and `memory.ask` from the SDKs, a `memory.outcome` that names no agent)
+is not counted. The
 ladder uses none of the profile's counts, so it answers when the mentor is off too; a
 brief about no agent in particular has no ladder.
 

@@ -8999,6 +8999,32 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      and `tests/unit/test_mentor_session_state.py` check N's side; the mixed-version gate
      does not check this rule.
 
+448. **An MCP call that names no agent is recorded under its connection's agent on N**
+     (`POST /mcp`; no migration, no stored form): N records a tool call that names no
+     agent, or names its connection's, under the connection's agent for every operation.
+     Its row in the trace, its budget and audit rows, its `policy.decisions` rows, the
+     agent on its spans and the read receipt of an op whose input has no agent field carry
+     that agent, and a history rule judges the call under it. N-1 records such a call
+     under the label its operation gives: the connection's agent for an operation whose
+     input declares `agent`, `*` for a read across agents, `-` for an operation whose
+     input declares none and for a `code.*` call, and an empty agent for `memory.update`.
+     A call is recorded and judged by the build of the replica it reaches, and a row
+     keeps the label it was filed under. So while two builds serve, and for one leaf
+     window (at most `LOOM_POLICY_MAX_WINDOW_SECONDS`) after the last N-1 replica stops, a
+     history rule keyed by agent can relate fewer of the MCP calls recorded under one
+     agent than it does once every replica runs N. A `formerly`, `count_within` or
+     `not_since` leaf on N reads the connection's agent alone, so it reads no row N-1
+     filed under `*`, `-` or an empty agent, two calls of one operation family included,
+     which N-1 related. A `breadth_within` leaf on N reads the marked calls under the
+     connection's agent and under the label the exposure rows carry, which is the label
+     N-1 filed the calls of that operation family under, except the empty one of
+     `memory.update`. A reader of the trace, of `policy.decisions` or of the read
+     receipts that selects an MCP caller's rows by `*`, `-` or an empty agent selects the
+     rows N files by the connection's agent. A rollback needs no step: the rows N filed
+     keep the connection's agent. `tests/unit/test_transport_ledger_identity.py` and
+     `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

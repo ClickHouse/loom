@@ -289,13 +289,16 @@ agent field: `knowledge.search`, `knowledge.get`, `search.query`, `memory.get_by
 `memory.for_file` and `skill.get`. A read through one of them is filed under the agent, user and session
 the request names: in its body over HTTP, and in the op's arguments over MCP (under
 `loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`).
+An MCP request that names no agent is filed under the agent of its connection, the one
+its op ledger row carries ([sessions and identity](../reference/mcp.md#sessions-and-identity)).
 A token pinned to a user is filed as that user, whatever the request names, where its
 read scope resolves ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)
 says how a read is filed where it does not). A request with a named consumer
 (the token's `consumer` claim, else the request's `consumer`, which the assistant toolset
 sets to `loom-assistant`) is filed under that consumer as its `agent` on the five ops
 with no agent field, whatever agent it names, and on `search.query` when its input names
-no agent; the op ledger row of the same request names the agent the request names.
+no agent; the op ledger row of the same request names the agent the request names, or
+over MCP the connection's where it names none.
 
 A read that names no user has `user_id` `-`: the token's subject is in `actor`, so reads
 made as an end user stay apart from reads a token of the same name made. A request that

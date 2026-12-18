@@ -175,7 +175,10 @@ MCP_TASK_LIST_FIELDS: tuple[str, ...] = (
 def _scope_arguments(
     op_name: str, arguments: dict[str, Any], defaults: dict[str, Any] | None, explicit_agent: bool
 ) -> None:
-    """The two identity adjustments after the defaults fill. memory.update
+    """The identity adjustments after the defaults fill. A call that names no agent, or
+    the connection's own, is recorded under the connection's agent whatever the op
+    (`request_work.note_connection_agent`): noted here, before the rewrites below and
+    the read across agents change what the handler receives. memory.update
     resolves its key namespace-wide unless `agent` narrows it; the client
     slug filled in above would narrow every update to the client's own rows,
     so a key a read returned from another writer would answer not_found —
@@ -183,6 +186,9 @@ def _scope_arguments(
     The connection may name the checkout's code namespace
     (X-Loom-Code-Scope, from the plugin's headers helper); a code.* call that
     names none is scoped to it, explicit values win, authz runs on it."""
+    connection_agent = (defaults or {}).get("agent")
+    if connection_agent and (not explicit_agent or arguments.get("agent") == connection_agent):
+        request_work.note_connection_agent(connection_agent)
     if defaults and op_name == "memory.update" and not explicit_agent:
         arguments["agent"] = ""
     # An MCP context.pack is a mid-session call; the agent's

@@ -1225,28 +1225,168 @@ def test_a_cap_by_agent_counts_the_calls_recorded_under_that_agent(
     ]
 
 
-def test_an_update_over_mcp_that_names_no_agent_is_judged_with_the_empty_agent_of_its_row(
+async def _client_defaults(*_a: Any, **_k: Any) -> dict[str, Any]:
+    """The defaults of an MCP connection whose client name gives the agent `client`."""
+    return {"org": "o", "namespace": "n", "agent": "client"}
+
+
+def test_an_update_over_mcp_that_names_no_agent_is_judged_with_the_agent_of_its_connection(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the leaf of a rule read for `memory.update`, sent over MCP naming no
     agent on a connection that has defaults, is bound to another agent than the one its
-    ledger row is filed under, which is the empty one; or when the decision row carries
-    another agent, user or session than that row."""
-
-    async def _defaults(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"org": "o", "namespace": "n", "agent": "client"}
-
-    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    ledger row is filed under, which is the connection's, while its handler receives an
+    empty one; or when the decision row carries another agent, user or session than that
+    row."""
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
     op = "memory.update"
     _is_refusal(served.send("mcp", op, {"memory_key": "k", "value": _TEXT}), op, "mcp")
     assert served.reached == []
     (pin,) = rules.pins()
     (decision,) = rules.decisions
     row = served.row()
-    assert (row.org, row.namespace, row.agent) == ("o", "n", "")
+    assert (row.org, row.namespace, row.agent) == ("o", "n", "client")
     assert (pin["p_org"], pin["p_ns"], pin["p_agent"]) == (row.org, row.namespace, row.agent)
     filed = (row.agent, row.user_id, row.session_id)
     assert tuple(decision[k] for k in _LABELS) == filed
+
+
+# One op of each family the agent default of an MCP connection reaches differently, with
+# a call that names no agent, and the agent its validated input then holds: an input
+# that declares `agent`, which the default fills; a read across agents, whose handler
+# receives `*`; an input that declares no `agent`; and a code op, which takes no default.
+_FAMILIES: dict[str, tuple[dict[str, Any], str]] = {
+    "memory.get": ({"memory_key": "k"}, "client"),
+    "memory.list": ({}, "*"),
+    "knowledge.search": ({"query": "q"}, "-"),
+    "code.callers": ({"name": "A::f"}, "-"),
+}
+# Both leaves hold, so the gate reads each and the rule denies: one over the event trace
+# and a `breadth_within` leaf, each keyed by agent.
+_BY_AGENT = {
+    "op": "all",
+    "of": [
+        _ALWAYS,
+        {"op": "breadth_within", "within": "1h", "cmp": "gte", "value": 0, "key": "agent"},
+    ],
+}
+
+
+@dataclasses.dataclass
+class _Families:
+    """The ops of `_FAMILIES` with stand-in handlers and `policy.check` with its own,
+    behind both transports; the MCP connection has the defaults of `_client_defaults`."""
+
+    wired: Transports
+    rows: list[Any]  # the ledger rows the transports filed
+    ops: dict[str, Any]
+
+    def send(self, transport: str, name: str, body: dict[str, Any]) -> bool:
+        """Whether the call was served. The MCP transport fills the arguments it is
+        handed in place, so it gets a copy."""
+        if transport == "http":
+            return bool(self.wired.post(self.ops[name], body).status_code == 200)
+        return not self.wired.call(self.ops[name], dict(body))["isError"]
+
+    def row(self) -> Any:
+        """The one ledger row the last call left."""
+        (row,) = self.rows
+        self.rows.clear()
+        return row
+
+
+def _event_agents(rules: _Rules) -> list[str]:
+    """The agent each leaf over the event trace the gate read is bound to."""
+    return [pin["p_agent"] for pin in rules.pins() if "p_recorded" not in pin]
+
+
+@pytest.fixture
+def families(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Families:
+    """`(o, n)` is the code namespace too, and its one rule is `_BY_AGENT` on every op."""
+
+    def stand_in(name: str) -> Any:
+        op = OPERATIONS_BY_NAME[name]
+
+        async def _answers(_input: Any) -> Any:
+            return op.output_model.model_construct()
+
+        return dataclasses.replace(op, handler=_answers)
+
+    ops = {name: stand_in(name) for name in _FAMILIES}
+    ops["policy.check"] = OPERATIONS_BY_NAME["policy.check"]
+    rows: list[Any] = []
+    wired = wire(monkeypatch, list(ops.values()), rows)
+    register_exception_handler(wired.app)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "n")
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
+    rules.stored[("o", "n")] = [_rule(_BY_AGENT)]
+    return _Families(wired, rows, ops)
+
+
+@pytest.mark.parametrize("name", sorted(_FAMILIES))
+def test_an_mcp_call_that_names_no_agent_is_judged_under_the_agent_of_its_connection(
+    families: _Families, rules: _Rules, name: str
+) -> None:
+    """Fails when a call sent over MCP naming no agent, on a connection that has
+    defaults, is recorded or judged under another agent than the connection's, whatever
+    the op: its ledger row, its decision row and the leaf over the event trace carry that
+    agent, and the `breadth_within` leaf keyed by agent reads the marked calls recorded
+    under it beside the label the exposure rows carry. Fails also when that leaf counts
+    under another label than the validated input's agent, or when the row or the decision
+    row carries a user or a session, which no default fills."""
+    body, exposed = _FAMILIES[name]
+    assert not families.send("mcp", name, body)
+    row = families.row()
+    (decision,) = rules.decisions
+    assert (row.operation, row.org, row.namespace) == (name, "o", "n")
+    assert (row.success, row.error_code) == (False, "POLICY_FORBIDDEN")
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed == ("client", "-", "-")
+    assert _event_agents(rules) == ["client"]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert (breadth["p_agent"], breadth["p_recorded"]) == (exposed, sorted({exposed, "client"}))
+
+
+@pytest.mark.parametrize("name", sorted(_FAMILIES))
+def test_an_http_call_and_an_mcp_call_that_names_another_agent_keep_the_label_they_send(
+    families: _Families, rules: _Rules, name: str
+) -> None:
+    """Fails when a call sent over HTTP with no agent is recorded or judged under
+    another agent than `-`, or when a call sent over MCP naming another agent than its
+    connection's is recorded or judged under another than the one it names: the
+    connection's agent labels only an MCP call that names none, or the connection's."""
+    body = {"org": "o", "namespace": "n", **_FAMILIES[name][0]}
+    families.send("http", name, body)  # `memory.list` requires an agent: not validated
+    assert families.row().agent == "-"
+    assert {decision["agent"] for decision in rules.decisions} <= {"-"}
+    assert set(_event_agents(rules)) <= {"-"}
+    rules.decisions.clear()
+    rules.leaves.clear()
+
+    assert not families.send("mcp", name, {**_FAMILIES[name][0], "agent": "planner"})
+    (decision,) = rules.decisions
+    assert families.row().agent == decision["agent"] == "planner"
+    assert _event_agents(rules) == ["planner"]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert "client" not in breadth["p_recorded"]
+
+
+@pytest.mark.parametrize("name", sorted(_FAMILIES))
+def test_a_dry_run_over_mcp_binds_the_agent_a_call_of_the_operation_is_judged_under(
+    families: _Families, rules: _Rules, name: str
+) -> None:
+    """Fails when `policy.check` sent over MCP naming no agent, on a connection that has
+    defaults, binds the leaf over the event trace to another agent for `operation` than
+    the gate binds it to for a call of that operation sent over the same connection
+    naming no agent: the dry run of a call then reads another history than the call."""
+    assert not families.send("mcp", name, _FAMILIES[name][0])
+    (judged,) = _event_agents(rules)
+    rules.leaves.clear()
+    assert families.send("mcp", "policy.check", {"operation": name})
+    (dry_run,) = _event_agents(rules)
+    assert dry_run == judged == "client"
 
 
 @pytest.mark.parametrize("actions", [["blacklist.sweep"], ["blacklist.*"], ["*"]], ids=str)

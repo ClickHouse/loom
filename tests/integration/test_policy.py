@@ -460,3 +460,138 @@ def test_a_marked_call_makes_a_breadth_leaf_keyed_by_agent_unknown_for_the_agent
         (known,) = _decided_with(client, ns, "blacklist.list", other, [])
         assert (known["decision"], known["enforced"]) == ("allow", False)
     _post(client, "policy.delete", {"org": ORG, "namespace": ns, "policy_id": "breadth-by-agent"})
+
+
+_MCP_PROTOCOL = "2025-06-18"
+
+
+def _mcp_session(client: httpx.Client, client_name: str) -> dict[str, str]:
+    """The header of an MCP session opened under `client_name`. The id the server assigns
+    names the session's agent, so every server process reads it."""
+    hello = {
+        "protocolVersion": _MCP_PROTOCOL,
+        "capabilities": {},
+        "clientInfo": {"name": client_name},
+    }
+    call = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello}
+    r = client.post("/mcp", json=call)
+    assert r.status_code == 200 and "result" in r.json(), r.text
+    return {"Mcp-Session-Id": r.headers["Mcp-Session-Id"]}
+
+
+def _mcp_call(
+    client: httpx.Client, session: dict[str, str], op: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """The result of `op` called through `loom_op` in the session."""
+    params = {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}}
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}
+    r = past_rate_limit_sync(lambda: client.post("/mcp", json=call, headers=session))
+    assert r.status_code == 200 and "error" not in r.json(), r.text
+    return dict(r.json()["result"])
+
+
+def _traced_agents(ch_client: Any, ns: str, operations: list[str]) -> dict[str, set[str]]:
+    """The agents the trace holds the MCP calls of each of `operations` under, in the
+    namespace. A trace row is written after its call is answered, so the read waits for
+    a row of every operation, up to a deadline."""
+    until = time.monotonic() + 20.0
+    while True:
+        rows = ch_client.query(
+            "SELECT operation, agent FROM loom.agent_events "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND transport = 'mcp' "
+            "AND operation IN {ops:Array(String)} GROUP BY operation, agent",
+            parameters={"org": ORG, "ns": ns, "ops": operations},
+        ).result_rows
+        found: dict[str, set[str]] = {}
+        for operation, agent in rows:
+            found.setdefault(operation, set()).add(agent)
+        if set(found) == set(operations) or time.monotonic() >= until:
+            return found
+        time.sleep(0.5)
+
+
+def test_an_mcp_call_that_names_no_agent_is_recorded_and_judged_under_its_sessions_agent(
+    client: httpx.Client, ns: str, ch_client: Any
+) -> None:
+    """Over an MCP session with a client name, a call that names no agent is recorded
+    under the session's agent whatever the op: `memory.get`, whose input takes an agent,
+    `memory.list`, which reads across agents, and `knowledge.search`, whose input takes
+    none, each leave their trace row under it. A `breadth_within` leaf keyed by agent is
+    then unknown for `memory.list` while a marked call sits in its window under that
+    agent: in `enforce` the call answers `POLICY_FORBIDDEN` with the reason and no rule,
+    and the namespace's ledger holds a `deny` row of that agent; in `shadow` it is served
+    and an `allow` row of that agent carries the reason; in `off` nothing is recorded."""
+    rule = {
+        "policy_id": "breadth-by-agent-over-mcp",
+        "effect": "forbid",
+        "actions": ["memory.list"],
+        # The count is never over a million: the rule refuses only where its leaf is unknown.
+        "condition": {
+            "op": "breadth_within",
+            "within": "1h",
+            "key": "agent",
+            "cmp": "gt",
+            "value": 1_000_000,
+        },
+    }
+    # The rule is stored before the namespace's first call, so every replica reads it.
+    r = _post(client, "policy.set", {"org": ORG, "namespace": ns, **rule})
+    assert r.status_code == 200, r.text
+    mode = _post(client, "policy.list", {"org": ORG, "namespace": ns}).json()["mode"]
+    agent = f"bot-{uuid.uuid4().hex[:6]}"
+    session = _mcp_session(client, agent)
+    calls = {
+        "memory.get": {"namespace": ns, "memory_key": "k"},
+        "memory.list": {"namespace": ns},
+        "knowledge.search": {"namespace": ns, "query": "q", "search_mode": "lexical"},
+    }
+    for op, arguments in calls.items():
+        result = _mcp_call(client, session, op, arguments)
+        assert result.get("isError") is not True, (op, result)
+    assert _traced_agents(ch_client, ns, sorted(calls)) == dict.fromkeys(calls, {agent})
+
+    ch_client.insert(
+        "loom.agent_events_private",
+        [[ORG, ns, agent, "-", "-", "knowledge.search", uuid.uuid4().hex, 1, True, "request", 1]],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "operation",
+            "request_id",
+            "latency_ms",
+            "success",
+            "kind",
+            "mirror_marked",
+        ],
+    )
+    judged = _mcp_call(client, session, "memory.list", {"namespace": ns})
+    if mode == "enforce":
+        assert judged["isError"] is True, judged
+        detail = judged["structuredContent"]
+        assert detail["code"] == "POLICY_FORBIDDEN"
+        assert detail["message"] == "memory.list denied: protected history unavailable"
+        assert detail["decision"] == "deny"
+        assert detail["determining_rules"] == detail["enforcing_rules"] == []
+        assert detail["errors"] == _UNKNOWN
+    else:
+        assert judged.get("isError") is not True, judged
+
+    if mode == "off":
+        dec = _post(client, "policy.decisions", {"org": ORG, "namespace": ns}).json()["rows"]
+        assert dec == []
+    else:
+        (unknown,) = _decided_with(client, ns, "memory.list", agent, _UNKNOWN)
+        assert unknown["decision"] == ("deny" if mode == "enforce" else "allow")
+        assert (unknown["mode"], unknown["enforced"]) == (mode, mode == "enforce")
+        assert unknown["determining_rules"] == []
+        # The call before the marked one was judged under the same agent, with its count.
+        (known,) = _decided_with(client, ns, "memory.list", agent, [])
+        assert (known["decision"], known["enforced"]) == ("allow", False)
+    _post(
+        client,
+        "policy.delete",
+        {"org": ORG, "namespace": ns, "policy_id": "breadth-by-agent-over-mcp"},
+    )

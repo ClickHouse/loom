@@ -148,15 +148,19 @@ def _tenant(named: dict[str, str], admitted: tuple[str, str] | None) -> tuple[st
 def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str, str]:
     """The identity a row is filed under, from the fields it takes (`_named`): the org and
     namespace `_tenant` gives, and the agent, user and session `named` holds, none of
-    them on a row under no org. Then the identity a narrowed token acts as: the user (and
-    session) its read scope pins, and always its `read_user_id` pin. Whatever stays
-    absent is "-"."""
+    them on a row under no org. The agent of an MCP call that names none, or its
+    connection's, is the connection's (`request_work.connection_agent`), whatever `named`
+    holds once the transport has rewritten the call's arguments for its handler. Then the
+    identity a narrowed token acts as: the user (and session) its read scope pins, and
+    always its `read_user_id` pin. Whatever stays absent is "-"."""
+    from server.core import request_work
     from server.core.naming import SENTINEL
 
     out = dict.fromkeys(IDENTITY_FIELDS, SENTINEL)
     out["org"], out["namespace"] = _tenant(named, admitted)
     if out["org"] != SENTINEL:
         out.update({k: named[k] for k in _LABELS if k in named})
+        out["agent"] = request_work.connection_agent() or out["agent"]
     auth = current_auth()
     if auth is None:
         return out
@@ -221,7 +225,12 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
 
     An `agent`, `user_id` or `session_id` the op's input declares is what the call sent,
     in its string form. One the input does not declare was validated by no model and is
-    taken only as `row_takes` it, on every row. On the row of a call that `failed` (it
+    taken only as `row_takes` it, on every row. Over MCP, on a connection that has
+    defaults, the agent of a call that names none, or names the connection's, is the
+    connection's for every op (`request_work.connection_agent`): the row of a read across
+    agents, of an update, of a code op and of an op whose input declares no agent names
+    the agent its connection resolved, not what the handler receives. On the row of a
+    call that `failed` (it
     did not succeed: it was refused, it ran and failed, or it was interrupted), every
     field the call sent is absent unless `row_takes` it: the row holds no text of a list,
     an object or a number the call sent in its place, and no string past the field's
