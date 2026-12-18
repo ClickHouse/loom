@@ -264,16 +264,21 @@ async def turn_rows(
     include_marked: bool,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The summary by turn, run or session (`dim`), at most 5000 groups, the most recently
-    started first. `where` and `params` come from `summary_where`, so a group sums only the
-    rows in the caller's scope. Each row carries the summary's columns and `turn_key`,
-    `start_ms` (its first call's start), `evidence_ms` (the earliest end of a read that
-    returned items) with `evidence_calls`, `calls`, `calls_empty`, `loom_ms`,
-    `provider_wait_ms` and `op_counts`, the (ops, counts) map of its operations."""
+    """The summary by turn, run or session (`dim`), at most 5000 groups: the undeclared
+    group first, then the most recently started. `where` and `params` come from
+    `summary_where`, so a group sums only the rows in the caller's scope. Each row carries
+    the summary's columns and `turn_key`, `start_ms` (its first call's start), `evidence_ms`
+    (the earliest end of a read that returned items) with `evidence_calls`, `calls`,
+    `calls_empty`, `loom_ms` and `provider_wait_ms` over its calls, and `op_counts`, the
+    (ops, counts) map of its operations."""
     assert dim in _TURN_KEY_SQL, dim
     ch = ch or _default_client()
     wait = "toFloat64OrZero(args['out_provider_wait_ms'])"
     # `ts` is written when the call ends, so `ts` less its latency is when it started.
+    # Time sums the calls alone: a worker row records no provider wait, and its latency
+    # spans its model calls or sits inside that of the request that ran it inline. The
+    # undeclared group sorts first, so the cap never drops it: its first row is often the
+    # window's oldest.
     sql = f"""
         SELECT {_TURN_KEY_SQL[dim]} AS turn_key,
                min(toUnixTimestamp64Milli(ts) - toInt64(latency_ms)) AS start_ms,
@@ -287,8 +292,8 @@ async def turn_rows(
                sum(toUInt64(input_tokens) + toUInt64(output_tokens)) AS tokens,
                sum(toUInt64(embedding_tokens)) AS embed_tokens,
                sum(toUInt64(response_tokens)) AS response_tokens,
-               sum({wait}) AS provider_wait_ms,
-               sum(greatest(toFloat64(latency_ms) - {wait}, 0)) AS loom_ms,
+               sumIf({wait}, kind = 'request') AS provider_wait_ms,
+               sumIf(greatest(toFloat64(latency_ms) - {wait}, 0), kind = 'request') AS loom_ms,
                quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q,
                countIf(unpriced_calls > 0) AS unpriced_ops,
                sumMap([toString(operation)], [toUInt64(1)]) AS op_counts
@@ -299,7 +304,7 @@ async def turn_rows(
           {"" if include_marked else "AND mirror_marked = 0"}
           {where}
         GROUP BY turn_key
-        ORDER BY start_ms DESC
+        ORDER BY turn_key = '' DESC, start_ms DESC
         LIMIT {SUMMARY_LIMIT}
     """
     return list(await ch.query_all(sql, params={**params, "read_ops": list(READ_OPS)}))

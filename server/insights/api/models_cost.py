@@ -160,7 +160,8 @@ class CostSummaryRow(BaseModel):
     calls: int | None = None
     # Its search and fetch calls that returned no item or abstained.
     calls_empty: int | None = None
-    # Summed Loom time (latency less the waits on model providers) and those waits, in ms.
+    # Over the group's calls, Loom time (latency less the waits on model providers) and
+    # those waits, in ms. A worker row records no wait, so it counts in neither.
     loom_ms: int | None = None
     provider_wait_ms: int | None = None
     # From the start of the group's first call to the end of its first search or fetch
@@ -173,8 +174,8 @@ class CostSummaryRow(BaseModel):
 
 class CostSummaryOutput(BaseModel):
     # One row per distinct value of the `group_by` dimensions, most ops first (by turn, run
-    # or session, the most recently started first), at most 5,000; empty when the caller can
-    # read no namespace in the org.
+    # or session, the undeclared group first, then the most recently started), at most
+    # 5,000; empty when the caller can read no namespace in the org.
     rows: list[CostSummaryRow]
     # Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under
     # its costliest model.

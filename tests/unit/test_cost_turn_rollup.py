@@ -143,7 +143,7 @@ def test_the_statement_groups_by_the_folded_id(dim: str, include_cache: bool) ->
     )
     ((sql, sent),) = ch.calls
     assert f"SELECT if({dim} IN ('', '-'), '', {dim}) AS turn_key" in sql
-    assert "GROUP BY turn_key ORDER BY start_ms DESC LIMIT 5000" in sql
+    assert "GROUP BY turn_key ORDER BY turn_key = '' DESC, start_ms DESC LIMIT 5000" in sql
     assert "WHERE org = {org:String} AND toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date}" in sql
     assert "AND mirror_marked = 0 AND namespace = {ns:String} GROUP BY" in sql
     assert (cost_store.CACHE_SELECT in sql) is include_cache
@@ -343,21 +343,37 @@ def test_a_failed_read_and_a_worker_row_are_no_call_evidence(
 
 
 @real_sql
+def test_loom_time_and_provider_waits_sum_the_calls_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _local(
+        _call(300, 300, prompt_id="t-1", args={"out_provider_wait_ms": "100"}),
+        # The extraction pass the call started: its latency spans its own model calls.
+        _call(900, 500, prompt_id="t-1", operation="worker.extraction_queue", kind="worker"),
+    )
+    (row,) = _local_summary(monkeypatch, ch).rows
+    assert (row.ops, row.calls, row.provider_wait_ms, row.loom_ms) == (2, 1, 100, 200)
+
+
+@real_sql
 def test_rows_with_no_id_and_an_older_builds_rows_form_one_undeclared_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _local(
-        _call(100, 10, prompt_id="t-1"),
-        _call(200, 10, args={"out_hits": "1"}, operation="memory.search"),
+        _call(100, 10, args={"out_hits": "1"}, operation="memory.search"),
         # A build that predates the turn columns stores none: they read ''.
-        n1_event_row(ts=NOW + timedelta(milliseconds=300), latency_ms=10),
+        n1_event_row(ts=NOW + timedelta(milliseconds=200), latency_ms=10),
+        _call(300, 10, prompt_id="t-1"),
+        _call(400, 10, prompt_id="t-2"),
     )
     out = _local_summary(monkeypatch, ch)
     groups = {r.prompt_id: r for r in out.rows}
-    assert set(groups) == {"t-1", ""}
     assert (groups[""].ops, groups[""].calls, groups[""].first_evidence_ms) == (2, 2, None)
-    # The most recently started group first.
-    assert [r.prompt_id for r in out.rows] == ["", "t-1"]
+    # The undeclared group first though it started first, then the most recently started.
+    assert [r.prompt_id for r in out.rows] == ["", "t-2", "t-1"]
+    # A cap drops the declared groups that started first, never the undeclared one.
+    monkeypatch.setattr(cost_store, "SUMMARY_LIMIT", 2)
+    assert [r.prompt_id for r in _local_summary(monkeypatch, ch).rows] == ["", "t-2"]
 
 
 @real_sql

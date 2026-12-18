@@ -166,11 +166,11 @@ function SpendTab() {
   // anyone below, resolve_org_scope narrows it to their own namespaces, so we
   // don't offer it.
   const isOrgAdmin = hasOrgAdminClaim(whoami);
-  // With no namespace picked the org-wide breakdown is the only one with a scope, so an org
-  // admin reads that and anyone else reads nothing.
   // A picked turn breakdown the server no longer lists falls back to the default.
   const picked: Breakdown =
     isTurn(pickedBreakdown) && !served.includes(TURN_DIM[pickedBreakdown]) ? "operation" : pickedBreakdown;
+  // With no namespace picked the org-wide breakdown is the only one with a scope, so an org
+  // admin reads that and anyone else reads nothing.
   const breakdown: Breakdown = identity.namespace ? picked : "namespace";
   const turnBy = isTurn(breakdown) ? breakdown : null;
   const readsUsage = !!identity.namespace || isOrgAdmin;
@@ -568,7 +568,8 @@ function SpendTab() {
 
           <ListToolbar
             label="Usage breakdown"
-            search={!!turnBy}
+            // A phone's search sits under the bar, so there the bar holds no search.
+            search={!!turnBy && !phone}
             count={
               rowsBy === breakdown
                 ? `${visibleRows.length.toLocaleString()} ${visibleRows.length === 1 ? "row" : "rows"}`

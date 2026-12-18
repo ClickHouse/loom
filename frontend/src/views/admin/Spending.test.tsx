@@ -780,6 +780,8 @@ describe("Spending by turn, run and session", () => {
   it("finds a turn by part of its id, and the undeclared group by its name", async () => {
     const table = await byTurn();
     const search = screen.getByRole("textbox", { name: "Find a turn" });
+    // The toolbar holding the field is a search landmark.
+    expect(document.querySelector("search")).toContainElement(search);
     await userEvent.type(search, "ALP");
     expect(within(table).getAllByRole("row")).toHaveLength(2);
     expect(within(table).getByText("t-alpha")).toBeInTheDocument();
@@ -806,6 +808,9 @@ describe("Spending by turn, run and session", () => {
         .map((h) => h.textContent);
       expect(headers).toEqual(["Started", "Turn", "Calls", "$"]);
       expect(within(table).getByText("t-alpha").closest("tr")).toHaveTextContent("1 empty · first evidence 450 ms");
+      // The search sits under the toolbar, which holds the breakdown alone and so is no search.
+      expect(screen.getByRole("textbox", { name: "Find a turn" })).toBeInTheDocument();
+      expect(document.querySelector("search")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

@@ -135,7 +135,7 @@ async with Agent(org="acme", namespace="support", agent="ops-report") as a:
     # namespace=None for the org-wide roll-up
 ```
 
-The dashboard's **Spending** view reads `cost.summary` and `cost.budget_status`.
+The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`.
 
 ## Spend by turn, run and session
 
@@ -152,11 +152,11 @@ read that returned items, and where its time and money went.
 
 A turn dimension is the only dimension of the call, and the window covers at most 31
 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
-`agent_events`, and the answer holds the 5,000 most recently started groups, the most
-recent first. Without `namespace`, each group sums only the rows in the namespaces you
-read: a turn that also called a namespace you cannot read counts none of those calls.
-Marked requests count only for a platform admin, as on every grouping finer than a
-namespace's days.
+`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first,
+then the most recently started. Without `namespace`, each group sums only the rows in the
+namespaces you read: a turn that also called a namespace you cannot read counts none of
+those calls. Marked requests count only for a platform admin, as on every grouping finer
+than a namespace's days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
 latencies, `response_tokens`) and these:
@@ -168,7 +168,7 @@ latencies, `response_tokens`) and these:
 | `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
 | `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
 | `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
-| `loom_ms`, `provider_wait_ms`       | summed Loom time (latency less the waits on model providers) and those waits, in ms                                 |
+| `loom_ms`, `provider_wait_ms`       | over its calls, Loom time (latency less the waits on model providers) and those waits, in ms                        |
 | `first_evidence_ms`                 | from the start of the first call to the end of the first read that returned at least one item; `null` when none did |
 | `top_ops`                           | the ten most frequent ops, `{op, n}`, most calls first, ties by name                                                |
 
@@ -188,10 +188,11 @@ The undeclared group `''` holds the rows that name no turn, run or session: call
 declared no id, rows whose session is `-`, and rows a server that predates the turn
 columns wrote during a rolling upgrade. It sums like any group and has no
 `first_evidence_ms`, since it is many turns. A worker pass a call started carries the
-call's prompt id, so a turn's `ops` counts it. It carries the call's session only where the
-worker knows it, and no run: by run, and by session where the worker does not know it, the
-pass counts in `''`. A server that predates these groupings answers 422 to them and leaves
-`group_by_values` out of its answers.
+call's prompt id, so a turn's `ops` and cost count it, but not its time: its row records no
+provider wait, and a pass the call ran inline is already in the call's latency. It carries
+the call's session only where the worker knows it, and no run: by run, and by session
+where the worker does not know it, the pass counts in `''`. A server that predates these
+groupings answers 422 to them and leaves `group_by_values` out of its answers.
 
 ```bash
 loom call cost.summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["prompt_id"]'
