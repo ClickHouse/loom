@@ -521,7 +521,7 @@ class ReadableRow(NamedTuple):
     session_id: str
     status: str
     requires_review: bool
-    source_trace: str = ""
+    source_trace: str
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
