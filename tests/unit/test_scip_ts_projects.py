@@ -600,6 +600,38 @@ def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
     ]
 
 
+def test_a_deleted_file_names_the_files_of_its_name_beside_it(tmp_path: Path) -> None:
+    """tsc 5.9.3 `--showConfig` over `src` with `allowJs` leaves view.d.ts and view.js out
+    beside view.ts and lists them once view.ts is deleted. Every TypeScript file of the
+    name in that directory is listed, of any suffix, and none in another directory or of
+    another name; `same-name` leaves out the ones the window changed."""
+    tracked = [
+        "src/view.tsx",
+        "src/view.d.ts",
+        "src/view.js",
+        "src/view.MTS",
+        "src/view.css",
+        "src/views.ts",
+        "src/view.test.ts",
+        "lib/view.tsx",
+        "view.tsx",
+    ]
+    assert _MOD.same_name_files(["src/view.ts", "src/view.css.map"], tracked) == [
+        "src/view.tsx",
+        "src/view.d.ts",
+        "src/view.js",
+        "src/view.MTS",
+    ]
+    assert _MOD.same_name_files(["src/view.d.ts"], ["src/view.ts"]) == ["src/view.ts"]
+    lists = {"changed": ["src/view.js"], "deleted": ["src/view.ts"], "tracked": tracked}
+    argv = [sys.executable, str(_SCRIPT), "same-name"]
+    for name, paths in lists.items():
+        (tmp_path / name).write_bytes(b"".join(p.encode() + b"\0" for p in paths))
+        argv += [f"--{name}-file-list", str(tmp_path / name)]
+    out = subprocess.run(argv, check=True, capture_output=True)
+    assert out.stdout == b"src/view.tsx\0src/view.d.ts\0src/view.MTS\0"
+
+
 def test_filter_drops_names_that_are_not_utf8_and_prints_members_verbatim(
     tmp_path: Path,
 ) -> None:

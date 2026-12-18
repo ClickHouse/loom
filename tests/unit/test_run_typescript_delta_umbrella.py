@@ -1949,9 +1949,10 @@ def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path
     assert "--full" in _convert_args(_run(tmp_path, repo, base, head))
 
 
+@pytest.mark.parametrize("mode", ["worker", "upload"])
 @pytest.mark.parametrize("member", [False, True], ids=["root project", "member"])
 def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
-    tmp_path: Path, member: bool
+    tmp_path: Path, member: bool, mode: str
 ) -> None:
     """The project's `include` reads `src`, which holds view.tsx and util.ts. The window
     edits view.tsx and adds view.ts beside it, with no config changed: tsc 5.9.3
@@ -1959,7 +1960,9 @@ def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
     name, the first of its extension's group. The index holds no document for view.tsx,
     and the delta lists it as deleted: its rows describe bytes no build compiles.
     tool.ts, outside the `include` and unchanged, is in no index either and keeps what it
-    holds: the window lists only its own files."""
+    holds: the window lists only its own files. The next window deletes view.ts alone,
+    and tsc lists view.tsx again: the delta holds its document beside the deletion, as a
+    full run does, in an upload as in the worker's delta."""
     prefix = "packages/app/" if member else ""
     files = {
         f"{prefix}tsconfig.json": json.dumps({"include": ["src"]}),
@@ -1970,13 +1973,29 @@ def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
     if member:
         files["tsconfig.json"] = json.dumps({"files": [], "references": [{"path": "packages/app"}]})
     repo, base = _layout(tmp_path, files)
+
+    def window(base: str, head: str) -> dict[str, Any]:
+        if mode == "worker":
+            return _compiled_delta(tmp_path, repo, base, head)
+        proc = _uploaded_status(tmp_path, repo, base)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads((tmp_path / "uploaded.json").read_text())
+
     (repo / f"{prefix}src/view.tsx").write_text("export const v = 2;\n")
     (repo / f"{prefix}src/view.ts").write_text("export const v = 3;\n")
     head = _commit(repo, "a view.ts beside view.tsx")
-    delta = _compiled_delta(tmp_path, repo, base, head)
+    delta = window(base, head)
     assert [f["path"] for f in delta["files"]] == [f"{prefix}src/view.ts"]
     assert delta["deleted_files"] == [f"{prefix}src/view.tsx"]
     assert delta["skipped_files"] == []
+    (repo / f"{prefix}src/view.ts").unlink()
+    after = _commit(repo, "view.tsx alone again")
+    delta = window(head, after)
+    assert [f["path"] for f in delta["files"]] == [f"{prefix}src/view.tsx"]
+    assert delta["deleted_files"] == [f"{prefix}src/view.ts"]
+    assert delta["skipped_files"] == []
+    full = _compiled_delta(tmp_path, repo, "--full", after)
+    assert f"{prefix}src/view.tsx" in [f["path"] for f in full["files"]]
 
 
 def _umbrella_with_a_nested_member(tmp_path: Path) -> tuple[Path, str]:
@@ -2100,7 +2119,7 @@ def _uploaded_status(
     import shutil
 
     bin_dir = tmp_path / "upload-bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     for name, body in (("scip-typescript", _FAKE_SCIP_INDEXING), ("python", _UPLOAD_PYTHON)):
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)

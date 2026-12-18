@@ -24,8 +24,9 @@
 # only the rebuilt projects could give the index that it no longer holds (one a
 # tsconfig's `files` stopped naming), as a full run's apply retires one; another window
 # lists so each file it changed (a `.ts` file added beside a `.tsx` one of its name takes
-# that one out of an `include`); a window that deletes a config a tsconfig still extends
-# runs the indexer, which cannot load that tsconfig.
+# that one out of an `include`), and rebuilds as changed each file of a deleted one's name
+# beside it (deleting that `.ts` file gives the `.tsx` one back); a window that deletes a
+# config a tsconfig still extends runs the indexer, which cannot load that tsconfig.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -507,6 +508,17 @@ EVERY_MEMBER_REBUILT=0
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
+  if [[ -s "$WORK/deleted.txt" ]]; then
+    # A deleted file gives an `include` back the files of its name beside it, which a
+    # wildcard left out while it was there (`view.tsx` beside `view.ts`): the window
+    # rebuilds them as files it changed, so their rows return, or go when no build
+    # compiles them, and a deletion alone does not skip the indexer.
+    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/tracked.txt"
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" same-name --changed-file-list "$WORK/changed.txt" \
+      --deleted-file-list "$WORK/deleted.txt" --tracked-file-list "$WORK/tracked.txt" \
+      >"$WORK/same-name.txt"
+    cat "$WORK/same-name.txt" >>"$WORK/changed.txt"
+  fi
   # The convert window is TypeScript-only; the project filter and the config test
   # also need shared configs and lockfiles, which can change how an import resolves.
   mkdir -p "$WORK/project-window"
