@@ -110,8 +110,6 @@ class _CH:
     async def query_all(self, sql, params=None):
         flat = " ".join(sql.split())
         self.calls.append((flat, dict(params or {})))
-        if "count() AS unpriced_ops" in flat:
-            return []
         if "cache_hits" in flat and "agent_cost_rollup_daily" not in flat and "count()" not in flat:
             return self.cache_rows
         return [{"is_mark": False, **r} for r in self.rows]
@@ -139,14 +137,14 @@ def test_rollup_path_reads_the_cache_totals_in_one_bounded_statement(monkeypatch
                 "ops": 4,
                 "errors": 0,
                 "lat_q": [1.0, 2.0, 3.0],
+                "unpriced_ops": 0,
             }
         ],
         cache_rows=[{"cache_hits": 7, "cache_saved_usd": 0.35}],
     )
     out = _run(monkeypatch, ch)
-    # The roll-up, its unpriced ops, and the cache totals.
-    assert len(ch.calls) == 3
-    union_sql, cache_sql = ch.calls[0][0], ch.calls[2][0]
+    assert len(ch.calls) == 2
+    union_sql, cache_sql = ch.calls[0][0], ch.calls[1][0]
     assert "UNION ALL" in union_sql and "cache_hits" not in union_sql, (
         "the roll-up read is unchanged"
     )
@@ -208,17 +206,13 @@ def test_events_scan_path_folds_the_cache_columns_into_its_statement(monkeypatch
 
 
 def test_include_cache_off_or_another_operation_reads_nothing_extra(monkeypatch) -> None:
-    def reads(ch: _CH) -> list[str]:
-        # The roll-up and its unpriced ops, read whatever the cache flag.
-        return [sql for sql, _ in ch.calls if "count() AS unpriced_ops" not in sql]
-
     ch = _CH([])
     out = _run(monkeypatch, ch, include_cache=False)
-    assert len(reads(ch)) == 1 and "cache_hits" not in reads(ch)[0]
+    assert len(ch.calls) == 1 and "cache_hits" not in ch.calls[0][0]
     assert out.cache_hits == 0 and out.cache_saved_usd == 0.0
     ch = _CH([])
     _run(monkeypatch, ch, operation="memory.set")
-    assert len(reads(ch)) == 1, "a readout filtered to another op cannot hold ask cache rows"
+    assert len(ch.calls) == 1, "a readout filtered to another op cannot hold ask cache rows"
     ch = _CH([])
     _run(monkeypatch, ch, group_by=["model"], include_cache=False)
     assert "cache_hits" not in ch.calls[0][0]

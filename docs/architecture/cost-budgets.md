@@ -109,9 +109,9 @@ Transport admission enforces a token's pinned user. Namespace and org modes reta
 existing read scopes. The [cost guide](../features/observability/cost-and-usage.md#daily-spend-caps)
 describes configuration and warning timing.
 
-A cap compares priced spend only: a model call the price table has no price for, for
-that kind of call, counts in the ledger row's `unpriced_calls`, and its real price is not
-in the row's cost ([unpriced models](../features/observability/cost-and-usage.md#limits-and-failure-modes)).
+A cap compares priced spend only: a call on a model the price table has no price for that
+kind of call (completion or embedding) counts in the ledger row's `unpriced_calls`, and its
+real price is not in the row's cost ([unpriced models](../features/observability/cost-and-usage.md#limits-and-failure-modes)).
 So status also counts the ops in the spend's window and scope that called such a model
 (`unpriced_ops_24h` in `server/insights/store/cost.py`, beside the spend read), and
 answers `partial` when it counts one, with the count as `unpriced_ops` (`null` where user

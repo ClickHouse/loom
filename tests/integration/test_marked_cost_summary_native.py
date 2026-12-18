@@ -323,3 +323,34 @@ async def test_a_marked_requests_unpriced_count_goes_to_a_platform_admin_alone(
         world.org, namespace=None, include_marked=operator, ch=world.reader
     )
     assert org_wide == (3 if operator else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folded", [False, True])
+async def test_each_rollup_row_carries_its_unpriced_count_under_the_limit(
+    world: CostWorld, monkeypatch: pytest.MonkeyPatch, folded: bool
+) -> None:
+    """The roll-up keeps no unpriced count: the summary's statement counts it from the
+    events by the roll-up's grain, folded or not, so each row it keeps carries its own
+    and its LIMIT bounds the counts with the rows."""
+    await world.insert()
+    if folded:
+        await world.fold()
+    auth = AuthInfo(
+        subject="operator",
+        org=world.org,
+        namespaces=("notes",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr(context, "current_auth", lambda: auth)
+    out = await world.summary(monkeypatch, group_by=["agent"])
+    assert {r.agent: (r.ops, r.unpriced_ops) for r in out.rows} == {
+        "shared": (2, 1),
+        "marked-only": (1, 1),
+        "zero": (1, 0),
+    }
+    monkeypatch.setattr(cost, "SUMMARY_LIMIT", 1)
+    out = await world.summary(monkeypatch, group_by=["agent"])
+    assert [(r.agent, r.ops, r.unpriced_ops) for r in out.rows] == [("shared", 2, 1)]
+    assert out.total_unpriced_ops == 1

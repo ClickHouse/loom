@@ -16,13 +16,27 @@ from server.core.event_source import ALL_EVENTS
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
 
-# The roll-up's grain and state columns, and the same
+# The roll-up's grain, its state columns with each one's aggregate type, and the same
 # aggregation as the refreshable view's SELECT, for the live tail.
 ROLLUP_DIMS = "org, namespace, agent, day, operation"
-ROLLUP_STATES = (
-    "cost_usd_state, tokens_state, embed_tokens_state, ops_state, errors_state, "
-    "latency_sum_state, latency_quantile_state, marked_cost_usd_state, "
-    "marked_tokens_state, marked_embed_tokens_state, marked_ops_state"
+_STATE_TYPES = (
+    ("cost_usd_state", "sum, Decimal(18, 6)"),
+    ("tokens_state", "sum, UInt64"),
+    ("embed_tokens_state", "sum, UInt64"),
+    ("ops_state", "count"),
+    ("errors_state", "sum, UInt64"),
+    ("latency_sum_state", "sum, UInt64"),
+    ("latency_quantile_state", "quantiles(0.5, 0.95, 0.99), UInt32"),
+    ("marked_cost_usd_state", "sum, Decimal(18, 6)"),
+    ("marked_tokens_state", "sum, UInt64"),
+    ("marked_embed_tokens_state", "sum, UInt64"),
+    ("marked_ops_state", "count"),
+)
+ROLLUP_STATES = ", ".join(name for name, _ in _STATE_TYPES)
+# Each state with no event in it, for the summary's leg that adds the unpriced count
+# alone: a constant, so the leg reads no column for it.
+_NO_STATES = ", ".join(
+    f"defaultValueOfTypeName('AggregateFunction({kind})') AS {name}" for name, kind in _STATE_TYPES
 )
 TAIL_STATES = (
     "sumStateIf(upstream_cost_usd, mirror_marked = 0) AS cost_usd_state, "
@@ -149,17 +163,25 @@ async def summary_rows(
     scan: bool,
     include_cache: bool,
     include_marked: bool,
+    unpriced_marked: bool,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The summary grouped by `dims`, at most 5000 rows by ops. `scan` reads
     `agent_events` directly (the events-only dimensions and filters; with
     `include_cache` the cache columns too); otherwise the roll-up's states for
     the window UNION ALL the same aggregation over the events it has not
-    folded, merged (`_rollup_summary_rows`)."""
+    folded, merged (`_rollup_summary_rows`). Each row's `unpriced_ops` counts its
+    ops that called a model with no price: on the roll-up, a marked op's only with
+    `unpriced_marked`; a scan counts every op it reads."""
     ch = ch or _default_client()
     if not scan:
         return await _rollup_summary_rows(
-            where, params, dims=dims, include_marked=include_marked, ch=ch
+            where,
+            params,
+            dims=dims,
+            include_marked=include_marked,
+            unpriced_marked=unpriced_marked,
+            ch=ch,
         )
     if "model" in dims:
         sql = _model_scan_sql(
@@ -288,6 +310,7 @@ async def _rollup_summary_rows(
     *,
     dims: Sequence[str],
     include_marked: bool,
+    unpriced_marked: bool,
     ch: _CHClient,
 ) -> list[dict[str, Any]]:
     """The rollup's rows UNION ALL the events it has not folded, in one
@@ -296,7 +319,9 @@ async def _rollup_summary_rows(
     rows it read; the tail takes the marks read just before as parameters. When
     the two agree every event is counted once; when a refresh landed between
     them the statement runs again."""
-    sql = _rollup_summary_sql(where, dims=dims, include_marked=include_marked)
+    sql = _rollup_summary_sql(
+        where, dims=dims, include_marked=include_marked, unpriced_marked=unpriced_marked
+    )
     for _ in range(SUMMARY_ATTEMPTS):
         this_month, marks = await rollup_marks(ch)
         last_month = _month_before(this_month)
@@ -328,7 +353,9 @@ def _month_before(month: date) -> date:
     return (month - timedelta(days=1)).replace(day=1)
 
 
-def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool) -> str:
+def _rollup_summary_sql(
+    where: str, *, dims: Sequence[str], include_marked: bool, unpriced_marked: bool
+) -> str:
     select_dims = ", ".join(dims)
     marked_cost = " + sumMerge(marked_cost_usd_state)" if include_marked else ""
     marked_tokens = " + sumMerge(marked_tokens_state)" if include_marked else ""
@@ -340,11 +367,15 @@ def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool
         f"sumMerge(embed_tokens_state){marked_embed} AS embed_tokens, "
         f"countMerge(ops_state){marked_ops} AS ops, "
         "sumMerge(errors_state)        AS errors, "
-        "quantilesMerge(0.5, 0.95, 0.99)(latency_quantile_state) AS lat_q"
+        "quantilesMerge(0.5, 0.95, 0.99)(latency_quantile_state) AS lat_q, "
+        "sum(unpriced) AS unpriced_ops"
     )
     # A sentinel groups apart from the data (`is_mark`, and its month), sorts
     # first and is kept whatever its counts, so neither HAVING nor LIMIT drops
-    # it; LIMIT adds room for the two window months' sentinels.
+    # it; LIMIT adds room for the two window months' sentinels. The roll-up keeps
+    # no unpriced count: a third leg counts the window's ops that called a model with
+    # no price, by the roll-up's grain (`unpriced_calls_idx` skips the granules
+    # without one), so each row carries its count and the same LIMIT bounds both.
     group_by = ", ".join([*dims, "is_mark", "mark_month"])
     return f"""
         SELECT {select_dims + (", " if select_dims else "")}{base_select},
@@ -353,13 +384,14 @@ def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool
                max(ingested_hwm) AS mark,
                max(ts_hwm) AS mark_since
         FROM (
-            SELECT {ROLLUP_DIMS}, {ROLLUP_STATES}, ingested_hwm, ts_hwm
+            SELECT {ROLLUP_DIMS}, {ROLLUP_STATES}, ingested_hwm, ts_hwm, toUInt64(0) AS unpriced
             FROM loom.agent_cost_rollup_daily
             WHERE (org = {{org:String}} AND day BETWEEN {{from_d:Date}} AND {{to_d:Date}} {where})
                OR ({_SENTINEL} AND day BETWEEN {{last_month:Date}} AND {{this_month:Date}})
             UNION ALL
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},
-                   toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm
+                   toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm,
+                   toUInt64(0) AS unpriced
             FROM {ALL_EVENTS}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
@@ -372,44 +404,22 @@ def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool
                     AND ingested_at > {{this_mark:DateTime64(3)}}))
               {where}
             GROUP BY {ROLLUP_DIMS}
+            UNION ALL
+            SELECT org, namespace, agent, toDate(ts) AS day, operation, {_NO_STATES},
+                   toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm,
+                   count() AS unpriced
+            FROM {ALL_EVENTS}
+            WHERE org = {{org:String}}
+              AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+              AND {_unpriced(unpriced_marked)}
+              {where}
+            GROUP BY {ROLLUP_DIMS}
         )
         GROUP BY {group_by}
         HAVING ops > 0 OR is_mark
         ORDER BY is_mark DESC, ops DESC
         LIMIT {SUMMARY_LIMIT + 2}
     """
-
-
-async def unpriced_counts(
-    where: str,
-    params: dict[str, Any],
-    *,
-    dims: Sequence[str],
-    include_marked: bool,
-    ch: _CHClient | None = None,
-) -> dict[tuple[Any, ...], int]:
-    """The ops that called a model with no price, by the roll-up path's `dims` (`day` =
-    toDate(ts)), keyed by their values in `dims` order: the roll-up keeps no such count.
-    Marked ops count only with `include_marked`. No LIMIT: the roll-up keeps its top
-    `SUMMARY_LIMIT` groups by ops, which a cut here by any other order would miss, and
-    the answer holds one row per group of the window at most. `unpriced_calls_idx` skips
-    the granules without an unpriced call, so the statement reads the window's rows only
-    where most ops call a model the table lacks."""
-    ch = ch or _default_client()
-    select_dims = _select_dims(dims)
-    rows = await ch.query_all(
-        f"""
-        SELECT {select_dims + (", " if select_dims else "")}count() AS unpriced_ops
-        FROM {ALL_EVENTS}
-        WHERE org = {{org:String}}
-          AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-          AND {_unpriced(include_marked)}
-          {where}
-        {("GROUP BY " + ", ".join(dims)) if dims else ""}
-        """,
-        params=params,
-    )
-    return {tuple(r[d] for d in dims): int(r["unpriced_ops"]) for r in rows}
 
 
 async def ask_cache_totals(

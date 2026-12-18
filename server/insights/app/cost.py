@@ -163,6 +163,9 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
         scan=needs_events_scan,
         include_cache=input.include_cache,
         include_marked=_marked_costs_allowed(input),
+        # The unpriced count derives from each op's model, which for a marked op goes to
+        # a platform admin alone: other callers' counts leave marked ops out.
+        unpriced_marked=_is_platform_admin(),
         ch=ch,
     )
     cache_hits_total = 0
@@ -170,19 +173,10 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     if needs_events_scan:
         raw_rows = await summary
     else:
-        # The roll-up keeps no unpriced count and no cache columns: their statements run
-        # beside it. A marked op's model, which the count derives from, goes to a platform
-        # admin alone, so other callers' counts leave marked ops out.
-        raw_rows, unpriced, (cache_hits_total, cache_saved_total) = await asyncio.gather(
-            summary,
-            cost_store.unpriced_counts(
-                where, params, dims=dim_cols, include_marked=_is_platform_admin(), ch=ch
-            ),
-            _cache_totals(input, where, params, ch),
+        # The roll-up keeps no cache columns: their statement runs beside it.
+        raw_rows, (cache_hits_total, cache_saved_total) = await asyncio.gather(
+            summary, _cache_totals(input, where, params, ch)
         )
-        raw_rows = [
-            {**r, "unpriced_ops": unpriced.get(tuple(r[d] for d in dim_cols), 0)} for r in raw_rows
-        ]
 
     # By model, an op of two models counts in both rows' `ops`: the totals count each op
     # once, under its costliest model.
@@ -217,8 +211,9 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
 async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
     """Compute current 24h spend + effective cap.
 
-    namespace given → per-namespace cap evaluation (used by worker
-    guards + per-namespace Usage bar).
+    namespace given → per-namespace cap evaluation (the Usage view's budget bar
+    and the sidebar's over-cap badge; the worker guards read `budget_snapshot`
+    directly, not this op).
     namespace omitted → org-wide rollup (admin visibility into "what's
     this tenant spending across all namespaces").
     """

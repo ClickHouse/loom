@@ -1631,23 +1631,6 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.request_rows(ch, ORG, [NS], 1_700_000_000, 5)
 
 
-async def _cost_unpriced_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """`cost.summary`'s count of unpriced ops on the roll-up path, which its handler reads
-    beside the roll-up: with no dims, and by day and operation for one namespace, marked
-    requests left out."""
-    from server.insights.store import cost
-
-    window = {"org": ORG, "from_d": _DT.date(), "to_d": _DT.date()}
-    await cost.unpriced_counts("", window, dims=[], include_marked=True, ch=ch)
-    await cost.unpriced_counts(
-        " AND namespace = {ns:String}",
-        {**window, "ns": NS},
-        dims=["day", "operation"],
-        include_marked=False,
-        ch=ch,
-    )
-
-
 async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run reads no handler drive here reaches: a run's row with its version (the
     summary fill of a session brief), the heads of several runs in one read, in full and
@@ -3486,9 +3469,6 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
-    out.append(
-        Case("cost.unpriced_counts", "server.insights.store.cost", _cost_unpriced_counts, {})
-    )
     out.append(
         Case(
             "runs.story_reads",

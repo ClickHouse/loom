@@ -179,6 +179,7 @@ def test_marked_spend_needs_include_marked() -> None:
                 scan=True,
                 include_cache=False,
                 include_marked=include_marked,
+                unpriced_marked=include_marked,
                 ch=ch,
             )
         )
@@ -265,7 +266,14 @@ def _scan(ch: LocalCH, *, dims: list[str]) -> list[dict[str, Any]]:
     )
     return asyncio.run(
         cost_store.summary_rows(
-            where, params, dims=dims, scan=True, include_cache=False, include_marked=False, ch=ch
+            where,
+            params,
+            dims=dims,
+            scan=True,
+            include_cache=False,
+            include_marked=False,
+            unpriced_marked=False,
+            ch=ch,
         )
     )
 
@@ -294,52 +302,3 @@ def test_by_model_an_op_counts_unpriced_only_under_its_unpriced_models(
     }
     # The op of two unpriced models is one unpriced op in the totals.
     assert (out.total_ops, out.total_unpriced_ops) == (2, 1)
-
-
-def test_unpriced_counts_group_by_day_and_operation_in_the_callers_scope(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    yesterday = NOW - timedelta(days=1)
-    marked = insert_sql(
-        "loom.agent_events_private", [_spent(_unpriced(), mirror_marked=True, operation="code.ask")]
-    )
-    ch = LocalCH(
-        ddl("agent_events"),
-        ddl("agent_events_private"),
-        insert_sql("loom.agent_events", [_spent(_unpriced())]),
-        insert_sql("loom.agent_events", [_spent(_unpriced(), ts=yesterday)]),
-        insert_sql("loom.agent_events", [_spent(_unpriced(), operation="memory.search")]),
-        insert_sql("loom.agent_events", [_spent(_escalated())]),
-        insert_sql("loom.agent_events", [_spent(_unpriced(), org="rival")]),
-        insert_sql("loom.agent_events", [_spent(_unpriced(), namespace="team-b")]),
-        marked,
-    )
-    where, params = cost_store.summary_where(
-        "acme",
-        yesterday.date(),
-        TODAY,
-        namespace="team-a",
-        scope_where="",
-        scope_params={},
-        filters={},
-    )
-
-    def counts(include_marked: bool) -> dict[tuple[Any, ...], int]:
-        return asyncio.run(
-            cost_store.unpriced_counts(
-                where, params, dims=["day", "operation"], include_marked=include_marked, ch=ch
-            )
-        )
-
-    # clickhouse-local answers a Date as its text.
-    day, today = yesterday.date().isoformat(), TODAY.isoformat()
-    expected = {(day, "memory.ask"): 1, (today, "memory.ask"): 1, (today, "memory.search"): 1}
-    # More groups than the roll-up keeps: each still reads its count, whichever the
-    # roll-up's top groups by ops are.
-    monkeypatch.setattr(cost_store, "SUMMARY_LIMIT", 1)
-    assert counts(False) == expected
-    # A marked request counts only for a platform admin.
-    assert counts(True) == {**expected, (today, "code.ask"): 1}
-    assert asyncio.run(
-        cost_store.unpriced_counts(where, params, dims=[], include_marked=False, ch=ch)
-    ) == {(): 3}

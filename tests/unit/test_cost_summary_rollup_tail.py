@@ -1,8 +1,8 @@
 """Cost.summary reads the once-a-minute roll-up for the window plus the live
-tail of agent_events the roll-up has not folded, in one statement, so a
-readout is exact at any instant, and the ops with an unpriced model call, which
-the roll-up does not keep, in one more beside it. CH-free: a fake client records
-the statements and answers with merged rows."""
+tail of agent_events the roll-up has not folded, and the ops with an unpriced
+model call, which the roll-up does not keep, in one statement, so a readout is
+exact at any instant. CH-free: a fake client records the statements and answers
+with merged rows."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ def _row(operation: str, ops: int) -> dict[str, Any]:
         "ops": ops,
         "errors": 0,
         "lat_q": [1.0, 2.0, 3.0],
+        "unpriced_ops": 0,
     }
 
 
@@ -40,19 +41,17 @@ def _mark(month: date, mark: datetime, since: datetime = T) -> dict[str, Any]:
 
 
 class _CH:
-    """Answers the marks read with `marks`, the summary with `rows` plus the
-    sentinels its scan saw (`scanned`, one list per attempt, the last repeats), and
-    the unpriced ops with `unpriced`. `peak` is the most statements in flight at once."""
+    """Answers the marks read with `marks` and the summary with `rows` plus the
+    sentinels its scan saw (`scanned`, one list per attempt, the last repeats).
+    `peak` is the most statements in flight at once."""
 
     def __init__(
         self,
         rows: list[dict[str, Any]],
         marks: list[tuple[date, datetime, datetime]] | None = None,
         scanned: list[list[dict[str, Any]]] | None = None,
-        unpriced: list[dict[str, Any]] | None = None,
     ) -> None:
         self.rows = [{"is_mark": False, **r} for r in rows]
-        self.unpriced = unpriced or []
         self.marks = marks if marks is not None else [(THIS_MONTH, MARK, T)]
         self.scanned = scanned or [[_mark(d, m, t) for d, m, t in self.marks]]
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -72,8 +71,6 @@ class _CH:
         self.peak = max(self.peak, self.in_flight)
         await asyncio.sleep(0)  # the other statements of the read start meanwhile
         self.in_flight -= 1
-        if "count() AS unpriced_ops" in sql:
-            return self.unpriced
         if "agent_cost_rollup_daily" not in sql:
             return self.rows
         attempt = min(len(self.rollup_calls()) - 1, len(self.scanned) - 1)
@@ -99,6 +96,7 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
                 "ops": 7,
                 "errors": 1,
                 "lat_q": [10.0, 20.0, 30.0],
+                "unpriced_ops": 2,
             },
         ]
     )
@@ -114,8 +112,9 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     ) in sql
     assert cost_store.ROLLUP_STATES in sql
     # ... UNION ALL the view's aggregation over the events each month's mark
-    # has not passed, after T ...
-    assert sql.count("UNION ALL") == 2
+    # has not passed, after T, UNION ALL the window's ops with an unpriced call
+    # (each events leg reads the ordinary/private source union) ...
+    assert sql.count("UNION ALL") == 4
     assert "FROM loom.agent_events UNION ALL" in sql
     assert "AND ts > {since:DateTime64(3)}" in sql
     assert "ingested_at > {last_mark:DateTime64(3)}" in sql
@@ -133,18 +132,19 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
         "ORDER BY is_mark DESC, ops DESC LIMIT 5002"
     )
     assert "PREWHERE" not in sql
-    assert params["ns"] == "n" and sql.count("namespace = {ns:String}") == 2  # both legs scoped
+    assert params["ns"] == "n" and sql.count("namespace = {ns:String}") == 3  # every leg scoped
     assert len(out.rows) == 1, "the sentinel is not a row"
     assert out.total_ops == 7 and out.total_errors == 1 and out.total_cost_usd == 1.25
+    assert out.rows[0].unpriced_ops == out.total_unpriced_ops == 2
     assert out.rows[0].latency_p95_ms == 20.0
 
 
-def test_every_filter_reaches_both_legs(monkeypatch) -> None:
+def test_every_filter_reaches_every_leg(monkeypatch) -> None:
     ch = _CH([])
     _run(monkeypatch, ch, agent="a", operation="memory.set", group_by=["namespace", "day"])
     sql, params = ch.calls[0]
     for pred in ("agent = {agent:String}", "operation = {op:String}"):
-        assert sql.count(pred) == 2, pred
+        assert sql.count(pred) == 3, pred
     assert params["agent"] == "a" and params["op"] == "memory.set"
     assert "GROUP BY namespace, day, is_mark, mark_month HAVING ops > 0 OR is_mark" in sql
 
@@ -240,34 +240,23 @@ def test_the_limit_counts_data_rows_only(monkeypatch) -> None:
     assert len(out.rows) == 5000
 
 
-def test_the_rollup_path_reads_unpriced_ops_by_its_dimensions_and_merges_them(monkeypatch) -> None:
-    day = date(2026, 9, 3)
-    ch = _CH(
-        [{**_row("memory.ask", 4), "day": day}, {**_row("memory.set", 2), "day": day}],
-        unpriced=[
-            {"day": day, "operation": "memory.ask", "unpriced_ops": 3},
-            # A group the roll-up rows do not hold (cut by their limit) is dropped.
-            {"day": day, "operation": "code.ask", "unpriced_ops": 1},
-        ],
-    )
+def test_the_rollup_statement_counts_unpriced_ops_by_its_own_grain(monkeypatch) -> None:
+    ch = _CH([{**_row("memory.ask", 4), "day": date(2026, 9, 3), "unpriced_ops": 3}])
     out = _run(monkeypatch, ch, agent="a", group_by=["day", "operation"], include_cache=False)
-    (rollup_sql, rollup_params), (sql, params) = ch.calls
-    assert "unpriced_calls > 0" not in rollup_sql
-    assert sql.startswith("SELECT toDate(ts) AS day, operation, count() AS unpriced_ops FROM (")
-    assert "FROM loom.agent_events UNION ALL" in sql and "FROM loom.agent_events_private)" in sql
+    ((sql, _),) = ch.calls
+    # The third leg counts by the roll-up's grain, in the window and the caller's
+    # filters, and adds no state: the outer GROUP BY, HAVING and LIMIT take it in.
+    assert (
+        f"SELECT org, namespace, agent, toDate(ts) AS day, operation, {cost_store._NO_STATES}, "
+        "toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm, count() AS unpriced "
+    ) in sql
     assert (
         "toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date} AND unpriced_calls > 0 "
-        "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String}"
+        "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String} "
+        f"GROUP BY {cost_store.ROLLUP_DIMS} )"
     ) in sql
-    # No LIMIT: a cut by any order but the roll-up's could miss one of its groups.
-    assert sql.endswith("GROUP BY day, operation")
-    # The same predicate's parameters, without the roll-up's marks.
-    assert params == {k: v for k, v in rollup_params.items() if k in params}
-    assert set(params) == {"org", "from_d", "to_d", "ns", "agent"}
-    assert [(r.operation, r.unpriced_ops) for r in out.rows] == [
-        ("memory.ask", 3),
-        ("memory.set", 0),
-    ]
+    assert sql.count("toUInt64(0) AS unpriced") == 2 and "sum(unpriced) AS unpriced_ops" in sql
+    assert [(r.operation, r.unpriced_ops) for r in out.rows] == [("memory.ask", 3)]
     assert out.total_unpriced_ops == 3
 
 
@@ -290,14 +279,12 @@ def test_a_marked_request_counts_as_unpriced_for_a_platform_admin_only(
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
     ch = _CH([{**_row("memory.ask", 4), "namespace": "n", "day": date(2026, 9, 3)}])
     _run(monkeypatch, ch, group_by=["namespace", "day"], include_cache=False)
-    (rollup_sql, _), (sql, _) = ch.calls
-    assert "countMerge(marked_ops_state)" in rollup_sql
-    assert ("AND mirror_marked = 0" in sql) is not operator
+    ((sql, _),) = ch.calls
+    assert "countMerge(marked_ops_state)" in sql
+    assert ("unpriced_calls > 0 AND mirror_marked = 0" in sql) is not operator
 
 
-def test_the_unpriced_and_cache_reads_run_beside_the_rollup(monkeypatch) -> None:
-    ch = _CH([], unpriced=[{"operation": "memory.ask", "unpriced_ops": 3}])
-    out = _run(monkeypatch, ch)
-    assert len(ch.calls) == ch.peak == 3
-    # Each row takes its own count, so an empty roll-up answers none.
-    assert out.rows == [] and out.total_unpriced_ops == 0
+def test_the_cache_read_runs_beside_the_rollup(monkeypatch) -> None:
+    ch = _CH([])
+    _run(monkeypatch, ch)
+    assert len(ch.calls) == ch.peak == 2

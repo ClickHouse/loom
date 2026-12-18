@@ -11,11 +11,11 @@ from __future__ import annotations
 import ast
 import json
 import re
-from collections.abc import Iterator
-from pathlib import Path
+from collections.abc import Iterable, Iterator
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.unit.tracked_files import ROOT, tracked
+
 TABLE = "server/observability/cost_accumulator.py"
 
 RATE_NAME = re.compile(
@@ -106,13 +106,12 @@ def json_price_keys(data: Any, path: str) -> list[str]:
     return []
 
 
-def _sources() -> Iterator[tuple[str, str]]:
-    """Each Python file under `server/` and `bench/` but the table that a finding can be in."""
-    for top in ("server", "bench"):
-        for file in sorted((ROOT / top).rglob("*.py")):
-            rel = file.relative_to(ROOT).as_posix()
-            text = file.read_text(encoding="utf-8")
-            if rel != TABLE and (_RATE_TEXT.search(text.lower()) or _FLOAT_PAIR.search(text)):
+def _sources(files: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Each Python file of `files` but the table that a finding can be in."""
+    for rel in files:
+        if rel.endswith(".py") and rel != TABLE:
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            if _RATE_TEXT.search(text.lower()) or _FLOAT_PAIR.search(text):
                 yield rel, text
 
 
@@ -158,10 +157,13 @@ def test_the_text_check_keeps_every_file_a_finding_can_be_in() -> None:
 
 
 def test_every_price_is_in_the_one_table() -> None:
-    found = [f for rel, text in _sources() for f in price_literals(text, rel)]
-    for file in sorted((ROOT / "bench").rglob("*.json")):
-        rel = file.relative_to(ROOT).as_posix()
-        found += json_price_keys(json.loads(file.read_text(encoding="utf-8")), rel)
+    # The files git tracks: a checkout that ran a benchmark holds downloaded corpora and
+    # run output under bench/, which are not the repository's.
+    files = tracked("server", "bench")
+    found = [f for rel, text in _sources(files) for f in price_literals(text, rel)]
+    for rel in files:
+        if rel.startswith("bench/") and rel.endswith(".json"):
+            found += json_price_keys(json.loads((ROOT / rel).read_text(encoding="utf-8")), rel)
     assert not found, (
         f"a model price outside {TABLE}; read it from there (turn_cost_usd, embed_cost_usd, "
         f"token_rates_per_1k) instead of copying it: {found}"
