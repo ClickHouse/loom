@@ -374,6 +374,30 @@ def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
     assert plan["batches"] == batches
 
 
+def test_a_run_restarts_a_first_index_in_the_namespace_it_addresses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """An unconfigured namespace falls back to the first entry's config, which names
+    another namespace: the pin and the cursor the run resets are its own."""
+    from dataclasses import replace
+
+    from server.code.app.index import bootstrap
+
+    store, _plan = _harness(monkeypatch, tmp_path, _PATHS)
+    cfg = code_backfill._repo_cfg(argparse.Namespace())
+    monkeypatch.setattr(code_backfill, "_repo_cfg", lambda _a: replace(cfg, namespace="code-y"))
+    store.state |= {"backfill_cursor:index": "450", "backfill_head:index": "a" * 40}
+    addressed: list[tuple[str, str]] = []
+
+    async def first_index_head(cfg: Any, _repo: Any, tip: str) -> str:
+        addressed.append((cfg.org, cfg.namespace))
+        return tip
+
+    monkeypatch.setattr(bootstrap, "first_index_head", first_index_head)
+    assert _backfill() == 0
+    assert addressed == [("acme", "code-x")]
+
+
 def test_a_first_index_the_run_leaves_unfinished_is_pinned_at_its_commit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

@@ -14,7 +14,7 @@ import pathlib
 import sys
 import time
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.cli import code_backfill_workers
@@ -1228,7 +1228,9 @@ async def _first_index_commit(
     pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
     if pinned not in ("", head) and await repo.get_state(org, ns, CURSOR_KEY):
         if not chosen:
-            return await first_index_head(cfg, repo, head)
+            # the run's own namespace, which a fallback entry's config does not name
+            addressed = replace(cfg, org=org, namespace=ns)
+            return await first_index_head(addressed, repo, head)
         await repo.set_state(org, ns, CURSOR_KEY, "")
     if pinned != head:
         await repo.set_state(org, ns, HEAD_KEY, head)
