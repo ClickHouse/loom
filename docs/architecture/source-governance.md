@@ -158,20 +158,18 @@ admin is told how many rules there are, never their values or notes.
 
 ### Profile rows
 
-A source's profile rows share `knowledge_source_rules` with its exclusion rules. Their
-kinds are `reference`, `facet`, `machine_block`, `boilerplate`, `trust` and `profile`,
-their `rule_id` is `p_<kind>_<id>` (`p_profile` for the one options row), and they carry
-a JSON value and no match keys. A profile row configures what is derived from a source's
-items and never keeps an item out, so every exclusion reader leaves these kinds out in
-its statement (`server/knowledge/store/source_rules.py`): the sync gate, the governance
-pass, `knowledge.source.set_rules`, list and inspect. A profile row therefore never
-blocks a sync as an unreadable rule, never moves the rules version a turn rechecks,
-counts toward neither the 100 rules nor a read's row limit, and is never listed among a
-source's rules; `set_rules` answers `rule_not_found` for its id. A kind that is neither
-an exclusion kind nor a profile kind still blocks the source. The next rule number and
-the next version still pass every row of the table, and removing a source blanks its
-profile rows with its rules. The namespace erasure step deletes them with the table's
-other rows (`knowledge_sources.retire`).
+The kinds `reference`, `facet`, `machine_block`, `boilerplate`, `trust` and `profile` of
+`knowledge_source_rules` are reserved for source-profile rows, which this build neither
+writes nor applies. A profile row never keeps an item out, so every exclusion reader
+leaves these kinds out in its statement (`server/knowledge/store/source_rules.py`): the
+sync gate, the governance pass, `knowledge.source.set_rules`, list and inspect. A row of
+one of these kinds therefore never blocks a sync as an unreadable rule, never moves the
+rules version a turn rechecks, counts toward neither the 100 rules nor a read's row
+limit, and is never listed among a source's rules; `set_rules` answers `rule_not_found`
+for its id. A kind that is neither an exclusion kind nor a profile kind still blocks the
+source. The next rule number and the next version still pass every row of the table,
+and removing a source blanks its profile rows with its rules. The namespace erasure step
+deletes them with the table's other rows (`knowledge_sources.retire`).
 
 ## Preview, confirm and the pending hour
 

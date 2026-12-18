@@ -21,6 +21,8 @@ from server.knowledge.domain.sources import KnowledgeSource
 
 TABLE = "loom.knowledge_source_rules"
 NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
+# Counts exclusion rules only: a `with_profile` read also returns profile rows, which no
+# cap bounds.
 _READ = 10_000  # not a setting: MAX_RULES per source, so 100 sources a statement
 _FLEET_READ = 100_000  # not a setting: one row per ruled source of the deployment
 _COLUMNS = (
@@ -45,15 +47,17 @@ async def read_active(
     needs and the version it was read at. `with_profile` adds the profile rows: a
     removed source's are blanked with its rules."""
     client = ch or _default_client()
-    kinds, kind_params = ("", {}) if with_profile else (f" AND {_NOT_PROFILE}", _PROFILE_PARAMS)
+    kind_filter, filter_params = (
+        ("", {}) if with_profile else (f" AND {_NOT_PROFILE}", _PROFILE_PARAMS)
+    )
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
-            f"AND source_name IN {{names:Array(String)}} AND state = 'active'{kinds} "
+            f"AND source_name IN {{names:Array(String)}} AND state = 'active'{kind_filter} "
             f"ORDER BY source_name, rule_id LIMIT {_READ}",
-            params={"org": org, "ns": namespace, "names": part, **kind_params},
+            params={"org": org, "ns": namespace, "names": part, **filter_params},
         )
         out += [dict(r) for r in rows]
     return out
@@ -181,8 +185,8 @@ def _stored(org: str, namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
 async def next_rule_no(org: str, namespace: str, name: str, *, ch: _CHClient | None = None) -> int:
     """1 + the largest `n` of the source's `r_<n>` rows (set_rules also numbers past the
     ids its changes name, which a failed rule insert leaves without a row). The maximum
-    over every version is the same, so no FINAL. It reads every row, so no number is
-    reused; a profile row's `p_<kind>_<id>` reads as 0."""
+    over every version is the same, so no FINAL. It reads every row, profile rows
+    included, so no number is reused."""
     row = await (ch or _default_client()).query_one(
         "SELECT max(toUInt32OrZero(substring(rule_id, 3))) AS n "
         f"FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "

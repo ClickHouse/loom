@@ -119,8 +119,10 @@ def decoded(src: KnowledgeSource, rows: Sequence[Mapping[str, Any]]) -> tuple[Ru
     for row in rows:
         if str(row.get("source_id") or "") != src.source_id:
             continue
+        # The store's readers leave profile kinds out in SQL; a row read any other way is
+        # still no rule.
         if is_profile_kind(str(row.get("kind") or "")):
-            continue  # it configures what is derived from items and never keeps one out
+            continue
         rule_id = str(row.get("rule_id") or "")
         versions.append((rule_id, int(row.get("version") or 0)))
         try:

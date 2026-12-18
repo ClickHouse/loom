@@ -2653,18 +2653,19 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of a source's exclusion rules: the active rows of some sources,
-    the rules version, the deployment's ruled sources, a namespace's document notes and
-    their rewrite, the next rule number and version, the namespace delete of an erasure;
-    and the governance reads the rules make: a page of stored items (with and without
-    content and parts), stored copies by address (with and without content and parts),
-    turn-map headers, the deferred rule removals of a namespace and the active rule ids
-    across namespaces."""
+    """Every statement of a source's exclusion rules: the active rows of some sources
+    (without and with their profile rows), the rules version, the deployment's ruled
+    sources, a namespace's document notes and their rewrite, the next rule number and
+    version, the namespace delete of an erasure; and the governance reads the rules make:
+    a page of stored items (with and without content and parts), stored copies by address
+    (with and without content and parts), turn-map headers, the deferred rule removals of
+    a namespace and the active rule ids across namespaces."""
     from server.knowledge.store import source_governance as gov
     from server.knowledge.store import source_rules as store
 
     tag = "source:calls"
     await store.read_active(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.read_active(ORG, NS, ["calls"], with_profile=True, ch=ch)
     await store.active_rule_ids(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await store.rules_version(ORG, NS, "calls", ch=ch)
     await store.ruled_sources(ch=ch)

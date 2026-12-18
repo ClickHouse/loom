@@ -1,8 +1,7 @@
-"""Source-profile rule kinds (docs/architecture/source-governance.md#profile-rows): rows
-of a source's rule table that configure what is derived from its items (references,
-facets, machine blocks, boilerplate, trust, the profile row) and never keep an item out.
-The exclusion readers skip them in SQL (`server/knowledge/store/source_rules.py`). Pure:
-no I/O."""
+"""Source-profile rule kinds (docs/architecture/source-governance.md#profile-rows): kinds
+of a source's rule table reserved for profile rows, which this build neither writes nor
+applies. A profile row never keeps an item out, so the exclusion readers skip these kinds
+in SQL (`server/knowledge/store/source_rules.py`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ PROFILE_RULE_KINDS: Final = (
     "trust",
     "profile",
 )
-PROFILE_RULE_PREFIX: Final = "p_"  # p_<kind>_<id>; p_profile for the options row
 
 
 def is_profile_kind(kind: str) -> bool:
