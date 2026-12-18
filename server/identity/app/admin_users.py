@@ -19,6 +19,7 @@ from server.identity.api.models_admin_users import (
     UserSummary,
 )
 from server.identity.app.restricted_access import note_restricted_access
+from server.memory.domain import trust
 from server.observability import degradations
 
 # A subject with a contact email or a password on a namespace it owns; the others are
@@ -178,20 +179,29 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
             existing[ns] = r
 
     # Last-active from audit_log.actor (the JWT principal), not
-    # agent_events.user_id (the end-user the agent acts for, not the subject).
+    # agent_events.user_id (the end-user the agent acts for, not the subject). An event
+    # records the bare subject or, as a memory write does, its `human:` or `process:` actor.
     subjects = list(by_subject.keys())
     last_active_map: dict[str, Any] = {}
     if subjects:
+        actors = [
+            *subjects,
+            *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
+        ]
         active_rows = await ch.query_all(
             """
-            SELECT actor AS subject, max(ts) AS last_active
+            SELECT actor, max(ts) AS last_active
             FROM loom.audit_log
-            WHERE org = {org:String} AND actor IN {subjects:Array(String)}
+            WHERE org = {org:String} AND actor IN {actors:Array(String)}
             GROUP BY actor
             """,
-            params={"org": input.org, "subjects": subjects},
+            params={"org": input.org, "actors": actors},
         )
-        last_active_map = {str(r["subject"]): r["last_active"] for r in active_rows}
+        for r in active_rows:
+            actor = str(r["actor"])
+            subj = actor if actor in by_subject else trust.subject_of(actor)
+            if subj and (subj not in last_active_map or r["last_active"] > last_active_map[subj]):
+                last_active_map[subj] = r["last_active"]
 
     # Contact emails + password presence (humans vs service accounts).
     contact_map: dict[str, dict[str, Any]] = {}
