@@ -195,10 +195,10 @@ def owns_path(producer: str, path: str) -> bool:
 
 
 def owned_suffixes(producer: str) -> tuple[tuple[str, ...], bool]:
-    """`owns_path` as a test of suffixes, for a read that picks the tier's paths in SQL:
-    the tier owns a path when whether the path ends in one of the suffixes, in either case
-    of an ASCII letter (`lower`), is the flag. That is its own suffixes and True, or for
-    the C++ tier every other tier's and False; a producer of no tier owns no path."""
+    """`owns_path` for a read that picks the tier's paths in SQL, as `(suffixes, owned)`: a
+    path is the tier's when its ending in one of `suffixes`, ASCII letters folded as
+    `lower` folds them, equals `owned`. A tier's own suffixes and True; for the C++ tier
+    every other tier's and False; for a producer of no tier none and True."""
     tier = normalize_producer(producer)
     if tier != "clang":
         return SUFFIXES.get(tier, ()), True

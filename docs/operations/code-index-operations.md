@@ -966,9 +966,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   is listed as deleted, so its rows are retired before the watermark moves. A window that
   changes the root `scip-pyrightconfig.json` or `pyrightconfig.json`, which say which files
   the index holds, converts the whole index and lists as deleted each tracked Python file
-  the index lacks. scip-python reads the first of the two that exists, and the harness
-  writes a `pyrightconfig.json` when the tree lacks one, so it never reads a
-  `pyproject.toml`.
+  the index lacks, and so does every window while one of the two is a link, at the
+  window's base or its head, since its target can change anywhere. scip-python reads the
+  first of the two that exists, and the harness writes a `pyrightconfig.json` when the
+  tree lacks one, so it never reads a `pyproject.toml`.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`
