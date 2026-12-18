@@ -28,9 +28,9 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
 async def peer_candidates(
     ch: Any, params: Mapping[str, Any], in_scope: str, k: int, *, method: Method
 ) -> list[dict[str, Any]]:
-    """At most `k` nearest vectors of the write's namespace and read scope (`in_scope`),
-    nearest first: agent, user_id, session_id, memory_key and dist, in one statement.
-    `method` is the scope's serving vector method: `exact` reads full precision, and
+    """At most `k` nearest private vectors of the write's namespace and read scope
+    (`in_scope`), nearest first: agent, user_id, session_id, memory_key and dist, in one
+    statement. `method` is the scope's serving vector method: `exact` reads full precision, and
     `codes_first` reads the codes first where they apply; `hnsw` and `ivf` read as
     `codes_first`."""
     sql = _peer_candidates_sql(k, in_scope, quantized=False if method == "exact" else None)
@@ -40,8 +40,10 @@ async def peer_candidates(
 
 def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | None = None) -> str:
     """Stage A: the namespace's nearest vectors, nothing else read; `in_scope`
-    is the read-scope clause (`scope_and`), with a move's `not_renamed_key`. No type
-    filter: the memory row's type is the one that counts, and stage B applies it.
+    is the read-scope clause (`scope_and`), with a move's `not_renamed_key`. Only private
+    vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row, so stage B
+    never keeps it and it would only take a place. No type filter: the memory row's type
+    is the one that counts, and stage B applies it.
     `quantized` False reads full precision whatever the deployment says; None reads the
     codes first where they apply (`vector_search_settings`)."""
     from server.core.vectors.search_settings import vector_search_settings
@@ -55,6 +57,7 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
         FROM loom.memory_embeddings FINAL
         WHERE org = {org:String}
           AND namespace = {ns:String}
+          AND scope = 'private'
           AND memory_key != {self_key:String}
           AND tombstoned_at IS NULL
           AND embedding_dim = {dim:UInt16}

@@ -251,7 +251,8 @@ of `loom.memory_embeddings` (`content_excerpt_text`, `content_excerpt_stem_text`
 metadata only: inserts and merges build the indexes into every new part, whichever build
 writes it. Parts written before it stay without them until they are built, out of band, a
 partition at a time, all three in one mutation per partition; until then the pool reads
-those parts whole:
+those parts whole, and the `memory_text_indexes` check of `ops.health` warns with the
+count of those parts per index and this command:
 
 ```bash
 python -P -m scripts.ops.materialize_partitions --table memory_embeddings \

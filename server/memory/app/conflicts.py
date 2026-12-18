@@ -317,9 +317,10 @@ async def nearest_peer_rows(
     whose vector says otherwise). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers than `limit`: the read never widens
     past its candidates and never scans the scope. Only a pinned row past them is still
-    read, when every candidate was inside `max_dist` and `pinned` asks for it. Stage A
-    ranks by the quantized codes, so where two candidates' distances tie within the
-    codes' error the last peer can differ from an exact read's. Ties sort by memory_key.
+    read, when every candidate was inside `max_dist` and `pinned` asks for it. Codes
+    first, stage A ranks by the quantized codes, so where two candidates' distances tie
+    within the codes' error the last peer can differ from an exact read's. Ties sort by
+    memory_key.
     Both stages stay inside `scope`, so other users' rows never take the places, and
     stage B keeps the write's scope key before it counts them."""
     params = {**params, **fact_scope.peer_params(write_scope)}
@@ -449,22 +450,23 @@ async def _scoped_and_pinned_peers(
     *,
     write_scope: tuple[str, ...],
     from_heads: bool = False,
+    pinned: bool,
 ) -> list[dict[str, Any]]:
     """The writer's nearest peers in `scope`, its pinned rows past the candidates
-    included, and the pinned ones outside it, the two reads run together, both of the
-    write's scope key: a write that names its user under a namespace-wide token, the
-    common adapter write, needs both. `from_heads`: as `nearest_peer_rows` takes it; the
-    pinned statements join the rows to their vectors, so they read ClickHouse either
-    way."""
+    included when `pinned` asks for them, and the pinned ones outside it, the two reads
+    run together, both of the write's scope key: a write that names its user under a
+    namespace-wide token, the common adapter write, needs both. `from_heads` and `pinned`:
+    as `nearest_peer_rows` takes them; the pinned statements join the rows to their
+    vectors, so they read ClickHouse either way."""
     if scope is None:
         return await _foreign_pinned_rows(ch, params, scope, write_scope=write_scope)
-    rows, pinned = await asyncio.gather(
+    rows, foreign = await asyncio.gather(
         nearest_peer_rows(
-            ch, params, scope, write_scope=write_scope, from_heads=from_heads, pinned=True
+            ch, params, scope, write_scope=write_scope, from_heads=from_heads, pinned=pinned
         ),
         _foreign_pinned_rows(ch, params, scope, write_scope=write_scope),
     )
-    return rows + pinned
+    return rows + foreign
 
 
 def _split_by_writer_scope(
@@ -576,7 +578,7 @@ async def _read_peers(
     }
     if memory_type not in KEY_IDENTIFIED_TYPES:
         return await _scoped_and_pinned_peers(
-            ch, params, scope, write_scope=write_scope, from_heads=from_heads
+            ch, params, scope, write_scope=write_scope, from_heads=from_heads, pinned=True
         )
     if scope is None:
         return []
@@ -1362,9 +1364,10 @@ async def peer_rows(
     """The rows `check_on_commit` would read for this write, fetched by the caller so it
     can pass them back (`candidate_rows`) and add what commits next: the writer's peers
     in its scope (`_writer_scope`) and every pinned peer (a scope that does not resolve
-    sees only pinned ones), of the write's scope key, with their distances.
-    `from_heads`: the scoped peers' rows come from the Postgres heads
-    (`nearest_peer_rows`)."""
+    sees only pinned ones), of the write's scope key, with their distances. A
+    key-identified type, which no pinned row refuses, reads no pinned row past its
+    candidates (`_pinned_past`), as `_read_peers` reads it. `from_heads`: the scoped
+    peers' rows come from the Postgres heads (`nearest_peer_rows`)."""
     ch = get_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1376,7 +1379,12 @@ async def peer_rows(
         "dim": len(embedding),
     }
     return await _scoped_and_pinned_peers(
-        ch, params, _writer_scope(user_id), write_scope=write_scope, from_heads=from_heads
+        ch,
+        params,
+        _writer_scope(user_id),
+        write_scope=write_scope,
+        from_heads=from_heads,
+        pinned=memory_type not in KEY_IDENTIFIED_TYPES,
     )
 
 

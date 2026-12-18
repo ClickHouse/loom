@@ -47,7 +47,7 @@ _KEY_IN = (
     "(e.agent, e.user_id, e.session_id, e.memory_key)"
     " IN {keys:Array(Tuple(String, String, String, String))}"
 )
-# The order of rows equal on score and distance.
+# The order of rows equal on score and distance; `row_order` is the same in Python.
 _KEY_ORDER = "e.memory_key ASC, e.agent, e.user_id, e.session_id"
 # Rows past its places a codes-first read of the cut takes: that read returns equal
 # distances in no order, so the rows at the last place are chosen by key from these.
@@ -71,6 +71,11 @@ _ROW_COLUMNS = f"""
             e.user_id AS user_id,
             e.session_id AS session_id,
             e.tags AS tags"""
+
+
+def row_order(r: dict[str, Any]) -> tuple[float, str, str, str, str]:
+    """A pool row's sort key at one score: its distance, then `_KEY_ORDER`."""
+    return (float(r["distance"]), r["memory_key"], r["agent"], r["user_id"], r["session_id"])
 
 
 async def ranked(
@@ -97,15 +102,17 @@ async def rows_at(
     ch: _CHClient, where: list[str], params: dict[str, Any], keys: list[KeyInNamespace]
 ) -> list[dict[str, Any]]:
     """The rows at `keys` under `where` that still hold a query word, each with its
-    distance and `lex_score`, in no order."""
+    distance and `lex_score`, in no order. `where` fixes the scope and the model, so
+    under FINAL each key has one row and a LIMIT of the keys' count drops none."""
     return await ch.query_all(
         f"""
         SELECT {_ROW_COLUMNS}
         FROM loom.memory_embeddings AS e FINAL
         WHERE {" AND ".join([*where, TOKEN_MATCH, _KEY_IN])}
+        LIMIT {{limit:UInt32}}
         SETTINGS {POOL_SETTINGS}
         """,
-        params={**params, "keys": keys},
+        params={**params, "keys": keys, "limit": len(keys)},
     )
 
 
@@ -118,11 +125,10 @@ async def level_nearest(
     the statement orders by distance alone, the one order that read serves, and reads
     `_CUT_SPARE` rows more, which are sorted here."""
     vector = vector_search_settings(limit=places + _CUT_SPARE, table="loom.memory_embeddings")
-    order, limit, settings_head = (
-        ("distance ASC", places + _CUT_SPARE, f"{vector},")
-        if vector
-        else (f"distance ASC, {_KEY_ORDER}", places, "SETTINGS")
-    )
+    if vector:
+        order, limit, settings_head = "distance ASC", places + _CUT_SPARE, f"{vector},"
+    else:
+        order, limit, settings_head = f"distance ASC, {_KEY_ORDER}", places, "SETTINGS"
     rows = await ch.query_all(
         f"""
         SELECT {_ROW_COLUMNS}
@@ -134,13 +140,5 @@ async def level_nearest(
         """,
         params={**params, "level": float(level), "limit": limit},
     )
-    rows.sort(
-        key=lambda r: (
-            float(r["distance"]),
-            r["memory_key"],
-            r["agent"],
-            r["user_id"],
-            r["session_id"],
-        )
-    )
+    rows.sort(key=row_order)
     return rows[:places]

@@ -116,8 +116,10 @@ async def test_the_page_is_the_rows_above_the_cut_then_the_cut_nearest_first() -
     # Above the cut by score, then distance; the cut's places by distance alone, so a row
     # the ranking did not reach ("x") takes the place of one it did ("e").
     assert [h.memory_key for h in hits] == ["a", "c", "b", "x", "d"]
-    ((_, at_keys),) = ch.sent("{keys:")
+    ((keyed, at_keys),) = ch.sent("{keys:")
     assert sorted(at_keys["keys"]) == [("bot", "-", "-", k) for k in "abc"]
+    # One row a key under FINAL: the keyed read's LIMIT is the keys' count.
+    assert "LIMIT {limit:UInt32}" in keyed and at_keys["limit"] == 3
     ((_, at_cut),) = ch.sent("{level:Float64}")
     assert at_cut["level"] == 1.0
 

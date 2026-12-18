@@ -6,10 +6,17 @@ because memory.search's lexical pool ORs a word match over all three
 keep them. The spelling lookup reads its own roll-up (loom.memory_spelling_freq), so
 the table holds no word column or index for it. loom.memory_evidence indexes
 content_lc, which session search's words ranking narrows by
-(server/knowledge/store/session_lexical.py)."""
+(server/knowledge/store/session_lexical.py).
+
+A part written before loom.memory_embeddings' indexes lacks them until it is built out of
+band, and ops.health's `memory_text_indexes` check warns with the build command."""
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
+from server.insights.app import ops as ops_mod
 from tests.unit.schema_ddl import ddl
 
 EXCERPT_INDEXES = {
@@ -52,3 +59,41 @@ def test_memory_evidence_indexes_content_lc_alone() -> None:
     assert "INDEX session_id_bloom session_id TYPE bloom_filter(0.01)" in table
     # Built in merges: an excluded index would cover only unmerged parts.
     assert "content_lc_text" not in table[table.index("\nSETTINGS ") :]
+
+
+class _ProbeCH:
+    """Each index's probe keeps `lacking[index]` parts past it."""
+
+    def __init__(self, lacking: dict[str, int] | None = None, fails: bool = False) -> None:
+        self.lacking, self.fails = lacking or {}, fails
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        if self.fails:
+            raise RuntimeError("EXPLAIN is not allowed")
+        index = next(n for n, column in EXCERPT_INDEXES.items() if f"({column}," in sql)
+        skip = {"Type": "Skip", "Name": index, "Selected Parts": self.lacking.get(index, 0)}
+        plan = [{"Plan": {"Node Type": "ReadFromMergeTree", "Indexes": [skip]}}]
+        return [{"explain": json.dumps(plan)}]
+
+
+async def test_the_health_check_probes_every_excerpt_index() -> None:
+    assert ops_mod.MEMORY_TEXT_INDEXES == EXCERPT_INDEXES
+    assert all(f"--index {n}" in ops_mod.MEMORY_TEXT_BUILD_COMMAND for n in EXCERPT_INDEXES)
+    check = await ops_mod._memory_text_index_check(_ProbeCH())
+    assert (check.name, check.status, check.repair) == ("memory_text_indexes", "ok", "")
+
+
+async def test_an_old_part_without_an_index_warns_with_the_build_command() -> None:
+    check = await ops_mod._memory_text_index_check(_ProbeCH({"content_excerpt_stem_text": 2}))
+    assert check.status == "warn" and "content_excerpt_stem_text (2)" in check.detail
+    assert check.data["parts_lacking"] == {
+        "content_excerpt_text": 0,
+        "content_excerpt_stem_text": 2,
+        "content_excerpt_lemma_text": 0,
+    }
+    assert ops_mod.MEMORY_TEXT_BUILD_COMMAND in check.repair
+
+
+async def test_a_probe_that_fails_is_a_fail_check() -> None:
+    check = await ops_mod._memory_text_index_check(_ProbeCH(fails=True))
+    assert (check.name, check.status) == ("memory_text_indexes", "fail")

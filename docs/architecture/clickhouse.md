@@ -654,8 +654,10 @@ A part count that keeps rising almost always means merges are failing. A skip in
 cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`. Loom keeps
 such indexes out of merges with `exclude_materialize_skip_indexes_on_merge`: inserted parts
 still build the index, merged parts do without it. The three text indexes on
-`memory_embeddings`' excerpt columns stay in merges, so every part of that table carries
-them. The `clickhouse_parts` check of `ops.health` (`_clickhouse_parts_check`) reads
+`memory_embeddings`' excerpt columns stay in merges, so every part an insert or a merge
+writes carries them; a part written before migration 275 gets them from the out-of-band
+build ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)). The
+`clickhouse_parts` check of `ops.health` (`_clickhouse_parts_check`) reads
 `system.part_log` for failed `MergeParts` events in the last quarter hour and reports the
 error code and this repair; the exception's text stays in `system.part_log`. For the same
 reason memory-content tables carry no rows TTL. The runbook is in

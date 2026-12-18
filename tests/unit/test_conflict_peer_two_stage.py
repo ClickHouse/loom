@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from server.core.vectors.index import state as index_state
 from server.memory.app import conflicts as cf
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
+from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store import conflict_candidates as conflict_candidates
 from server.settings import Settings, settings
 
@@ -36,15 +37,19 @@ _BASE = {
 class _TwoStageCH:
     """Vectors (stage A) and live rows (stage B) kept apart, as in ClickHouse:
     a vector whose row is superseded / another type is in `vectors` only. `pinned`:
-    the pinned rows of the write's type the pinned statement finds, with distances."""
+    the pinned rows of the write's type the pinned statement finds, with distances.
+    `shared`: promoted copies' vectors (`scope = 'shared'`, agent `_shared`), which a
+    stage A that does not ask for private vectors reads too, and which have no row."""
 
     def __init__(
         self,
         vectors: list[tuple[str, float]],
         live: set[str],
         pinned: Sequence[tuple[str, float]] = (),
+        shared: Sequence[tuple[str, float]] = (),
     ) -> None:
-        self.vectors = sorted(vectors, key=lambda v: v[1])
+        self.vectors = [("a", k, d) for k, d in vectors]
+        self.shared = [(SHARED_AGENT, k, d) for k, d in shared]
         self.live = live
         self.pinned = list(pinned)
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -61,9 +66,10 @@ class _TwoStageCH:
                 if d <= float(params["max_dist"])
             ]
         if "loom.memory_embeddings FINAL" in sql and "JOIN" not in sql:
+            read = self.vectors if "scope = 'private'" in sql else self.vectors + self.shared
             return [
-                {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": k, "dist": d}
-                for k, d in self.vectors[: int(params["k"])]
+                {"agent": a, "user_id": "-", "session_id": "-", "memory_key": k, "dist": d}
+                for a, k, d in sorted(read, key=lambda v: v[2])[: int(params["k"])]
             ]
         if "{ids:Array(Tuple" in sql:
             return [
@@ -80,7 +86,7 @@ class _TwoStageCH:
                     "scope_tags": [],
                 }
                 for (a, u, s, k) in params["ids"]
-                if k in self.live
+                if a != SHARED_AGENT and k in self.live
             ]
         raise AssertionError(f"unexpected statement: {sql[:80]}")
 
@@ -134,6 +140,19 @@ def test_every_candidate_dead_answers_no_peer_after_one_read_of_each_stage() -> 
     assert _stage_a(ch) == [settings.memory_conflict_candidates_max]
     assert len(ch.calls) == 2, "no second stage A, no join"
     assert len(ch.calls[1][1]["ids"]) == settings.memory_conflict_candidates_max
+
+
+def test_promoted_copies_near_the_write_leave_the_candidates_to_private_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A promoted copy's vector has no `loom.memory` row, so stage B never keeps it: a
+    page of copies nearer than the live rows takes none of the candidates' places."""
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", 12)
+    copies = [(f"copy{i:02d}", 0.01 + i * 0.001) for i in range(12)]
+    alive = [(f"live{i:02d}", 0.2 + i * 0.001) for i in range(4)]
+    ch = _TwoStageCH(alive, {k for k, _ in alive}, shared=copies)
+    assert [r["memory_key"] for r in _run(ch)] == [k for k, _ in alive]
+    assert all(a == "a" for a, *_ in ch.calls[1][1]["ids"])
 
 
 def test_a_candidate_past_max_dist_ends_the_search() -> None:
@@ -226,6 +245,30 @@ def test_a_read_without_pinned_never_reads_past_the_page() -> None:
     """Value-update links and key-identified types weigh no pinned row specially."""
     ch = _TwoStageCH([(f"other{i:02d}", 0.01) for i in range(60)], set(), pinned=[("rule", 0.1)])
     assert _run(ch) == [] and len(ch.calls) == 2
+
+
+@pytest.mark.parametrize(("memory_type", "pinned_reads"), [("semantic", 1), ("decision", 0)])
+def test_the_postgres_peer_read_reads_pinned_rows_past_the_page_as_the_gate_does(
+    monkeypatch: pytest.MonkeyPatch, memory_type: str, pinned_reads: int
+) -> None:
+    """`peer_rows`, the Postgres authority's peer read, reads the pinned rows past a full
+    page only for a type a pinned row refuses, as `_read_peers` does: a key-identified
+    type sends no such statement."""
+    ch = _TwoStageCH([(f"other{i:02d}", 0.01) for i in range(60)], set(), pinned=[("rule", 0.1)])
+    monkeypatch.setattr(cf, "get_client", lambda: ch)
+    asyncio.run(
+        cf.peer_rows(
+            org="o",
+            namespace="n",
+            memory_type=memory_type,
+            memory_key="me",
+            embedding=[0.1, 0.2],
+            max_distance=0.3,
+            user_id="-",
+            write_scope=EVERYWHERE_KEY,
+        )
+    )
+    assert len([sql for sql, _ in ch.calls if "m.pinned = 1" in sql]) == pinned_reads
 
 
 @pytest.mark.parametrize(

@@ -179,16 +179,7 @@ async def _pool_page(
 
     # a failing read stops its sibling, so neither outlives the leg's slot
     head, tied = await gather_or_cancel(at_keys(), at_cut())
-    head.sort(
-        key=lambda r: (
-            -float(r["lex_score"]),
-            float(r["distance"]),
-            r["memory_key"],
-            r["agent"],
-            r["user_id"],
-            r["session_id"],
-        )
-    )
+    head.sort(key=lambda r: (-float(r["lex_score"]), *lexical_pool.row_order(r)))
     return [*head, *tied]
 
 

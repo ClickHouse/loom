@@ -228,7 +228,8 @@ CODED_READS: tuple[Read, ...] = (
         limit=50,
         multiplier=_MULTIPLIER,
         read_filter=(
-            "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL"
+            "org = {org:String} AND namespace = {ns:String} AND scope = 'private'"
+            " AND tombstoned_at IS NULL"
             " AND embedding_dim = {dim:UInt16} AND embedding.size0 = {dim:UInt16}"
         ),
         self_excluded="memory_key != {self_key:String}",

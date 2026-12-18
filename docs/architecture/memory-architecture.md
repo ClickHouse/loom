@@ -154,15 +154,17 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     check. Each fact of a bulk write takes this check and its peer read on its own,
     `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. The peer read is two
     statements, each sent once (`conflicts.nearest_peer_rows`): at most
-    `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` (50) of the namespace's nearest vectors inside
-    the writer's scope, from the namespace's serving vector method (codes first where the
-    codes apply, full precision on `exact`), then those candidates' memory rows by key
-    under `FINAL`, which decide type, status and scope key. When every candidate is dead,
-    of another type or of another scope key, the write weighs fewer peers: the read never
-    widens and never scans the scope. Pinned rows are the exception: when every candidate
-    was inside the reach and left places empty, a third statement reads the writer's
-    scope's pinned rows of the write's type (`pinned_peers_sql`), so a close pinned row
-    refuses the write however many nearer vectors are dead. In order:
+    `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` (50) of the namespace's nearest private vectors
+    inside the writer's scope (a promoted copy's vector has no memory row), from the
+    namespace's serving vector method (codes first where the codes apply, full precision
+    on `exact`), then those candidates' memory rows by key under `FINAL`, which decide
+    type, status and scope key. When every candidate is dead, of another type or of
+    another scope key, the write weighs fewer peers: the read never widens and never scans
+    the scope. Pinned rows are the exception: when every candidate was inside the reach
+    and left places empty, a third statement reads the writer's scope's pinned rows of
+    the write's type (`pinned_peers_sql`), so a close pinned row refuses the write however
+    many nearer vectors are dead. A type identified by its key, which no pinned row
+    refuses, skips that statement. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
