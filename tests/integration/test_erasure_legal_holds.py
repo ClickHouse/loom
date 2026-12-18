@@ -16,10 +16,11 @@ namespace only, so another test's waits are left alone. Skips without LOOM_CH_HO
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -278,33 +279,39 @@ async def test_a_users_erasure_skips_their_held_upload_and_finishes_when_release
     assert _left(await _census(org, "user_id", user)) == {}
 
 
-@contextlib.asynccontextmanager
-async def _as_person(
-    org: str, namespaces: tuple[str, ...], user: str, op: str
-) -> AsyncIterator[None]:
-    """This process's stores, with `user` signed in as a person who writes `namespaces`
-    and calls `op`."""
+@contextlib.contextmanager
+def _signed_in(org: str, namespaces: tuple[str, ...], user: str, op: str) -> Iterator[None]:
+    """`user` signed in as a person who writes `namespaces` and calls `op`."""
     from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.observability import invocation
     from server.operations.base import Role
 
-    async with stores():
-        before = current_auth()
-        set_current_auth(
-            AuthInfo(
-                subject=user,
-                org=org,
-                namespaces=namespaces,
-                roles=(Role.WRITER,),
-                is_service_account=False,
-            )
+    before = current_auth()
+    set_current_auth(
+        AuthInfo(
+            subject=user,
+            org=org,
+            namespaces=namespaces,
+            roles=(Role.WRITER,),
+            is_service_account=False,
         )
-        try:
-            with invocation.http_call({}, op):
-                yield
-        finally:
-            set_current_auth(before)
+    )
+    try:
+        with invocation.http_call({}, op):
+            yield
+    finally:
+        set_current_auth(before)
+
+
+@contextlib.asynccontextmanager
+async def _as_person(
+    org: str, namespaces: tuple[str, ...], user: str, op: str
+) -> AsyncIterator[None]:
+    """This process's stores, with `user` signed in (`_signed_in`)."""
+    async with stores():
+        with _signed_in(org, namespaces, user, op):
+            yield
 
 
 async def _protect(org: str, ns: str, user: str, uris: list[str], monkeypatch: Any) -> None:
@@ -428,6 +435,205 @@ async def test_a_document_an_erasure_waits_on_moves_only_after_the_release_leg(
         "SELECT count() FROM loom.documents WHERE org = {o:String} AND protected_by = {p:String}",
         parameters={"o": api.org, "p": f"human:{user}"},
     ).result_rows == [(0,)]
+
+
+async def _a_protected_doc(
+    control_plane_url: str, mint_test_token: Any, monkeypatch: Any, prefix: str
+) -> tuple[_Api, str, str, str]:
+    """(admin, namespace, user, uri): a document the admin wrote and the user protected,
+    under no hold."""
+    org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
+    ns, user, uri = f"ewr-{tag}", f"u-{tag}@acme.com", f"doc://plan-{tag}.md"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(uri)
+    await _protect(org, ns, user, [uri], monkeypatch)
+    return api, ns, user, uri
+
+
+def _protectors(ch_client: Any, org: str, ns: str, uri: str) -> set[str]:
+    """Who protected the document, over every stored version of it (a merge may have
+    left fewer than were written)."""
+    return {
+        str(by)
+        for (by,) in ch_client.query(
+            "SELECT DISTINCT protected_by FROM loom.documents WHERE org = {o:String}"
+            " AND namespace = {n:String} AND source_uri = {u:String} AND protected_by != ''",
+            parameters={"o": org, "n": ns, "u": uri},
+        ).result_rows
+    }
+
+
+def _upsert_as(api: _Api, writer: str, uri: str) -> Callable[[], Awaitable[Any]]:
+    """A person's `knowledge.upsert` of new text at `uri`, in this process."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app.writes import handle_knowledge_upsert
+
+    async def write() -> Any:
+        with _signed_in(api.org, (api.ns,), writer, "knowledge.upsert"):
+            return await handle_knowledge_upsert(
+                KnowledgeUpsertInput(
+                    org=api.org,
+                    namespace=api.ns,
+                    source_uri=uri,
+                    title=uri,
+                    content="Planning notes, second draft.\n\nThe launch moved by a week.",
+                )
+            )
+
+    return write
+
+
+@pytest.mark.slow
+async def test_a_write_that_read_before_a_users_erasure_stores_no_name_after_it(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write reads its document, and embeds, before a user's erasure rewrites the
+    protector's name in place; it takes its claim once the erasure has completed. The
+    version it stores holds `<erased>`, as every older one does, and the census counts
+    nothing: the erasure's rewrite is over, so a name stored now would stay."""
+    from server.knowledge.app import writes
+
+    api, ns, user, uri = await _a_protected_doc(
+        control_plane_url, mint_test_token, monkeypatch, "erasewrite"
+    )
+    embedding, go = asyncio.Event(), asyncio.Event()
+    embed = writes._embed_inline_batch
+
+    async def held_embedding(*args: Any, **kw: Any) -> Any:
+        embedding.set()  # the write has read its document; its claim comes after this
+        await go.wait()
+        return await embed(*args, **kw)
+
+    monkeypatch.setattr(writes, "_embed_inline_batch", held_embedding)
+    async with stores():
+        write = asyncio.create_task(_upsert_as(api, "bo@acme.com", uri)())
+        await asyncio.wait_for(embedding.wait(), 120)
+        assert _protectors(ch_client, api.org, ns, uri) == {f"human:{user}"}
+
+        out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
+        assert out["status"] == "completed", out
+        assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+
+        go.set()
+        written = await asyncio.wait_for(write, 120)
+    assert (written.outcome, written.revision) == ("published", 2)
+    assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+    assert _protector(api, uri) == "<erased>"
+    assert _left(await _census(api.org, "user_id", user)) == {}
+
+
+async def _step_beside_a_write(
+    api: _Api, user: str, uri: str, monkeypatch: Any, rewritten_once: Callable[[], Awaitable[None]]
+) -> tuple[Any, int]:
+    """A person's write of `uri` held under its document's claim, with the row read
+    under it, while `user`'s documents step runs in this process. Once the step waits on
+    that claim `rewritten_once` runs, inside this process's stores, and the write is let
+    go. (the write's answer, the versions the step rewrote)."""
+    from server.erasure.app import saga_steps
+    from server.knowledge.app import source_claims
+
+    claimed, go, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    heads_under_claim = source_claims.heads_under_claim
+
+    async def held_under_the_claim(*args: Any, **kw: Any) -> Any:
+        heads = await heads_under_claim(*args, **kw)
+        claimed.set()  # read under the claim; the row is stored once the step waits
+        await go.wait()
+        return heads
+
+    async def polled(_seconds: float) -> None:
+        waiting.set()  # the step found the write's claim live
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(source_claims, "heads_under_claim", held_under_the_claim)
+    async with stores():
+        write = asyncio.create_task(_upsert_as(api, "bo@acme.com", uri)())
+        await asyncio.wait_for(claimed.wait(), 120)
+        step = asyncio.create_task(
+            saga_steps._step_delete_documents_by_user(api.org, user, sleep=polled)
+        )
+        await asyncio.wait_for(waiting.wait(), 120)
+        # The first rewrite is in, and the step does not end while the write runs.
+        await rewritten_once()
+        assert not step.done()
+
+        go.set()
+        written = await asyncio.wait_for(write, 120)
+        return written, await asyncio.wait_for(step, 120)
+
+
+@pytest.mark.slow
+async def test_a_users_document_step_waits_for_a_write_under_its_claim_and_rewrites_again(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write holds its document's claim, with the row read under it, while a user's
+    documents step rewrites the protector's name in place: the write then stores the name
+    it read. The step waits for that claim, finds the name again and rewrites it, so it
+    ends only after the write and leaves no version that names the user. Under the
+    Postgres authority the case below runs the same step and asserts the head too."""
+    from server.core import pg
+
+    if pg.enabled():
+        pytest.skip("under Postgres the case below runs the same step and asserts the head too")
+    api, ns, user, uri = await _a_protected_doc(
+        control_plane_url, mint_test_token, monkeypatch, "erasewait"
+    )
+
+    async def rewritten_once() -> None:
+        assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+
+    written, rewritten = await _step_beside_a_write(api, user, uri, monkeypatch, rewritten_once)
+    assert rewritten == 2  # a version at each rewrite
+    assert (written.outcome, written.revision) == ("published", 2)
+    assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+    assert _protector(api, uri) == "<erased>"  # the version the write stored
+    assert _left(await _census(api.org, "user_id", user)) == {}
+
+
+async def _head(org: str, ns: str, uri: str) -> dict[str, Any]:
+    """The document's head row under the Postgres authority."""
+    async with pg.transaction() as conn:
+        row = await conn.fetchval(
+            "SELECT row FROM loom.knowledge_heads"
+            " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            org,
+            ns,
+            uri,
+        )
+    return dict(row)
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_document_step_waits_for_a_write_under_its_claim(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a write holds its document's claim, with the head
+    read under it, while a user's documents step rewrites the protector's name in the
+    head and on ClickHouse's versions: the write then commits the name it read as the
+    document's head. The step waits for that claim, finds the name in the head again and
+    rewrites it, so it ends only after the write, and the head and every ClickHouse
+    version hold `<erased>`. The test's own writes are published before the step runs,
+    so the step meets no delivery still owed."""
+    pg.enabled() or pytest.skip("this process does not run the Postgres authority")
+    api, ns, user, uri = await _a_protected_doc(
+        control_plane_url, mint_test_token, monkeypatch, "erasewaitpg"
+    )
+
+    async def rewritten_once() -> None:
+        head = await _head(api.org, ns, uri)
+        assert (int(head["revision"]), head["protected_by"]) == (1, "<erased>")
+        assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+
+    written, rewritten = await _step_beside_a_write(api, user, uri, monkeypatch, rewritten_once)
+    assert rewritten == 2  # a version at each rewrite
+    assert (written.outcome, written.revision) == ("published", 2)
+    async with stores():
+        head = await _head(api.org, ns, uri)
+    # The head is the version the write committed, with the name the step rewrote there.
+    assert (int(head["revision"]), head["protected_by"]) == (2, "<erased>")
+    assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+    assert _protector(api, uri) == "<erased>"
+    assert _left(await _census(api.org, "user_id", user)) == {}
 
 
 @pytest.mark.slow

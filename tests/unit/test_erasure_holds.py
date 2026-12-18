@@ -453,6 +453,8 @@ class _PgConn:
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         self.statements.append((sql, args))
+        if sql.startswith("SELECT namespace, source_uri FROM loom.knowledge_heads"):
+            return [{"namespace": "docs", "source_uri": "doc://named"}]
         return []
 
 
@@ -483,8 +485,12 @@ def test_the_postgres_people_scrub_keeps_a_held_documents_head(
     monkeypatch.setattr(steps_pg.pg, "wait_out", wait_out)
     held = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
     with mutations.doc_filter_scope(held):
-        asyncio.run(steps_pg.scrub_pg_document_people("o", ["ana"], before=None))
+        done = asyncio.run(steps_pg.scrub_pg_document_people("o", ["ana"], before=None))
     assert len(conn.statements) == 7  # the lock, then a head and an owed update per column
+    # The lock statement answers the addresses of the heads it locks, for the step to
+    # wait out their writes.
+    assert conn.statements[0][0].endswith("ORDER BY org, namespace, source_uri FOR UPDATE")
+    assert done == (0, [("docs", "doc://named")])
     for sql, args in conn.statements:
         assert "AND NOT (namespace, source_uri) IN (SELECT * FROM unnest(" in sql
         # Every placeholder has its argument, the held addresses last.

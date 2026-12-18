@@ -537,9 +537,13 @@ A text write runs in two parts (`server/knowledge/app/writes.py`):
    the claim.
 2. **Under the claim** (`commit_text`): it reads the head again with sequential
    consistency (`heads_under_claim`: one read of every source's version, without its
-   text, and the whole row only for a source whose version moved), plans again over a
-   head that moved, then inserts the chunk rows and the document row, stamped with a
-   version past the head and the revision one past it.
+   text, and the whole row only for a source whose version moved or whose row, as read
+   before the claim, names a person as its publisher, protector or hidden-text
+   reviewer), plans again over a head that moved, then inserts the chunk rows and the
+   document row, stamped with a version past the head and the revision one past it. A
+   user erasure writes `<erased>` over such a name in place, which moves no version, so
+   the row read again is what gives the new version the names the source holds under the
+   claim; the write plans nothing again for it.
 
 `knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
 claim hold over every source it writes, one insert of every chunk and one of every row.
@@ -724,7 +728,8 @@ One claim is three statements of the lease table (a read and an insert to take i
 delete to release it), one key each, and the head read under it reads five narrow columns
 of each source by key. A write of many sources takes the same three statements per wave
 of 100 keys and one head read for all of them; the whole row is read again only for a
-source that moved. On a single-node ClickHouse a claim and the head read under it take
+source that moved and for one that names a person as its publisher, protector or
+hidden-text reviewer. On a single-node ClickHouse a claim and the head read under it take
 about 30 ms, 65 ms at the 99th percentile (`tests/integration/test_source_claim_cost.py`
 prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
 `knowledge.delete` include. The embedding, which the claim does not cover, takes longer
@@ -1126,7 +1131,32 @@ documents other people wrote that name the user as `published_by`, `protected_by
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows
 first, so the document stays protected, its revision still reads as published from a
-draft and its reviewed hidden passages stay served. A note names no one for `<erased>`
+draft and its reviewed hidden passages stay served. The rewrite takes no claim and moves
+no version, so a write that read a name under its claim before the rewrite may store it
+after. The step therefore reads the addresses it rewrites (`documents_naming`, with the
+heads Postgres locked), waits for the writes that held the claim of one of them when the
+rewrite ended (until a read finds the claims free, and at most the claim's 60 seconds
+and a margin, since a claim is never renewed and one live after that was taken by a write
+that reads the rewritten row), then looks again and rewrites again until a read finds no
+version that names the user. The rewrite counts the versions it rewrites with sequential
+consistency, as the address read does. While a document still names the user after three
+rewrites the step fails: the erasure stops there, runs no later step in that attempt, is
+retried by `erasure_recovery` and ends abandoned after 5 attempts, and the server log
+names how many addresses still name the user and their namespaces. A run of the step
+that finds no name waits for no write, a resumed one too: where the run before it
+stopped during a rewrite or the wait after it, and the resume comes within the claim's
+60 seconds and the margin of that rewrite's end, a write the stopped run met can store
+the name after the erasure, and `loom erasure-re-verify --completed-since … --resume`
+rewrites it. A write reads the
+rewritten row with sequential consistency under the ClickHouse authority; under the
+Postgres authority the head, rewritten first, answers for the name, and a source with no
+head or with a row newer than its head is read again with sequential consistency
+([storage authority](storage-authority.md#knowledge-documents)). `knowledge.move` writes
+its copy and its tombstone, and `knowledge.restore` the row it brings back, from the rows
+read under their claims. A write that replaces a live document under another address (a
+repository file's document under a new repository id) holds the claim of that address
+with its own, from its read of the former document to its insert, so the step waits for
+it too. A note names no one for `<erased>`
 (`mark_notes.actor_label`): an agent's refusal says only that the document is protected,
 and only an admin of the namespace removes the protection. Both predicates read a
 principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any
