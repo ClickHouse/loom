@@ -2919,6 +2919,45 @@ never from metadata; a message past the text the sweep reads counts unchecked fo
 source's reaction is still set, or when the source is gone or no longer active, cancels
 it once the reaction was cleared, and keeps it waiting while the controls cannot be read.
 
+### Archive import
+
+An archive import job (`loom.knowledge_source_archive_imports`,
+`server/knowledge/store/archive_imports.py`) records the import of a Slack workspace
+export, held as upload parts, at the addresses live sync writes. A job has one `job` row,
+written by its dry run and then by the sync worker alone, and one row per decision a
+person made on it (`preview`, `confirm`, `cancel`, `undo_preview`, `undo`), so a person's
+cancel never loses to a progress write. Its `index` row holds the thread index of the
+channel the import reads, and no job read returns it. One rule reads a job's state from
+these rows (`archive_jobs.effective_state`): a decision the worker has not acted on shows
+at once (a confirmed preview reads `queued`, a cancelled run `cancelling`, a confirmed
+undo `undo_queued`), an unconfirmed preview expires 24 hours after it ended, and a job
+waiting on the worker that has not moved for seven days reads `stalled`. The cancel a
+source's removal writes ends a job at once, since no turn of the source runs again. A
+state a later build writes counts as active, open and holding until it stalls. Nothing
+writes a job until every live process runs the table's migration
+(`archive_import.require_fleet`: 503 `OVERLOADED`, reason `rollout_incomplete`). A
+namespace erasure deletes its jobs, and a user erasure blanks the user's name on the
+decisions they made (`archive_imports.delete`).
+
+**Upload parts.** The originals sweep keeps the upload parts of a job that is
+previewing, previewed and unexpired, queued, running or cancelling
+(`archive_imports.ARCHIVE_HELD_SQL`, in both storage modes, since the job table is
+ClickHouse's), so a job outlives its uploads' expiry. The hold ends when the job ends, or
+once it has not moved for seven days.
+
+**Archived copies and live sync.** A copy an archive import wrote carries the job's id
+in its metadata (`source_import_job`, set only by the sync worker), which `every_copy`
+reads back as `import_job`. Live sync never reads such a copy again item by item: the
+reply rounds and the below-floor thread checks skip it, and its day stays out of the
+turn's day map, so the walk floor never drops to it and no listing rewrites or retires
+it from a partial answer. A `store_deleted` removal of it, which only says that the API
+no longer returns an old message, is dropped and counted, and the turn logs the count.
+Evidence about the channel still reaches it: a channel turned private or shared, or
+deleted, has its archived copies removed with the rest, a channel dropped from the source
+has them retired, and the opt-out reaction, the exclusion rules, retention, privacy
+removal and an admin's delete reach them as they reach any copy. A live write of the
+address drops the key, and the address is live sync's from then on.
+
 ### Token lanes
 
 A pass turns its sources in the rotation's order. Each run of consecutive Slack sources

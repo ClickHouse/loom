@@ -3499,6 +3499,46 @@ ENGINE = MergeTree
 ORDER BY (org, namespace, target_kind, target_key, agent, at)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_source_archive_imports
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_archive_imports
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `source_id` UUID,
+    `job_id` String,
+    `row_kind` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `state` LowCardinality(String) DEFAULT '',
+    `error` LowCardinality(String) DEFAULT '',
+    `paused_reason` LowCardinality(String) DEFAULT '',
+    `upload_ids` Array(UUID) DEFAULT [],
+    `part_sha256` Array(String) DEFAULT [],
+    `archive_bytes` UInt64 DEFAULT 0,
+    `channels` Array(String) DEFAULT [],
+    `since` Nullable(DateTime64(3, 'UTC')),
+    `until` Nullable(DateTime64(3, 'UTC')),
+    `team_id` String DEFAULT '',
+    `preview` String DEFAULT '{}',
+    `preview_sha256` String DEFAULT '',
+    `expires_at` Nullable(DateTime64(3, 'UTC')),
+    `counts` String DEFAULT '{}',
+    `checkpoint` String DEFAULT '{}',
+    `decided_by` String DEFAULT '',
+    `decided_sha256` String DEFAULT '',
+    `reason` LowCardinality(String) DEFAULT '',
+    `started_at` Nullable(DateTime64(3, 'UTC')),
+    `ended_at` Nullable(DateTime64(3, 'UTC')),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `changed_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_name, job_id, row_kind)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_source_changes
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_changes
 (

@@ -10470,6 +10470,25 @@ in ClickHouse as before.
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
 
+508. **Archive import jobs, the hold on their parts and the absence guard** (migration
+     `278_knowledge_source_archive_imports.sql`): N creates
+     `loom.knowledge_source_archive_imports`, which N-1 never reads. N's originals sweep
+     keeps the upload parts of an open job in both storage modes, and N's Slack turns never
+     remove or rewrite a copy an archive import wrote (`source_import_job`) on an absence
+     answer; `every_copy` reads one more metadata key, with no schema change. The table,
+     the hold and the guard ship together, and every writer of a job waits on
+     `archive_import.require_fleet`: 503 `OVERLOADED`, reason `rollout_incomplete`,
+     `retry_after_s` 30, until every live replica of every deployment runs migration 278
+     (`machines.fleet_at`; an unread fleet refuses). So no job or archived copy exists
+     while an N-1 sweep or turn runs. A job state or decision a later build writes counts
+     as active, open and holding until it stalls, so the caps and the hold fail closed. A
+     rollback past N is supported only while no job is open and no archived copy has been
+     written: N-1's sweep holds no part, and its turns guard no archived copy. An erasure
+     an N-1 build runs skips `archive_imports.delete`, and nothing repairs that afterwards;
+     the table holds the deciding principals' names, no memory content
+     ([document sources](document-sources.md#archive-import)). The mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

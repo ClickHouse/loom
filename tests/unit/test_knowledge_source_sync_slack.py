@@ -1,7 +1,7 @@
 """The sync turn of a `slack` source past its channel check: threads and channel-days
 written with turn maps and permalinks, leg 1 and the walk, the two answers a deletion
-needs, moved messages, the purge queues, stopped channels, the reply rounds and the
-errors that end one channel's legs, over a fake Slack (`tests.unit.slack_fake`) and
+needs, moved messages, the copies an archive import wrote, the purge queues, stopped
+channels, the reply rounds and the errors that end one channel's legs, over a fake Slack (`tests.unit.slack_fake`) and
 recording fakes of the document store."""
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import logging
 import time
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -235,8 +236,18 @@ def _row(uri: str, file_id: str, revision: str, md: Mapping[str, Any]) -> dict[s
         "last_message_ts": md["source_last_message_ts"],
         "first_message_at": md["source_first_message_at"],
         "listing_sha256": md["source_listing_sha256"],
+        "import_job": str(md.get("source_import_job") or ""),
         "searchable": "1",
     }
+
+
+ARCHIVE_JOB = "ai_" + "c" * 24
+
+
+def _archived(docs: _Docs, *uris: str) -> None:
+    """Stored copies as an archive import wrote them."""
+    for uri in uris:
+        docs.rows[uri]["import_job"] = ARCHIVE_JOB
 
 
 @pytest.fixture
@@ -482,6 +493,120 @@ def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(
         r for r in _requests_of(world, "conversations.history") if "inclusive" in r.url.params
     ]
     assert reread and reread[0].url.params["oldest"] == _ts(slack_domain.day_start(DAY.date()))
+
+
+# ---- archived copies --------------------------------------------------------------------
+
+
+def test_an_archived_thread_gone_from_the_listing_is_kept_and_never_asked_about(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived copy is removed on the API's absence answer: the API no
+    longer returning old history is no evidence it was deleted."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    world.slack.messages[DESIGN] = []
+    del world.slack.threads[(DESIGN, ts)]
+    world.advance(900)
+    result = _turn(world, src, monkeypatch)
+    assert docs.removals == [] and result.removed == 0 and uri in docs.rows
+    assert not _requests_of(world, "conversations.replies")
+
+
+def test_an_archived_thread_whose_parent_was_deleted_is_kept_and_counted(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    # The listing shows the parent deleted and Slack has no replies for it: the two answers
+    # that remove a live copy.
+    parent = world.slack.threads.pop((DESIGN, ts))[0]
+    parent.update(subtype="tombstone", user="USLACKBOT", text="This message was deleted.")
+    world.advance(900)
+    with caplog.at_level(logging.INFO, logger=source_sync_slack.log.name):
+        _turn(world, src, monkeypatch)
+    assert docs.removals == [] and uri in docs.rows
+    assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]
+    assert "kept 1 archived copies the API no longer returns" in caplog.text
+
+
+def test_an_archived_day_missing_from_the_listing_is_never_read_again_or_removed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    world.slack.messages[DESIGN] = [_msg(DAY, "lunch?")]
+    _turn(world, src, monkeypatch)
+    day = _day_uri(DESIGN, DAY)
+    _archived(docs, day)
+    world.slack.messages[DESIGN] = []
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [] and docs.retired == [] and len(docs.items) == 1
+    reread = [
+        r for r in _requests_of(world, "conversations.history") if "inclusive" in r.url.params
+    ]
+    assert reread == []
+
+
+def test_an_archived_thread_below_the_floor_moves_no_walk_and_no_reply_round_reads_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived copy's day lowers the walk's floor or a reply round re-reads
+    it: an import reaches years past what the API answers."""
+    src = _added(world)
+    floor = slack_domain.read_floor(T0.isoformat(), 30)
+    assert floor is not None
+    old = _ts(floor - timedelta(days=400))
+    uri = _thread_uri(DESIGN, old)
+    docs.put(uri, f"{DESIGN}/{old}")
+    _archived(docs, uri)
+    result = _turn(world, src, monkeypatch)
+    oldest = [float(r.url.params["oldest"]) for r in _requests_of(world, "conversations.history")]
+    assert oldest and min(oldest) >= float(_ts(floor))
+    assert not _requests_of(world, "conversations.replies")
+    assert docs.removals == [] and uri in docs.rows and result.status == "ok"
+
+
+def test_a_live_write_takes_an_archived_address_over(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live listing wins: once live sync rewrites an archived thread, its copy is
+    followed as any other and goes when Slack answers twice that it is gone."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    reply = _msg(DAY + timedelta(hours=2), "one more", BEN, thread_ts=ts)
+    world.slack.threads[(DESIGN, ts)].append(reply)
+    world.slack.threads[(DESIGN, ts)][0].update(reply_count=2, latest_reply=reply["ts"])
+    world.advance(3601)
+    _turn(world, src, monkeypatch)
+    assert docs.written()[-1] == uri and docs.rows[uri]["import_job"] == ""
+    world.slack.messages[DESIGN] = []
+    del world.slack.threads[(DESIGN, ts)]
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("store_deleted", [uri])]
+
+
+def test_a_channel_made_private_removes_its_archived_copies(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    _archived(docs, _thread_uri(DESIGN, ts))
+    world.slack.channel(DESIGN, "design", private=True)
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("channel_change", [_thread_uri(DESIGN, ts)])]
 
 
 # ---- stopped channels and holds ---------------------------------------------------------

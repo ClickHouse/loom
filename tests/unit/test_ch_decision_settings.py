@@ -31,7 +31,7 @@ from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.store import source_retirements
+from server.knowledge.store import archive_imports, source_retirements
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -177,6 +177,7 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
+_JOB = "ai_" + "0" * 24
 
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -200,6 +201,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
+    "archive import jobs of a source": lambda c: archive_imports.jobs_of(
+        "acme", "docs", "chat", ch=c
+    ),  # type: ignore[arg-type]
+    "archive import jobs of an org": lambda c: archive_imports.active_in_org("acme", ch=c),  # type: ignore[arg-type]
+    "archive import copies": lambda c: archive_imports.import_copies(
+        "acme",
+        "docs",
+        "chat://acme/",
+        "src:chat",
+        _JOB,
+        after="",
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

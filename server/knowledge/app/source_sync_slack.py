@@ -239,6 +239,11 @@ class _Turn:
     removals: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Addresses this turn handed to removal or retired: never asked about again.
     gone: set[str] = field(default_factory=set)
+    # Addresses whose live copy an archive import wrote (`import_job`), read at turn start:
+    # an absence answer never removes them, and no per-item leg reads them again.
+    archived: set[str] = field(default_factory=set)
+    # The `store_deleted` removals of archived addresses this turn dropped.
+    archive_kept: int = 0
     stopped: bool = False
 
     @property
@@ -253,6 +258,10 @@ class _Turn:
         return slack_domain.read_floor(read_from, int(self.config["backfill_days"])) or self.now
 
     def remove(self, uri: str, *, cause: str, rule_id: str = "") -> None:
+        if cause == "store_deleted" and uri in self.archived:
+            # The API no longer returning old messages is no evidence about archived history.
+            self.archive_kept += 1
+            return
         if uri not in self.deferred and uri not in self.gone:
             self.removals.setdefault((cause, rule_id), []).append(uri)
             self.gone.add(uri)
@@ -321,6 +330,13 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state["slack_config"] = _config_copy(config)
     t = _turn_of(src, run, result, token, auth, detail, config, now, gate)
     await _legs(t)
+    if t.archive_kept:
+        log.info(
+            "slack source %s/%s: kept %d archived copies the API no longer returns",
+            src.namespace,
+            src.name,
+            t.archive_kept,
+        )
     result.complete = not _stop_now(t) and _request_served(t)
     return result
 
@@ -448,8 +464,12 @@ async def _read_channels(t: _Turn) -> None:
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
         t.all = await store.every_copy(t.src.org, *home(t.src))
+    t.archived = {c["source_uri"] for c in t.all if c.get("import_job")}
     t.stored = sync.index_with_room(t.result, [c for c in t.all if c.get("searchable")])
-    t.by_day = _by_day(t.stored.values())
+    # Archived copies stay out of the day map: the walk floor never drops to their days, and
+    # no listing reads their days again to rewrite or retire them from a partial answer.
+    # They stay in `stored`, so a live listing that reaches one rewrites it.
+    t.by_day = _by_day(c for c in t.stored.values() if c["source_uri"] not in t.archived)
     if not t.held.empty():
         t.deferred = await document_removals.deferred_uris(t.src.org, t.ns, source_name=t.src.name)
 
@@ -974,7 +994,7 @@ def _threads_below(
         uri = copy["source_uri"]
         if (_revision_time(copy) or t.now) < cutoff or copy["file_id"] in t.handled:
             continue
-        if uri in t.excluded or uri in t.deferred or uri in t.gone:
+        if uri in t.excluded or uri in t.deferred or uri in t.gone or uri in t.archived:
             continue
         found.append((a.thread_ts, copy))
     return sorted(found, key=lambda p: slack_domain.ts_key(p[0]), reverse=True)
@@ -1960,7 +1980,12 @@ async def _write(
         return sync.wait(f, t.result, f"write_failed:{type(e).__name__}", type(e).__name__)
     if written:
         # The turn's later legs (a walk over the days leg 1 listed) see this copy.
-        t.stored[str(f["id"])] = _row_of(f, uri, metadata)
+        row = _row_of(f, uri, metadata)
+        t.stored[str(f["id"])] = row
+        if row["import_job"]:
+            t.archived.add(uri)
+        else:
+            t.archived.discard(uri)  # a live write owns the address from now on
     if written and prior and not cut and _lost_by(prior, rendered):
         await _queue_purge(t, uri)
     return sync.counted(t.result, written)
@@ -1979,6 +2004,7 @@ def _row_of(f: dict[str, Any], uri: str, metadata: dict[str, Any]) -> dict[str, 
         "last_message_ts": metadata["source_last_message_ts"],
         "first_message_at": metadata["source_first_message_at"],
         "listing_sha256": metadata["source_listing_sha256"],
+        "import_job": str(metadata.get("source_import_job") or ""),
         "searchable": "1",
     }
 
@@ -2058,7 +2084,7 @@ def _rechecked(t: _Turn) -> list[dict[str, str]]:
         uri = copy["source_uri"]
         if a.channel_id in t.unreadable or uri in t.excluded or uri in t.deferred:
             continue
-        if uri in t.gone:
+        if uri in t.gone or uri in t.archived:
             continue
         if copy["file_id"] not in t.fetched and copy["file_id"] not in t.waiting:
             out.append(copy)

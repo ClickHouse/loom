@@ -289,6 +289,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `knowledge_mirrors` | `ReplacingMergeTree(version)` | `(org, namespace, mirror)` |  |  |  |
 | `knowledge_reports` | `ReplacingMergeTree(version)` | `(org, namespace, report_id)` |  |  |  |
 | `knowledge_schema_checks` | `MergeTree` | `(org, namespace, target_kind, target_key, agent, at)` |  |  |  |
+| `knowledge_source_archive_imports` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, job_id, row_kind)` |  |  |  |
 | `knowledge_source_changes` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, change_id)` |  |  |  |
 | `knowledge_source_controls` | `ReplacingMergeTree(version)` | `(org, namespace, source_name)` |  |  |  |
 | `knowledge_source_kept_items` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, item_id)` |  | `toDateTime(recorded_at) + toIntervalDay(90)` |  |
