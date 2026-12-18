@@ -3028,10 +3028,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
 
     # ---- chunking ----
-    # Tokens of the serving embedder in one window of a prose document, its context lines
-    # (title, description, section path) included (docs/architecture/chunking.md). A change
-    # past the embedder's limit less 10% is refused (422); a value above it after the
-    # embedder changed is used at that bound, with a warning at startup.
+    # Tokens of the serving embedder in one window of a prose document, context included;
+    # at most the embedder's limit less 10% (docs/architecture/chunking.md).
     knowledge_window_tokens_prose: Annotated[int, LIVE] = Field(default=400, ge=32)
     # Tokens in one window of source code, SQL or a configuration file, context included;
     # at most the embedder's limit less 10%.

@@ -1302,7 +1302,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
-| `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
+| `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of the whole chunk. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: only chunks whose source_uri starts with one of these prefixes. |

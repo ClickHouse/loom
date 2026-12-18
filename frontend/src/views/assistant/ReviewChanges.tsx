@@ -136,7 +136,7 @@ function SampleNote({ sample: s }: { sample: ChunkingSample }) {
   );
 }
 
-// What a measure a server a release behind does not send shows.
+// Shown for a measure a server a release behind does not send.
 const NOT_SENT = "—";
 
 const PREVIEW_ROWS: Array<[string, (s: ChunkStats) => string]> = [

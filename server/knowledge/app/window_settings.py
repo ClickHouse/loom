@@ -63,16 +63,21 @@ def window_setting(cls: ContentClass) -> int:
     return window_values()[setting_name(cls)]
 
 
-def window_budget(cls: ContentClass, counter: TokenCounter) -> int:
-    """The tokens one window of class `cls` holds under `counter`: its setting, at most the
-    bound."""
-    value, most = window_setting(cls), bound(counter)
+def _within(value: int, most: int | None) -> int:
+    """A window setting's `value` at most the bound `most` (None: no bound)."""
     return value if most is None else max(MIN_WINDOW_TOKENS, min(value, most))
 
 
+def window_budget(cls: ContentClass, counter: TokenCounter) -> int:
+    """The tokens one window of class `cls` holds under `counter`: its setting, at most the
+    bound."""
+    return _within(window_setting(cls), bound(counter))
+
+
 def window_budgets(counter: TokenCounter) -> dict[ContentClass, int]:
-    """`window_budget` of every class."""
-    return {cls: window_budget(cls, counter) for cls in CONTENT_CLASSES}
+    """`window_budget` of every class, the settings and the bound read once."""
+    values, most = window_values(), bound(counter)
+    return {cls: _within(values[setting_name(cls)], most) for cls in CONTENT_CLASSES}
 
 
 def window_spec(text: str, shape: TextShape, counter: TokenCounter) -> WindowSpec:

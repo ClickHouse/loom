@@ -23,6 +23,7 @@ Pure and I/O-free.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, replace
 
 from server.knowledge.domain import hidden_text
@@ -100,11 +101,13 @@ def _merge(locs: list[Locator]) -> Locator:
     )
 
 
-def _windows(b: Block, spec: WindowSpec, header: str) -> list[tuple[str, Locator, str, int]]:
-    """`b` cut into windows counted with `header`, as (text, locator, context, tokens); each
-    window's locator is its own line and char span when the block's text is its source
-    slice (it has char offsets and is not a heading, whose text is its cleaned title), the
-    block's otherwise."""
+def _windows(
+    b: Block, spec: WindowSpec, header: str, max_windows: int
+) -> list[tuple[str, Locator, str, int]]:
+    """`b` cut into windows counted with `header`, as (text, locator, context, tokens), at
+    most one past `max_windows`; each window's locator is its own line and char span when
+    the block's text is its source slice (it has char offsets and is not a heading, whose
+    text is its cleaned title), the block's otherwise."""
     out: list[tuple[str, Locator, str, int]] = []
     lines = Lines(b.text)
     for w in window_plan(
@@ -114,6 +117,7 @@ def _windows(b: Block, spec: WindowSpec, header: str) -> list[tuple[str, Locator
         budget_tokens=spec.budget_tokens,
         stride_share=spec.stride_share,
         header=header,
+        max_windows=max_windows,
     ):
         loc = b.locator
         if loc.char_start >= 0 and loc.line_start and b.type != "heading":
@@ -148,15 +152,22 @@ class _Packer:
     Blocks pack while a running estimate fits: the context's tokens plus each block's and
     two for its separator, which counts each block's special tokens again and so stays
     above the joined text's count. The joined text's exact count decides at the flush: a
-    group over the budget hands its last block to the next group until it fits."""
+    group over the budget hands its last block to the next group until it fits. A long
+    block's windows stop at the first chunk past `max_chunks` in all (`full`)."""
 
-    def __init__(self, fmt: str, spec: WindowSpec) -> None:
-        self.fmt, self.spec = fmt, spec
+    def __init__(self, fmt: str, spec: WindowSpec, max_chunks: int) -> None:
+        self.fmt, self.spec, self.max_chunks = fmt, spec, max_chunks
         self.count, self.budget = spec.counter.count_tokens, spec.budget_tokens
         self.chunks: list[StructuralChunk] = []
         self.group: list[Block] = []
         self.used = 0  # the group's estimated tokens
         self._headers: dict[tuple[str, ...], tuple[str, int]] = {}
+
+    @property
+    def full(self) -> bool:
+        """More chunks than `max_chunks`: a caller that refuses such an artifact packs no
+        more of it."""
+        return len(self.chunks) > self.max_chunks
 
     def header_of(self, b: Block) -> tuple[str, int]:
         """The context of `b`'s section, cut to fit, and its tokens."""
@@ -198,7 +209,8 @@ class _Packer:
 
     def windows(self, b: Block) -> None:
         """`b` as chunks of its windows."""
-        for text, loc, header, tokens in _windows(b, self.spec, self.header_of(b)[0]):
+        most = self.max_chunks - len(self.chunks)
+        for text, loc, header, tokens in _windows(b, self.spec, self.header_of(b)[0], most):
             self.emit([b], text, loc, header, tokens)
 
     def flush(self) -> None:
@@ -248,15 +260,21 @@ class _Packer:
         self.used += tokens - head
 
 
-def chunk_artifact(artifact: Artifact, *, spec: WindowSpec) -> list[StructuralChunk]:
+def chunk_artifact(
+    artifact: Artifact, *, spec: WindowSpec, max_chunks: int = sys.maxsize
+) -> list[StructuralChunk]:
     """Dense, ordered chunks of `artifact`, each within `spec`'s budget by its counter,
     its context included (`_Packer`). An artifact with no text blocks is no chunks; the
-    caller decides whether that is a failure."""
-    packer = _Packer(artifact.format, spec)
+    caller decides whether that is a failure. Packing stops once there are more chunks
+    than `max_chunks`, which a caller that refuses such an artifact passes so as not to
+    pack the rest of it."""
+    packer = _Packer(artifact.format, spec, max_chunks)
     # A heading whose section has no text of its own (a last heading, a heading
     # only document) is its own chunk, so its words stay searchable.
     bare: Block | None = None
     for b in artifact.blocks:
+        if packer.full:
+            return packer.chunks
         if b.type == "heading":
             packer.flush()
             if bare is not None and b.depth <= bare.depth:

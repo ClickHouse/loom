@@ -72,10 +72,6 @@ log = logging.getLogger(__name__)
 # Guarded(section, read, default): one section's read, a failure in `skipped`.
 Guarded = Callable[[str, Callable[[], Awaitable[Any]], Any], Awaitable[Any]]
 
-# A sampled text document longer than this is not read; an ingested document whose stored
-# artifact is larger is not either. Both count as `unread`.
-MAX_DOCUMENT_CHARS = 2_000_000  # not a setting: bounds one request's memory
-MAX_ARTIFACT_BYTES = 8 * 1024 * 1024  # not a setting: bounds one request's memory
 # The most the whole sample loads: characters of text plus bytes of artifact. It bounds
 # one call's memory and the CPU of its cuts: each window tried (the current one, the
 # largest allowed and up to four candidates) counts each loaded character about a dozen
@@ -84,6 +80,11 @@ MAX_ARTIFACT_BYTES = 8 * 1024 * 1024  # not a setting: bounds one request's memo
 # smallest, under a second with a hosted embedder's estimate. A document past it counts
 # as `unread`.
 MAX_SAMPLE_CHARS = 1024 * 1024  # not a setting: bounds one viewer call's memory and CPU
+# A sampled text document longer than this is not read, nor an ingested document whose
+# stored artifact is larger; both count as `unread`. A quarter of the sample, so no one
+# document takes all of it, and a text too long to load never spends any of it.
+MAX_DOCUMENT_CHARS = MAX_SAMPLE_CHARS // 4  # not a setting: derived from the sample's
+MAX_ARTIFACT_BYTES = MAX_SAMPLE_CHARS // 4  # not a setting: derived from the sample's
 # The sections-cut rule: a window cutting more than this share of the sampled sections
 # drafts a larger one, which must cut at most this share. A change is a new rule version.
 CUT_SHARE = 0.25  # not a setting: the rule's threshold, versioned with it

@@ -4480,7 +4480,7 @@
           "default": 400,
           "minimum": 32,
           "type": "integer",
-          "description": "Tokens of the serving embedder in one window of a prose document, its context lines (title, description, section path) included (docs/architecture/chunking.md). A change past the embedder's limit less 10% is refused (422); a value above it after the embedder changed is used at that bound, with a warning at startup."
+          "description": "Tokens of the serving embedder in one window of a prose document, context included; at most the embedder's limit less 10% (docs/architecture/chunking.md)."
         },
         "knowledge_window_tokens_tables": {
           "default": 400,

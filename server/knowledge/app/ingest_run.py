@@ -606,7 +606,9 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     metadata = _transcript_metadata(job, c.turn_map)
     embedder = get_embedder()
     spec = _spec(job, c.text, title, metadata, embedder)
-    chunks = await asyncio.to_thread(chunk_document, c.text, spec=spec)
+    chunks = await asyncio.to_thread(
+        chunk_document, c.text, spec=spec, max_chunks=settings.knowledge_ingest_max_chunks
+    )
     parsed = Parsed(
         artifact=artifact,
         rendered=rendered,
@@ -676,16 +678,14 @@ async def _suppression_unchanged(job: dict[str, Any], kept: Suppressed) -> None:
 async def _with_artifact(job: dict[str, Any], parsed: Parsed) -> Parsed:
     """`parsed` with its artifact stored as an original of its own (content-addressed,
     like the upload), once its chunks are known to fit: JobFailed `no_text` or
-    `too_large` otherwise."""
+    `too_large` otherwise (chunking stopped past the cap, so it names no count)."""
     from server.knowledge.store import blobs
 
     if not parsed.chunks:
         raise JobFailed("no_text", "the file holds no text to index")
-    if len(parsed.chunks) > settings.knowledge_ingest_max_chunks:
+    if len(parsed.chunks) > (cap := settings.knowledge_ingest_max_chunks):
         raise JobFailed(
-            "too_large",
-            f"{len(parsed.chunks)} chunks; this deployment publishes at most "
-            f"{settings.knowledge_ingest_max_chunks} per source",
+            "too_large", f"more than the {cap} chunks this deployment publishes per source"
         )
     await _current(job)  # an erased job stores no extracted text
     sha = await blobs.put(
@@ -713,7 +713,9 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     admission = await _admitted(job, rendered.content)
     embedder = get_embedder()
     spec = _spec(job, rendered.content, job["title"], job["metadata"], embedder)
-    chunks = await asyncio.to_thread(chunk_artifact, artifact, spec=spec)
+    chunks = await asyncio.to_thread(
+        chunk_artifact, artifact, spec=spec, max_chunks=settings.knowledge_ingest_max_chunks
+    )
     parsed = Parsed(
         artifact=artifact,
         rendered=rendered,
@@ -918,11 +920,19 @@ def _chunk_rows(
     )
 
 
+def _count_windows(content_class: str, windows: int) -> None:
+    """loom.knowledge.windows for a version whose row is in, of the windows this run
+    planned for it: one document, one class ('' when it planned none)."""
+    if content_class:
+        metrics.record_knowledge_windows(content_class, windows)
+
+
 async def _publish(
     job: dict[str, Any], parsed: Parsed, vectors: list[list[float]], lease: Any
 ) -> tuple[dict[str, Any], int]:
-    """Insert the new version and switch the document to it; returns the job
-    row as saved and the revision."""
+    """Insert the new version and switch the document to it, its windows counted once
+    its row is in (`_with_artifact` refused a job with no chunks); returns the job row
+    as saved and the revision."""
     # not served: a write's prior row; the write serves no text
 
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
@@ -969,11 +979,13 @@ async def _publish(
                 landed = await _insert_document(row, prior, parsed.admission)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
+                _count_windows(parsed.chunks[0].content_class, len(parsed.chunks))
                 await discussion_writes.record_turn_map(row, parsed.turn_map)  # never raises
                 await _audit_suppressed(row, parsed)  # never raises
                 await document_effects.after_publish(effects)
                 raise  # `_AfterRow`: `_finish_published` writes a map that did not land
             in_flight, published = False, True
+            _count_windows(parsed.chunks[0].content_class, len(parsed.chunks))
             await _row_effects(row, parsed, effects, landed=landed, visible=visible)
     except asyncio.CancelledError:
         if in_flight:  # stopped (a pass deadline, a shutdown) with the insert in flight
@@ -1220,8 +1232,6 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         job, revision = await _publish(job, parsed, vectors, lease)
     except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
         return await _after_failure(job, e)
-    # Published: `_with_artifact` refused a job with no chunks.
-    metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
     state = "ready" if parsed.artifact.coverage.complete else "partial"
 
     await _save(
@@ -1532,11 +1542,11 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
                 landed = await _insert_document(row, head, admission, rechunked=rechunked)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
+                _count_windows(recut, chunks)
                 await document_effects.after_publish(effects)
                 raise
             in_flight, published = False, True
-            if recut:
-                metrics.record_knowledge_windows(recut, chunks)
+            _count_windows(recut, chunks)
             if landed:
                 await document_effects.after_publish(effects)
     except asyncio.CancelledError:

@@ -1617,6 +1617,24 @@ def test_a_publish_whose_retirement_failed_records_its_anchors(
     assert recorded == [("knowledge.ingest", d["version"]) for d in world.documents]
 
 
+def test_each_published_version_counts_its_windows_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The windows of a version whose row is in are counted once, by its class, also
+    when the retirement after its row failed."""
+    from server.observability import metrics
+
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(metrics, "record_knowledge_windows", lambda *a: counted.append(a))
+    first = _ingest(world, _upload(world))
+    assert _run(world, first) == "ready"
+    world.fail_retire_older = RuntimeError("a defect")
+    second = _ingest(world, _upload(world))
+    assert _run(world, second) == "ready"
+    chunks = [world.job(j)["chunks"] for j in (first, second)]  # type: ignore[index]
+    assert counted == [("code", n) for n in chunks] and all(chunks)
+
+
 def test_a_failed_retirement_is_reported_with_its_own_cause_chain(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -35,9 +35,9 @@ async def sample_documents(
     class is judged by), the length of its text (`chars`), its format and stored artifact
     (`artifact_sha256`, set when knowledge.ingest stored one, which is cut instead of the
     text) and, for a document with no artifact whose text is no longer than `max_chars`
-    and, with the shorter texts before it in sample order, no longer than `total_chars`,
-    its text (`text`, else ''). The pick reads only the sort key; the text is read for the
-    picked documents alone."""
+    and, with every such text before it in sample order, no longer than `total_chars`, its
+    text (`text`, else ''): a text past `max_chars` spends none of the total. The pick
+    reads only the sort key; the text is read for the picked documents alone."""
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, title, description, metadata, blob_content_type,

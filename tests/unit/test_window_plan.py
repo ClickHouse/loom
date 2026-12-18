@@ -13,6 +13,7 @@ import pytest
 from server.core.token_counter import TRUNCATION_MARK
 from server.knowledge.domain.chunking import (
     HEADER_MAX_SHARE,
+    MAX_CHARS_PER_TOKEN,
     MIN_WINDOW_TOKENS,
     Window,
     chunk_document,
@@ -131,6 +132,17 @@ def test_dense_text_with_no_space_is_windowed_within_the_budget() -> None:
     assert len(windows) > 5 and all(w.tokens <= 40 for w in windows)
     # Its sentence ends are boundaries too.
     assert any(text[w.end - 1] == "。" for w in windows[:-1])
+
+
+def test_a_word_longer_than_any_window_ends_each_window_at_the_search_s_reach() -> None:
+    """One token of 100,000 characters by the test tokenizer: each window fits, and its
+    end is searched no further than MAX_CHARS_PER_TOKEN characters per token of budget."""
+    text = "a" * 100_000
+    budget = 64
+    windows = _plan(text, budget)
+    _assert_covers(text, windows)
+    assert len(windows) > 10 and all(w.tokens <= budget for w in windows)
+    assert all(w.end == w.start + budget * MAX_CHARS_PER_TOKEN for w in windows[:-1])
 
 
 def test_a_passage_apart_is_windowed_on_its_own() -> None:

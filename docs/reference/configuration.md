@@ -1119,7 +1119,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE` | `int` | `400` | live | Tokens of the serving embedder in one window of a prose document, its context lines (title, description, section path) included (docs/architecture/chunking.md). A change past the embedder's limit less 10% is refused (422); a value above it after the embedder changed is used at that bound, with a warning at startup. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE` | `int` | `400` | live | Tokens of the serving embedder in one window of a prose document, context included; at most the embedder's limit less 10% (docs/architecture/chunking.md). |
 | `LOOM_KNOWLEDGE_WINDOW_TOKENS_CODE` | `int` | `400` | live | Tokens in one window of source code, SQL or a configuration file, context included; at most the embedder's limit less 10%. |
 | `LOOM_KNOWLEDGE_WINDOW_TOKENS_TABLES` | `int` | `400` | live | Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table rows), context included; at most the embedder's limit less 10%. |
 | `LOOM_KNOWLEDGE_WINDOW_TOKENS_CHAT` | `int` | `400` | live | Tokens in one window of a chat thread, context included; at most the embedder's limit less 10%. |

@@ -114,8 +114,9 @@ once the rollout is done.
 
 - CJK text holds more tokens per character, so a CJK document makes more windows than
   prose of the same length and reaches `knowledge_ingest_max_chunks` sooner. A text
-  write stops planning at the first window past that cap and is refused (422,
-  `too_large`), so a text that cannot be stored costs no more counting.
+  write and an ingest job stop planning at the first chunk past that cap and refuse the
+  source (422 or a failed job, `too_large`), so a source that cannot be stored costs no
+  more counting.
 - A window fits by Loom's count with the embedder's tokenizer, or by the count a hosted
   embedder is sized with ([input limits](llm-architecture.md#input-limits)); the 10%
   margin and that embedder's own margin cover the difference. Without the tokenizer

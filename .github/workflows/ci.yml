@@ -445,9 +445,9 @@ jobs:
     name: document windows under the local models' tokenizers
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The local_model cases skip where the tokenizer library or a local model's pinned
-    # tokenizer files are absent; LOOM_TEST_REQUIRE_LOCAL_MODEL=1 turns that skip into a
-    # failure here.
+    # The local_model cases skip where the local embedder's libraries or a local model's
+    # pinned tokenizer files are absent; LOOM_TEST_REQUIRE_LOCAL_MODEL=1 turns that skip
+    # into a failure here.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

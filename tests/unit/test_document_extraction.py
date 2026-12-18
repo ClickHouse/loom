@@ -398,6 +398,28 @@ def test_blocks_of_one_section_pack_while_they_fit_the_window() -> None:
     assert [c.tokens for c in chunks] == [26, 26, 14]
 
 
+def test_packing_stops_at_the_first_chunk_past_the_most() -> None:
+    """A caller that refuses an artifact past a chunk count packs only one chunk past it,
+    whether its chunks are blocks or the windows of one long block."""
+    spec = window_spec(64)
+    statements = tuple(
+        Block(
+            id=f"b{i}",
+            type="sql_statement",
+            text=f"SELECT {i};",
+            locator=Locator(line_start=i + 1, line_end=i + 1),
+        )
+        for i in range(30)
+    )
+    sql = _read(Artifact("sql", "q", "1", statements, Coverage("statements", 30, 30)))
+    body = "\n".join(f"line {i:03d} of the long section" for i in range(1, 200))
+    long = _read(extract(f"# Long\n\n{body}\n".encode(), "long.md"))
+    for a in (sql, long):
+        whole = structural.chunk_artifact(a, spec=spec)
+        assert len(whole) > 10
+        assert structural.chunk_artifact(a, spec=spec, max_chunks=3) == whole[:4]
+
+
 # ---- implied end tags, fences, quoted keys, comment attribution --------------
 
 

@@ -3629,10 +3629,8 @@ settings:
 
   # --- chunking ---
 
-  # Tokens of the serving embedder in one window of a prose document, its context lines
-  # (title, description, section path) included (docs/architecture/chunking.md). A
-  # change past the embedder's limit less 10% is refused (422); a value above it after
-  # the embedder changed is used at that bound, with a warning at startup. [live]
+  # Tokens of the serving embedder in one window of a prose document, context included;
+  # at most the embedder's limit less 10% (docs/architecture/chunking.md). [live]
   # knowledge_window_tokens_prose: 400
 
   # Tokens in one window of source code, SQL or a configuration file, context included;
