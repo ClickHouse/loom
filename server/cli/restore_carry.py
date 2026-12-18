@@ -174,23 +174,16 @@ _BELOW = (
 # digests of what it holds beside it, or else the row it names in turn, which a later
 # move, or a redirect a move left that was deleted since, still serves from. With its
 # key and version, which tell a move's own tombstone (`_moves`).
-_MOVED_HEADS = (
+_MOVED_TO = (
     "SELECT namespace, toString(memory_id) AS mid, agent, user_id, session_id, memory_key, "
     "version, isNotNull(tombstoned_at) AS gone, "
     "isNull(tombstoned_at) AND isNull(redacted_at) AS live, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory FINAL "
-    "WHERE org = {{org:String}} AND "
+    "WHERE org = {{org:String}} AND (namespace, agent, user_id, session_id, "
+    "toString(memory_id)) IN {{ids:Array(Tuple(String, String, String, String, String))}}"
 )
-_MOVED_TO = (
-    _MOVED_HEADS + "(namespace, agent, user_id, session_id, toString(memory_id)) IN "
-    "{{ids:Array(Tuple(String, String, String, String, String))}}"
-)
-# The same by namespace and memory id alone, under any identity (`_held_elsewhere`).
-_MOVED_ACROSS = (
-    _MOVED_HEADS + "(namespace, toString(memory_id)) IN {{ids:Array(Tuple(String, String))}}"
-)
-# The same of the ids with no live head: a fresh row may have taken a key the id
+# As `_MOVED_TO`, of the ids with no live head: a fresh row may have taken a key the id
 # left, a move's on or a delete's, so the last row of the id at each key it held is read
 # from the history, which serves nothing (`_moved_heads`).
 _MOVED_LEFT = (
@@ -202,6 +195,16 @@ _MOVED_LEFT = (
     "toString(memory_id)) IN {{ids:Array(Tuple(String, String, String, String, String))}} "
     "ORDER BY version DESC LIMIT 1 BY namespace, memory_id, agent, user_id, session_id, "
     "memory_key"
+)
+# The identities whose rows, a head or any version, hold each of a list of memory ids in
+# its namespace (`_holders`).
+_HOLDERS = (
+    "SELECT DISTINCT namespace, agent, user_id, session_id, toString(memory_id) AS mid "
+    "FROM (SELECT namespace, agent, user_id, session_id, memory_id FROM loom.memory_versions "
+    "WHERE org = {org:String} AND (namespace, toString(memory_id)) IN "
+    "{ids:Array(Tuple(String, String))} UNION ALL SELECT namespace, agent, user_id, "
+    "session_id, memory_id FROM loom.memory FINAL WHERE org = {org:String} AND "
+    "(namespace, toString(memory_id)) IN {ids:Array(Tuple(String, String))})"
 )
 # The point refusals of a page of `_UNHASHED`: of each tombstone's own identity and the
 # hash of its value, as `_DELETES` matches them.
@@ -990,16 +993,15 @@ async def _moved_heads(
     from the history too (`_MOVED_LEFT`). A move writes its row under the source's own
     identity (`move._destination_input`), and a namespace restored from another, or into
     itself under another agent, keeps the memory ids under other identities, so the move's
-    own identity is read; an id no row of it holds is one a merge named, the writer's row
-    under another of its agents or sessions (`_held_elsewhere`). One that leads to no live
-    head, deleted or gone, is left out."""
+    own identity is read. An id no row of it holds, one a merge or a duplicate's write
+    named under another identity, is followed under the one identity that holds it
+    (`_holders`). One that leads to no live head, deleted or gone, is left out."""
     from server.core.repo_base import query_all_sliced
     from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
     from server.memory.store.sql import SERVED_VALUE
 
     digests = {"served": SERVED_VALUE, "quotes": QUOTES_DIGEST, "terms": TERMS_DIGEST}
     sql, history = _MOVED_TO.format(**digests), _MOVED_LEFT.format(**digests)
-    across = _MOVED_ACROSS.format(**digests)
     live: dict[_Moved, dict[str, Any]] = {}
     moved: dict[_Moved, set[_Hop]] = {}
     frontier, seen = set(starts), set(starts)
@@ -1012,15 +1014,15 @@ async def _moved_heads(
             params = {"org": org, "ids": missing}
             for r in await query_all_sliced(ch, history, params, "ids"):
                 found.setdefault(_moved(r, r["mid"]), []).append(r)
-        if unheld := [a for a in frontier if a not in found]:
-            found |= await _held_elsewhere(ch, org, unheld, across)
+        unheld = [a for a in frontier if a not in found]
+        holders = await _holders(ch, org, unheld) if unheld else {}
         left: list[tuple[_Moved, dict[str, Any]]] = []
         for at in frontier:
             rows = found.get(at, [])
             if head := next((r for r in rows if r["live"]), None):
                 live[at] = head
             else:
-                moved[at] = set()
+                moved[at] = {(holders[at], "")} if at in holders else set()
                 left += [(at, r) for r in rows if r["moved_to"]]
         for at, hop in await _hops(ch, org, left):
             moved[at].add(hop)
@@ -1037,27 +1039,25 @@ async def _moved_heads(
     return {at: head for at in starts if (head := lead(at, {at}, frozenset())) is not None}
 
 
-async def _held_elsewhere(
-    ch: Any, org: str, unheld: list[_Moved], sql: str
-) -> dict[_Moved, list[dict[str, Any]]]:
-    """The store's heads of each of `unheld`, ids no row of the move's identity holds,
-    under the one other identity that holds the id. A move whose write merged into a
-    row of the writer's names that row (`move._destination_id`), which may be another
-    agent's or session's of the same user. An id two identities hold, as in a namespace
-    restored into itself under another agent, gets none: no row tells which the move
-    named, and the move reads as a delete."""
+async def _holders(ch: Any, org: str, unheld: list[_Moved]) -> dict[_Moved, _Moved]:
+    """Each of `unheld`, ids no row of the identity it was named under holds, under the
+    one other identity whose rows, a head or any version, hold it, which the chain is
+    followed under (`_moved_heads`). A move whose write merged into another row names
+    that row (`move._destination_id`), and a duplicate names its canonical, either under
+    another agent, session or user whose rows the write's conflict scope reaches. An id
+    two identities hold, as in a namespace restored into itself under another agent, gets
+    none: no row tells which one was named, and the chain ends there."""
     from server.core.repo_base import query_all_sliced
 
     params = {"org": org, "ids": sorted({(at[0], at[4]) for at in unheld})}
-    held: dict[tuple[str, str], dict[_Moved, list[dict[str, Any]]]] = {}
-    for r in await query_all_sliced(ch, sql, params, "ids"):
-        by_identity = held.setdefault((str(r["namespace"]), str(r["mid"])), {})
-        by_identity.setdefault(_moved(r, r["mid"]), []).append(r)
-    found: dict[_Moved, list[dict[str, Any]]] = {}
+    held: dict[tuple[str, str], set[_Moved]] = {}
+    for r in await query_all_sliced(ch, _HOLDERS, params, "ids"):
+        held.setdefault((str(r["namespace"]), str(r["mid"])), set()).add(_moved(r, r["mid"]))
+    holders: dict[_Moved, _Moved] = {}
     for at in unheld:
-        if len(rows := held.get((at[0], at[4]), {})) == 1:
-            (found[at],) = rows.values()
-    return found
+        if len(ids := held.get((at[0], at[4]), set())) == 1:
+            (holders[at],) = ids
+    return holders
 
 
 async def _hops(
@@ -1070,7 +1070,7 @@ async def _hops(
     of a redirect a move left, which nothing stored tells apart, its own value's: a
     duplicate holds a value of its own, which the head it names need not serve. One that
     holds no hash of its value leads nowhere. Each is read under the row's own identity,
-    and under another only when none of its own holds the id (`_held_elsewhere`)."""
+    and under another only when none of its own holds the id (`_holders`)."""
     from server.memory.domain.redaction_lineage import is_content_hash
 
     gone = [(_key_version(r, r["version"]), str(r["moved_to"])) for _, r in left if r["gone"]]

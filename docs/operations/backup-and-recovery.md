@@ -935,8 +935,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   refusal is read as a delete. Neither holds for the tombstone `memory.move` wrote of the
   key it moved, whose row names the row it moved to (`duplicate_of`) where the version
   below it names none or another, when that row, followed through each later move under
-  the identity it moved in (or the one other agent or session of the writer that holds the
-  row a merge named), leads to a live head the store still serves: the writer deleted no value
+  the identity it moved in (or, when no row of it holds the row a merge or a duplicate's
+  write named, the one other identity that does), leads to a live head the store still
+  serves: the writer deleted no value
   of that key, and a copy from before the move keeps the key, whatever value it holds
   there. A delete of a duplicate, or of the redirect a move left, whatever its status
   since, keeps the row's `duplicate_of` on both versions and reads as a delete; nothing
@@ -1039,13 +1040,15 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   blacklist patterns, grant subjects, the actors and requesters of the removals and the
   reasons given for redactions and patterns: keep it as you keep the blacklist, off the
   machine with the backup.
-- `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again in the restored
+- `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again
+  in the restored
   copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
   is checked against the copy whatever its time: a write lands a while after it draws its
   time, and a step writes only what the copy does not hold. An erasure is run again when
   it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) and 5 seconds, the
   bound on two clocks' skew, before `--point` on, to the second: its completion is
-  stamped on the clock of the process that ran it. `--point` is the time the backup started, in UTC when it carries no offset; an
+  stamped on the clock of the process that ran it. `--point` is the time the backup
+  started, in UTC when it carries no offset; an
   earlier time runs again an erasure that completed in between, which deletes what its
   user wrote after it, and a later one is refused when the copy holds no completed row of
   an erasure it would skip. Take it from the backup's own record: the backup tool's, or
@@ -1053,7 +1056,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   lists only the operations since the server last started).
   `--backup-end` is the time the backup finished, from the same record (`end_time`); a
   `dev/backup_loom.py` dump's `backup_at` in its manifest is stamped after its last table,
-  its end; the dump records no start, so its `--point` is a time noted before starting it. When the record gives no exact end, pass a time no earlier: an end too early
+  its end; the dump records no start, so its `--point` is a time noted before starting
+  it. When the record gives no exact end, pass a time no earlier: an end too early
   runs every step of a session erasure whose census fell while the backup ran, which
   deletes a turn written since, and one too late leaves more of them to the operator. An
   end before `--point` or after the file's export is refused.
@@ -1073,7 +1077,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `erasure.request` sent again for it would. A checkpoint later than `--backup-end`'s
   whole second and those 5 seconds is in no copy of that backup: the apply and its dry
   run refuse it, with `--checkpoints-after-point` too, and name it, for a wrong
-  `--backup-end` or a store that is not that backup's copy. A session's saga runs every step again: it fences no
+  `--backup-end` or a store that is not that backup's copy. A session's saga runs every
+  step again: it fences no
   write, so the copy holds the turns written after a step ran, which its last run
   deleted. One whose latest census, the file's `verified_at`, found the session empty
   more than 5 seconds, the bound on two clocks' skew, before `--point`'s whole second
@@ -1096,7 +1101,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   up to a second), the backup ran: it copies
   its tables one after another, so no clock tells whether it copied the session's turns
   before or after the last run deleted them, with a turn written since, and a completed
-  row that names that census shows only that the backup copied the ledger after it. When the copy holds a row of the session, a turn
+  row that names that census shows only that the backup copied the ledger after it. When
+  the copy holds a row of the session, a turn
   that run deleted or one written since, the entry is not carried: the apply runs no step,
   writes nothing for it and exits 3. An `erasure.request` sent again for the session the
   record's line of that erasure names deletes every row of it the copy holds, a turn
@@ -1123,7 +1129,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   without a receipt then leaves the ledger, and a later export refuses on its start. A
   restore of a backup taken before the apply replaces the
   checkpoint: the saga's runs there count the session again and run the steps its census
-  reopens. A delete of the session while the checkpoint is open opens a saga of its own. A Lite copy of a stopped directory shows no checkpoint after
+  reopens. A delete of the session while the checkpoint is open opens a saga of its own. A
+  Lite copy of a stopped directory shows no checkpoint after
   the point. One an apply of
   the file completed is not counted. The dry run does not run the erasures, so it lists
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
@@ -1169,7 +1176,8 @@ whose call gave it the same mark, else by its time; or when a failed apply's cal
 it. The apply also writes each refusal fingerprint the copy does not hold for the
 identity that recorded it, adds a pattern the copy does not hold under its own id and
 author, and revokes a grant the copy holds live, skipping one an earlier entry's revoke
-of the same account took, which the dry run lists as it would issue it. The erasure runs past the steps the copy's ledger shows done
+of the same account took, which the dry run lists as it would issue it. The erasure runs
+past the steps the copy's ledger shows done
 more than the clocks' skew before the point, with the counts they saved, and leaves out
 the external backends and a pre-copy of `loom authority migrate`, which the restore did
 not bring back. An erasure
@@ -1202,7 +1210,8 @@ receivers heard of each when the store made it. A completed erasure run again an
 `memory.erased` under its first event id, which a receiver drops as a repeat. A version
 an earlier entry's redaction marked, a copy on its key or a profile version built from
 its memory, gets its own `memory.redact` row too. It prints one line per entry from
-twice the write limit and the clocks' skew before the point, and one for each earlier entry it issues, does
+twice the write limit and the clocks' skew before the point, and one for each earlier
+entry it issues, does
 not carry or that fails, with a count of the rest; a pattern is named by its id, never its text. It exits
 1 when one failed, after running the rest; run again, it issues only what the copy still
 lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census of

@@ -4676,8 +4676,13 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     under its own identity leads to no live head, and kY, kZ's move and kZ2 are deletes.
     kAA's move merged into the writer's live row in another session, which its tombstone
     names: no row of its own session holds that id, one other does, and kAA is kept. kAC's
-    names an id two sessions hold live, which no row tells apart: a delete. Those that
-    name a row are read a page a row."""
+    names an id two sessions hold live, which no row tells apart: a delete. kAH merged
+    into a row of another session that moved on since, a fresh row taking its key: that
+    session's chain is followed, and kAH is kept. kAI merged into a row of another
+    session, which agent b's restored copy holds too; that session's own chain ended in a
+    delete: two identities hold the id, and kAI is a delete. kAE moved to kAF, a
+    duplicate of kAG in another session, which serves its value, and the writer deleted
+    kAF: kAE is kept, and kAF is a delete. Those that name a row are read a page a row."""
     from server.core import ch_stream
     from tests.unit import clickhouse_local
 
@@ -4696,6 +4701,10 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     m_y, m_z, m_z2, m_z3, m_z4, m_zb = (str(uuid.UUID(int=i)) for i in range(107, 113))
     b = {"agent": "b"}
     m_aa, m_ab, m_ac, m_ad = (str(uuid.UUID(int=i)) for i in range(113, 117))
+    m_ah, m_ah1, m_ah2, m_ai, m_ai1, m_ai2 = (str(uuid.UUID(int=i)) for i in range(117, 123))
+    m_ae, m_af, m_ag, m_f3, m_f4 = (str(uuid.UUID(int=i)) for i in range(123, 128))
+    s5, s6, s7 = ({"session_id": s} for s in ("s5", "s6", "s7"))
+    as_dup = {"status": "duplicate", "duplicate_of": m_ag}
     duplicate = {"status": "duplicate", "duplicate_of": m_x}
     gone = {"tombstoned_at": "2026-01-01 00:00:02"}
     unhashed = {"value": json.dumps("text g")}
@@ -4739,6 +4748,16 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "k9", m_ab, 1, beta, session_id="s2"),
         moved("kAC", m_ac, 2, beta, m_ad),
         *(_version_row("ns1", "k9", m_ad, 1, beta, session_id=s) for s in ("s3", "s4")),
+        moved("kAH", m_ah, 2, beta, m_ah1),
+        _version_row("ns1", "k11", m_f3, 3, "d" * 64, **s6),
+        _version_row("ns1", "k12", m_ah2, 1, beta, **s6),
+        moved("kAI", m_ai, 2, beta, m_ai1),
+        _version_row("ns1", "k13", m_ai1, 1, beta, **s7, **b),
+        _version_row("ns1", "k13", m_f4, 3, "d" * 64, **s7),
+        _version_row("ns1", "k14", m_ai2, 2, beta, **s7, **gone),
+        moved("kAE", m_ae, 2, beta, m_af),
+        _version_row("ns1", "kAF", m_af, 2, beta, **gone, **as_dup),
+        _version_row("ns1", "kAG", m_ag, 1, beta, **s5),
     ]
     versions = [
         _version_row("ns1", "kA", m_a, 1, alpha),
@@ -4779,6 +4798,14 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kZ", m_z, 1, beta, **b),
         moved("kZ", m_z, 2, beta, m_zb, **b),
         *(_version_row("ns1", k, m, 1, beta) for k, m in (("kAA", m_aa), ("kAC", m_ac))),
+        *(_version_row("ns1", k, m, 1, alpha) for k, m in (("kAH", m_ah), ("kAI", m_ai))),
+        _version_row("ns1", "k11", m_ah1, 1, beta, **s6),
+        moved("k11", m_ah1, 2, beta, m_ah2, **s6),
+        _version_row("ns1", "k13", m_ai1, 1, beta, **s7),
+        moved("k13", m_ai1, 2, beta, m_ai2, **s7),
+        _version_row("ns1", "k14", m_ai2, 1, beta, **s7),
+        _version_row("ns1", "kAE", m_ae, 1, alpha),
+        _version_row("ns1", "kAF", m_af, 1, beta, **as_dup),
         *heads,
     ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
@@ -4798,7 +4825,8 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
-    expected = ["kAC", "kB", "kD", "kE", "kF", "kH", "kI", "kN", "kO", "kP", "kY", "kZ", "kZ2"]
+    expected = ["kAC", "kAF", "kAI", "kB", "kD", "kE", "kF", "kH", "kI", "kN", "kO", "kP"]
+    expected += ["kY", "kZ", "kZ2"]
     assert deleted == expected
 
 
