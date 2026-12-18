@@ -394,6 +394,7 @@ export function ReviewQueue() {
   // asked for.
   const tabScope = useRef(scopeKey);
   const [autoOpened, setAutoOpened] = useState(false);
+  const [keptOpen, setKeptOpen] = useState<string | null>(null);
   useEffect(() => {
     if (tabScope.current === scopeKey) return;
     tabScope.current = scopeKey;
@@ -433,10 +434,10 @@ export function ReviewQueue() {
     roleKnown &&
     reads[t] === true &&
     (t !== "meetings_chat" || t === tab || (marked?.scope === scopeKey && marked.any));
-  // The tab that is open stays, so the last decision in it does not take it away, unless
-  // Browse holds it.
+  // The tab that is open stays, so the last decision in it does not take it away: under To
+  // decide, unless Browse holds it and nothing waited in it while it was open (`keptOpen`).
   const decide = DECIDE.map((d) => ({ ...d, work: tabWork(work, d.kinds) })).filter(
-    (d) => offered(d) || (d.tab === tab && !browses(d.tab)),
+    (d) => offered(d) || (d.tab === tab && (!browses(d.tab) || keptOpen === `${scopeKey}/${d.tab}`)),
   );
   const browse = [
     ...BROWSE.filter(
@@ -463,6 +464,14 @@ export function ReviewQueue() {
   // said; where this visit's first count places it is not a move.
   const placed = useRef<{ tab: QueueTab | null; group: string; counted: boolean } | null>(null);
   const openWaits = waits(decide.find((d) => d.tab === tab)?.work);
+  // A tab something waited in while it was open stays under To decide once the last of it
+  // is decided, its panel empty, so a decision never moves the page to Browse; another tab
+  // opened, or another namespace, regroups it.
+  useEffect(() => {
+    const open = `${scopeKey}/${tab}`;
+    if (tab !== null && openWaits) setKeptOpen(open);
+    else if (keptOpen !== open) setKeptOpen(null);
+  }, [tab, scopeKey, openWaits, keptOpen]);
   useEffect(() => {
     const was = placed.current;
     const settled = !choose && counted;
@@ -772,6 +781,8 @@ function ConflictsPanel() {
   const [total, setTotal] = useState<number | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
+  // Side B's key as its card read it by id, for a peer the queue does not list.
+  const [peerRead, setPeerRead] = useState<{ id: string; key: string } | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
   const [resolverCursor, setResolverCursor] = useState<string | null>(null);
@@ -1273,9 +1284,13 @@ function ConflictsPanel() {
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
 
-  // Side B by key, for the delete's confirm and a decision's notice: the value that replaced
-  // a restated one, else the peer when the queue lists it.
-  const peerKey = restate?.successorKey ?? rows.find((r) => r.memory_id === peerId)?.memory_key;
+  // Side B by key, for the delete's confirm and a decision's notice, as its card names it:
+  // the value that replaced a restated one, else the peer the queue lists or the card read
+  // by id. None for a peer the card could not read.
+  const peerKey =
+    restate?.successorKey ??
+    rows.find((r) => r.memory_id === peerId)?.memory_key ??
+    (peerRead !== null && peerRead.id === peerId ? peerRead.key : undefined);
 
   const decide = async (decision: ResolveDecision) => {
     if (decideReason) return;
@@ -1286,9 +1301,10 @@ function ConflictsPanel() {
       const resting = restingNow(identity, [current.memory_key]);
       const yes = await confirmAction({
         title: `Delete ${current.memory_key}?`,
-        message: `${peerKey ? `${peerKey} stays. ` : ""}${current.memory_key} can be restored for 14 days from Memories → Recently deleted.${
-          resting ? ` ${deleteAdds(resting.n)}` : ""
-        }`,
+        // A restore brings A back active beside B: no peer lists it in conflict any more.
+        message: `${peerKey ? `${peerKey} stays. ` : ""}Memories → Recently deleted can restore ${current.memory_key} for 14 days, as an active memory${
+          peerKey ? ` beside ${peerKey}` : ""
+        }: the conflict does not come back to this queue.${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       });
@@ -1496,6 +1512,7 @@ function ConflictsPanel() {
           <PeerSide
             rows={rows}
             peerId={peerId}
+            onRead={setPeerRead}
             label={
               restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
             }
@@ -1662,7 +1679,7 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
 
 /** What a decision did, for its notice: memory A by key, B by key when known, and `others`,
  *  how many memories besides A the resolve wrote. */
-function decidedLine(decision: ResolveDecision, a: string, b: string | undefined, others: number): string {
+export function decidedLine(decision: ResolveDecision, a: string, b: string | undefined, others: number): string {
   const rest = others > 1 ? `${others} memories` : (b ?? "the other memory");
   if (decision === "revise") return others === 0 ? `Kept ${a}` : `Kept ${a}; ${rest} retired`;
   if (decision === "contract") return `Deleted ${a}; ${rest} ${others > 1 ? "stay" : "stays"}`;
@@ -2549,20 +2566,25 @@ function CountResting({ keys }: { keys: string[] }) {
 }
 
 /** The peer a conflict names by id: its own key and value, from the queue when the peer
- *  is conflicted there too, else read by id. Until then (or when the id reads nothing)
- *  the card names the peer by its id only. */
+ *  is conflicted there too, else read by id, which `onRead` is told. Until then (or when
+ *  the id reads nothing) the card names the peer by its id only. */
 function PeerSide({
   rows,
   peerId,
+  onRead,
   label = "B · conflicting peer",
 }: {
   rows: ConflictRow[];
   peerId?: string;
+  onRead: (peer: { id: string; key: string }) => void;
   label?: string;
 }) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
   const read = useMemoryById(identity.org, listed ? undefined : peerId).row;
+  useEffect(() => {
+    if (peerId && read) onRead({ id: peerId, key: read.memory_key });
+  }, [peerId, read, onRead]);
   const peer = listed ?? read;
   if (!peer) {
     return <Side label={label} memKey="—" value={null} peerId={peerId} />;

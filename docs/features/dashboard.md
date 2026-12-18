@@ -2758,7 +2758,9 @@ waits in any queue the page says "Nothing waits for a decision in team.". Duplic
 Definitions, Reports, Corrections and Meetings and chat hold more than what waits (the
 repairs and merges, the definitions, the reports and corrections already settled, the
 decisions marked wrong): while nothing waits in one of them, and while the counts are
-read, its tab is under **Browse** with no count, for a role that reads it. A count that
+read, its tab is under **Browse** with no count, for a role that reads it. A tab that
+held something to decide while it was open stays under **To decide** after its last
+decision, with no count, until another tab or namespace is opened. A count that
 moves the open tab to the other group is announced to a screen reader: "Nothing waits in
 Reports: it is under Browse.", or "Reports has something to decide: it is under To
 decide." when its count is above 0 and "Reports may have something to decide: it is
@@ -2792,8 +2794,10 @@ The To decide tabs, in order:
   the other memory of the line side A, so either can be kept. Each side shows when the
   memory was first written. **Keep A** retires the memories flagged against A, **Allow
   both** keeps them all, and **Drop A** deletes A after a confirm that names the memory
-  that stays; a deleted memory can be restored for 14 days from **Recently deleted**. The
-  notice after a decision says what it did, such as "Kept region; region.v2 retired".
+  that stays, as side B's card names it. Memories → **Recently deleted** can restore a
+  deleted memory for 14 days, as an active memory beside the one that stayed: the
+  conflict does not come back to the queue. The notice after a decision says what it did,
+  such as "Kept region; region.v2 retired".
   Above the queue, a card counts the memories in conflict, not the conflicts, by where
   they stand (waiting for the resolver, judged by the resolver and still open, or flagged
   by similarity alone) and by where they came from; it is left out while all its counts

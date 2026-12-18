@@ -125,7 +125,7 @@ you one.
 - A rule the user states for everyone about a file: "Team file rules" in
   `reference.md`.
 - Before you report done: one pass over what should outlive the session.
-- Memories waiting for review (capture review): "Review" in reference.md.
+- Memories and suggestions waiting for review: "Review" in reference.md.
 
 Shape rules, receipts, a recorded choice, the end-of-task review and the
 verification gate: `reference.md` beside this file.

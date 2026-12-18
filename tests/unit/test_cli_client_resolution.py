@@ -608,6 +608,25 @@ def test_a_session_that_cannot_give_a_token_exits_one_and_takes_no_other_token(
     assert _client._session is None
 
 
+@pytest.mark.parametrize("flags", [{}, {"profile": "default"}], ids=["no flag", "--profile"])
+def test_a_session_stored_under_an_address_no_request_goes_to_ends_the_command(
+    home: Path, capsys: pytest.CaptureFixture[str], flags: dict[str, str]
+) -> None:
+    """Fails when a command whose session is stored under an address that holds a
+    `user:password@` goes on with that session's token or with a saved one, or ends
+    other than with exit 1 and the line that names the sign-in to run."""
+    sign_in(home, default=("https://ci:made-up@session.example", "T1"))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    with pytest.raises(SystemExit) as ended:
+        _client.connect(_ns(**flags))
+    assert ended.value.code == 1
+    assert capsys.readouterr().err == (
+        "the session for profile 'default' is stored under an address the client does not "
+        f"send to; run `loom login --server {SESSION} --profile default`\n"
+    )
+    assert _client._session is None
+
+
 def test_without_the_sdk_the_order_is_todays(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
