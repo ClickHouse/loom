@@ -950,7 +950,8 @@ out. `complete` is false when any of them was skipped.
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
 `namespace.list_categories`, `namespace.search_categories` (categories) and
 `namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
-for the [entity graph](entity-graph.md)).
+for the [entity graph](entity-graph.md), and the relations links name, listed over the
+seed vocabulary: [relation registry](../architecture/links.md#relation-registry)).
 
 Registering a name that is registered replaces its description and summary. A register
 that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its

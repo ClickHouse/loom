@@ -5,11 +5,19 @@ reports. The registry and membership models are in models.py."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingContract, ReportCoverage
+from server.identity.domain.relations import (
+    ALIASES_MAX,
+    ENUM_VALUE_CHARS,
+    ENUM_VALUES_MAX,
+    TYPES_MAX,
+)
+from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
 class NamespaceTaxonomyInput(BaseModel):
@@ -191,12 +199,35 @@ _OntologyStatus = Literal["accepted", "pending", "tombstoned"]
 _RelationCardinality = Literal["", "one", "many"]
 
 
+_Authority = Literal["", "strong", "lead"]
+_Endpoint = Annotated[str, Field(min_length=4, max_length=72)]
+_Spelling = Annotated[str, Field(min_length=1, max_length=64)]
+_Origin = Literal["seed", "namespace"]
+
+
+class RelationAttributeIn(ClosedModel):
+    # The attribute's name: lower-case letters, digits and underscores.
+    name: str = Field(min_length=1, max_length=64)
+    # keyword, enum, number, datetime, boolean or address.
+    type: Literal["keyword", "enum", "number", "datetime", "boolean", "address"]
+    # The allowed values of an `enum` attribute; empty for any other type.
+    enum: list[Annotated[str, Field(min_length=1, max_length=ENUM_VALUE_CHARS)]] = Field(
+        default_factory=list, max_length=ENUM_VALUES_MAX
+    )
+    # True refuses a link of this relation that leaves the attribute out.
+    required: bool = False
+
+
 class NamespaceRegisterOntologyInput(BaseModel):
     """Register an entity type or relation verb for a namespace.
 
     The extractor reads the accepted set and prefers registered names (cuts
     synonym sprawl). Names outside the set surface as soft `ontology_warnings`
-    on the write — never reject, so the discovery flow keeps working."""
+    on the write — never reject, so the discovery flow keeps working.
+
+    A relation verb also describes links: its inverse, direction, authority class,
+    endpoint types, typed attributes and upstream spellings. Memory verbs ignore those
+    fields."""
 
     org: str
     namespace: str
@@ -215,6 +246,76 @@ class NamespaceRegisterOntologyInput(BaseModel):
     # "many": never auto-closed, even if the seed list would ("addresses" the
     # verb vs the postal address). "" (default): the seed list decides.
     cardinality: _RelationCardinality = ""
+    # The relation fields below apply to a relation_verb only; each left out (null)
+    # keeps the stored value.
+    # The relation's name as read from the other end: '' for none, its own name if
+    # symmetric.
+    inverse: str | None = Field(default=None, max_length=64)
+    # '' (links stored as stated) or '<from type>-><to type>'; a link stated the other
+    # way round is stored this way.
+    direction: str | None = Field(default=None, max_length=150)
+    # '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong`
+    # makes a declared link strong without a policy entry.
+    authority_class: _Authority | None = None
+    # Endpoint types allowed at the from end: item, item:<kind>, entity or
+    # entity:<kind>; [] allows any.
+    from_types: list[_Endpoint] | None = Field(default=None, max_length=TYPES_MAX)
+    # Endpoint types allowed at the to end, as from_types.
+    to_types: list[_Endpoint] | None = Field(default=None, max_length=TYPES_MAX)
+    # Typed attributes a link of this relation carries, at most
+    # knowledge_relation_attributes_max.
+    attributes: list[RelationAttributeIn] | None = Field(
+        default=None, max_length=RELATION_ATTRIBUTES_CEILING
+    )
+    # Upstream spellings stored under this name.
+    aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
+
+    def relation_fields(self) -> dict[str, Any]:
+        """The relation fields sent, by name."""
+        return {
+            name: getattr(self, name) for name in RELATION_FIELDS if getattr(self, name) is not None
+        }
+
+
+# The fields of a relation_verb entry that describe links.
+RELATION_FIELDS = (
+    "inverse",
+    "direction",
+    "authority_class",
+    "from_types",
+    "to_types",
+    "attributes",
+    "aliases",
+)
+
+
+class _RelationAttribute(BaseModel):
+    name: str
+    type: str
+    enum: list[str] = Field(default_factory=list)
+    required: bool = False
+
+
+class _OntologyEntry(BaseModel):
+    kind: str
+    name: str
+    status: str
+    description: str
+    cardinality: str = ""
+    # Who made the entry's last change; "" for a seed entry.
+    created_by: str
+    # The entry's last change; 1970-01-01T00:00:00Z for a seed entry.
+    updated_at: datetime
+    inverse: str = ""
+    direction: str = ""
+    authority_class: str = ""
+    from_types: list[str] = Field(default_factory=list)
+    to_types: list[str] = Field(default_factory=list)
+    attributes: list[_RelationAttribute] = Field(default_factory=list)
+    aliases: list[str] = Field(default_factory=list)
+    # `seed`: Loom's vocabulary, not stored for the namespace; `namespace`: registered
+    # here.
+    origin: _Origin = "namespace"
 
 
 class NamespaceRegisterOntologyOutput(BaseModel):
@@ -228,6 +329,10 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     name: str
     # The status stored (echoes the request).
     status: str
+    # The entry before this call: the stored one, the seed entry of the name, or null.
+    previous: _OntologyEntry | None = None
+    # The entry as list_ontology now serves it.
+    entry: _OntologyEntry
 
 
 class NamespaceListOntologyInput(BaseModel):
@@ -236,16 +341,8 @@ class NamespaceListOntologyInput(BaseModel):
     kind: _OntologyKind | None = None  # None = both
     # Only entries with this status; None lists every status.
     status: _OntologyStatus | None = "accepted"
-
-
-class _OntologyEntry(BaseModel):
-    kind: str
-    name: str
-    status: str
-    description: str
-    cardinality: str = ""
-    created_by: str
-    updated_at: datetime
+    # Only `seed` or only `namespace` entries; None lists both.
+    origin: _Origin | None = None
 
 
 class NamespaceListOntologyOutput(BaseModel):

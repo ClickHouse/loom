@@ -78806,6 +78806,27 @@ impl NamespaceListMineInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RelationAttribute {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    #[serde(rename = "enum", default = "default_relation_attribute_enum")]
+    pub r#enum: Vec<String>,
+    #[serde(default = "default_relation_attribute_required")]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyEntryOrigin {
+    #[serde(rename = "seed")]
+    Seed,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OntologyEntry {
     pub kind: String,
     pub name: String,
@@ -78815,6 +78836,22 @@ pub struct OntologyEntry {
     pub cardinality: String,
     pub created_by: String,
     pub updated_at: String,
+    #[serde(default = "default_ontology_entry_inverse")]
+    pub inverse: String,
+    #[serde(default = "default_ontology_entry_direction")]
+    pub direction: String,
+    #[serde(default = "default_ontology_entry_authority_class")]
+    pub authority_class: String,
+    #[serde(default = "default_ontology_entry_from_types")]
+    pub from_types: Vec<String>,
+    #[serde(default = "default_ontology_entry_to_types")]
+    pub to_types: Vec<String>,
+    #[serde(default = "default_ontology_entry_attributes")]
+    pub attributes: Vec<RelationAttribute>,
+    #[serde(default = "default_ontology_entry_aliases")]
+    pub aliases: Vec<String>,
+    #[serde(default = "default_ontology_entry_origin")]
+    pub origin: OntologyEntryOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78847,6 +78884,15 @@ pub enum NamespaceListOntologyInputStatus {
     Tombstoned,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceListOntologyInputOrigin {
+    #[serde(rename = "seed")]
+    Seed,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceListOntologyInput {
@@ -78874,6 +78920,12 @@ pub struct NamespaceListOntologyInput {
         deserialize_with = "present_nullable"
     )]
     pub status: Option<Option<NamespaceListOntologyInputStatus>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<NamespaceListOntologyInputOrigin>>,
 }
 impl Default for NamespaceListOntologyInput {
     fn default() -> Self {
@@ -78887,6 +78939,7 @@ impl NamespaceListOntologyInput {
             namespace: None,
             kind: None,
             status: None,
+            origin: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -78911,6 +78964,14 @@ impl NamespaceListOntologyInput {
     }
     pub fn status_null(mut self) -> Self {
         self.status = Some(None);
+        self
+    }
+    pub fn origin(mut self, origin: NamespaceListOntologyInputOrigin) -> Self {
+        self.origin = Some(Some(origin));
+        self
+    }
+    pub fn origin_null(mut self) -> Self {
+        self.origin = Some(None);
         self
     }
     pub async fn send(
@@ -80195,6 +80256,9 @@ pub struct NamespaceRegisterOntologyOutput {
     pub kind: String,
     pub name: String,
     pub status: String,
+    #[serde(default = "default_namespace_register_ontology_output_previous")]
+    pub previous: Option<OntologyEntry>,
+    pub entry: OntologyEntry,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80228,6 +80292,73 @@ pub enum NamespaceRegisterOntologyInputCardinality {
     One,
     #[serde(rename = "many")]
     Many,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterOntologyInputAuthorityClass {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "lead")]
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RelationAttributeInType {
+    #[serde(rename = "keyword")]
+    Keyword,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "datetime")]
+    Datetime,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "address")]
+    Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RelationAttributeIn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: RelationAttributeInType,
+    #[serde(
+        rename = "enum",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#enum: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub required: Option<bool>,
+}
+impl RelationAttributeIn {
+    pub fn new(name: impl Into<String>, r#type: RelationAttributeInType) -> Self {
+        Self {
+            name: name.into(),
+            r#type,
+            r#enum: None,
+            required: None,
+        }
+    }
+    pub fn r#enum(mut self, r#enum: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.r#enum = Some(r#enum.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = Some(required);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80265,6 +80396,48 @@ pub struct NamespaceRegisterOntologyInput {
         deserialize_with = "present_value"
     )]
     pub cardinality: Option<NamespaceRegisterOntologyInputCardinality>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub inverse: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub direction: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub authority_class: Option<Option<NamespaceRegisterOntologyInputAuthorityClass>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub from_types: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub to_types: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attributes: Option<Option<Vec<RelationAttributeIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub aliases: Option<Option<Vec<String>>>,
 }
 impl NamespaceRegisterOntologyInput {
     pub fn new(kind: NamespaceRegisterOntologyInputKind, name: impl Into<String>) -> Self {
@@ -80276,6 +80449,13 @@ impl NamespaceRegisterOntologyInput {
             description: None,
             status: None,
             cardinality: None,
+            inverse: None,
+            direction: None,
+            authority_class: None,
+            from_types: None,
+            to_types: None,
+            attributes: None,
+            aliases: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -80296,6 +80476,65 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn cardinality(mut self, cardinality: NamespaceRegisterOntologyInputCardinality) -> Self {
         self.cardinality = Some(cardinality);
+        self
+    }
+    pub fn inverse(mut self, inverse: impl Into<String>) -> Self {
+        self.inverse = Some(Some(inverse.into()));
+        self
+    }
+    pub fn inverse_null(mut self) -> Self {
+        self.inverse = Some(None);
+        self
+    }
+    pub fn direction(mut self, direction: impl Into<String>) -> Self {
+        self.direction = Some(Some(direction.into()));
+        self
+    }
+    pub fn direction_null(mut self) -> Self {
+        self.direction = Some(None);
+        self
+    }
+    pub fn authority_class(
+        mut self,
+        authority_class: NamespaceRegisterOntologyInputAuthorityClass,
+    ) -> Self {
+        self.authority_class = Some(Some(authority_class));
+        self
+    }
+    pub fn authority_class_null(mut self) -> Self {
+        self.authority_class = Some(None);
+        self
+    }
+    pub fn from_types(mut self, from_types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.from_types = Some(Some(from_types.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn from_types_null(mut self) -> Self {
+        self.from_types = Some(None);
+        self
+    }
+    pub fn to_types(mut self, to_types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.to_types = Some(Some(to_types.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn to_types_null(mut self) -> Self {
+        self.to_types = Some(None);
+        self
+    }
+    pub fn attributes(mut self, attributes: Vec<RelationAttributeIn>) -> Self {
+        self.attributes = Some(Some(attributes));
+        self
+    }
+    pub fn attributes_null(mut self) -> Self {
+        self.attributes = Some(None);
+        self
+    }
+    pub fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.aliases = Some(Some(aliases.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn aliases_null(mut self) -> Self {
+        self.aliases = Some(None);
         self
     }
     pub async fn send(
@@ -115267,6 +115506,36 @@ fn default_namespace_list_mine_output_completes_registration() -> Vec<Completabl
 fn default_ontology_entry_cardinality() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_ontology_entry_inverse() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_entry_direction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_entry_authority_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_entry_from_types() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_to_types() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_relation_attribute_enum() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_relation_attribute_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_attributes() -> Vec<RelationAttribute> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_aliases() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_origin() -> OntologyEntryOrigin {
+    serde_json::from_str("\"namespace\"").expect("schema default")
+}
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
 }
@@ -115280,6 +115549,9 @@ fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_category_output_written() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_ontology_output_previous() -> Option<OntologyEntry> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_restore_output_publication_pending() -> bool {

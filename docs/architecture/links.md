@@ -4,7 +4,9 @@ A link is an item's statement that it names another item: an issue a change clos
 commit a page cites, a ticket a thread mentions. This page covers reference rules, the
 patterns that find such references in stored text: how a rule is written, how it
 compiles, the order a match runs in, what each drop reason means, why a scan is linear
-in the text, and the rules Loom ships.
+in the text, and the rules Loom ships. It then covers the
+[relation registry](#relation-registry): what each relation a link can name means in a
+namespace.
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
@@ -221,6 +223,143 @@ holds `not`, `never`, `no longer` and the negative contractions, so `does not cl
 links nothing even in a copy of the rule without line anchoring. `fixture #12` names no
 keyword. A short commit hash names no stored address, so only full hashes match.
 
+## Relation registry
+
+A link names a relation, such as `fixes` or `references`. The registry says what each
+relation means in a namespace: its inverse, the direction it is stored in, how much a
+link under it is trusted, which items and entities each end may be, the attributes a
+link carries and the upstream spellings stored under its name. It lives in the
+namespace's `relation_verb` entries in `loom.namespace_ontology`, over a seed vocabulary
+Loom ships. The registry is pure code over those rows: `server/identity/domain/relations.py`
+checks a registration and turns a stated link into its stored form, and
+`server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
+relation words extraction is offered for a fact's triples, are `relation_verb` entries
+too, and ignore every relation field.
+
+### Fields
+
+`namespace.register_ontology` takes seven relation fields on a `relation_verb` entry; any
+of them on another kind is refused (`relation_fields_on_kind`). A field left out keeps
+its stored value, so a call that sets the status alone (accepting or retiring an entry)
+keeps the rest.
+
+| Field             | Holds                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `inverse`         | The relation's name read from the other end (`fixed_by` for `fixes`); "" for none                                               |
+| `direction`       | `<from type>-><to type>`, the order a link is stored in, each end within `from_types` and `to_types`; "" keeps a link as stated |
+| `authority_class` | `strong` (a declared link is strong), `lead` (every link is a lead) or "" (the source's trust policy decides)                   |
+| `from_types`      | The endpoint types the link's source may be, up to 16; empty allows any                                                         |
+| `to_types`        | The endpoint types its target may be, up to 16; empty allows any                                                                |
+| `attributes`      | Typed attributes a link carries: `name`, `type`, `enum` (an enum's values, up to 32 of 1 to 64 characters) and `required`       |
+| `aliases`         | Upstream spellings stored under this name, up to 16                                                                             |
+
+A name, an inverse, an alias and an attribute name are lower-case letters, digits and
+underscores, starting with a letter, at most 64 characters (`relation_name`,
+`relation_attribute`). An endpoint type is `item`, `item:<kind>`, `entity` or
+`entity:<kind>` (`relation_endpoint`). An attribute's type is `keyword` (1 to 512
+characters), `enum`, `number`, `datetime`, `boolean` or `address` (1 to 2,048
+characters); only an enum lists values. A relation holds at most
+`knowledge_relation_attributes_max` attributes (`relation_attributes_max`).
+
+Spellings are matched case-folded, with spaces and hyphens read as underscores, so an
+upstream `Fixed by` is `fixed_by`. Each spelling of a relation (its name, its inverse and
+its aliases) belongs to one relation in a namespace: a registration that spells what
+another relation of any status spells, a seed relation included, or that lists its own
+inverse as an alias, is refused `relation_alias_conflict`, naming the other relation.
+
+The grammar and the spelling checks apply only to an entry that sets a relation field,
+so a memory verb may keep a name outside that grammar.
+
+```bash
+loom call namespace.register_ontology --data @relation.json
+```
+
+```json
+{
+  "kind": "relation_verb",
+  "name": "fixes",
+  "inverse": "fixed_by",
+  "from_types": ["item:change"],
+  "to_types": ["item:issue"],
+  "direction": "item:change->item:issue",
+  "aliases": ["resolves", "closes"]
+}
+```
+
+### Seed vocabulary
+
+Every namespace starts from the relations in `server/identity/domain/relation_seed.py`.
+`namespace.list_ontology` lists them with `origin: seed`, and the namespace's own entries
+with `origin: namespace`; its `origin` input lists one of the two.
+
+| Relation       | Inverse         | From types | To types       | Notes                                 |
+| -------------- | --------------- | ---------- | -------------- | ------------------------------------- |
+| `references`   | `referenced_by` | item       | any            | alias `related_to`                    |
+| `duplicate_of` | `duplicated_by` | item       | item           |                                       |
+| `parent_of`    | `child_of`      | item       | item           |                                       |
+| `blocks`       | `blocked_by`    | item       | item           |                                       |
+| `fixes`        | `fixed_by`      | item       | item           |                                       |
+| `reverts`      | `reverted_by`   | item       | item           |                                       |
+| `backport_of`  | `backported_as` | item       | item           | alias `backports`                     |
+| `caused_by`    | `causes`        | any        | any            |                                       |
+| `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
+| `member_of`    | `has_member`    | any        | any            |                                       |
+| `moved_to`     | `moved_from`    | item       | item           |                                       |
+
+No seed relation states a direction, an attribute or a cardinality.
+
+A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
+seed's. An entry of a seed name whose seven relation fields are all at their defaults,
+such as a memory verb registered under that name, takes the seed's relation fields and
+keeps its own status, description and cardinality, so retiring `references` needs only
+its status. The first call that sets a relation field on a seed name starts from the
+seed's fields, so setting `aliases` alone keeps the seed's inverse and types. To follow
+the seed again, register the seven fields at their defaults.
+
+A spelling two namespace entries claim, which only a race between two registrations can
+store, is dropped from the namespace's index with a warning in the server log: a link
+under it is refused until an admin retires or changes one of the entries. A row this
+build cannot parse is left out of the index the same way, and a registration of its name
+must send all seven fields (`relation_unreadable`).
+
+### Links under the registry
+
+These are pure functions over the namespace's index (`load_relations`); as with
+reference rules, no sync or op stores a link through them.
+
+`normalise` turns a stated link into its stored form. A spelling the index does not hold,
+or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`.
+An inverse spelling swaps the ends and stores the link under the relation's name, as
+does a forward spelling whose ends fit the relation's direction only the other way
+round. A link from an address to itself is refused `self_link`, and an end outside the
+relation's types `endpoint_type`. An end whose item kind is unknown passes a list that
+names any item kind; an entity end never passes an item-only list.
+
+`check_attributes` reads a link's attributes as canonical text by their declared types
+(`attribute_unknown`, `attribute_type`, `attribute_missing`): a number without a
+fractional part as an integer, a datetime as UTC to the millisecond
+(`2026-01-02T03:04:05.000Z`), a boolean as `true` or `false`. `settle_authority` gives a
+link's authority: a lead under a `lead` ceiling or a `lead` relation; strong when the
+source's trust policy matched, or for a declared link of a `strong` relation; a lead
+otherwise.
+
+### Limits, audit and upgrades
+
+A namespace holds at most `knowledge_relations_max` live `relation_verb` entries, memory
+verbs included; an edit or a retirement of a live entry is always allowed
+(`relations_max`). Registering an entry takes the `admin` role on the namespace.
+
+`namespace.register_ontology` answers the entry before and after the call (`previous`
+and `entry`; `previous` is the seed entry for a seed name the namespace never
+registered). The audit row of the call records both with the description as its SHA-256
+and length, and the attributes as their shape and a SHA-256, because `loom.audit_log`
+outlives an erasure; it never records the description's text or a writer's name.
+
+The relation fields are columns that migration 283 adds. A call that sends one is
+refused `rollout_incomplete` (503, retryable) until every live replica runs that
+migration, so a build a release behind never writes the entry without them. Such a build
+ignores the fields and names them in `ignored_args`.
+
 ## Source entry points
 
 - `server/knowledge/domain/reference_rules.py`: `ReferenceRule` and its parts,
@@ -233,6 +372,13 @@ keyword. A short commit hash names no stored address, so only full hashes match.
   the fragment RE2 names, and where it first stands in the pattern, when RE2 names one.
 - `server/core/digit_checks.py`: the Luhn, MOD 97-10 and MOD 11 checks the `checksum`
   validator runs.
+- `server/identity/domain/relations.py`: `RelationDef`, `AttributeDef`, `RelationIndex`,
+  `check_definition`, `from_row`, `inherited`, `index`, `normalise`, `check_attributes`,
+  `settle_authority`.
+- `server/identity/domain/relation_seed.py`: the seed vocabulary.
+- `server/identity/app/namespace_ontology.py`: `namespace.register_ontology`,
+  `namespace.list_ontology`, `load_relations`.
+- `server/identity/store/ontology.py`: the statements over `loom.namespace_ontology`.
 
 ## Invariants
 
@@ -242,6 +388,8 @@ keyword. A short commit hash names no stored address, so only full hashes match.
 - A rule that excludes a structure takes no link from text past the bound of that
   structure's scan.
 - A rule's code holds no host, template or organisation name; those are data.
+- Each spelling of a relation belongs to at most one relation in a namespace's index.
+- `normalise` answers a relation's name, never an inverse or an alias.
 
 ## Related
 

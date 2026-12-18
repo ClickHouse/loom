@@ -53,6 +53,10 @@ Then it writes from each build and reads from the other, and checks:
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
   and a 30-second retry (skipped where N-1 carries the marks table);
+- a relation field sent to `namespace.register_ontology` on N-1 is named in
+  `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
+  retry and reason `rollout_incomplete`, and registers an entry with no relation field
+  (skipped where N-1 declares the field);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -615,6 +619,7 @@ class Scenario:
         self.schema_checks_wait_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.workstream_briefs_across()
+        self.relation_fields_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -1449,6 +1454,52 @@ class Scenario:
         self.check(
             self.refusal("N", "session.brief_close", {**key, "state": "closed"}) == (503, 30),
             "N refuses a workstream close with a 503 and a 30-second retry while N-1 serves",
+        )
+
+    def relation_fields_across(self) -> None:
+        """A relation field sent to `namespace.register_ontology`. N-1 does not know it:
+        it names the field in `ignored_args` and stores none. While N-1 serves, N refuses
+        the same call with a 503, a 30-second retry and reason `rollout_incomplete`, and
+        still registers an entry with no relation field. Skipped where N-1's models
+        declare the field: it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "identity" / "api"
+        models /= "models_namespace_catalog.py"
+        if models.is_file() and "inverse:" in models.read_text():
+            print("  skip  relation fields on N-1: N-1 declares them")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        body = {**scope, "kind": "relation_verb", "name": "closes", "inverse": "closed_by"}
+        old = self.call("N-1", "namespace.register_ontology", body)
+        self.check(
+            "inverse" in (old.get("ignored_args") or []),
+            "N-1 names a relation field it does not know in ignored_args",
+        )
+        listed = self.call(
+            "N",
+            "namespace.list_ontology",
+            {**scope, "kind": "relation_verb", "origin": "namespace"},
+        )
+        stored = {e.get("name"): e for e in listed.get("entries") or []}
+        self.check(
+            stored.get("closes", {}).get("inverse") == "",
+            "N-1 stores the entry without the relation field",
+        )
+        r = httpx.post(
+            f"{self.builds['N'].url}/v1/namespace.register_ontology",
+            json=body,
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        detail = {} if r.status_code == 200 else (r.json().get("detail") or {})
+        self.check(
+            (r.status_code, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a relation field with a 503 and a 30-second retry while N-1 serves",
+        )
+        plain = {**scope, "kind": "entity_type", "name": "service"}
+        self.check(
+            self.refusal("N", "namespace.register_ontology", plain)[0] == 200,
+            "N registers an entry with no relation field while N-1 serves",
         )
 
     def check_evidence_across(self) -> None:
