@@ -311,7 +311,8 @@ function SpendTab() {
   const days = Array.from(byDay.entries()).sort();
   const maxCost = Math.max(0.0001, ...days.map(([, c]) => c));
   // Ops that called a model with no price leave their cost out of every total here. The Model
-  // breakdown names those models; any other offers it, which needs a namespace.
+  // breakdown names those models, and this namespace's other breakdowns offer it. The org-wide
+  // one does not: its ops can lie in another namespace, whose models this one's breakdown omits.
   const unpricedShown = rows !== null && rows.length > 0 && totalUnpriced > 0;
   const unpricedModels =
     rowsBy === "model"
@@ -335,7 +336,8 @@ function SpendTab() {
 
   return (
     <>
-      {orgBudget && orgBudget.spent_24h_usd !== null && orgBudget.spent_24h_usd > 0 && (
+      {/* Spend that every unpriced call left at $0 still shows, as a lower bound. */}
+      {orgBudget && orgBudget.spent_24h_usd !== null && (orgBudget.spent_24h_usd > 0 || orgBudget.partial) && (
         <div className="mb-4 rounded-xl border border-border bg-surface p-4 flex items-baseline justify-between gap-3">
           <div>
             <div className="text-xs text-text-muted mb-1">Org-wide 24h spend</div>
@@ -444,7 +446,7 @@ function SpendTab() {
               </>
             }
           />
-          {rowsBy !== "model" && !!identity.namespace && (
+          {rowsBy !== "model" && rowsBy !== "namespace" && (
             <Button type="secondary" htmlType="button" className="mt-2" onClick={() => setPickedBreakdown("model")}>
               Show by model
             </Button>

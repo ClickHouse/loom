@@ -638,6 +638,35 @@ describe("Spending unpriced models", () => {
     expect(await screen.findByText("Spend is a lower bound: 2 operations had no price")).toBeInTheDocument();
     expect(screen.getByText("Spend is a lower bound: 1 operation had no price")).toBeInTheDocument();
   });
+
+  it("shows the org's spend when every model call in the window had no price", async () => {
+    vi.mocked(api.getOrgBudgetStatus).mockResolvedValue({
+      ...budget("", 0, 1, "org"),
+      namespaces_with_spend: 0,
+      partial: true,
+      unpriced_ops: 4,
+    });
+    render(<Spending />);
+    expect(await screen.findByText("Org-wide 24h spend")).toBeInTheDocument();
+    expect(screen.getByText("Spend is a lower bound: 4 operations had no price")).toBeInTheDocument();
+  });
+
+  it("offers no Model breakdown under the org-wide one, whose ops can lie in another namespace", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce(read([cost("memory.ask", 0.25)]))
+      .mockResolvedValueOnce({
+        ...read([{ ...cost("memory.ask", 0.25), namespace: "team-b", unpriced_ops: 2 }]),
+        total_unpriced_ops: 2,
+      });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="namespace"]')).not.toBeNull());
+    fireEvent.click(document.querySelector('[cui-select-item][data-value="namespace"]') as HTMLElement);
+    expect(await unpricedAlert()).toHaveTextContent("2 operations called a model with no price.");
+    expect(screen.getByText("team-b")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show by model" })).toBeNull();
+  });
 });
 
 // Fails if the clients that write to Loom are a page of their own again, if the address does

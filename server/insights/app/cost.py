@@ -231,8 +231,8 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
     if input.namespace:
         snapshot, unpriced = await asyncio.gather(
             budget_snapshot(input.org, input.namespace, user_id=user_id, for_status=True),
-            cost_store.unpriced_ops_24h(
-                input.org, namespace=input.namespace, user_id=user_id, include_marked=admin, ch=ch
+            cost_store.namespace_unpriced_ops_24h(
+                input.org, input.namespace, user_id, include_marked=admin, ch=ch
             ),
         )
         cap = snapshot.user_cap if user_id else snapshot.cap
@@ -276,13 +276,8 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
     # column costs more than both statements together.
     (spent, ns_count), unpriced = await asyncio.gather(
         cost_store.org_spend_24h(input.org, org_scope.where, scope_params, ch=ch),
-        cost_store.unpriced_ops_24h(
-            input.org,
-            namespace=None,
-            scope_where=org_scope.where,
-            scope_params=scope_params,
-            include_marked=admin,
-            ch=ch,
+        cost_store.org_unpriced_ops_24h(
+            input.org, org_scope.where, scope_params, include_marked=admin, ch=ch
         ),
     )
     return BudgetStatusOutput(

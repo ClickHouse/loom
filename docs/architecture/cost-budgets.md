@@ -113,12 +113,13 @@ A cap compares priced spend only: a call on a model the price table has no price
 kind of call (completion or embedding) counts in the ledger row's `unpriced_calls`, and its
 real price is not in the row's cost ([unpriced models](../features/observability/cost-and-usage.md#limits-and-failure-modes)).
 So status also counts the ops in the spend's window and scope that called such a model
-(`unpriced_ops_24h` in `server/insights/store/cost.py`, beside the spend read), and
-answers `partial` when it counts one, with the count as `unpriced_ops` (`null` where user
-spend is withheld). The count derives from each op's model, which for a marked request
-goes to a verified platform admin alone, so for every other caller it covers unmarked
-ops only. `partial` qualifies `over_cap`, which is answered either way. The guards read
-`budget_snapshot` alone, so no guarded path gains the statement.
+(`namespace_unpriced_ops_24h` and `org_unpriced_ops_24h` in
+`server/insights/store/cost.py`, each beside its spend read), and answers `partial` when
+it counts one, with the count as `unpriced_ops` (`null` where user spend is withheld). The
+count derives from each op's model, which for a marked request goes to a verified platform
+admin alone, so for every other caller it covers unmarked ops only. `partial` qualifies
+`over_cap`, which is answered either way. The guards read `budget_snapshot` alone, so no
+guarded path gains the statement.
 
 An optional `budget_alert_inbox` must name an existing inbox owned by the budget's
 namespace in the same org. `namespace.register` (`collection.budget_set` for a

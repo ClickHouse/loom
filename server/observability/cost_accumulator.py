@@ -364,7 +364,7 @@ class ModelCost:
     cache_write: int
     output: int
     cost_usd: float
-    # Calls of this model the price table has no entry for.
+    # Calls of this model with no price for the call's kind (`is_priced_for`).
     unpriced: int
 
 

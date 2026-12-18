@@ -1062,17 +1062,16 @@ async def test_the_budget_unpriced_counts_pass_the_analyzer(ch_client) -> None:
     from server.insights.store import cost as cost_store
 
     ch = _RecordingCH()
-    await cost_store.unpriced_ops_24h(
-        "analyzer-unpriced", namespace="n", include_marked=False, ch=ch
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "", include_marked=False, ch=ch
     )
-    await cost_store.unpriced_ops_24h(
-        "analyzer-unpriced", namespace="n", user_id="alice", include_marked=True, ch=ch
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "alice", include_marked=True, ch=ch
     )
-    await cost_store.unpriced_ops_24h(
+    await cost_store.org_unpriced_ops_24h(
         "analyzer-unpriced",
-        namespace=None,
-        scope_where=" AND namespace IN {ns_list:Array(String)}",  # a member's org scope
-        scope_params={"ns_list": ["n", "m"]},
+        " AND namespace IN {ns_list:Array(String)}",  # a member's org scope
+        {"ns_list": ["n", "m"]},
         include_marked=False,
         ch=ch,
     )

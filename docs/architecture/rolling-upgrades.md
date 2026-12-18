@@ -10137,17 +10137,18 @@ in ClickHouse as before.
      `tests/unit/test_new_namespace_names.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-493. **N counts unpriced model calls** (no migration: `unpriced_calls` and the `unpriced`
-     element of `cost_by_model` come from rule 469): N fills both on a ledger row for each
-     model call the price table has no entry for, and N's `cost.summary` answers
-     `unpriced_ops` and `total_unpriced_ops`, and its `cost.budget_status` answers
-     `partial` and `unpriced_ops`. N-1 writes 0 in both, so while both builds serve, and
-     over every window that holds an N-1 row afterwards, N's counts and `partial` cover
-     only N's rows. N-1's answers lack the new fields; N's dashboard reads a missing field
-     as absent and shows the spend as before. A rollback leaves the counts N wrote, which
-     N-1 never reads. `tests/unit/test_cost_summary_model_entries.py` and
-     `tests/unit/test_cost_budget_status.py` check N's side; the mixed-version gate checks
-     both builds' answers (`cost_by_model_across`).
+493. **N counts unpriced model calls** (no migration: `unpriced_calls` and the
+     `unpriced` element of `cost_by_model` come from rule 469): N fills both on a ledger
+     row for each model call with no price for the call's kind (`is_priced_for`), and
+     N's `cost.summary` answers `unpriced_ops` and `total_unpriced_ops`, and its
+     `cost.budget_status` answers `partial` and `unpriced_ops`. N-1 writes 0 in both, so
+     while both builds serve, and over every window that holds an N-1 row afterwards,
+     N's counts and `partial` cover only N's rows. N-1's answers lack the new fields;
+     N's dashboard reads a missing field as absent and shows the spend as before. A
+     rollback leaves the counts N wrote, which N-1 never reads.
+     `tests/unit/test_cost_summary_model_entries.py` and
+     `tests/unit/test_cost_budget_status.py` check N's side; the mixed-version gate
+     checks both builds' answers (`cost_by_model_across`).
 
 ## What checks them
 

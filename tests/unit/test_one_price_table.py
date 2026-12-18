@@ -23,13 +23,13 @@ RATE_NAME = re.compile(
 )
 # The cheap text checks that pick the files a finding can be in, so only those are parsed:
 # a rate name (the text lowercased, which is faster than an ignore-case search), or a tuple
-# of two numbers one of which has a decimal point or an exponent.
+# of two numbers or arithmetic on numbers (a per-million rate written as `3.0 / 1e6`) with a
+# decimal point or an exponent somewhere in it.
 _RATE_TEXT = re.compile(RATE_NAME.pattern)
-_INT = r"-?\d+"
-_FLOAT = r"-?(?:\d+\.\d*|\.\d+|\d+(?=e))(?:e[-+]?\d+)?"
-_FLOAT_PAIR = re.compile(
-    rf"\(\s*(?:{_FLOAT}\s*,\s*(?:{_FLOAT}|{_INT})|{_INT}\s*,\s*{_FLOAT})\s*,?\s*\)", re.I
-)
+_DIGITS = r"\d[\d_]*"
+_NUM = rf"-?(?:{_DIGITS}(?:\.(?:{_DIGITS})?)?|\.{_DIGITS})(?:e[-+]?{_DIGITS})?"
+_TERM = rf"{_NUM}(?:\s*[-+*/]{{1,2}}\s*{_NUM})*"
+_FLOAT_PAIR = re.compile(rf"\((?=[^()]*?(?:\d[.e]|\.\d))\s*{_TERM}\s*,\s*{_TERM}\s*,?\s*\)", re.I)
 
 
 def _numeric(node: ast.AST) -> bool:
@@ -52,12 +52,17 @@ def _numbers(node: ast.AST) -> bool:
 
 
 def _rate_pair(node: ast.AST) -> bool:
-    """Two numeric literals, at least one a float: an input and an output rate."""
+    """Two numeric literals or arithmetic on them, with a float in either: an input and an
+    output rate."""
     return (
         isinstance(node, ast.Tuple)
         and len(node.elts) == 2
         and all(_numeric(e) for e in node.elts)
-        and any(isinstance(e, ast.Constant) and isinstance(e.value, float) for e in node.elts)
+        and any(
+            isinstance(n, ast.Constant) and isinstance(n.value, float)
+            for e in node.elts
+            for n in ast.walk(e)
+        )
     )
 
 
@@ -120,6 +125,8 @@ def test_a_rate_constant_a_rate_pair_table_and_a_json_rate_key_are_found() -> No
     assert price_literals('P = {"m-a": (0.1, 0.2), "m-b": (0.3, 0.4)}\n', "a.py") == [
         "a.py:1 a dict of rate pairs keyed 'm-a'"
     ]
+    per_million = 'P = {"m-a": (3.0 / 1e6, 15.0 / 1e6), "m-b": (0.8 / 1e6, 4.0 / 1e6)}\n'
+    assert price_literals(per_million, "a.py") == ["a.py:1 a dict of rate pairs keyed 'm-a'"]
     assert price_literals('meter(usd_per_mtok={"input": 3.0, "output": 15.0})\n', "a.py") == [
         "a.py:1 usd_per_mtok"
     ]
@@ -151,9 +158,11 @@ def test_the_text_check_keeps_every_file_a_finding_can_be_in() -> None:
         "EMBED_USD_PER_MTOK = 0.13",
         'P = {"a": (3, 0.5), "b": (1e-3, 2)}',
         'P = {"a": ( .5 , 1., ), "b": (0.0, 0.0)}',
+        'P = {"a": (3.0 / 1e6, 15 / 1_000_000), "b": (2 * 1e-7, 1 / 2)}',
+        'P = {"a": (3 / 1e6, -15e-6), "b": (1, 2)}',
     ):
         assert _RATE_TEXT.search(source.lower()) or _FLOAT_PAIR.search(source), source
-    assert not _FLOAT_PAIR.search('RANGES = {"a": (0, 65535), "b": (1, 2)}')
+    assert not _FLOAT_PAIR.search('RANGES = {"a": (0, 65535), "b": (1 + 1, 2 // 3)}')
 
 
 def test_every_price_is_in_the_one_table() -> None:

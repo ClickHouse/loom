@@ -319,8 +319,9 @@ async def test_a_marked_requests_unpriced_count_goes_to_a_platform_admin_alone(
     )
     assert status.spent_24h_usd == 5.25
     assert (status.partial, status.unpriced_ops) == ((True, 2) if operator else (False, 0))
-    org_wide = await cost.unpriced_ops_24h(
-        world.org, namespace=None, include_marked=operator, ch=world.reader
+    # An operator's scope of the org: all of it.
+    org_wide = await cost.org_unpriced_ops_24h(
+        world.org, "", {}, include_marked=operator, ch=world.reader
     )
     assert org_wide == (3 if operator else 0)
 

@@ -485,32 +485,50 @@ async def org_spend_24h(
     return float((row or {}).get("spent") or 0.0), int((row or {}).get("ns_count") or 0)
 
 
-async def unpriced_ops_24h(
+async def namespace_unpriced_ops_24h(
+    org: str, namespace: str, user_id: str, *, include_marked: bool, ch: _CHClient | None = None
+) -> int:
+    """The ops that called a model with no price in the spend a cap reads: the namespace's,
+    or its `user_id`'s when one is named, over the current hour and the 24 before it, as
+    `budget.spend_sql` reads. Marked ops count only with `include_marked`."""
+    where = " AND namespace = {ns:String}"
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if user_id:
+        where += " AND user_id = {uid:String}"
+        params["uid"] = user_id
+    return await _unpriced_ops(
+        f"ts >= {SPEND_SINCE_SQL}", where, params, include_marked=include_marked, ch=ch
+    )
+
+
+async def org_unpriced_ops_24h(
     org: str,
+    scope_where: str,
+    scope_params: dict[str, Any],
     *,
-    namespace: str | None,
-    user_id: str | None = None,
-    scope_where: str = "",
-    scope_params: dict[str, Any] | None = None,
     include_marked: bool,
     ch: _CHClient | None = None,
 ) -> int:
-    """The ops that called a model with no price, in the window and scope of the spend
-    `cost.budget_status` reports: the namespace's, or its `user_id`'s, over a cap's window
-    (the current hour and the 24 before it, as `budget.spend_sql` reads), else the
-    caller's scope of the org (`scope_where`) over the last 24 hours, as `org_spend_24h`
-    reads. Marked ops count only with `include_marked`."""
+    """The ops that called a model with no price over the caller's scope of the org in the
+    last 24 hours, as `org_spend_24h` reads. Marked ops count only with `include_marked`."""
+    return await _unpriced_ops(
+        _DAY_WINDOW,
+        scope_where,
+        {"org": org, **scope_params},
+        include_marked=include_marked,
+        ch=ch,
+    )
+
+
+async def _unpriced_ops(
+    window: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    include_marked: bool,
+    ch: _CHClient | None,
+) -> int:
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
-    if namespace:
-        window, where = f"ts >= {SPEND_SINCE_SQL}", " AND namespace = {ns:String}"
-        params["ns"] = namespace
-        if user_id:
-            where += " AND user_id = {uid:String}"
-            params["uid"] = user_id
-    else:
-        window, where = _DAY_WINDOW, scope_where
-        params.update(scope_params or {})
     row = await ch.query_one(
         f"""
         SELECT count() AS unpriced_ops
