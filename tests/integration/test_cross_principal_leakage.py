@@ -14041,3 +14041,74 @@ def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
         assert closed not in org_admin and code_ns not in org_admin, org_admin[:300]
     finally:
         _in_process.run(lambda: CodeRepo().deactivate_code_repo(org, code_ns))
+
+
+def test_the_owner_a_first_write_named_sets_it_up_from_a_session_that_names_it_nowhere(
+    control_plane_url, mint_test_token
+) -> None:
+    """A first write from a person's `*` token names that person owner and grants nothing,
+    and the person's sign-in session names only their own account rows. That session finds
+    the name in `namespace.list_mine`'s `completes_registration` and reads its settings
+    with `namespace.get`, and reads none of its memory; a stranger reads neither. Once
+    someone else holds a grant there, the owner's session reads neither either."""
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("owner-setup")
+    person = f"owner-{tag}@example.com"
+    ns = f"first-{tag}"
+    wild = mint_test_token(org=org, subject=person, is_service_account=False)
+    r = _post(
+        control_plane_url,
+        wild,
+        "memory.set",
+        {"org": org, "namespace": ns, "agent": "a", "memory_key": "k", "value": "first note"},
+    )
+    assert r.status_code == 200, r.text[:300]
+
+    def session(subject: str, home: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[home],
+            roles=["writer"],
+            subject=subject,
+            is_service_account=False,
+            session_id=f"dash-{home}",
+            first_party=True,
+        )
+
+    owner = session(person, f"home-{tag}")
+    stranger = session(f"stranger-{tag}@example.com", f"away-{tag}")
+    where = {"org": org, "namespace": ns}
+
+    def completes(token: str) -> list[str]:
+        r = _post(control_plane_url, token, "namespace.list_mine", {"org": org})
+        assert r.status_code == 200, r.text[:300]
+        assert ns not in {row["namespace"] for row in r.json()["rows"]}, r.text[:300]
+        return [e["namespace"] for e in r.json()["completes_registration"]]
+
+    assert completes(owner) == [ns]
+    r = _post(control_plane_url, owner, "namespace.get", where)
+    assert r.status_code == 200, r.text[:300]
+    got = r.json()
+    assert (got["found"], got["owner_email"], got["completes_registration"]) == (
+        True,
+        person,
+        True,
+    ), r.text[:300]
+    r = _post(control_plane_url, owner, "memory.get", {**where, "agent": "a", "memory_key": "k"})
+    assert r.status_code == 403, r.text[:300]
+    assert completes(stranger) == []
+    r = _post(control_plane_url, stranger, "namespace.get", where)
+    assert r.status_code == 403, r.text[:300]
+
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    r = _post(
+        control_plane_url,
+        admin,
+        "grants.create",
+        {**where, "subject": f"joiner-{tag}@example.com", "role": "viewer"},
+    )
+    assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    assert completes(owner) == []
+    r = _post(control_plane_url, owner, "namespace.get", where)
+    assert r.status_code == 403, r.text[:300]

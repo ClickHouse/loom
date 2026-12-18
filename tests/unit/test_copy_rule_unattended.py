@@ -120,7 +120,6 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(copy_rule_unattended.run_repo, "next_run_version", next_run_version)
     monkeypatch.setattr(copy_rule_unattended, "standing", standing)
     monkeypatch.setattr(copy_rule_unattended, "get_client", lambda: stubbed.ch)
-    monkeypatch.setattr(copy_rule_unattended, "naive_utc_now", lambda: NOW + timedelta(seconds=2))
     monkeypatch.setattr(copy_rules.leases, "holding", holding)
     monkeypatch.setattr(copy_rules, "copy_one", copy_one)
     monkeypatch.setattr(copy_rules, "fleet_at", every_replica)
@@ -231,7 +230,18 @@ async def test_unreadable_conditions_record_refused_and_read_no_memory(world: An
     assert (world.calls, world.written, world.asked_standing) == ([], [], [])
 
 
-async def test_each_state_and_outcome_records_what_it_should(world: Any) -> None:
+async def test_an_unattended_run_is_started_by_a_schedule_or_a_request(world: Any) -> None:
+    """The owner's own run (`manual`) is never made unattended: it takes no claim."""
+    with pytest.raises(ValueError, match="an unattended run's trigger is one of"):
+        await run_unattended(world.rules["runbooks"], trigger="manual", requester="alice", now=NOW)
+    assert (world.order, world.runs) == ([], [])
+
+
+async def test_each_state_and_outcome_records_what_it_should(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A run finishes two seconds after it starts.
+    monkeypatch.setattr(copy_rules, "naive_utc_now", lambda: NOW + timedelta(seconds=2))
     world.read = [_memory("a"), _memory("b")]
     world.copies = {"pending": 4, "stopped": 0, "stopped_rows": []}
     first = await unattended(world)
@@ -960,18 +970,40 @@ async def test_the_list_says_whether_unattended_runs_are_on(
     assert (await copy_rules.handle_copy_rule_list(asked)).unattended_runs_enabled is False
 
 
-async def test_the_owners_run_of_a_scheduled_rule_records_nothing(world: Any) -> None:
-    """A manual run is the owner's own, watched: it needs its revision, ignores the
-    schedule and the due time, and writes no run row."""
-    world.read = [_memory("a")]
-    assert (await requested()).outcome == "ran"
+async def test_the_owners_run_of_a_scheduled_rule_is_its_last_run(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A manual run is the owner's own, watched: it needs its revision and ignores the
+    schedule and the due time. It is stored as the rule's last run, which the list
+    answers and the next scheduled or requested run is due one interval after; its
+    answer says no outcome."""
+    from server.memory.api.models_copy_rules import MemoryCopyRuleListInput
+
     world.read = [_memory("a"), _memory("b")]
     with pytest.raises(ValidationError, match="a run names the revision it previewed"):
         await run(ALICE, dry_run=False)
     out = await run(ALICE, dry_run=False, revision=3)
     assert (out.applied, out.outcome, out.reason, out.source_counts) == (2, None, None, "served")
-    assert len(world.runs) == 1
+    assert [(r["trigger"], r["outcome"], r["applied"]) for r in world.runs] == [
+        ("manual", "ran", 2)
+    ]
     assert world.named[-1]["trigger"] == "manual"
+    # The rule ran: a requested run is not due until one interval after the owner's.
+    with pytest.raises(PreconditionFailedError) as early:
+        await requested()
+    assert _refusal(early) == "copy rule 'runbooks' is not due before 2030-02-01T12:00:00+00:00"
+
+    async def stored_runs(org: str, namespace: str, rule_ids: Any) -> list[dict[str, Any]]:
+        return [max(world.runs, key=lambda r: r["version"])]
+
+    monkeypatch.setattr(copy_rules.run_repo, "for_namespace", stored_runs)
+    with acting_as(ALICE):
+        listed = await copy_rules.handle_copy_rule_list(
+            MemoryCopyRuleListInput(org=ORG, namespace=TEAM, rule_id="runbooks")
+        )
+    (rule,) = listed.rules
+    assert rule.last_run is not None
+    assert (rule.last_run.trigger, rule.next_due) == ("manual", NOW + timedelta(hours=24))
     # Another person is still refused.
     bob = principal("admin", subject="bob", namespaces=(TEAM, SOURCE), service_account=False)
     with pytest.raises(AuthInsufficientError, match="only its owner runs a copy rule"):

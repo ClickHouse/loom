@@ -39,7 +39,7 @@ from server.observability import otel_probes
 from server.settings import settings
 from server.tasks.store import pg_service_accounts as tasks_accounts
 from tests.integration._pg_database import own_database
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import ch_client_from_env, register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -555,8 +555,8 @@ async def test_the_agent_trust_totals_equal_mains_statement(
         [{**t, "version": time.time_ns()} for t in trusts],
         settings={"async_insert": 0},
     )
-    await ch.insert(
-        "loom.namespaces",
+    await register_rows(
+        ch,
         [
             {
                 "org": org,
@@ -567,7 +567,6 @@ async def test_the_agent_trust_totals_equal_mains_statement(
             }
             for i in range(3)
         ],
-        settings={"async_insert": 0},
     )
     # Postgres holds every trust ClickHouse does, as the step leaves it.
     await _boot(ch, machines)

@@ -1,0 +1,241 @@
+"""Decision statements run with the query condition cache off (`server/core/ch.py`).
+
+A statement whose answer decides access, erasure or existence sends
+`use_query_condition_cache = 0`, through `ch.decision_settings()` or inside a
+`ch.decision_reads()` block. A defect these fail on: a decision funnel that sends a
+statement outside the block, a caller's own value that turns the cache back on inside it,
+a task spawned in the block that loses it, and the block tied to sequential reads, which
+would take the cache from the mirror candidate stream too. A new decision statement adds
+its funnel to `FUNNELS`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import aliases, revocation
+from server.core import ch, grant_cache, idempotency
+from server.core.ch_params import chunks
+from server.erasure.app import org_delete, speaker_entries, speaker_saga
+from server.erasure.domain.held_scope import include
+from server.erasure.store import census
+from server.erasure.store.org_deletions import Deletion
+from server.erasure.store.steps_held import ReleaseKeys
+from server.knowledge.app import source_search
+from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.store import source_retirements
+
+OFF = {"use_query_condition_cache": 0}
+
+
+def test_decision_settings_is_a_new_dict_on_every_call() -> None:
+    first = ch.decision_settings()
+    first["max_threads"] = 1
+    assert ch.decision_settings() == OFF
+
+
+def test_inside_the_block_a_statement_sends_the_cache_off_over_the_callers_value() -> None:
+    sql = "SELECT 1"
+    asked = {"use_query_condition_cache": 1, "max_threads": 2}
+    with ch.decision_reads():
+        sent = ch.statement_settings(sql, asked)
+    assert sent["use_query_condition_cache"] == 0 and sent["max_threads"] == 2
+    assert asked["use_query_condition_cache"] == 1  # the caller's dict is left as it was
+
+
+def test_outside_the_block_nothing_is_added() -> None:
+    assert "use_query_condition_cache" not in ch.statement_settings("SELECT 1")
+    with ch.decision_reads():
+        pass
+    assert not ch.decision_reads_var.get()
+
+
+async def test_a_task_spawned_inside_the_block_inherits_it() -> None:
+    async def settings_of_a_statement() -> dict[str, Any]:
+        await asyncio.sleep(0)
+        return ch.statement_settings("SELECT 1")
+
+    with ch.decision_reads():
+        task = asyncio.create_task(settings_of_a_statement())
+    assert (await task)["use_query_condition_cache"] == 0
+    assert "use_query_condition_cache" not in await asyncio.create_task(settings_of_a_statement())
+
+
+class _Counts(dict[str, Any]):
+    """A read row in which every count reads 0."""
+
+    def __missing__(self, key: str) -> int:
+        return 0
+
+
+class _SettingsRecorder:
+    """A client that answers every read with no rows (a count row of zeros) and records
+    the settings `CHClient` would send with each statement."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    def _record(self, sql: str, settings: dict[str, Any] | None) -> None:
+        self.sent.append((" ".join(sql.split())[:120], ch.statement_settings(sql, settings)))
+
+    async def query_all(
+        self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        self._record(sql, settings)
+        return []
+
+    async def query_one(
+        self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> dict[str, Any]:
+        self._record(sql, settings)
+        return _Counts()
+
+    async def execute(
+        self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> None:
+        self._record(sql, settings)
+
+    @asynccontextmanager
+    async def raw_stream(
+        self, sql: str, params: Any = None, *, settings: dict[str, Any] | None = None
+    ) -> AsyncIterator[AsyncIterator[bytes]]:
+        self._record(sql, settings)
+
+        async def body() -> AsyncIterator[bytes]:
+            for chunk in ():
+                yield chunk
+
+        yield body()
+
+
+async def _mirror_check(client: _SettingsRecorder) -> None:
+    """The plan's permission check: the statements of one checked batch."""
+
+    async def check(self: ReadPlan, candidates: list[Any], *, chunks: bool = False) -> list[Any]:
+        await ch.get_client().query_all("SELECT doc FROM loom.documents FINAL")
+        return []
+
+    plan = ReadPlan("acme", sources={("acl-mirror", "s1"): "docs"})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ReadPlan, "_check", check)
+        await plan.check([{"chunk_idx": 0}])
+    assert not plan.failed
+
+
+async def _speaker_census(client: _SettingsRecorder) -> None:
+    """The speaker erasure's census of one decision the saga recorded."""
+    run = SimpleNamespace(
+        org="acme",
+        scope=SimpleNamespace(namespaces=()),
+        items=SimpleNamespace(decisions={("docs", "notes", "-", "-", "decision-1"): None}),
+    )
+    await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+
+
+async def _speaker_release(client: _SettingsRecorder) -> None:
+    """The speaker runner of a released hold, which reports a document erased."""
+    doc = "doc://acme/meetings/planning"
+
+    async def entry(org: str, namespace: str, entry_id: str) -> SimpleNamespace:
+        return SimpleNamespace()
+
+    rows = [{"source_uri": doc, "suppression_entry": "entry-1"}]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(speaker_entries, "entry", entry)
+        await speaker_saga.erase_released("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+
+
+async def _hold_release_residue(client: _SettingsRecorder) -> None:
+    """The count of a released document's rows that the release runner reads before
+    reporting it erased."""
+    doc_filter = include(chunks, [("docs", "doc://a")], [1], [11], [])
+    assert doc_filter is not None
+    keys = ReleaseKeys(doc_filter, versions={11: "doc://a"})
+    await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
+
+
+async def _org_deletion_count(client: _SettingsRecorder) -> None:
+    """The count that closes an org's deletion once it reads zero."""
+    record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
+
+    async def saved(_record: Deletion) -> None:
+        return None
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(org_delete.org_admins, "local", lambda: True)
+        patch.setattr(org_delete.store, "save", saved)
+        await org_delete._count(org_delete._Pass([record], 60, record.stop_from))
+    assert record.step == org_delete.CLOSE
+
+
+_ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
+
+# Each decision funnel, driven against the recording client.
+FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "erasure residue census": lambda c: census.residue_census(
+        "acme",
+        "user_id",
+        "ada",
+        ch=c,  # type: ignore[arg-type]
+        spellings=["ada"],
+    ),
+    "speaker erasure census": _speaker_census,
+    "speaker release runner": _speaker_release,
+    "hold release residue": _hold_release_residue,
+    "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
+    "org deletion count": _org_deletion_count,
+    "revocation refresh": lambda c: revocation.refresh(),
+    "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
+    "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
+    "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
+    "mirror permission check": _mirror_check,
+    "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
+    "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
+    "idempotency replay": lambda c: idempotency._stored("key-1"),
+}
+
+
+@pytest.mark.claim_cap  # the grant cache reads through its own statement here
+@pytest.mark.parametrize("funnel", sorted(FUNNELS))
+async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
+    funnel: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _SettingsRecorder()
+    for module in ("server.core.ch", "server.core.idempotency"):
+        monkeypatch.setattr(f"{module}.get_client", lambda: client)
+    await FUNNELS[funnel](client)
+    assert client.sent, "the funnel sent no statement"
+    on = [sql for sql, sent in client.sent if sent.get("use_query_condition_cache") != 0]
+    assert on == [], on
+    assert not ch.decision_reads_var.get()
+
+
+async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stream reads under `sequential_reads()` and keeps the cache: a short stream loses
+    hits but admits none, since every candidate it yields still passes the mirror's
+    permission check."""
+    client = _SettingsRecorder()
+    monkeypatch.setattr(source_search.store, "get_client", lambda: client)
+    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+    plan = SimpleNamespace(
+        discovery_sources={("acl-mirror", "s1"): "docs"},
+        discovery_reader=None,
+        failed=False,
+        unread=False,
+    )
+    query = HybridSearchQuery("acme", ("docs",), "notes", [1.0], 2, tokens=["notes"])
+    assert await source_search.collect_leg(plan, query, "semantic", limit=2) == []  # type: ignore[arg-type]
+    assert not plan.failed
+    [(_sql, sent)] = client.sent
+    assert sent["select_sequential_consistency"] == 1
+    assert "use_query_condition_cache" not in sent

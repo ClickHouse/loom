@@ -708,6 +708,16 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 `admin` on the token itself, so the agent gets `resolved: false` there and records
 nothing.
 
+The owner a first write named reads that namespace's settings (`namespace.get`, the one op
+in `namespace.OWNER_READ_OPS`) with no grant there, while they may complete its registration
+([registering a namespace](../features/namespaces-and-sharing.md#registering-a-namespace)).
+The rule (`namespace.owner_reads`) admits a token of the namespace's org, used by its
+principal itself (`principal_own`), within its write claim, that the gate passes on the org
+alone at viewer, while the namespace's live row names that subject as owner, as spelled,
+carries the first write's `auto-registered` marker, is not restricted, and no other subject
+holds a live grant there. It reaches none of the namespace's memory or any other op. When the
+row or the grants cannot be read it admits nobody, and the refusal counts as the server's.
+
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
 the gate. A platform admin, an org admin's own token of the org and an unscoped org admin's
 token of the org whose claim is `*` read the rollups whole. An org admin's token of `*`

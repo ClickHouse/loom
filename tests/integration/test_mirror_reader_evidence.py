@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import register_rows, unique_org
 
 
 async def test_reader_evidence_follows_account_and_link_lifecycle(monkeypatch) -> None:
@@ -124,8 +124,8 @@ async def test_reader_evidence_follows_account_and_link_lifecycle(monkeypatch) -
             "SELECT * FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String}",
             {"org": org, "ns": owner},
         )
-        await ch.insert(
-            "loom.namespaces",
+        await register_rows(
+            ch,
             [
                 {
                     **account,
@@ -187,7 +187,7 @@ async def test_missing_domain_clears_every_account_before_reader_count_shrinks(m
             }
             for i in range(129)
         ]
-        await ch.insert("loom.namespaces", rows)
+        await register_rows(ch, rows)
         await sso_links._write(
             email,
             [(org, r["namespace"]) for r in rows],
@@ -198,9 +198,8 @@ async def test_missing_domain_clears_every_account_before_reader_count_shrinks(m
         )
         assert await reader_identity.resolve_reader(org, owner, ch=ch) is None
         await sso_links.attest_domain(email, org, owner, {"iss": "https://idp.example"})
-        await ch.insert(
-            "loom.namespaces",
-            [{**r, "active": False, "updated_at": datetime.now(UTC)} for r in rows[1:]],
+        await register_rows(
+            ch, [{**r, "active": False, "updated_at": datetime.now(UTC)} for r in rows[1:]]
         )
         reader = await reader_identity.resolve_reader(org, owner, ch=ch)
         assert reader.emails == frozenset({email})

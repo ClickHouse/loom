@@ -106,6 +106,20 @@ loom migrate --target N            # apply through file number N only
 `make migrate`, `make migrate-status` and `make migrate-dry` run the same module from a
 checkout.
 
+## The ClickHouse floor
+
+Loom runs on ClickHouse 26.8.66.20 or later: the 26.8 line from that patch, and any later
+line from its first patch ([ClickHouse requirements](./deployment.md#clickhouse-requirements)).
+Upgrade ClickHouse on every replica first, then roll Loom. While any replica is below the
+floor, a server refuses to start and `loom migrate` and `loom ch-setup` refuse to run, each
+naming the version and the floor; the build already running keeps serving meanwhile.
+`loom doctor` compares the oldest replica's version with the floor on its
+`clickhouse_version` line, and the dashboard's Deployment settings page shows both. A
+replica that falls below the floor after a server started, a downgraded one or one that
+joined later, turns that server's `clickhouse_floor` readiness check unready within five
+minutes. A managed service on line 26.8 below the floor's patch is refused even where it
+carries the fixes: move it to a later line.
+
 ## Memory writer fence cutover
 
 For the ClickHouse authority, moving from a build without memory insertion fences to

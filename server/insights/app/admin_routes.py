@@ -21,6 +21,7 @@ from server.auth import authz
 from server.auth.authz import unwielded_note
 from server.core import pg
 from server.core.ch import set_query_tag
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -40,6 +41,7 @@ from server.insights.app.admin_models import (
     BudgetSetOutput,
     BudgetViolationsInput,
     BudgetViolationsOutput,
+    ClickHouseFloor,
     ConsumerRow,
     ConsumersInput,
     ConsumersOutput,
@@ -929,11 +931,27 @@ async def admin_tenant_inflight_set(
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
     the value came from (override, dashboard, env, env_file, settings_file,
-    inferred, default) and whether it is live."""
+    inferred, default) and whether it is live; and the oldest ClickHouse replica's
+    version against Loom's floor."""
     from server.core import settings_overrides
+    from server.core.ch import get_client
+    from server.core.schema import preflight
 
     rows = settings_overrides.rows(prefix=input.prefix, changed=input.changed)
-    return SettingsListOutput(settings=[SettingRow(**r) for r in rows])
+    set_query_tag("admin.settings_list")
+    version: str | None = None
+    try:
+        # Bounded as the readiness floor check bounds it: a hung replica leaves it unread.
+        async with asyncio.timeout(settings.readiness_check_timeout_s):
+            version = await preflight.oldest_replica_version(get_client())
+    except Exception as e:  # noqa: BLE001 — the settings list must answer when the version is unread
+        log.info("settings list: ClickHouse version unread: %s", error_summary(e))
+    clickhouse = ClickHouseFloor(
+        version=version,
+        floor=preflight.floor_of(version or ""),
+        admitted=None if version is None else preflight.admitted(version),
+    )
+    return SettingsListOutput(settings=[SettingRow(**r) for r in rows], clickhouse=clickhouse)
 
 
 @admin_router.post("/v1/admin/settings.set")

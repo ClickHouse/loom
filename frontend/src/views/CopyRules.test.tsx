@@ -509,7 +509,7 @@ describe("CopyRules", () => {
 });
 
 // The Schedule column: the owner's switch and its consent in the preview, what every viewer
-// reads of a rule's schedule, its last unattended run and its due time, and what the page
+// reads of a rule's schedule, its last run and its due time, and what the page
 // says when the deployment makes no scheduled run.
 
 const DAILY = { every_hours: 24, revision: 3, consented_at: "2026-03-05T10:00:00", live: true };
@@ -696,7 +696,13 @@ describe("CopyRules: schedule", () => {
       next_due: null,
     });
     const idle: CopyRule = { ...RUNBOOKS, rule_id: "idle", enabled: false };
-    const hourly = { ...paused, rule_id: "hourly", owner: PAVEL, schedule: { ...DAILY, every_hours: 6, live: false } };
+    const hourly = {
+      ...paused,
+      rule_id: "hourly",
+      owner: PAVEL,
+      schedule: { ...DAILY, every_hours: 6, live: false },
+      last_run: lastRun({ trigger: "manual" }),
+    };
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [hourly, idle, paused] });
     const { container } = page();
     const toggle = await scheduleSwitch();
@@ -714,8 +720,12 @@ describe("CopyRules: schedule", () => {
     expect(off).not.toBeChecked();
     expect(off).toBeDisabled();
     expect(await scheduleLines("idle")).toEqual(["Enable the rule to schedule it.", HINT]);
-    // Another person's paused rule reads the same in words.
-    expect((await scheduleLines("hourly"))[0]).toBe("Runs every 6 hours; paused");
+    // Another person's paused rule reads the same in words, and its owner's own run says so.
+    expect(await scheduleLines("hourly")).toEqual([
+      "Runs every 6 hours; paused",
+      `Last run by hand ${listTime(AGO())}: proposed 3`,
+      "Undecided: 7",
+    ]);
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
     expect(await axeViolations(container)).toEqual([]);
   });

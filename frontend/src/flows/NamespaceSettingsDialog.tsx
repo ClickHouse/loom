@@ -16,7 +16,7 @@ import {
 import { type PrefixEdit, prefixesAfter } from "../api/documentRules";
 import { useStore } from "../lib/state";
 import { isNamespaceAdmin } from "../lib/role";
-import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
+import { canUpdateNamespace, ownerLine, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "../components/Toast";
@@ -345,6 +345,11 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
             {!canManage && (
               <p className="m-0 text-xs text-text-muted" data-testid="settings-locked">
                 {lockedReason}
+              </p>
+            )}
+            {!isRepo && (
+              <p className="m-0 text-xs text-text-muted" data-testid="settings-owner">
+                {ownerLine(ns, namespace)}
               </p>
             )}
             <div className="flex items-end gap-2">

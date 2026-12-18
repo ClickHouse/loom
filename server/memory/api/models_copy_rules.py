@@ -26,7 +26,8 @@ class CopyRuleSchedule(BaseModel):
 class CopyRuleLastRun(BaseModel):
     # The rule's revision the run evaluated.
     revision: int
-    # What started the run: `schedule`, or `request` for one run asked for.
+    # What started the run: `schedule`, `request` for one run asked for, or `manual`
+    # for the owner's own.
     trigger: str
     # When the run started and ended (UTC).
     started_at: datetime
@@ -74,7 +75,7 @@ class CopyRule(BaseModel):
     # The `source_trace` every proposal of the rule at this revision carries:
     # `copy_rule:<rule_id>@<revision>`.
     executed_as: str = ""
-    # The rule's newest unattended run; null when it never ran. `memory.copy_rule.list`
+    # The rule's newest run of any kind; null when it never ran. `memory.copy_rule.list`
     # answers it, and the answer of `memory.copy_rule.set` leaves it null.
     last_run: CopyRuleLastRun | None = None
     # When the rule is next due to run unattended (UTC), a time in the past meaning it

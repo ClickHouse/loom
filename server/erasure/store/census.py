@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import authority_copy, ch_params, object_store, pg
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
 from server.erasure.store import steps_held
@@ -1009,7 +1009,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
-    # subject; and each rule's last unattended run: times, counts and codes. No memory
+    # subject; and each rule's last run: times, counts and codes. No memory
     # value in either; deleted for the destination and for the source alike, not counted.
     "copy_rules.delete": ("loom.memory_copy_rules", "loom.memory_copy_rule_runs"),
     # Which `acl-` namespaces hold a namespace's mirrored documents: names only, no
@@ -1641,21 +1641,23 @@ async def residue_census(
     the user id among them, lower-cased: what a step keyed by spelling deletes under.
     Bucket objects are not counted here: see `object_residue`, which a namespace scope's
     verify and `evidence_census` add. Of a session, Postgres holds the thread head and the
-    extraction jobs alone, and a pre-copy nothing."""
-    out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-    held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
-    out.update(
-        await pg_residue(
-            org,
-            scope_type,
-            scope_value,
-            spellings=spellings or (),
-            held_documents=held,
-            held_namespaces=held_ns,
+    extraction jobs alone, and a pre-copy nothing. Decision statements: a short count
+    passes an erasure with rows live."""
+    with decision_reads():
+        out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
+        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        out.update(
+            await pg_residue(
+                org,
+                scope_type,
+                scope_value,
+                spellings=spellings or (),
+                held_documents=held,
+                held_namespaces=held_ns,
+            )
         )
-    )
-    if scope_type != "session":
-        out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+        if scope_type != "session":
+            out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
 
@@ -1748,7 +1750,8 @@ async def document_residue(
     filter and the scope's census predicate: one grouped count per document table but
     `skip`. A chunk-term row counts against the document its version belongs to (a
     posting row stores no address), a catalog or upload row of an original against every
-    document `keys.originals` maps it to."""
+    document `keys.originals` maps it to. Decision statements: a short count releases a
+    document with rows live."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     if scope_type == "namespace":
@@ -1760,7 +1763,7 @@ async def document_residue(
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = dict.fromkeys((uri for _, uri in keys.filter.docs), 0)
     seen: set[str] = set()
-    with doc_filter_scope(keys.filter), sequential_reads():
+    with doc_filter_scope(keys.filter), sequential_reads(), decision_reads():
         for sub in _CENSUS:
             kind = DOC_FILTER_KINDS.get(sub.table)
             pred = sub.predicate(scope_type)

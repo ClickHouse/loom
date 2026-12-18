@@ -16,6 +16,7 @@ model and the repo function separately can't catch:
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -878,6 +879,45 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme-ro", "per_process": 2})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "OVERRIDE_NOT_STORED"
     assert tenant_slots.inflight_cap("acme-ro") == formula
+
+
+def test_the_settings_list_reports_clickhouse_against_the_floor(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list leaves out the oldest replica's version and the floor, reads
+    the version under another tag, or fails or waits past the readiness check's bound
+    when the version cannot be read."""
+    from server.core.schema import preflight
+    from server.settings import settings
+
+    answers: list[str | Exception | None] = ["26.9.18.11"]
+    tags: list[str] = []
+
+    async def oldest(ch: Any) -> str:
+        tags.append(current_query_tag())
+        answer = answers.pop(0)
+        if answer is None:  # a replica that answers after the bound
+            await asyncio.sleep(1.0)
+            answer = "26.9.18.11"
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(preflight, "oldest_replica_version", oldest)
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["clickhouse"] == {"version": "26.9.18.11", "floor": "26.8.66.20", "admitted": True}
+    assert body["settings"] and tags == ["admin.settings_list"]
+    answers.append("26.8.12.3")
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["clickhouse"] == {"version": "26.8.12.3", "floor": "26.8.66.20", "admitted": False}
+    unread = {"version": None, "floor": "26.8.66.20", "admitted": None}
+    answers.append(ConnectionError("a replica did not answer"))
+    response = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"})
+    assert response.status_code == 200 and response.json()["clickhouse"] == unread
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 0.05)
+    answers.append(None)
+    response = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"})
+    assert response.status_code == 200 and response.json()["clickhouse"] == unread
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:

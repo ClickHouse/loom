@@ -16055,6 +16055,7 @@ export interface NamespaceGetOutput {
   logging_never_set?: boolean;
   own?: boolean;
   own_with_personal_token?: boolean;
+  completes_registration?: boolean;
   capture_generation_io?: boolean | null;
   coverage_sweep?: boolean | null;
   user_corrections?: boolean | null;
@@ -16323,9 +16324,18 @@ export interface MineEntry {
   open_marks?: number | null;
 }
 
+export interface CompletableEntry {
+  namespace: string;
+  kind?: string;
+  visibility?: "private" | "public";
+  title?: string;
+  description?: string;
+}
+
 export interface NamespaceListMineOutput {
   rows: MineEntry[];
   token_roles_read?: boolean;
+  completes_registration?: CompletableEntry[];
 }
 
 export interface NamespaceListOntologyInput {

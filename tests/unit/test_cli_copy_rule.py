@@ -408,6 +408,9 @@ def test_list_prints_the_last_run_and_the_next_due(
         # No live schedule: the last run is printed and no due time.
         {**RULE, "rule_id": "c-refused", "last_run": refused, "next_due": None},
         {**RULE, "rule_id": "d-never", "last_run": None, "next_due": None},
+        # The owner's own run says so.
+        {**RULE, "rule_id": "e-by-hand", "last_run": {**LAST_RUN, "trigger": "manual"}}
+        | {"next_due": None},
     ]
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
@@ -423,6 +426,9 @@ def test_list_prints_the_last_run_and_the_next_due(
         "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
         _SELECTS,
         f"d-never {_HEAD}schedule: none; never run",
+        _SELECTS,
+        f"e-by-hand {_HEAD}schedule: none; "
+        "last run by hand 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided",
         _SELECTS,
         "",
     ]

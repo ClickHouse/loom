@@ -317,6 +317,32 @@ async def test_a_path_does_not_cross_a_pair_only_a_deleted_row_named(org) -> Non
     assert (kept.found, kept.path) == (True, ["alice", "bob"])
 
 
+async def test_walk_and_path_exclude_a_pair_at_its_valid_to(org) -> None:
+    now = naive_utc_now().replace(microsecond=0)
+    began = now - timedelta(days=30)
+    ends = now - timedelta(days=1)
+    before = ends - timedelta(seconds=1)
+
+    await _bulk(
+        org,
+        {
+            "memory_key": "rota",
+            "value": "Alice shares a rota with Dev",
+            "entities": ROTA,
+            "valid_at": began,
+            "valid_to": ends,
+        },
+    )
+
+    # The pair is reachable immediately before its validity ends.
+    assert await _reached(org, as_of=before) == {"dev"}
+    assert (await _path(org, "alice", "dev", as_of=before)).found
+
+    # The upper bound is exclusive for both traversal and path search.
+    assert await _reached(org, as_of=ends) == set()
+    assert not (await _path(org, "alice", "dev", as_of=ends)).found
+
+
 async def test_a_past_time_walk_never_follows_a_deleted_rows_pair(org) -> None:
     # Fails when `as_of` serves a pair of a deleted row, or holds a pair with a recorded
     # end to a row that is live now: such a pair needs a row that named it and was not
