@@ -756,6 +756,55 @@ got a label; every re-version is counted. A pair of two stored rows with the sam
 is labelled `restates` without a judge call. Both rates are null when no pair was
 labelled, as in a namespace whose keys were each written once.
 
+#### The decision timeline, end to end
+
+`bench/temporal_adr_e2e.py` writes two architecture decision records that follow each
+other and reads them back on the memory plane (`memory.get`, `memory.search`,
+`memory.list`) and the facts plane (`facts.list`, `facts.traverse` and `facts.path`, typed
+and untyped). ADR-01 is valid from 2026-09-01 and ends at 2026-11-01T00:00:00Z, where
+ADR-02 begins. Every answer is compared with the set the half-open oracle in
+`bench/temporal_assertions.py` derives, so a failure names the axis, the surface and the
+instant. It calls no LLM and spends no provider money.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/temporal_adr_e2e.py \
+  --base-url "$LOOM_BASE_URL" --token "$LOOM_API_KEY" --out /tmp/temporal_adr_e2e.csv
+```
+
+It needs a server with any embedder and a token that can write, read and erase in its
+org (`--org`, default `dev`). It writes two namespaces and erases both when it ends.
+It exits 0 when every check passes, 1 when one fails and 2 when the server is down or a
+`known_as_of` read is still `pending` after `--settle-timeout-s` (300 s). The run takes
+about the settle window, 150 s, because a `known_as_of` newer than that answers `pending`:
+the harness polls until the read settles and uses no fixed sleep. The CSV has one row per
+check (`axis`, `surface`, `as_of`, `knowledge`, `expected`, `got`, `verdict`), and stays
+out of commits.
+
+| Axis                 | Asserts                                                                                                                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `future_effective`   | Between ADR-02's approval and its start, `as_of=2026-10-30T12:00:00Z` returns ADR-01 only                                                                                                                                       |
+| `delayed_ingestion`  | `as_of=2026-11-02T00:00:00Z` with `known_as_of` between the two ingestions returns ADR-01, and with current knowledge ADR-02; the facts ops refuse `known_as_of` with `PAST_TIME_UNSUPPORTED`, which scores as `UNSUPPORTED-OK` |
+| `half_open_boundary` | `as_of=2026-10-31T23:59:59Z` returns ADR-01 only and `as_of=2026-11-01T00:00:00Z` ADR-02 only, on every surface: no overlap and no gap                                                                                          |
+| `provenance`         | The answer at each of those two instants resolves to the `source_trace` of its own decision (file and commit), and `as_of=2026-08-31T23:59:59Z`, before the first decision, returns nothing on every surface                    |
+
+What the checks rest on:
+
+- Both planes read the half-open interval `[valid_from, valid_to)`: a record is visible at
+  its start and gone at its end.
+- Record time is the server's clock and a writer cannot set it. The two ingestion dates are
+  modelled by the order of two `memory.bulk_set` calls: ingestion A writes ADR-01
+  open-ended and ingestion B, three seconds later, closes it and writes ADR-02. The
+  harness takes a `known_as_of` one second after A's `version` stamp, and fails the run
+  when that instant does not fall before B's stamp.
+- The memory plane reads the newest version recorded at or before `known_as_of`, and
+  serves it when its `[valid_at, valid_to)` holds `as_of`. The facts plane has no record
+  time, so a `known_as_of` on a facts op is a refusal and not an answer.
+- Ingestion B sends ADR-01 again in full with its `valid_to` and a text that says it
+  ended: `memory.bulk_set` skips a re-send of unchanged text as a restatement, and a re-send
+  without `valid_at` or `source_trace` clears them. The facts plane is read from a second
+  namespace written once with the closed state, because a re-send leaves ADR-01's open
+  untyped edge beside the closed one.
+
 ### Code index
 
 The code benches need a server that indexes the fixture's repository (ClickHouse/ClickHouse

@@ -253,9 +253,15 @@ External harnesses with loom plugged in live in their own folders:
   `conflict_resolver_scenario.py`.
 - **`fama_forgetting.py`**, **`mutation_sequence.py`**,
   **`temporal_assertions.py`** — bi-temporal invariants: a closed validity
-  interval is never surfaced after it closes and stays queryable inside it.
+  interval `[valid_from, valid_to)` is never surfaced at or after its close
+  and stays queryable inside it.
   `fama_forgetting.py --episodes N` checks the first two updates of N
   episodes of `pi_llm.py`'s corpus.
+- **`temporal_adr_e2e.py`** — two decision records, one ending where the other
+  begins, written in two ingestions and read on the memory and facts planes at
+  the handoff instant, with `known_as_of` between the ingestions, and back to
+  their source commits. Deterministic, no LLM. Its pure scenario is
+  `temporal_adr_scenario.py`; `docs/benchmarks/running.md` has the run guide.
 
 ## Agents, operations and cost
 

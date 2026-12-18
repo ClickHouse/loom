@@ -1,0 +1,420 @@
+"""End-to-end bi-temporal correctness on a decision timeline, with no LLM.
+
+Two architecture decision records follow each other (ADR-01, then ADR-02 at
+2026-11-01T00:00:00Z) and are written in two ingestions, A then B. The harness
+reads them back across the memory plane (`memory.get`, `memory.search`,
+`memory.list`) and the facts plane (`facts.list`, `facts.traverse` and
+`facts.path`, typed and untyped) and compares every answer with what
+`bench/temporal_adr_scenario.py` derives from the half-open oracle in
+`bench/temporal_assertions.py`:
+
+  1. future_effective: before an approved decision takes effect, the previous
+     one answers.
+  2. delayed_ingestion: `known_as_of` between the two ingestions sees what Loom
+     held then; current knowledge sees the later record. The facts plane takes
+     `as_of` only and must refuse `known_as_of` (`PAST_TIME_UNSUPPORTED`).
+  3. half_open_boundary: one second before the handoff only ADR-01 answers, at
+     the handoff only ADR-02 does: no overlap and no gap.
+  4. provenance: each answer resolves to the file and commit of its own
+     decision, and before the first decision nothing answers.
+
+Record time is the server's clock, so the ingestion dates are modelled by the
+order of A and B. A `known_as_of` newer than the settle window answers
+`pending`; the harness polls until it settles, which takes about the window
+(`--settle-timeout-s`). It spends no provider money: it needs a server with any
+embedder, no LLM. Both namespaces it writes are erased on exit.
+
+The memory plane is read from the two-ingestion namespace. The facts plane is
+read from a second namespace written once with the final state: re-sending ADR-01
+closed leaves its open untyped edge beside the closed one (`write_facts`).
+
+Run (needs a live control plane + CH):
+    PYTHONPATH=$PWD .venv/bin/python bench/temporal_adr_e2e.py \
+        --base-url http://localhost:7777 --token "$LOOM_API_KEY" \
+        --out /tmp/temporal_adr_e2e.csv
+
+Exit 0 when every check passes, 1 when one fails, 2 when the server is down.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import sys
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from bench import temporal_adr_scenario as sc
+from bench._http import post_json
+from bench.bench_namespaces import (
+    erase_on_exit_sync,
+    register_bench_namespace_sync,
+    remember_bench_namespace,
+)
+
+Post = Callable[[str, dict[str, Any]], dict[str, Any]]
+
+REFUSAL_CODE = "PAST_TIME_UNSUPPORTED"
+PASS, FAIL, UNSUPPORTED_OK = "PASS", "FAIL", "UNSUPPORTED-OK"
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+FIELDS = ["axis", "surface", "as_of", "knowledge", "expected", "got", "verdict"]
+
+
+# ---------------------------------------------------------------- pure parsing
+
+
+def iso(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def stamp_time(version_ns: int) -> datetime:
+    """The record time of a version stamp, to the microsecond."""
+    return EPOCH + timedelta(microseconds=version_ns // 1_000)
+
+
+def between_instant(stamp_a_ns: int) -> datetime:
+    """A `known_as_of` that holds ingestion A and not B: one second after A's stamp."""
+    return stamp_time(stamp_a_ns) + timedelta(seconds=1)
+
+
+def holds(known_as_of: datetime, stamp_ns: int) -> bool:
+    """Whether a read with `known_as_of` counts the version stamped `stamp_ns`
+    (the server counts a version stamped inside the named microsecond)."""
+    return stamp_ns <= (int((known_as_of - EPOCH) / timedelta(microseconds=1)) * 1_000 + 999)
+
+
+def memory_keys(answer: Any) -> set[str]:
+    """Every `memory_key` anywhere in an answer."""
+    found: set[str] = set()
+    if isinstance(answer, dict):
+        for k, v in answer.items():
+            if k == "memory_key" and isinstance(v, str):
+                found.add(v)
+            found |= memory_keys(v)
+    elif isinstance(answer, list):
+        for v in answer:
+            found |= memory_keys(v)
+    return found
+
+
+def adrs_of_keys(keys: set[str]) -> set[str]:
+    return {sc.ADR_BY_KEY[k] for k in keys if k in sc.ADR_BY_KEY}
+
+
+def serves_value(answer: Mapping[str, Any]) -> bool:
+    """Whether a `memory.get` answer serves the key's value at the time asked."""
+    return bool(answer.get("found")) and answer.get("verdict", "value") == "value"
+
+
+def adrs_of_facts(answer: Mapping[str, Any]) -> set[str]:
+    return {
+        sc.ADR_BY_OBJECT[r["object"]]
+        for r in answer.get("rows") or []
+        if r["object"] in sc.ADR_BY_OBJECT
+    }
+
+
+def adrs_of_nodes(answer: Mapping[str, Any]) -> set[str]:
+    names = {n.get("entity") or n.get("name") for n in answer.get("nodes") or []}
+    return {sc.ADR_BY_OBJECT[n] for n in names if n in sc.ADR_BY_OBJECT}
+
+
+def is_refusal(error: httpx.HTTPStatusError) -> bool:
+    return error.response.status_code == 422 and REFUSAL_CODE in str(error)
+
+
+def judge(check: sc.Check, got: set[str] | None, *, refused: bool) -> str:
+    """PASS when the answer is the expected set; UNSUPPORTED-OK when a check that
+    must be refused was; FAIL otherwise."""
+    if check.refused:
+        return UNSUPPORTED_OK if refused else FAIL
+    return PASS if not refused and got == set(check.expected) else FAIL
+
+
+# ---------------------------------------------------------------------- readers
+
+
+@dataclass(frozen=True)
+class Reader:
+    post: Post
+    identity: dict[str, str]
+    known_as_of: str  # the `between` instant, as the wire carries it
+
+    def times(self, check: sc.Check) -> dict[str, str]:
+        out = {"as_of": check.as_of}
+        if check.knowledge == "between":
+            out["known_as_of"] = self.known_as_of
+        return out
+
+    @property
+    def scope(self) -> dict[str, str]:
+        return {"org": self.identity["org"], "namespace": self.identity["namespace"]}
+
+    def get(self, key: str, times: Mapping[str, str]) -> dict[str, Any]:
+        return self.post("memory.get", {**self.identity, "memory_key": key, **times})
+
+
+def read_memory_get(r: Reader, times: Mapping[str, str]) -> set[str]:
+    return {a.id for a in sc.ADRS if serves_value(r.get(a.key, times))}
+
+
+def read_memory_search(r: Reader, times: Mapping[str, str]) -> set[str]:
+    body = {**r.identity, "query": sc.SEARCH_QUERY, "limit": 10, **times}
+    return adrs_of_keys(memory_keys(r.post("memory.search", body).get("results", [])))
+
+
+def read_memory_list(r: Reader, times: Mapping[str, str]) -> set[str]:
+    return adrs_of_keys(memory_keys(r.post("memory.list", {**r.identity, **times})))
+
+
+def read_facts_list(r: Reader, times: Mapping[str, str]) -> set[str]:
+    body = {**r.scope, "subject": sc.SUBJECT, "relation": sc.RELATION, "limit": 50, **times}
+    return adrs_of_facts(r.post("facts.list", body))
+
+
+def _traverse(typed: bool) -> Callable[[Reader, Mapping[str, str]], set[str]]:
+    seed = sc.SUBJECT if typed else sc.UNTYPED_SEED
+
+    def read(r: Reader, times: Mapping[str, str]) -> set[str]:
+        body = {**r.scope, "seed_entity": seed, "max_hops": 2, "labeled": typed, **times}
+        return adrs_of_nodes(r.post("facts.traverse", body))
+
+    return read
+
+
+def _path(typed: bool) -> Callable[[Reader, Mapping[str, str]], set[str]]:
+    start = sc.SUBJECT if typed else sc.UNTYPED_SEED
+
+    def read(r: Reader, times: Mapping[str, str]) -> set[str]:
+        found: set[str] = set()
+        for a in sc.ADRS:
+            body = {
+                **r.scope,
+                "entity_a": start,
+                "entity_b": a.obj,
+                "max_hops": 2,
+                "labeled": typed,
+            }
+            if r.post("facts.path", {**body, **times}).get("found"):
+                found.add(a.id)
+        return found
+
+    return read
+
+
+READERS: dict[str, Callable[[Reader, Mapping[str, str]], set[str]]] = {
+    "memory.get": read_memory_get,
+    "memory.search": read_memory_search,
+    "memory.list": read_memory_list,
+    "facts.list": read_facts_list,
+    "facts.traverse.typed": _traverse(True),
+    "facts.traverse.untyped": _traverse(False),
+    "facts.path.typed": _path(True),
+    "facts.path.untyped": _path(False),
+}
+
+
+def _trace(r: Reader, key: str, times: Mapping[str, str]) -> set[str]:
+    answer = r.get(key, times)
+    return (
+        {answer["source_trace"]} if serves_value(answer) and answer.get("source_trace") else set()
+    )
+
+
+def source_memory_get(r: Reader, times: Mapping[str, str]) -> set[str]:
+    return {t for a in sc.ADRS for t in _trace(r, a.key, times)}
+
+
+def source_memory_search(r: Reader, times: Mapping[str, str]) -> set[str]:
+    body = {**r.identity, "query": sc.SEARCH_QUERY, "limit": 10, **times}
+    keys = memory_keys(r.post("memory.search", body).get("results", []))
+    return {t for k in keys for t in _trace(r, k, times)}
+
+
+def source_facts_list(r: Reader, times: Mapping[str, str]) -> set[str]:
+    """Each fact's `source_keys` resolved to the row's `source_trace` at the same `as_of`."""
+    body = {**r.scope, "subject": sc.SUBJECT, "relation": sc.RELATION, "limit": 50, **times}
+    rows = r.post("facts.list", {**body, "include_sources": True}).get("rows") or []
+    keys = {k for row in rows for k in row.get("source_keys") or []}
+    return {t for k in keys for t in _trace(r, k, times)}
+
+
+SOURCE_READERS: dict[str, Callable[[Reader, Mapping[str, str]], set[str]]] = {
+    "memory.get": source_memory_get,
+    "memory.search": source_memory_search,
+    "facts.list": source_facts_list,
+}
+
+
+# ------------------------------------------------------------------------- run
+
+
+def run_check(memory: Reader, facts: Reader, check: sc.Check) -> dict[str, str]:
+    r = facts if check.surface in sc.FACTS_SURFACES else memory
+    reader = (SOURCE_READERS if check.by_source else READERS)[check.surface]
+    got: set[str] | None = None
+    refused = False
+    try:
+        got = reader(r, r.times(check))
+    except httpx.HTTPStatusError as e:
+        if not is_refusal(e):
+            raise
+        refused = True
+    return {
+        "axis": check.axis,
+        "surface": check.surface,
+        "as_of": check.as_of,
+        "knowledge": check.knowledge,
+        "expected": ",".join(sorted(check.expected)) or "(none)",
+        "got": "REFUSED" if refused else ",".join(sorted(got or ())) or "(none)",
+        "verdict": judge(check, got, refused=refused),
+    }
+
+
+def ingest(post: Post, identity: dict[str, str], entries: list[dict[str, object]]) -> int:
+    """Write one ingestion and return its record stamp (the newest `version`)."""
+    out = post("memory.bulk_set", {**identity, "entries": entries})
+    versions = [w["version"] for w in out["written"]]
+    if len(versions) != len(entries) or not all(versions):
+        raise RuntimeError(f"ingestion was not fully written: {out['written']}")
+    return int(max(versions))
+
+
+def wait_settled(r: Reader, timeout_s: float, poll_s: float = 5.0) -> bool:
+    """Poll a read at `known_as_of` until it stops answering `pending`: no fixed sleep.
+
+    It polls the decision ingestion A did not record. A key with a version recorded by
+    `known_as_of` answers at once, so only this read waits out the settle window, and
+    until it has, its `pending` would pass the "not yet known" check without testing it."""
+    deadline = time.monotonic() + timeout_s
+    times = {"as_of": sc.AFTER_HANDOFF, "known_as_of": r.known_as_of}
+    later = next(a.key for a in sc.ADRS if a.ingestion == "B")
+    while True:
+        if r.get(later, times).get("verdict") != "pending":
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_s)
+
+
+def write_scenario(post: Post, identity: dict[str, str]) -> Reader:
+    """Ingestion A, a gap, ingestion B; the reader's `known_as_of` falls between them."""
+    stamp_a = ingest(post, identity, sc.ingestion_entries("A"))
+    time.sleep(sc.INGESTION_GAP_S)
+    stamp_b = ingest(post, identity, sc.ingestion_entries("B"))
+    between = between_instant(stamp_a)
+    if not (holds(between, stamp_a) and not holds(between, stamp_b)):
+        raise RuntimeError(
+            f"known_as_of {iso(between)} does not fall between A={stamp_a} and B={stamp_b}"
+        )
+    return Reader(post, identity, iso(between))
+
+
+def write_facts(post: Post, identity: dict[str, str]) -> Reader:
+    """The final state in one write, in a namespace of its own.
+
+    Re-sending an open-ended record with its `valid_to` closes its typed fact but
+    leaves its open co-occurrence edge beside the closed one, so an untyped
+    `facts.traverse` or `facts.path` still reaches ADR-01 after the handoff. The
+    facts plane is therefore written once, already closed, and read from here."""
+    ingest(post, identity, sc.final_entries())
+    return Reader(post, identity, "")
+
+
+def report(rows: list[dict[str, str]], out: Path) -> bool:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    print(
+        f"{'axis':<18} {'surface':<24} {'as_of':<22} {'knowledge':<8} "
+        f"{'expected':<14} {'got':<14} verdict"
+    )
+    for r in rows:
+        print(
+            f"{r['axis']:<18} {r['surface']:<24} {r['as_of']:<22} {r['knowledge']:<8} "
+            f"{r['expected'][:14]:<14} {r['got'][:14]:<14} {r['verdict']}"
+        )
+    failed = [r for r in rows if r["verdict"] == FAIL]
+    print(f"\ntemporal_adr_e2e: {len(rows) - len(failed)}/{len(rows)} checks passed -> {out}")
+    return not failed
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--base-url", default="http://localhost:7777")
+    p.add_argument("--token", default="")
+    p.add_argument("--org", default="dev")
+    p.add_argument("--namespace", default=f"bench-adr-{uuid.uuid4().hex[:10]}")
+    p.add_argument("--out", default="bench/temporal_adr_e2e.csv")
+    p.add_argument(
+        "--settle-timeout-s",
+        type=float,
+        default=300.0,
+        help="how long to wait for a past-time read to stop answering `pending`",
+    )
+    p.add_argument("--keep-namespaces", action="store_true", help="skip the erase on exit")
+    return p.parse_args(argv)
+
+
+def register(post: Post, org: str, namespace: str) -> None:
+    remember_bench_namespace(org, namespace)
+    register_bench_namespace_sync(
+        lambda path, body: post(path, body),
+        org=org,
+        namespace=namespace,
+        description="temporal decision timeline",
+    )
+
+
+def run(post: Post, args: argparse.Namespace) -> list[dict[str, str]] | None:
+    """Write both namespaces, wait for the past-time read to settle, run every check."""
+    identity = {"org": args.org, "namespace": args.namespace, "agent": sc.AGENT}
+    facts_identity = {**identity, "namespace": f"{args.namespace}-facts"}
+    register(post, args.org, identity["namespace"])
+    register(post, args.org, facts_identity["namespace"])
+    memory = write_scenario(post, identity)
+    facts = write_facts(post, facts_identity)
+    print("facts plane read from a single-ingestion namespace (known two-phase gap)")
+    if not wait_settled(memory, args.settle_timeout_s):
+        print("known_as_of read still pending at the settle timeout", file=sys.stderr)
+        return None
+    return [run_check(memory, facts, c) for c in sc.CHECKS]
+
+
+def main() -> int:
+    args = parse_args()
+    token = args.token or os.environ.get("LOOM_API_KEY", "")
+    with httpx.Client() as client:
+        if client.get(args.base_url + "/v1/health", timeout=5.0).status_code != 200:
+            print("server unhealthy", file=sys.stderr)
+            return 2
+
+        def post(op: str, body: dict[str, Any]) -> dict[str, Any]:
+            out: dict[str, Any] = post_json(
+                client,
+                f"{args.base_url}/v1/{op.removeprefix('/v1/')}",
+                body,
+                token=token,
+                timeout_s=60.0,
+            )
+            return out
+
+        with erase_on_exit_sync(post, org=args.org, keep=args.keep_namespaces):
+            rows = run(post, args)
+    if rows is None:
+        return 2
+    return 0 if report(rows, Path(args.out)) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

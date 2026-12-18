@@ -1,0 +1,140 @@
+"""Offline tests for the decision-timeline scenario and the harness's parsers: no server,
+no network, no clock."""
+
+from __future__ import annotations
+
+import httpx
+
+from bench import temporal_adr_e2e as e2e
+from bench import temporal_adr_scenario as sc
+
+# The issue's four axes, by hand: (axis, surface kind, as_of, knowledge) -> ADR ids.
+TRUTH = {
+    (sc.FUTURE_EFFECTIVE, "all", "2026-10-30T12:00:00Z", "current"): {"ADR-01"},
+    (sc.DELAYED_INGESTION, "memory", "2026-11-02T00:00:00Z", "between"): {"ADR-01"},
+    (sc.DELAYED_INGESTION, "memory", "2026-11-02T00:00:00Z", "current"): {"ADR-02"},
+    (sc.DELAYED_INGESTION, "facts", "2026-11-02T00:00:00Z", "current"): {"ADR-02"},
+    (sc.BOUNDARY, "all", "2026-10-31T23:59:59Z", "current"): {"ADR-01"},
+    (sc.BOUNDARY, "all", "2026-11-01T00:00:00Z", "current"): {"ADR-02"},
+    (sc.PROVENANCE, "all", "2026-08-31T23:59:59Z", "current"): set(),
+}
+
+
+def _kind(surface: str) -> str:
+    return "memory" if surface in sc.MEMORY_SURFACES else "facts"
+
+
+def test_derived_table_equals_the_hand_written_truth() -> None:
+    answered = [c for c in sc.CHECKS if not c.refused and not c.by_source]
+    seen = set()
+    for c in answered:
+        key = (c.axis, _kind(c.surface), c.as_of, c.knowledge)
+        want = TRUTH.get(key) or TRUTH.get((c.axis, "all", c.as_of, c.knowledge))
+        assert want is not None, c
+        assert set(c.expected) == want, c
+        seen.add((c.axis, c.as_of, c.knowledge))
+    assert {(a, t, k) for (a, _, t, k) in TRUTH} == seen
+
+
+def test_every_surface_is_checked_on_each_instant_that_names_all() -> None:
+    for (axis, kind, as_of, knowledge), _ in TRUTH.items():
+        if kind != "all":
+            continue
+        surfaces = {
+            c.surface
+            for c in sc.CHECKS
+            if (c.axis, c.as_of, c.knowledge) == (axis, as_of, knowledge) and not c.by_source
+        }
+        assert surfaces == set(sc.SURFACES), (axis, as_of)
+
+
+def test_facts_plane_refuses_known_as_of() -> None:
+    refused = [c for c in sc.CHECKS if c.refused]
+    assert {c.surface for c in refused} == set(sc.FACTS_REFUSALS)
+    assert all(c.knowledge == "between" and not c.expected for c in refused)
+    # No other check puts record time on the facts plane.
+    assert not [
+        c
+        for c in sc.CHECKS
+        if c.surface in sc.FACTS_SURFACES and c.knowledge == "between" and not c.refused
+    ]
+
+
+def test_provenance_expects_each_adrs_own_source() -> None:
+    by_source = [c for c in sc.CHECKS if c.by_source]
+    assert {c.surface for c in by_source} == set(sc.SOURCE_SURFACES)
+    for c in by_source:
+        owner = "ADR-01" if c.as_of < sc.HANDOFF else "ADR-02"
+        assert set(c.expected) == {sc.BY_ID[owner].source_trace}, c
+    traces = [a.source_trace for a in sc.ADRS]
+    assert len(set(traces)) == len(traces) and all("ADR-0" in t for t in traces)
+
+
+def test_no_overlap_and_no_gap_at_the_handoff() -> None:
+    # One ADR owns every instant from the first valid_at, the handoff included.
+    for at in ("2026-09-01T00:00:00Z", "2026-10-31T23:59:59Z", sc.HANDOFF, "2027-01-01T00:00:00Z"):
+        for surface in sc.SURFACES:
+            assert len(sc.expected_adrs(surface, at, "current")) == 1, (surface, at)
+    assert sc.expected_adrs("memory.get", sc.BEFORE_ANY_DECISION, "current") == frozenset()
+
+
+def test_every_check_names_an_implemented_surface() -> None:
+    assert set(sc.SURFACES) == set(e2e.READERS)
+    assert set(sc.SOURCE_SURFACES) <= set(e2e.SOURCE_READERS)
+    assert {c.surface for c in sc.CHECKS} <= set(e2e.READERS)
+    assert {c.axis for c in sc.CHECKS} == set(sc.AXES)
+
+
+def test_ingestions_hold_the_stated_intervals() -> None:
+    a = {e["memory_key"]: e for e in sc.ingestion_entries("A")}
+    b = {e["memory_key"]: e for e in sc.ingestion_entries("B")}
+    assert set(a) == {"adr-01"} and "valid_to" not in a["adr-01"]
+    assert set(b) == {"adr-01", "adr-02"}
+    assert b["adr-01"]["valid_to"] == sc.HANDOFF and "valid_to" not in b["adr-02"]
+    # A re-send keeps what a missing field would clear.
+    assert b["adr-01"]["valid_at"] and b["adr-01"]["source_trace"]
+    assert sc.final_entries() == list(b.values())
+    assert sc.RELATION.endswith("_status")
+
+
+def test_between_instant_holds_a_and_not_b() -> None:
+    stamp_a = 1_800_000_000_123_456_789
+    between = e2e.between_instant(stamp_a)
+    assert e2e.holds(between, stamp_a)
+    assert not e2e.holds(between, stamp_a + int(sc.INGESTION_GAP_S * 1e9))
+    assert e2e.iso(between).endswith("Z")
+
+
+def test_parsers() -> None:
+    hits = {"results": [{"memory_key": "adr-02", "x": {"memory_key": "other"}}]}
+    assert e2e.adrs_of_keys(e2e.memory_keys(hits)) == {"ADR-02"}
+    assert e2e.serves_value({"found": True, "verdict": "value"})
+    assert not e2e.serves_value({"found": True, "verdict": "pending"})
+    assert not e2e.serves_value({"found": False})
+    assert e2e.adrs_of_facts({"rows": [{"object": "session"}, {"object": "x"}]}) == {"ADR-01"}
+    assert e2e.adrs_of_nodes({"nodes": [{"entity": "visitor"}, {"name": "conversion"}]}) == {
+        "ADR-02"
+    }
+    assert e2e.adrs_of_facts({}) == set()
+
+
+def test_judge() -> None:
+    plain = next(c for c in sc.CHECKS if not c.refused)
+    refusal = next(c for c in sc.CHECKS if c.refused)
+    assert e2e.judge(plain, set(plain.expected), refused=False) == e2e.PASS
+    assert e2e.judge(plain, set(plain.expected) | {"ADR-02"}, refused=False) == e2e.FAIL
+    assert e2e.judge(plain, None, refused=True) == e2e.FAIL
+    assert e2e.judge(refusal, None, refused=True) == e2e.UNSUPPORTED_OK
+    assert e2e.judge(refusal, set(), refused=False) == e2e.FAIL
+
+
+def test_refusal_is_told_from_other_errors() -> None:
+    def error(status: int, body: str) -> httpx.HTTPStatusError:
+        req = httpx.Request("POST", "http://x/v1/facts.list")
+        return httpx.HTTPStatusError(
+            body, request=req, response=httpx.Response(status, request=req)
+        )
+
+    assert e2e.is_refusal(error(422, '{"code": "PAST_TIME_UNSUPPORTED"}'))
+    assert not e2e.is_refusal(error(422, '{"code": "KNOWN_AS_OF_IN_FUTURE"}'))
+    assert not e2e.is_refusal(error(500, "PAST_TIME_UNSUPPORTED"))
