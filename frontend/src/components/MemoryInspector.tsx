@@ -2829,7 +2829,14 @@ export function MemoryInspector({
               )}
             </footer>
           )}
-          <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
+          <CopyToNamespaceDialog
+            open={copyOpen}
+            onOpenChange={setCopyOpen}
+            source={identity}
+            memoryKey={memoryKey}
+            // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
+            searchable={detail?.memory_type !== "episodic" && detail?.sensitivity !== "high"}
+          />
           {proposing && (
             <ProposeToNamespaceDialog
               onClose={() => setProposing(null)}

@@ -123,7 +123,7 @@ test("resolveScope writes where the token's saves_to claim says, and LOOM_NAMESP
   }
 });
 
-test("resolveScope: the config file's namespace beats saves_to, and a blank one or blank env value is unset", async () => {
+test("resolveScope: the config file's namespace beats saves_to, and a blank, false or 0 one or blank env value is unset", async () => {
   const dir = tmpRepo(null);
   const saved = { ...process.env };
   const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
@@ -142,6 +142,9 @@ test("resolveScope: the config file's namespace beats saves_to, and a blank one 
     process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
     assert.equal((await scopeWith({ namespace: "ns-cfg" })).namespace, "ns-cfg");
     assert.equal((await scopeWith({ namespace: "  " })).namespace, "u-me");
+    // false and 0 are no namespace, as the doctor reads them (`or ""`): never "false" or "0".
+    assert.equal((await scopeWith({ namespace: false })).namespace, "u-me");
+    assert.equal((await scopeWith({ namespace: 0 })).namespace, "u-me");
     // The same for the org and the agent: a blank value falls through to the next source.
     process.env.LOOM_ORG = " ";
     process.env.LOOM_AGENT = " ";
