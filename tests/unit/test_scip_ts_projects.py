@@ -600,6 +600,40 @@ def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
     ]
 
 
+def test_a_window_that_removes_a_member_selects_the_members_its_files_fall_to() -> None:
+    """The window deletes `app/worker/build.json`, a member's own config, and the member is
+    not in the tree then: its files are those of the most specific members in the tree
+    whose directory holds `app/worker`, `app` and not the root-level `tsconfig.app.json`,
+    and those rebuild for it. A sibling config left in `app/worker` holds the files
+    itself, so `app` stays out; so it does when the member is still in the tree."""
+    projects = ["tsconfig.app.json", "app", "app/worker/build.json", "lib"]
+    deleted = ["app/worker/build.json"]
+    missing = frozenset({"app/worker/build.json"})
+    assert select_projects_for_delta(projects, deleted, missing=missing) == [
+        "app",
+        "app/worker/build.json",
+    ]
+    assert select_projects_for_delta(projects, deleted) == ["app/worker/build.json"]
+    beside = [*projects, "app/worker/test.json"]
+    assert select_projects_for_delta(beside, deleted, missing=missing) == [
+        "app/worker/build.json",
+        "app/worker/test.json",
+    ]
+
+
+def test_the_filter_reads_which_members_the_tree_holds(tmp_path: Path) -> None:
+    """`filter --checkout` reads a member the checkout does not hold as removed."""
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["worker/w.ts"]}))
+    _write(tmp_path, "app/worker/w.ts", "export {}\n")
+    (tmp_path / "deleted").write_bytes(b"app/worker/build.json\0")
+    argv = [sys.executable, str(_SCRIPT), "filter", "--checkout", str(tmp_path)]
+    argv += ["--deleted-file-list", str(tmp_path / "deleted"), "--", "app", "app/worker/build.json"]
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    out = subprocess.run(argv, check=True, capture_output=True)
+    assert out.stdout == b"app\0app/worker/build.json\0"
+
+
 def test_a_deleted_file_names_the_files_of_its_name_beside_it(tmp_path: Path) -> None:
     """tsc 5.9.3 `--showConfig` over `src` with `allowJs` leaves view.d.ts and view.js out
     beside view.ts and lists them once view.ts is deleted. Every TypeScript file of the

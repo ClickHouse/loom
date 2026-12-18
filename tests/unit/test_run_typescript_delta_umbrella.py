@@ -2245,8 +2245,8 @@ def test_a_file_a_deleted_nested_config_named_keeps_its_document_from_the_member
     rebuild takes `app` and skips the nested member, which is not in the tree and owns
     nothing then, so the merge keeps w.ts's document from `app`, and the delta lists no
     file as deleted, in an upload as in the worker's delta. A nested config named
-    `build.json`, no tsconfig's name, selects no member but its own: `app`, which owns
-    w.ts then, does not run, and w.ts keeps its rows."""
+    `build.json`, no tsconfig's name, selects `app` the same way: its member is gone, and
+    `app`, whose directory holds it, owns w.ts then and rebuilds it."""
     nested = f"app/worker/{name}"
     files = {
         "tsconfig.json": json.dumps(
@@ -2272,8 +2272,7 @@ def test_a_file_a_deleted_nested_config_named_keeps_its_document_from_the_member
     assert proc.returncode == 0, proc.stderr
     assert f"project {nested} is not in the tree — skipped" in proc.stderr
     delta = json.loads(out.read_text())
-    rebuilt = ["app/keep.ts", "app/worker/w.ts"] if name.startswith("tsconfig") else []
-    assert [f["path"] for f in delta["files"]] == rebuilt
+    assert [f["path"] for f in delta["files"]] == ["app/keep.ts", "app/worker/w.ts"]
     assert delta["deleted_files"] == []
     assert delta["skipped_files"] == []
     assert "full" not in delta.get("features", [])

@@ -1449,6 +1449,7 @@ def select_projects_for_delta(
     changed_paths: list[str],
     extended: ExtendedConfigs = _NOTHING_EXTENDED,
     hubs: frozenset[str] = frozenset(),
+    missing: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, changes to an
     umbrella config the member list is read from (`hubs`, `umbrella_configs`), and changes
@@ -1465,6 +1466,12 @@ def select_projects_for_delta(
     directory: a file there may be either's, and the merge reads a file's document only
     from the members that ran (`rebuilt_by`), so one the changed config dropped would
     keep its rows while a sibling that did not run still owns it.
+
+    A selected member the tree does not hold (`missing`: its config deleted, or never
+    there) owns nothing, as the harness assigns ownership, so its files fall to the most
+    specific members in the tree whose directory holds its own (`_heirs`): those rebuild
+    for it, as `app` does when the window deletes `app/worker/build.json`, though no
+    tsconfig of `app` changed.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
@@ -1498,7 +1505,27 @@ def select_projects_for_delta(
         # full set does; an unowned manifest or config rebuilds every member, as before.
         return list(projects)
     scopes = {project_scope(project) for project in selected}
+    present = [project for project in projects if project not in missing]
+    for project in selected:
+        if project in missing:
+            scopes |= {project_scope(heir) for heir in _heirs(project, present)}
     return [project for project in projects if project_scope(project) in scopes]
+
+
+def _heirs(project: str, present: list[str]) -> list[str]:
+    """The members of `present` whose directory holds `project`'s, the most specific
+    ones: those that own its files once it is gone, as the merge prefers an owner."""
+    scope = project_scope(project)
+    holders = [other for other in present if project_owns(other, scope)]
+    best = max((scope_specificity(other) for other in holders), default=0)
+    return [other for other in holders if scope_specificity(other) == best]
+
+
+def _in_tree(checkout: Path, project: str) -> bool:
+    """Whether the checkout holds `project`, a config file or a directory, as the
+    harness tests a member before it indexes it."""
+    path = checkout / project
+    return path.is_file() or path.is_dir()
 
 
 def _read_lines(path: Path | None) -> list[str]:
@@ -1641,7 +1668,12 @@ def main(argv: list[str] | None = None) -> int:
         except subprocess.CalledProcessError as e:  # the base's tree, which git cannot read
             print(f"filter: {e}: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             return 2
-        projects = select_projects_for_delta(list(args.projects), changed, extended, hubs)
+        missing = frozenset(
+            project
+            for project in args.projects
+            if args.checkout and not _in_tree(args.checkout, project)
+        )
+        projects = select_projects_for_delta(list(args.projects), changed, extended, hubs, missing)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.

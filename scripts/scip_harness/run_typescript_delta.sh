@@ -180,8 +180,8 @@ index_workspace() {
   local targets=() configs=() gone=() known_args=() proj tracked t
   # The merge, the plan and the retirement lists assign ownership over the members in
   # the tree: one whose config is gone compiles nothing and owns nothing, so a file it
-  # named belongs to a member above it, whose run the merge keeps its document from, or,
-  # with none, to no member.
+  # named belongs to the member above it, which the filter selects with it and whose run
+  # the merge keeps its document from, or, with none, to no member.
   for t in "${ALL_PROJECTS[@]}"; do
     if [[ -f "${t%/}" || -d "${t%/}" ]]; then
       known_args+=(--known-project "$t")
@@ -313,7 +313,7 @@ JSONEOF
         # (`rebuilt_by`): such a member owns nothing, so a file only it named is compiled
         # by no build now, after a config change any such file, else one the window
         # changed. A file of a member skipped for no tracked file, or of one that did not
-        # run, a member above a skipped one included, keeps its rows.
+        # run, keeps its rows.
         local candidates="$WORK/changed.txt"
         if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
           git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
