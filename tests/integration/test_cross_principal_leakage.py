@@ -52,6 +52,7 @@ from tests.integration._resources import (
     decided_nothing_for_a_writer,
     past_rate_limit,
     past_rate_limit_sync,
+    register_rows,
     unique_org,
 )
 
@@ -1333,7 +1334,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     _seed_suite(control_plane_url, tok_a, s)
     _seed_cited_proposal(control_plane_url, tok_a, s)
     _seed_stale_citing_fact(control_plane_url, tok_a, s, mint_test_token)
-    _seed_answer_draft(ch_client, s)
+    _seed_answer_draft(s)
     _seed_planned_correction(control_plane_url, tok_a, s)
     _seed_report_canaries(control_plane_url, tok_a, s)
     _SEED_CACHE[control_plane_url] = s
@@ -1445,7 +1446,7 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
     )
 
 
-def _seed_answer_draft(ch_client: Any, s: _Seed) -> None:
+def _seed_answer_draft(s: _Seed) -> None:
     """A pending answer the curator drafted in namespace A, written as the queue's writer
     writes one, whose key holds a nonce. The worklist lists it to A's administrator
     alone, so the walk's reads of A as another principal must hold no nonce."""
@@ -1465,24 +1466,15 @@ def _seed_answer_draft(ch_client: Any, s: _Seed) -> None:
         "agent": "loom-curator",
         "version": 1,
     }
-    _queue_learning(ch_client, row)
+    _queue_learning(row)
 
 
-def _queue_learning(ch_client: Any, row: dict[str, Any]) -> None:
+def _queue_learning(row: dict[str, Any]) -> None:
     """A learnings candidate written as its writer writes one, in the queue the storage
     authority keeps: under Postgres a row in ClickHouse alone is never read."""
-    from server.core import pg
+    from server.memory.store import learnings
 
-    if not pg.enabled():
-        ch_client.insert("loom.learnings_queue", [list(row.values())], column_names=list(row))
-        return
-    from server.memory.store import pg_learnings
-
-    async def upsert() -> None:
-        async with pg_learnings.locked(row["org"]) as conn:
-            await pg_learnings.upsert(conn, row)
-
-    _in_process.run(upsert)
+    _in_process.run(lambda: learnings.insert_row(row))
 
 
 def _names_the_retired_document(s: _Seed, response: httpx.Response) -> bool:
@@ -7324,10 +7316,8 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     home, worker = f"{trust}-scout", f"sa:{trust}:scout"
     # The agent's home as its first exchange leaves it: the directory row and the
     # agent's own admin grant.
-    ch_client.insert(
-        "loom.namespaces",
-        [[seed.org, home, worker, [f"machine:{trust}"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    _register(
+        {"org": seed.org, "namespace": home, "owner_email": worker, "tags": [f"machine:{trust}"]}
     )
     ch_client.insert(
         "loom.namespace_grants",
@@ -11204,7 +11194,6 @@ def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(
     ok(writer, "conversation.append", {**turn, "content": "Another user's planning notes"})
     run = ok(writer, "run.begin", {"agent": "a", "goal": "ship", "session_id": "s-9"})["run_id"]
     _queue_learning(
-        ch_client,
         {
             "org": org,
             "namespace": ns,
@@ -12067,21 +12056,7 @@ def test_a_session_erasure_in_a_restricted_namespace_shows_only_to_its_readers(
     org, ns = unique_org("leak-session-erasure"), f"vault-{nonce}"
     admin_subject = f"admin-{nonce}@example.com"
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, ns, admin_subject, "restricted canary", True, "private", "restricted", now, now]],
-        column_names=[
-            "org",
-            "namespace",
-            "owner_email",
-            "description",
-            "active",
-            "visibility",
-            "classification",
-            "created_at",
-            "updated_at",
-        ],
-    )
+    _register(_restricted_row(org, ns, admin_subject, "restricted canary"))
     ch_client.insert(
         "loom.namespace_grants",
         [[org, ns, admin_subject, "admin", now, admin_subject, None, 1, "active"]],
@@ -13178,23 +13153,39 @@ def _seed_hold(ch_client: Any, org: str, ns: str, reason: str, uri: str) -> None
 
 def _restricted(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
     """`ns` restricted, its one grant an admin's."""
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, ns, admin_subject, "restricted", True, "private", "restricted", now, now]],
-        column_names=[
-            "org",
-            "namespace",
-            "owner_email",
-            "description",
-            "active",
-            "visibility",
-            "classification",
-            "created_at",
-            "updated_at",
-        ],
-    )
+    _register(_restricted_row(org, ns, admin_subject, "restricted"))
     _grant(ch_client, org, ns, admin_subject, "admin", by=admin_subject)
+
+
+async def _restricted_async(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
+    """`_restricted` from an async test, its registry row written on the test's loop."""
+    async with _in_process.stores() as ch:
+        await register_rows(ch, [_restricted_row(org, ns, admin_subject, "restricted")])
+    _grant(ch_client, org, ns, admin_subject, "admin", by=admin_subject)
+
+
+def _restricted_row(org: str, ns: str, owner: str, description: str) -> dict[str, Any]:
+    """The registry row of a restricted namespace `owner` holds."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    return {
+        "org": org,
+        "namespace": ns,
+        "owner_email": owner,
+        "description": description,
+        "active": True,
+        "visibility": "private",
+        "classification": "restricted",
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+def _register(row: dict[str, Any]) -> None:
+    """A namespace registry row where the server keeps it: under Postgres the registry is
+    a Postgres head, and a row in ClickHouse alone is never read."""
+    from server.core.ch import get_client
+
+    _in_process.run(lambda: register_rows(get_client(), [row]))
 
 
 def _grant(ch_client: Any, org: str, ns: str, subject: str, role: str, *, by: str) -> None:
@@ -13550,7 +13541,7 @@ async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
     words = f"We ship the export on Friday {tag}."
     # Before the org's first call: the server reads its directory once and keeps it.
-    _restricted(ch_client, org, r, vault_admin)
+    await _restricted_async(ch_client, org, r, vault_admin)
 
     async def seed() -> tuple[str, str, str, str]:
         weekly = _speakers.source(org, a, "Weekly planning", "recording")
@@ -13656,7 +13647,7 @@ async def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_read
     ana = Participant("Ana Ruiz", email, "zoom-ana")
     ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
     # Before the org's first call: the server reads its directory once and keeps it.
-    _restricted(ch_client, org, r, vault_admin)
+    await _restricted_async(ch_client, org, r, vault_admin)
 
     async def seed() -> None:
         weekly = _speakers.source(org, a, "Weekly planning", "recording")
