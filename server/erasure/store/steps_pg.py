@@ -2704,6 +2704,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "keyed by (org, namespace) holding no memory or source content; retired by "
         "active = false with no token, as its ClickHouse table, and deleted with the org."
     ),
+    "loom.code_repos_changes": (
+        "an org and the change number of its last repository registry write; no content; "
+        "kept when the org is deleted, so a process that reads afterwards drops the org."
+    ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "
         "deleted at the projection's end, or by the namespace's next begin once stale."
