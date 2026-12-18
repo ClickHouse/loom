@@ -42,6 +42,9 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
+  `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
+  (skipped where N-1 carries the egress gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503

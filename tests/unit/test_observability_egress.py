@@ -16,7 +16,7 @@ import pytest
 
 from server.core import hosts
 from server.observability import egress, events, metrics
-from server.observability.egress import EgressRefusal
+from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
 
@@ -153,7 +153,7 @@ def test_emit_threadsafe_hands_an_off_loop_event_to_the_drain_loop() -> None:
 
 
 def _row(host: str, mode: str = "report", component: str = "web") -> EgressRefusal:
-    return EgressRefusal(host, component, mode, 3, NOW)
+    return EgressRefusal(host, component, mode, NOW)
 
 
 def _problems(**state: Any) -> dict[str, Any]:
@@ -164,9 +164,8 @@ def test_reported_calls_are_info_and_name_no_host_to_anyone() -> None:
     p = _problems(egress_refusals=(_row("a.example.com"), _row("b.example.com", component="cli")))
     problem = p["egress_refused"]
     assert problem.severity == "info"
-    assert "example.com" not in problem.message
-    assert "2 unlisted hosts were called in the last hour (outbound_hosts_mode=report)" in (
-        problem.message
+    assert (
+        problem.message == "Calls to 2 unlisted hosts in the last hour; each was reported and sent."
     )
 
 
@@ -174,10 +173,23 @@ def test_a_refused_call_is_a_warning_and_an_admin_sees_the_hosts() -> None:
     rows = tuple(_row(f"h{i}.example.com", mode="enforce") for i in range(7))
     problem = _problems(egress_refusals=rows, egress_names="hosts")["egress_refused"]
     assert problem.severity == "warn"
-    assert "h0.example.com from web (enforce)" in problem.message
+    assert problem.message.startswith("Calls to 7 unlisted hosts in the last hour, newest first:")
+    assert "h0.example.com from web (refused)" in problem.message
     assert "h4.example.com" in problem.message and "h5.example.com" not in problem.message
-    assert problem.message.endswith("and 2 more.")
     assert "outbound_hosts_allowlist" in problem.fix
+    anonymous = _problems(egress_refusals=rows)["egress_refused"]
+    assert anonymous.message == "Calls to 7 unlisted hosts in the last hour; some were refused."
+
+
+def test_both_messages_count_distinct_hosts_and_a_full_read_as_at_least() -> None:
+    one = (_row("a.example.com"), _row("a.example.com", component="workers"))
+    for names in ("hosts", "none"):
+        message = _problems(egress_refusals=one, egress_names=names)["egress_refused"].message
+        assert message.startswith("Calls to 1 unlisted host in the last hour"), message
+    full = tuple(_row(f"h{i % 10}.example.com", component=f"c{i}") for i in range(REFUSALS_READ))
+    for names in ("hosts", "none"):
+        message = _problems(egress_refusals=full, egress_names=names)["egress_refused"].message
+        assert message.startswith("Calls to at least 10 unlisted hosts"), message
 
 
 def test_no_rows_no_problem_and_pending_is_its_own_warning() -> None:
@@ -196,19 +208,19 @@ async def test_the_health_read_is_kept_a_minute_and_a_failure_is_not(
         def __init__(self, fail: bool) -> None:
             self.fail = fail
 
-        async def query_all(self, sql: str) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             reads.append(sql)
+            assert params == {"limit": REFUSALS_READ}
             if self.fail:
                 raise ConnectionError("down")
-            row = {"host": "a.example.com", "component": "web", "mode": "report"}
-            return [row | {"calls": 2, "last_ts": NOW}]
+            return [{"host": "a.example.com", "component": "web", "mode": "report", "last_ts": NOW}]
 
     egress._health.clear()
     monkeypatch.setattr(egress, "get_client", lambda: _Client(fail=True))
     assert await egress.refusals_for_health() == ()
     monkeypatch.setattr(egress, "get_client", lambda: _Client(fail=False))
     rows = await egress.refusals_for_health()
-    assert rows == (EgressRefusal("a.example.com", "web", "report", 2, NOW),)
+    assert rows == (EgressRefusal("a.example.com", "web", "report", NOW),)
     assert await egress.refusals_for_health() == rows
     assert len(reads) == 2 and egress.last_refusals() == rows
     assert "org = '' AND namespace = ''" in reads[0] and "kind = 'egress'" in reads[0]

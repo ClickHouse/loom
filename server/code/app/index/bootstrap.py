@@ -42,12 +42,13 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, se
 from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
+    EGRESS_CLONE_REFUSAL,
     SANDBOX_REQUIRED_REFUSAL,
     STAGE_KEY,
 )
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
-from server.core.errors import error_kind
+from server.core.errors import EgressRefused, error_kind
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.settings import settings
@@ -348,6 +349,8 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         return CLONE_TIMED_OUT
     except SandboxRequiredError:
         return SANDBOX_REQUIRED_REFUSAL
+    except EgressRefused:
+        return EGRESS_CLONE_REFUSAL  # the host is Health's to name, to a platform admin
     except GitProxyRefused as e:
         return e.reason  # a fixed sentence: it names settings, no path and no remote
     except OSError as e:

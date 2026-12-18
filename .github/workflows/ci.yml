@@ -1285,6 +1285,7 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py
           tests/integration/test_instructions.py
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
+          tests/integration/test_egress_allowlist.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a

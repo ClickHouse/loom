@@ -2151,8 +2151,8 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds the shared outbound HTTP clients wait to open a connection. |
 | `LOOM_HTTP_CLIENT_MAX_CONNECTIONS` | `int` | `100` |  | Connections each shared outbound HTTP client keeps open at most, so one misbehaving downstream cannot exhaust the process's sockets. |
 | `LOOM_HTTP_CLIENT_MAX_KEEPALIVE_CONNECTIONS` | `int` | `20` |  | Idle connections each shared outbound HTTP client keeps for reuse. |
-| `LOOM_OUTBOUND_HOSTS_ALLOWLIST` | `str` | `''` | live | Hosts every outbound call may reach while outbound_hosts_mode is report or enforce, comma-separated: an exact host (api.provider.example), a suffix entry that covers a domain and its subdomains (.provider.example), or a CIDR that covers IP-literal hosts (10.20.0.0/16). The host of every configured endpoint setting is listed implicitly. Never `*` or a bare top-level domain; at most 500 entries. |
-| `LOOM_OUTBOUND_HOSTS_MODE` | `'off' \| 'report' \| 'enforce'` | `'off'` | live | off: no check. report: a call to an unlisted host is logged, counted and sent. enforce: it is refused unsent (EGRESS_REFUSED); needs outbound_hosts_allowlist, and is refused while a live process runs a release without the check (fleet_not_ready). |
+| `LOOM_OUTBOUND_HOSTS_ALLOWLIST` | `str` | `''` | live | Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR; every setting's URL host is listed too. |
+| `LOOM_OUTBOUND_HOSTS_MODE` | `'off' \| 'report' \| 'enforce'` | `'off'` | live | off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check. |
 
 ### Timeouts, budgets and caches
 

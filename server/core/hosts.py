@@ -2,15 +2,17 @@
 the outbound host allowlist (`egress_check`), the public-address check (`vet_host`) and
 a name's TXT records (`txt_records`).
 
-Every outbound call a server process makes passes `egress_check`: the shared clients of
+The outbound calls of a server process pass `egress_check`: the shared clients of
 `server/clients/_http.py` and every client built by `egress_client` run it as their first
-request hook, `vet_host` runs it before any lookup, a boto3 client runs it before each
-send (`guard_boto_client`), and the model download and the cloud credential refresh run
-it before they open a connection. `outbound_hosts_mode` decides what an unlisted host
-does: `off` checks nothing, `report` tells the refusal observers (a log line, a metric
-and a ledger row, wired by `server/wiring.py`) and sends, `enforce` tells them and
-refuses (`EgressRefused`). A host is listed when `outbound_hosts_allowlist` names it,
-when a setting's URL names it, or when it is loopback.
+request hook, `vet_host` runs it before any lookup (the repository jobs' egress proxy
+too), a boto3 client runs it before each send (`guard_boto_client`), the model download
+and the cloud credential refresh run it before they open a connection, and a repository
+job without the sandbox before it starts (`server/code/app/index/sandbox.py`).
+`outbound_hosts_mode` decides what an unlisted host does: `off` checks nothing, `report`
+tells the refusal observers (a log line, a metric and a ledger row, wired by
+`server/wiring.py`) and sends, `enforce` tells them and refuses (`EgressRefused`). A host
+is listed when `outbound_hosts_allowlist` names it, when a setting's URL names it, or
+when it is loopback.
 
 A host `vet_host` accepts must also be public: it resolves, and every address it resolves
 to is globally reachable (`ipaddress.is_global`, not multicast) once an IPv4 address
@@ -23,11 +25,14 @@ gate.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
+import json
 import logging
 import os
 import re
 import socket
+import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -41,6 +46,7 @@ from server.core import retirement
 from server.core.errors import EgressRefused, caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
+from server.settings._env import decode_json_or_b64
 from server.settings.catalog import ascii_host, url_host
 
 log = logging.getLogger(__name__)
@@ -134,31 +140,44 @@ def egress_listed(host: str, allowlist: Sequence[str]) -> bool:
     return Allowlist.of(allowlist).admits(_normal(host))
 
 
+def _setting_urls(name: str, value: str) -> list[str]:
+    """The URLs in a setting's value: in its text with JSON's escaped slash (`\\/`) read
+    as `/`, or in the JSON a `*_json` setting holds base64-encoded (`decode_json_or_b64`)."""
+    text = value.replace("\\/", "/")
+    if "://" not in text and name.endswith("_json"):
+        with contextlib.suppress(ValueError):  # no base64 JSON: the text is all there is
+            text = json.dumps(decode_json_or_b64(value, name), ensure_ascii=False)
+    return _SETTING_URL.findall(text)
+
+
 def configured_hosts() -> frozenset[str]:
     """The host of every URL a setting holds (an endpoint, a comma list of them, a JSON
-    object or array naming them), defaults included, and the inference gateway's hosts:
-    the deployment's own configuration names them. A secret setting is read for its
-    hosts only."""
+    object or array naming them, raw or base64-encoded), defaults included, and the
+    inference gateway's hosts: the deployment's own configuration names them. A secret
+    setting is read for its hosts only."""
     found = set(settings.gateway_hosts())
     for name in type(settings).model_fields:
         value = getattr(settings, name)
-        if isinstance(value, str) and "://" in value:
-            found.update(url_host(url) for url in _SETTING_URL.findall(value))
+        if isinstance(value, str) and value:
+            found.update(url_host(url) for url in _setting_urls(name, value))
     found.discard("")
     return frozenset(found)
 
 
 # Keyed by outbound_hosts_allowlist, so a change of the list is seen at once; a changed
-# endpoint setting within `_ALLOW_TTL_S`.
+# endpoint setting within `_ALLOW_TTL_S`. Sender threads (boto3, the credential refresh,
+# the model download) check beside the event loop, and a TtlCache is not thread-safe.
 _allow_cache: TtlCache[str, Allowlist] = TtlCache(_ALLOW_TTL_S, name="egress.allowlist", maxsize=1)
+_allow_lock = threading.Lock()
 
 
 def _allowlist() -> Allowlist:
     key = settings.outbound_hosts_allowlist
-    found = _allow_cache.get(key)
-    if found is None:
-        found = Allowlist.of((*settings.outbound_host_entries(), *sorted(configured_hosts())))
-        _allow_cache.put(key, found)
+    with _allow_lock:
+        found = _allow_cache.get(key)
+        if found is None:
+            found = Allowlist.of((*settings.outbound_host_entries(), *sorted(configured_hosts())))
+            _allow_cache.put(key, found)
     return found
 
 
@@ -175,11 +194,16 @@ def process_component() -> str:
 
 
 def is_loopback_host(host: str) -> bool:
-    """`localhost`, a name under it, or a loopback address: never outbound."""
-    if host == "localhost" or host.endswith(".localhost"):
+    """`localhost` or a loopback address (127.0.0.0/8, ::1, IPv4-mapped too), bracketed or
+    not: a bind address, a peer or a URL host that never leaves this machine. A name under
+    `localhost` is not one: a resolver may send it upstream."""
+    h = host.strip().strip("[]").lower()
+    if h == "localhost":
         return True
-    ip = _ip_or_none(host)
-    return ip is not None and _embedded_ipv4(ip).is_loopback
+    ip = _ip_or_none(h)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip is not None and ip.is_loopback
 
 
 def egress_check(host: str, *, component: str = "") -> str:

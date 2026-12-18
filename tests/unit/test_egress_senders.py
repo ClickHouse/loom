@@ -112,6 +112,43 @@ def test_a_real_boto3_client_is_refused_before_it_connects(enforce: list[str]) -
         client.list_buckets()
 
 
+def test_a_bucket_request_goes_to_the_host_the_endpoint_setting_lists(
+    enforce: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an endpoint setting, botocore addresses a bucket by path on the endpoint's own
+    host, which the setting lists; with none, it sends to the bucket's AWS host, which no
+    setting names."""
+    boto3 = pytest.importorskip("boto3")
+    monkeypatch.setattr(settings, "document_s3_endpoint_url", "https://objects.acme.example")
+    hosts._allow_cache.clear()
+    sent: list[str] = []
+
+    class Sent(Exception):
+        pass
+
+    def would_send(request: Any, **_: Any) -> None:  # after the guard: the send it let go
+        sent.append(request.url)
+        raise Sent
+
+    session = boto3.session.Session(
+        aws_access_key_id="AKIDEXAMPLE", aws_secret_access_key="secret", region_name="eu-west-1"
+    )
+    endpoint = hosts.guard_boto_client(
+        session.client("s3", endpoint_url=settings.document_s3_endpoint_url)
+    )
+    endpoint.meta.events.register("before-send", would_send)
+    with no_sockets():
+        with pytest.raises(Sent):
+            endpoint.put_object(Bucket="acme-docs", Key="k", Body=b"x")
+        with pytest.raises(Sent):
+            endpoint.get_object(Bucket="acme-docs", Key="k")
+    assert sent == ["https://objects.acme.example/acme-docs/k"] * 2 and enforce == []
+    aws = hosts.guard_boto_client(session.client("s3"))
+    with no_sockets(), pytest.raises(EgressRefused, match=r"^acme-docs\.s3\.eu-west-1\."):
+        aws.put_object(Bucket="acme-docs", Key="k", Body=b"x")
+    assert enforce == ["acme-docs.s3.eu-west-1.amazonaws.com"]
+
+
 def test_the_model_download_checks_before_it_opens(
     enforce: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -143,3 +180,85 @@ def test_the_credential_refresh_checks_each_request(enforce: list[str]) -> None:
         bounded("https://unlisted.example.com/token")
     assert bounded("https://hooks.example.com/token") == "answer"
     assert sent == ["https://hooks.example.com/token"]
+
+
+# ------------------------------------------------------------------ repository jobs
+
+
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """A repository job without the sandbox records its argv and exits 0, starting nothing."""
+    from server.code.app.index import sandbox
+
+    argvs: list[list[str]] = []
+
+    async def _exec(*argv: str, **_kw: Any) -> object:
+        argvs.append(list(argv))
+        return object()
+
+    async def _result(proc: object, job: Any, secrets: object) -> Any:
+        return sandbox.JobResult(0, b"", b"")
+
+    monkeypatch.setattr(sandbox, "_available", False)
+    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _exec)
+    monkeypatch.setattr(sandbox, "_result", _result)
+    return argvs
+
+
+async def _git_job(remote: str) -> Any:
+    from server.code.app.index import gitrepo, sandbox
+
+    return await sandbox.run_job(
+        ["git", "ls-remote", remote], env={}, timeout_s=5, **gitrepo.remote_access(remote)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "remote", ["https://unlisted.example.com/acme/w.git", "git@unlisted.example.com:acme/w.git"]
+)
+async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts(
+    remote: str, enforce: list[str], spawned: list[list[str]]
+) -> None:
+    with pytest.raises(EgressRefused, match="unlisted.example.com"):
+        await _git_job(remote)
+    assert spawned == [] and enforce == ["unlisted.example.com"]
+    await _git_job("https://hooks.example.com/acme/w.git")
+    assert len(spawned) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_plain_network_job_that_names_no_remote_is_refused_under_enforce(
+    enforce: list[str], spawned: list[list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """No proxy sees a plain job's connections: a harness's downloads and a submodule
+    update's remotes cannot be checked, so enforce refuses them and report runs them."""
+    from server.code.app.index import compiler_tier, sandbox
+    from server.code.domain.index.state import UNCHECKED_NETWORK_REFUSAL
+
+    with pytest.raises(EgressRefused, match="names no remote"):
+        await sandbox.run_job(["go", "mod", "download"], env={}, timeout_s=5, network=True)
+    with pytest.raises(EgressRefused) as submodules:
+        await compiler_tier.git(tmp_path, "submodule", "update", network=True)
+    assert str(submodules.value) == UNCHECKED_NETWORK_REFUSAL and spawned == []
+    await sandbox.run_job(["go", "build"], env={}, timeout_s=5)
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
+    await sandbox.run_job(["go", "mod", "download"], env={}, timeout_s=5, network=True)
+    await _git_job("https://unlisted.example.com/acme/w.git")
+    assert len(spawned) == 3 and enforce == ["unlisted.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_clone_answers_a_fixed_reason_without_the_host(
+    enforce: list[str], spawned: list[list[str]], tmp_path: Any
+) -> None:
+    from server.code.app.index import bootstrap
+    from server.code.domain.index import state
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(
+        git_dir=str(tmp_path / "clone.git"), git_remote="https://unlisted.example.com/acme/w.git"
+    )
+    reason = await bootstrap.clone_mirror(cfg)
+    assert reason == state.EGRESS_CLONE_REFUSAL and "unlisted" not in reason
+    assert state.shown_clone_reason(reason) == reason and spawned == []

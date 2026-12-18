@@ -1,8 +1,8 @@
 """The outbound host allowlist in report mode, end to end: a webhook registration naming an
 unlisted host is recorded once in the ledger as the deployment's own row (org ''), Health
-names the host to a platform admin and only counts it for anyone else, and the settings
-history names who changed the mode. Report mode refuses nothing, so the rest of the suite
-is unaffected while it is on."""
+names the host to a platform admin and only counts it for anyone else, a namespace admin
+cannot change the list, and the settings history names the operator who did. Report mode
+refuses nothing, so the rest of the suite is unaffected while it is on."""
 
 from __future__ import annotations
 
@@ -15,13 +15,14 @@ import pytest
 
 from server.core.webhook_secrets import webhook_secret_org_prefix
 from tests.integration._eventually import eventually, overrides_adopted
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on, unique_org
 
 pytestmark = pytest.mark.asyncio
 
 MODE, ALLOWLIST = "outbound_hosts_mode", "outbound_hosts_allowlist"
 ORG = unique_org("egress")
 NS = "hooks"
+OPERATOR = "egress-operator"
 
 
 @pytest.fixture
@@ -29,7 +30,7 @@ async def admin(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> AsyncIterator[httpx.AsyncClient]:
     """A platform admin's client, with report mode on for the test and cleared after."""
-    token = mint_test_token(org="*", roles=["platform_admin"], subject="egress-operator")
+    token = mint_test_token(org="*", roles=["platform_admin"], subject=OPERATOR)
     async with httpx.AsyncClient(
         base_url=control_plane_url, timeout=30.0, headers={"Authorization": f"Bearer {token}"}
     ) as c:
@@ -44,8 +45,11 @@ async def admin(
             await overrides_adopted()
 
 
-async def _egress_problem(c: httpx.AsyncClient, host: str = "") -> dict[str, Any] | None:
-    r = await c.get("/v1/health")
+async def _egress_problem(
+    c: httpx.AsyncClient, host: str = "", token: str = ""
+) -> dict[str, Any] | None:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    r = await c.get("/v1/health", headers=headers)
     assert r.status_code == 200, r.text
     for p in r.json().get("problems", []):
         if p["code"] == "egress_refused" and host in p["message"]:
@@ -94,29 +98,41 @@ async def test_an_unlisted_host_is_reported_once_and_named_only_to_an_operator(
             description="Health naming the host to a platform admin",
         )
         assert named["severity"] in ("info", "warn")
-        assert f"{host} from web (report)" in named["message"]
+        assert f"{host} from web (reported)" in named["message"]
 
-        counted = await _egress_problem(anyone)
-        assert counted is not None and host not in counted["message"]
-        assert "unlisted" in counted["message"]
+        for token in ("", writer):  # anonymous, and a namespace admin
+            counted = await _egress_problem(anyone, token=token)
+            assert counted is not None and "unlisted" in counted["message"]
+            assert host not in counted["message"] and " from web" not in counted["message"]
+
+        if await auth_on(control_plane_url):  # with auth off any caller passes the admin gate
+            r = await anyone.post(
+                "/v1/admin/settings.set",
+                json={"name": ALLOWLIST, "value": host},
+                headers={"Authorization": f"Bearer {writer}"},
+            )
+            assert r.status_code == 403, r.text
 
 
-async def test_enforce_needs_a_list_and_each_change_is_recorded(admin: httpx.AsyncClient) -> None:
+async def test_enforce_needs_a_list_and_each_change_is_recorded(
+    admin: httpx.AsyncClient, control_plane_url: str
+) -> None:
     r = await admin.post("/v1/admin/settings.set", json={"name": MODE, "value": "enforce"})
     assert r.status_code == 422, r.text
     assert "needs outbound_hosts_allowlist" in r.text
     r = await admin.post("/v1/admin/settings.set", json={"name": ALLOWLIST, "value": "*"})
     assert r.status_code == 422, r.text
-    r = await admin.post(
-        "/v1/admin/settings.set", json={"name": ALLOWLIST, "value": ".example.com, 10.20.0.0/16"}
-    )
+    listed = ".example.com, 198.51.100.0/24"
+    r = await admin.post("/v1/admin/settings.set", json={"name": ALLOWLIST, "value": listed})
     assert r.status_code == 200, r.text
 
     async def recorded() -> list[dict[str, Any]] | None:
-        r = await admin.post("/v1/admin/settings.history", json={"name": MODE, "limit": 5})
+        r = await admin.post("/v1/admin/settings.history", json={"name": ALLOWLIST, "limit": 5})
         assert r.status_code == 200, r.text
-        changes = [c for c in r.json()["changes"] if c["value"] == "report"]
+        changes = [c for c in r.json()["changes"] if c["value"] == listed]
         return changes or None
 
-    (latest, *_) = await eventually(recorded, max_wait=30, description="the mode change")
-    assert latest["actor"] != "" and latest["name"] == MODE
+    (latest, *_) = await eventually(recorded, max_wait=30, description="the allowlist change")
+    assert latest["name"] == ALLOWLIST
+    if await auth_on(control_plane_url):  # with auth off the change is the local admin's
+        assert latest["actor"] == OPERATOR

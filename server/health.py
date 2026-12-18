@@ -55,16 +55,13 @@ async def _otel_unindexed_for_health(ch_ok: bool) -> tuple[str, ...] | None:
 
 async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bool]:
     """The last hour's calls to unlisted hosts across replicas, and whether enforce waits
-    for a process without the check, each read at most once a minute; neither is read
-    while ClickHouse is down."""
+    for a process without the check, each read at most once a minute and neither raising;
+    neither is read while ClickHouse is down."""
     from server.observability import egress
 
     if not ch_ok:
         return (), False
-    try:
-        return await egress.refusals_for_health(), await egress.egress_state() == "pending"
-    except Exception:  # noqa: BLE001 — health never fails on a probe
-        return (), False
+    return await egress.refusals_for_health(), await egress.egress_state() == "pending"
 
 
 async def _platform_admin(request: Request) -> AuthInfo | None:

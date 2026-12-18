@@ -3265,8 +3265,8 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   batches a job forms until its next call lists it again are held whole, for five
   minutes.
 - **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
-  host is loopback (`localhost`, a `.localhost` name or a loopback address literal, never
-  resolved) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
+  host is loopback (`localhost` or a loopback address literal, never resolved; a name
+  under `localhost` is not, since a resolver may send it upstream) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
   Otherwise nothing is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category
   `configuration`, never retried) naming the endpoint's setting and the allowance, and
   the host only to a platform admin; a background job leaves the scope's rows for five
@@ -3300,7 +3300,7 @@ it.
 
 ## Outbound hosts
 
-Every outbound call a server process makes passes one check, `egress_check` in
+The outbound calls of a server process pass one check, `egress_check` in
 `server/core/hosts.py`, against the outbound host allowlist:
 
 - the shared clients of `server/clients/_http.py` and every client of its own a module
@@ -3308,14 +3308,20 @@ Every outbound call a server process makes passes one check, `egress_check` in
   request hook, so a refused model call carries no key, identity header or budget;
 - `vet_host` runs it before any name lookup, so a refused name is never resolved. A
   pinned send (a webhook delivery, an issuer's keys, a namespace's classifier) connects to
-  the address `vet_host` vetted, and its name was checked there;
+  the address `vet_host` vetted, and its name was checked there. The repository jobs'
+  egress proxy vets each host a sandboxed job connects to the same way;
+- a repository job on a host without the sandbox runs as a plain process that no proxy
+  sees: a git job's remote is checked before git starts, and a network job that names no
+  remote (a dependency download, a submodule update) cannot have its hosts checked, so
+  `enforce` refuses it and `report` runs it unrecorded;
 - the object-store and analytics-export boto3 clients run it before each send, and the
   local model download and the cloud credential refresh before they connect.
 
 ClickHouse, Postgres, the SMTP relay, the telemetry exporter, DNS lookups and the cloud
 SDKs' own credential providers connect to what the deployment configures and are left to
-network rules outside the process. `tests/unit/test_outbound_clients.py` fails on a client
-built any other way.
+network rules outside the process. So is the repository code a build runs without the
+sandbox: the sandbox is what confines it. `tests/unit/test_outbound_clients.py` fails on
+a client built any other way.
 
 `outbound_hosts_mode` decides what a call to an unlisted host does:
 
@@ -3327,29 +3333,34 @@ built any other way.
 
 A host is listed when `outbound_hosts_allowlist` names it: an exact host
 (`api.provider.example`), a suffix entry that covers a domain and its subdomains
-(`.provider.example`), or a CIDR that covers address literals (`10.20.0.0/16`, never a
+(`.provider.example`), or a CIDR that covers address literals (`198.51.100.0/24`, never a
 name). `*`, a bare top-level domain and an any-address range are refused at save, and so
 is `enforce` with an empty list. The host of every URL a setting holds (a provider's base
-URL, a rerank endpoint, the extractor, the router, defaults included) and every
-`LOOM_INFERENCE_GATEWAY_HOSTS` entry are listed implicitly, and a loopback host is never
-checked. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` are
-not allowlists: a private host is listed as well before `enforce` reaches it.
+URL, a rerank endpoint, the extractor, the router, an end-user issuer, defaults included,
+in a `*_JSON` setting's base64 form too) and every `LOOM_INFERENCE_GATEWAY_HOSTS` entry
+are listed implicitly. `localhost` and a loopback address are never checked; a name under
+`localhost` is, since a resolver may send it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS`
+and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` are not allowlists: a private host is listed as
+well before `enforce` reaches it.
 
 A host that comes from a table and not a setting is not listed implicitly: a webhook
 receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
-cell's address. Neither is a host no setting names: the model hub a local embedding model
-downloads from, or the metadata or token service a cloud provider's credential refresh
-reaches. Run `report` first and list what Health names.
+cell's address, a remote `code.repo.add` registered. Neither is a host no setting names:
+the model hub a local embedding model downloads from; the object store's AWS host
+(`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
+the setting, a request goes to the endpoint's own host); the STS host the analytics
+export's role assumption reaches; or the metadata or token service a cloud provider's
+credential refresh reaches. Run `report` first and list what Health names.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a
 process logs it and writes a row to `loom.agent_events`: org and namespace `''`, kind
 `egress`, operation `egress.refused`, the host, component and mode in `args`. The row
-names no tenant and holds no content, no per-org read reaches it, and
-`LOOM_RETENTION_AGENT_EVENTS_DAYS` bounds how long it is kept. `/v1/health` reads the last
-hour's rows across replicas: the `egress_refused` problem is `warn` when a call was
-refused and `info` when every one was only reported, and it names the hosts and components
-only to a platform admin and `loom doctor`. `loom settings history
+names no tenant and holds no content, no per-org read reaches it, and it is kept as
+long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads the last
+hour's rows across replicas: the `egress_refused` problem counts the hosts, is `warn`
+when a call was refused and `info` when every one was only reported, and names the hosts
+and components only to a platform admin and `loom doctor`. `loom settings history
 outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a

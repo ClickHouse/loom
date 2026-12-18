@@ -3,14 +3,19 @@ deployment's own settings list, and what `egress_check` does in each mode."""
 
 from __future__ import annotations
 
+import base64
+import json
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from pydantic import ValidationError
 
-from server.core import hosts
+from server.core import hosts, ttl_cache
 from server.settings import Settings, settings
 from server.settings.catalog import OUTBOUND_HOSTS_MAX, outbound_entry
+from tests.unit.clock_fake import ManualClock
 
 Seen = list[tuple[str, str, str]]
 
@@ -40,9 +45,9 @@ def _mode(monkeypatch: pytest.MonkeyPatch, mode: str, allowlist: str = "") -> No
         ("API.Example.COM.", "api.example.com"),
         (".Example.com", ".example.com"),
         ("bücher.example", "xn--bcher-kva.example"),
-        ("10.20.0.0/16", "10.20.0.0/16"),
-        ("10.20.3.4/16", "10.20.0.0/16"),
-        ("10.20.3.4", "10.20.3.4/32"),
+        ("198.51.100.0/24", "198.51.100.0/24"),
+        ("198.51.100.77/24", "198.51.100.0/24"),
+        ("198.51.100.4", "198.51.100.4/32"),
         ("2001:db8::1", "2001:db8::1/128"),
         ("2001:db8::/32", "2001:db8::/32"),
     ],
@@ -93,7 +98,7 @@ def test_enforce_with_no_list_is_refused_and_report_is_not() -> None:
 # ------------------------------------------------------------------ matching
 
 
-ENTRIES = ["api.example.com", ".acme.example", "10.20.0.0/16", "192.0.2.7/32", "2001:db8::/32"]
+ENTRIES = ["api.example.com", ".acme.example", "198.51.100.0/24", "192.0.2.7/32", "2001:db8::/32"]
 
 
 @pytest.mark.parametrize(
@@ -107,8 +112,8 @@ ENTRIES = ["api.example.com", ".acme.example", "10.20.0.0/16", "192.0.2.7/32", "
         ("a.b.acme.example", True),
         ("evilacme.example", False),
         ("acme.example.evil.test", False),
-        ("10.20.9.9", True),
-        ("10.21.0.1", False),
+        ("198.51.100.9", True),
+        ("198.51.101.1", False),
         ("192.0.2.7", True),
         ("[2001:db8::5]", True),
         ("2001:db9::5", False),
@@ -120,7 +125,7 @@ def test_an_entry_admits_its_host_its_domain_or_its_range(host: str, listed: boo
 
 
 def test_a_range_never_admits_a_name() -> None:
-    assert not hosts.egress_listed("10.20.0.1.nip.example", ["10.20.0.0/16"])
+    assert not hosts.egress_listed("198.51.100.1.nip.example", ["198.51.100.0/24"])
 
 
 def test_configured_endpoints_and_gateway_hosts_are_listed(
@@ -152,6 +157,57 @@ def test_a_changed_list_is_seen_at_once(seen: Seen, monkeypatch: pytest.MonkeyPa
     assert hosts.egress_check("other.example.com") == ""
 
 
+def test_a_changed_endpoint_setting_is_seen_once_the_ttl_ends(
+    seen: Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
+    _mode(monkeypatch, "enforce", "api.example.com")
+    monkeypatch.setattr(settings, "embedding_base_url", "https://embed-a.acme.example/v1")
+    assert hosts.egress_check("embed-a.acme.example") == ""
+    monkeypatch.setattr(settings, "embedding_base_url", "https://embed-b.acme.example/v1")
+    clock.advance(hosts._ALLOW_TTL_S / 2)
+    assert hosts.egress_check("embed-b.acme.example")
+    clock.advance(hosts._ALLOW_TTL_S / 2)
+    assert hosts.egress_check("embed-b.acme.example") == ""
+    assert hosts.egress_check("embed-a.acme.example")
+
+
+def test_a_url_in_base64_or_escaped_json_is_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`*_json` settings may hold base64-encoded JSON, and JSON may escape a slash."""
+    issuers = {
+        "https://id.acme.example": {"orgs": ["acme"], "jwks_url": "https://keys.acme.example/jwks"}
+    }
+    encoded = base64.b64encode(json.dumps(issuers).encode()).decode()
+    monkeypatch.setattr(settings, "jwt_end_user_issuers_json", encoded)
+    monkeypatch.setattr(
+        settings, "rerank_endpoints_json", '{"main": "https:\\/\\/rerank.acme.example\\/v1"}'
+    )
+    assert {"id.acme.example", "keys.acme.example", "rerank.acme.example"} <= (
+        hosts.configured_hosts()
+    )
+
+
+def test_sender_threads_share_one_build_of_the_allowlist(
+    seen: Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """boto3, the credential refresh and the model download check from their own threads:
+    one builds the allowlist while the others wait for it, so no two touch the cache at
+    once."""
+    builds: list[int] = []
+
+    def configured() -> frozenset[str]:
+        builds.append(1)
+        time.sleep(0.05)
+        return frozenset()
+
+    monkeypatch.setattr(hosts, "configured_hosts", configured)
+    _mode(monkeypatch, "enforce", "api.example.com")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        answers = list(pool.map(lambda _: hosts.egress_check("api.example.com"), range(8)))
+    assert answers == [""] * 8 and len(builds) == 1
+
+
 # ------------------------------------------------------------------ the check
 
 
@@ -181,13 +237,23 @@ def test_enforce_refuses_with_a_sentence_naming_the_host(
     assert seen == [("unlisted.example.com", "web", "enforce")]
 
 
-@pytest.mark.parametrize("host", ["localhost", "api.localhost", "127.0.0.1", "::1", "[::1]"])
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1", "[::1]", "::ffff:127.0.0.1"])
 def test_a_loopback_host_is_never_checked(
     host: str, seen: Seen, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _mode(monkeypatch, "enforce", "api.example.com")
     assert hosts.egress_check(host) == ""
     assert seen == []
+
+
+@pytest.mark.parametrize("host", ["api.localhost", "64:ff9b::7f00:1"])
+def test_a_name_under_localhost_and_a_translated_loopback_are_checked(
+    host: str, seen: Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resolver may send a `.localhost` name upstream, and a NAT64 address leaves the host."""
+    _mode(monkeypatch, "enforce", "api.example.com")
+    assert hosts.egress_check(host)
+    assert [h for h, _, _ in seen] == [host]
 
 
 def test_a_failing_observer_never_decides_the_call(monkeypatch: pytest.MonkeyPatch) -> None:

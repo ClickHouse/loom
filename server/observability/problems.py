@@ -536,7 +536,8 @@ def _exposure_problems(settings: Any) -> list[Problem]:
     safeguards, and forwarded-header or CORS settings that trust everyone.
     The bind ones also stop the server at boot unless LOOM_ALLOW_INSECURE=1."""
     from server.auth import keyring
-    from server.auth.public_url import cors_origin_list, is_loopback_host
+    from server.auth.public_url import cors_origin_list
+    from server.core.hosts import is_loopback_host
 
     out: list[Problem] = []
     reachable = not is_loopback_host(str(settings.bind_host))
@@ -1516,34 +1517,39 @@ def _audit_problems(st: HealthState) -> list[Problem]:
 
 # Hosts the `egress_refused` message names at most; the rest are counted.
 _EGRESS_NAMED = 5
+# What a ledger row's mode says happened to the call.
+_EGRESS_DONE = {"enforce": "refused", "report": "reported"}
 
 
 def _egress_problems(st: HealthState) -> list[Problem]:
     """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
     call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
-    so only a platform admin's answer and the doctor name the hosts and components.
+    so only a platform admin's answer and the doctor name the hosts and components. Either
+    counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
     `egress_pending` while enforce waits for a live process that runs no check: a value set
     in the environment, which the save-time fleet gate cannot see."""
+    from server.observability.egress import REFUSALS_READ
+
     problems = []
     rows = st.egress_refusals
     if rows:
-        mode = "enforce" if any(r.mode == "enforce" for r in rows) else "report"
+        refused = any(r.mode == "enforce" for r in rows)
+        hosts = len({r.host for r in rows})
+        at_least = "at least " if len(rows) >= REFUSALS_READ else ""
+        counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
         if st.egress_names == "hosts":
             named = "; ".join(
-                f"{r.host} from {r.component} ({r.mode})" for r in rows[:_EGRESS_NAMED]
+                f"{r.host} from {r.component} ({_EGRESS_DONE.get(r.mode, r.mode)})"
+                for r in rows[:_EGRESS_NAMED]
             )
-            more = f" and {len(rows) - _EGRESS_NAMED} more" if len(rows) > _EGRESS_NAMED else ""
-            message = f"Outbound calls to unlisted hosts in the last hour: {named}{more}."
+            message = f"{counted} in the last hour, newest first: {named}."
         else:
-            n = len({r.host for r in rows})
-            message = (
-                f"{n} unlisted {'host was' if n == 1 else 'hosts were'} called in the last "
-                f"hour (outbound_hosts_mode={mode})."
-            )
+            what = "some were refused" if refused else "each was reported and sent"
+            message = f"{counted} in the last hour; {what}."
         problems.append(
             Problem(
                 "egress_refused",
-                "warn" if mode == "enforce" else "info",
+                "warn" if refused else "info",
                 message,
                 "Add each expected host to outbound_hosts_allowlist (`loom settings set "
                 "outbound_hosts_allowlist ...`); `loom settings history "

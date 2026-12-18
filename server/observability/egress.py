@@ -53,7 +53,6 @@ class EgressRefusal:
     host: str
     component: str
     mode: str
-    calls: int  # ledger rows: at most one per process a minute, so not each call
     last_ts: datetime
 
 
@@ -97,16 +96,19 @@ def observe(host: str, component: str, mode: str) -> None:
     )
 
 
+# The newest (host, component, mode) rows the Health read keeps: the problem counts their
+# hosts, as "at least" once the read is full, and names the newest five.
+REFUSALS_READ = 20  # not a setting: what one Health line can say
 # One primary-key range: the deployment's own prefix of loom.agent_events.
 _REFUSALS_SQL = """
 SELECT args['host'] AS host, args['component'] AS component, args['mode'] AS mode,
-       count() AS calls, max(ts) AS last_ts
+       max(ts) AS last_ts
 FROM loom.agent_events
 WHERE org = '' AND namespace = '' AND agent = '-' AND kind = 'egress'
   AND ts >= now64(3) - INTERVAL 1 HOUR
 GROUP BY host, component, mode
 ORDER BY last_ts DESC
-LIMIT 20
+LIMIT {limit:UInt32}
 """
 
 # `fresh`: the last read, for a minute. `last`: the newest read, kept for the metrics
@@ -117,22 +119,20 @@ _health: TtlCache[str, tuple[EgressRefusal, ...]] = TtlCache(
 
 
 async def refusals_for_health() -> tuple[EgressRefusal, ...]:
-    """The last hour's unlisted hosts across every replica, newest first, read at most once
-    a minute; () when the read fails, which is not kept."""
+    """The last hour's unlisted hosts across every replica, newest first and at most
+    `REFUSALS_READ` rows, read at most once a minute; () when the read fails, which is not
+    kept."""
     rows = _health.get("fresh")
     if rows is not None:
         return rows
     started = time.monotonic()
     try:
         with query_tag("egress.health"):
-            found = await get_client().query_all(_REFUSALS_SQL)
+            found = await get_client().query_all(_REFUSALS_SQL, {"limit": REFUSALS_READ})
     except Exception as e:  # noqa: BLE001 — Health never fails on one of its reads
         log.debug("egress: the refusals read failed: %s", type(e).__name__)
         return ()
-    rows = tuple(
-        EgressRefusal(r["host"], r["component"], r["mode"], int(r["calls"]), r["last_ts"])
-        for r in found
-    )
+    rows = tuple(EgressRefusal(r["host"], r["component"], r["mode"], r["last_ts"]) for r in found)
     _health.put("fresh", rows, started=started)
     _health.put("last", rows, ttl_s=math.inf)
     return rows

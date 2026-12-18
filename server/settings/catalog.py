@@ -6792,15 +6792,11 @@ class RuntimeSettings(BaseModel):
     http_client_max_connections: int = Field(default=100, ge=1)
     # Idle connections each shared outbound HTTP client keeps for reuse.
     http_client_max_keepalive_connections: int = Field(default=20, ge=0)
-    # Hosts every outbound call may reach while outbound_hosts_mode is report or enforce,
-    # comma-separated: an exact host (api.provider.example), a suffix entry that covers a
-    # domain and its subdomains (.provider.example), or a CIDR that covers IP-literal hosts
-    # (10.20.0.0/16). The host of every configured endpoint setting is listed implicitly.
-    # Never `*` or a bare top-level domain; at most 500 entries.
+    # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
+    # .suffix (a domain and its subdomains) or a CIDR; every setting's URL host is listed too.
     outbound_hosts_allowlist: Annotated[str, LIVE] = ""
-    # off: no check. report: a call to an unlisted host is logged, counted and sent.
-    # enforce: it is refused unsent (EGRESS_REFUSED); needs outbound_hosts_allowlist, and is
-    # refused while a live process runs a release without the check (fleet_not_ready).
+    # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
+    # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check.
     outbound_hosts_mode: Annotated[Literal["off", "report", "enforce"], CaseFolded, LIVE] = "off"
 
     @field_validator("outbound_hosts_allowlist")
