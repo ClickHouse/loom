@@ -39,12 +39,22 @@ class _RestoreWorld(_World):
         monkeypatch.setattr(accounts.store, "_default_client", lambda: self)
         from server.knowledge.app import crawl_restore
         from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+        from server.knowledge.store import pg_source_retirements
 
         async def no_worker_owners(**kwargs):
             return []  # Postgres holds no worker row in this connection-only world.
 
+        async def not_pending(item):
+            return False
+
+        async def queue(item, **kwargs):
+            # Under Postgres the retirement queue is a Postgres table.
+            self.retirement_rows.append({"state_key": item.key, "namespace": item.home})
+
         monkeypatch.setattr(crawl_restore, "get_client", lambda: self)
         monkeypatch.setattr(worker_accounts, "owner_identities", no_worker_owners)
+        monkeypatch.setattr(pg_source_retirements, "pending", not_pending)
+        monkeypatch.setattr(pg_source_retirements, "put", queue)
 
     async def put(self, row, **kwargs):
         await super().put(row, **kwargs)
