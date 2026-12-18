@@ -9364,7 +9364,20 @@ before.
      `tests/unit/test_ledger_row_admitted_tenant.py` and
      `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version gate
 
-457. **A trace names a memory of another namespace, and `memory.provenance` names a
+457. **`knowledge.get` is listed as `loom_fetch`** (no migration): N lists the op as
+     `loom_fetch` on every toolset that carries it, where N-1 lists
+     `loom_knowledge_get`. N answers a call to `loom_knowledge_get` as `loom_fetch` and
+     lists it nowhere (`RENAMED_TOOLS` in `server/transport/mcp_op.py`), so a client
+     that N-1 listed keeps reading documents when N serves its call. N-1 answers a call
+     to `loom_fetch` as any unknown tool, so a client listed by N gets that refusal
+     from an N-1 replica until every replica runs N. The release after this one removes
+     the former name, and a call to it then answers as any unknown tool does. The SDK
+     tool helpers' own parked-text tool, which reads `context.fetch`, is
+     `loom_read_parked` in the Python, TypeScript and Rust SDKs; it has no server side.
+     A rollback leaves nothing behind. `tests/unit/test_tool_names_unique.py` checks N's
+     side, and the mixed-version gate checks both builds (`fetch_tool_rename_across`).
+
+458. **A trace names a memory of another namespace, and `memory.provenance` names a
      copy's source** (no migration, no column): N classifies a `source_trace` of the form
      `memory:<namespace>/<key>` as the kind `memory`, of the class `imported`, and N's
      dashboard writes one on a proposal made with **Propose to namespace…** from a
@@ -9380,19 +9393,6 @@ before.
      `tests/unit/test_proposal_sources.py` and
      `tests/unit/test_memory_provenance_thread.py` check N's side; the mixed-version gate
      does not check this rule.
-
-457. **`knowledge.get` is listed as `loom_fetch`** (no migration): N lists the op as
-     `loom_fetch` on every toolset that carries it, where N-1 lists
-     `loom_knowledge_get`. N answers a call to `loom_knowledge_get` as `loom_fetch` and
-     lists it nowhere (`RENAMED_TOOLS` in `server/transport/mcp_op.py`), so a client
-     that N-1 listed keeps reading documents when N serves its call. N-1 answers a call
-     to `loom_fetch` as any unknown tool, so a client listed by N gets that refusal
-     from an N-1 replica until every replica runs N. The release after this one removes
-     the former name, and a call to it then answers as any unknown tool does. The SDK
-     tool helpers' own parked-text tool, which reads `context.fetch`, is
-     `loom_read_parked` in the Python, TypeScript and Rust SDKs; it has no server side.
-     A rollback leaves nothing behind. `tests/unit/test_tool_names_unique.py` checks N's
-     side, and the mixed-version gate checks both builds (`fetch_tool_rename_across`).
 
 ## What checks them
 
