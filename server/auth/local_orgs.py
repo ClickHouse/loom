@@ -400,7 +400,7 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
 
 async def unregistered(limit: int = _LIST_MAX) -> list[str]:
     """The orgs in use with no row here (`_UNREGISTERED`), in name order, at most `limit`.
-    None under Postgres, where `loom.namespaces` is the registry head's mirror and no org
+    Empty under Postgres, where `loom.namespaces` is the registry head's mirror and no org
     directory is kept here."""
     if pg.enabled():
         return []
