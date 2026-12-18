@@ -1,11 +1,13 @@
 """`build_plan`: what a `search.query` request reads, settled before any section starts.
 
-The plan's own namespaces come from one read, so the coverage never names a fan-out
-namespace the sections did not read; the knowledge and conversation searches resolve
-their own fan-out, and each search names the readable namespaces it left unread itself.
-Prompt text is captured at the most restrictive consent of every namespace read, the
-code scope's repository namespace and every planned tracker namespace included, before
-any section runs.
+The fan-out is read once here: the profile section reads its namespaces, and the
+profile and memory legs name those its limit left unread. The memory, knowledge and
+conversation searches resolve their own fan-out, which the request memoises
+(`resolve_fanout`); the knowledge and conversation legs name the namespaces their own
+search left unread, and the memory leg adds those its search left past the scope
+ceiling. Prompt text is captured at the most restrictive consent of every namespace
+read, the code scope's repository namespace and every planned tracker namespace
+included, before any section runs.
 """
 
 from __future__ import annotations
@@ -38,10 +40,11 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     be resolved it narrows to `namespace`, never widens.
 
     The tracker search is prepared here when the request selects it, so its targets
-    share the consent; its error is kept for the tracker section to report. Under
-    `reviewed_only` or a narrowed read it is not prepared and the section reports itself
-    skipped. A caller with no readable tracker namespace has no tracker corpus, so the
-    section is not listed. The knowledge scope and source access are prepared after the
+    share the consent; its error is kept for the tracker section to report. A caller
+    with no readable tracker namespace has no tracker corpus, so the section is not
+    listed. Under `reviewed_only` or a narrowed read the search is not prepared, so no
+    discovery tells whether the caller reads one: the section is listed and reports
+    itself skipped. The knowledge scope and source access are prepared after the
     consent is narrowed, unless the knowledge section does not run."""
     from server.auth.fanout import namespaces_to_search
     from server.observability.capture_consent import narrow_to

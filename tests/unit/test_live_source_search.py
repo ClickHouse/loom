@@ -16,6 +16,7 @@ import pytest_asyncio
 from server.auth.session_protection import protected_for, request_declaration
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
+from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import Coverage
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
@@ -242,7 +243,8 @@ async def test_live_search_expiry_joins_the_started_native_call(native, monkeypa
     async with _request(native.auth) as bag:
         task = asyncio.create_task(live_search.search("org", ["allowed"], "question", top_k=2))
         await asyncio.wait_for(native.started.wait(), 1)
-        assert await task is None
+        with pytest.raises(TimeoutError):
+            await task
         assert task.done()
         assert native.started.is_set() and native.closed.is_set()
         assert bag.mirror_marked
@@ -354,6 +356,40 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     assert output.live is not None and output.live.results[0].id == "private-id"
     assert output.memory["results"] == [] and output.memory["abstain"] is True
     assert len(misses) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "leg"),
+    [
+        ("none_connected", ("skipped", "not_configured")),
+        ("store_fails", ("unavailable", "BACKEND_UNAVAILABLE")),
+        ("provider_hangs", ("cut_off", "timeout")),
+    ],
+)
+async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
+    native, indexed, monkeypatch, change, leg
+):
+    """Fails when a live search with no connected source to search, one that failed or
+    one that ran out of time is reported searched, when it leaves the answer complete,
+    or when the failure's text reaches the answer."""
+
+    async def fails(*_args):
+        raise RuntimeError("store detail")
+
+    if change == "none_connected":
+        native.sources = []
+    elif change == "store_fails":
+        monkeypatch.setattr(live_search.source_store, "connected_sources", fails)
+    else:
+        native.block = True
+        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.2)
+    request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
+    async with _request(native.auth):
+        output = await indexed.handle_search(request)
+    legs = {one.leg: (one.state, one.reason) for one in output.coverage.legs}
+    assert legs["live"] == leg
+    assert output.live is None and not output.coverage.complete
+    assert "store detail" not in output.model_dump_json()
 
 
 async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
@@ -935,17 +971,24 @@ async def test_a_failed_recheck_drops_the_hits_and_marks_the_searched_sources_un
     ]
 
 
-async def test_no_selection_answers_as_before(named):
-    """A call that names no source still answers None where it did, and takes the
-    caller's registrations in the registry's order."""
+async def test_no_selection_tells_a_failure_from_nothing_to_search(named):
+    """Fails when a call that names no source answers a failed search, or sources that
+    found nothing, as having no source to search, when its failure carries a provider's
+    text, or when it leaves the registry's order of the caller's registrations."""
     async with _request(named.auth):
         assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
         named.add("zeta")
         named.add("alpha")
         named.answers["zeta"] = RuntimeError("provider detail")
         # One failing source still costs an unnamed search its whole section.
-        assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
-        named.answers["zeta"] = []
+        with pytest.raises(BackendUnavailableError) as failed:
+            await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert "provider detail" not in str(failed.value) and failed.value.__cause__ is None
+        alpha, named.answers["zeta"], named.answers["alpha"] = named.answers["alpha"], [], []
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert result is not None and result.hits == () and result.reason == ""
+        assert await live_search.publish(result) is result
+        named.answers["alpha"] = alpha
         result = await live_search.search("org", ["allowed"], "question", top_k=2)
         assert result is not None and result.outcomes is None and result.reason == ""
         assert [part.named for part in result.contributions] == [None]

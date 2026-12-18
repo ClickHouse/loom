@@ -53,16 +53,17 @@ is absent) and is not listed in `coverage`. `live` is asked for by its own argum
 
 `coverage` lists one leg per corpus searched, in that order ([read envelope](../reference/read-envelope.md#legs)):
 
-| State         | When                                                                                                                                                                                                                                                                                      |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                   |
-| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg.                                                                                                                                   |
-| `cut_off`     | `deadline` when the search's deadline cancelled the section; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                              |
-| `unavailable` | The section failed; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`.                                                                                                                                                                                        |
-| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `phrase`, `not_permitted` for live sources the caller may not search. |
+| State         | When                                                                                                                                                                                                                                                                                                                                                            |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                         |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg.                                                                                                                                                                                                         |
+| `cut_off`     | `deadline` when the search's deadline cancelled the section; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                    |
+| `unavailable` | The section failed; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`.                                                                                                                                                                                                                                                              |
+| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `phrase`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected. |
 
 The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave. The
-`tracker` leg is listed only to a caller who may read a tracker namespace.
+`tracker` leg is listed only to a caller who may read a tracker namespace, except under `reviewed_only` or a token
+scoped below the namespace: no tracker discovery runs then, and the leg is listed skipped either way.
 
 A memory, knowledge, profile or conversations section that fails returns `{"error": ..., "results": []}` under its own
 key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason, as is a section the deadline cut;
@@ -103,8 +104,9 @@ registrations (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`), and as a section of the 
 it also ends at the search's deadline, which comes first under the default
 `search.query` budget; queries over 1,000 characters, tags, `since` or `until`, and later
 pages do not run it.
-Timeout or unavailability leaves the indexed sections unchanged. An attempted
-private read still marks the whole response for protected-client handling.
+Timeout or unavailability leaves the indexed sections unchanged and sets the live leg's
+state ([above](#sections-the-deadline-and-coverage)). An attempted private read still
+marks the whole response for protected-client handling.
 
 Coverage is bounded: Drive folders contribute direct children, and explicit file
 items do not widen to an account search. Notion checks each page's registered
@@ -350,8 +352,8 @@ addressed namespace alone and returns the memory section alone: `coverage`, at t
 of the answer, names documents, conversations, tracker records and shared copies as not
 read at another time, and says what is today's (the ranking, the vectors and the access
 check). The text of the result starts with that block's sentence. `namespace_scope:
-"all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
-([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+"all_mine"`, `page`, `live`, `bodies: "unit"` and a `sections` list without `memory` are
+refused beside a time field ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
 
 ### A date window
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import urlsplit
 
 from server.core import request_tail, request_work, scan_slots
@@ -52,6 +52,7 @@ from server.memory.app.loom_search.answer_first import (
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.sections import (
     Deadline,
+    Earlier,
     SearchPlan,
     SectionResult,
     finish_section,
@@ -252,10 +253,11 @@ def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -
 
 async def _conversation_leg(conv_input: ConversationSearchInput) -> ConversationSearchOutput:
     """The conversation leg. loom_search offers no delete, so it reads no session's
-    writers."""
+    writers, and it finishes the coverage the leg joins, so the leg names every
+    namespace the search left unread."""
     from server.knowledge.app.conversations import handle_conversation_search
 
-    return await handle_conversation_search(conv_input, deletable=False)
+    return await handle_conversation_search(conv_input, deletable=False, view="full")
 
 
 async def _run_knowledge(
@@ -405,8 +407,8 @@ NOT_SELECTED: dict[str, Any] = {"results": [], "skipped": "sections"}
 
 def _conversations_section(conv: ConversationSearchOutput) -> dict[str, Any]:
     """The thread-history section, bundled so "have we discussed X" lands in the same
-    call: the search's dump with its hits under `results` alone. Its coverage block is
-    the answer's conversations leg."""
+    call: the search's dump with its hits under `results` alone. Its coverage block's
+    leg is the answer's conversations leg (`_ConversationsSection`)."""
     conv_dump = conv.model_dump()
     conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
     # One list, not the same hits twice under `hits` and `results`.
@@ -426,6 +428,11 @@ def _raise_fatal(results: Iterable[SectionResult], *, reviewed_only: bool) -> No
             or not isinstance(error, Exception)
         ):
             raise error
+
+
+# The states of a leg whose section served its search; a `partial` one left readable
+# namespaces unread.
+_SERVED: Final = frozenset({"searched", "partial"})
 
 
 def _searched(name: str, value: Any) -> SectionResult:
@@ -572,7 +579,12 @@ class _ConversationsSection:
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         found = await _conversation_leg(_conversation_input(plan))
-        return _searched(self.name, _conversations_section(found))
+        leg = LegCoverage(leg=self.name, state="searched")
+        if found.coverage is not None:
+            # The search's own leg names what its own fan-out left unread; the hits are
+            # counted once the answer-first rules served them.
+            leg = found.coverage.legs[0].model_copy(update={"hits": None})
+        return SectionResult(self.name, _conversations_section(found), leg)
 
 
 class _TrackerSection:
@@ -593,11 +605,13 @@ class _TrackerSection:
         if isinstance(plan.tracker, BaseException):
             raise plan.tracker
         section = await tracker_leg(plan.query, plan=plan.tracker, top_k=plan.top_k)
-        return _searched(self.name, section if isinstance(section, dict) else None)
+        return _searched(self.name, section)
 
 
 class _LiveSection:
-    """The asker's connected sources, read live and never stored."""
+    """The asker's connected sources, read live and never stored. A caller with no
+    connected source to search is skipped, a failed search raises, and hits whose
+    publication check fails are dropped."""
 
     name = "live"
     parkable = False
@@ -610,11 +624,13 @@ class _LiveSection:
             [*plan.namespaces, plan.repo_namespace] if plan.repo_namespace else plan.namespaces
         )
         found = await live_search.search(plan.org, list(namespaces), plan.query, top_k=plan.top_k)
-        if found is not None and found.reason:
+        if found is None:
+            return SectionResult(self.name, None, _skipped(self.name, "not_configured"))
+        if found.reason:
             return SectionResult(self.name, None, _skipped(self.name, "not_permitted"))
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
-            if found is None:
+            if found is None or not found.hits:
                 return _searched(self.name, None)
             bodies = plan.input.bodies != "none"
             hits = [
@@ -651,6 +667,12 @@ def _unserved(plan: SearchPlan, result: SectionResult | None) -> dict[str, Any]:
     return dict(result.value)
 
 
+# The time the publication check of a knowledge search over mirrored items keeps before
+# the deadline: the sections stop that much earlier.
+# not a setting: the op's latency budget is the knob; this only splits its end
+PUBLICATION_RESERVE_S = 0.25
+
+
 async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[str, Any], Coverage]:
     """The assembled loom_search payload for `plan` and its coverage before
     `finish_coverage`: one leg per section the plan selects, in their order, each with
@@ -661,7 +683,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     A read of mirrored items (the knowledge scope `build_plan` prepared) runs every
     section as private work, and its knowledge section's publication check runs once
     every section answered, so a permission revoked meanwhile is caught, under the same
-    deadline (`finish_section`): cut there, nothing of its searches is served.
+    deadline (`finish_section`): cut there, nothing of its searches is served. The
+    sections then stop `PUBLICATION_RESERVE_S` before the deadline, so one that runs to
+    it leaves the check its time.
 
     Under `reviewed_only` the memory section alone runs, with the field, so its check
     filters the rows before the cut; the others report themselves skipped, and
@@ -676,12 +700,13 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     none of the turns a search for exact text found."""
     read = plan.knowledge[1] if plan.knowledge is not None else ReadPlan(plan.org)
     reviewed_only = plan.input.reviewed_only
+    sections_deadline = Earlier(deadline, PUBLICATION_RESERVE_S) if read.marked else deadline
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
     with private_work() if read.marked else nullcontext(), scan_slots.counting(plan.org):
-        results = {r.name: r for r in await run_sections(plan, deadline)}
+        results = {r.name: r for r in await run_sections(plan, sections_deadline)}
         _raise_fatal(results.values(), reviewed_only=reviewed_only)
         knowledge = results.get("knowledge")
-        if read.marked and knowledge is not None and knowledge.leg.state == "searched":
+        if read.marked and knowledge is not None and knowledge.leg.state in _SERVED:
             first = knowledge.value
             knowledge = await finish_section(
                 knowledge, lambda: _published_knowledge(first, read, plan.agent), deadline
@@ -742,7 +767,7 @@ def _served_memory(
     the search ran (the block renders with its sanitized query, as memory.search does;
     None when the section served no search) and the ids of the rows the search moved for
     stale code."""
-    if result is None or result.leg.state != "searched":
+    if result is None or result.leg.state not in _SERVED:
         return _unserved(plan, result), {}, None, frozenset()
     found = result.value
     dumped = found.model_dump()
@@ -757,12 +782,12 @@ def _serve_the_others(
     """The knowledge, profile, conversations and live sections of `payload`."""
     for name in ("knowledge", "profile", "conversations"):
         section = results.get(name)
-        if section is not None and section.leg.state == "searched":
+        if section is not None and section.leg.state in _SERVED:
             payload[name] = section.value
         else:
             payload[name] = _unserved(plan, section)
     live = results.get("live")
-    if live is not None and live.leg.state == "searched" and live.value is not None:
+    if live is not None and live.leg.state in _SERVED and live.value is not None:
         payload["live"] = live.value
 
 
@@ -779,7 +804,7 @@ def _coverage(
     cov = Coverage(complete=True, summary="")
     for result in results:
         leg = result.leg
-        if leg.state == "searched":
+        if leg.state in _SERVED:
             section = payload.get(result.name)
             leg.hits = _hit_count(section)
             unread, reason = _unread(result.name, plan, section)
@@ -809,9 +834,9 @@ def _hit_count(section: Any) -> int:
 
 def _unread(name: str, plan: SearchPlan, section: Any) -> tuple[list[str], str]:
     """The readable namespaces section `name` left unread and why: past the fan-out's
-    limit (the knowledge search applies its own), and for memory also those its own
-    search left past the scope ceiling, which name the reason when the fan-out left
-    none."""
+    limit (the knowledge search applies its own, and the conversation search's leg names
+    its own), and for memory also those its own search left past the scope ceiling,
+    which name the reason when the fan-out left none."""
     own = list(section.get("namespaces_skipped") or []) if isinstance(section, dict) else []
     fanout = list(plan.namespaces_skipped)
     if name == "knowledge":
@@ -819,7 +844,7 @@ def _unread(name: str, plan: SearchPlan, section: Any) -> tuple[list[str], str]:
     if name == "memory":
         unread = list(dict.fromkeys([*fanout, *own]))
         return unread, "fanout_limit" if fanout else "scope_ceiling"
-    if name in ("profile", "conversations"):
+    if name == "profile":
         return fanout, "fanout_limit"
     return [], ""
 

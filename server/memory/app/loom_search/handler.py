@@ -83,6 +83,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             "reviewed_only": input.reviewed_only,
             "since": input.since is not None,
             "until": input.until is not None,
+            # The memory section alone answers at another time.
+            "sections": input.sections is not None and "memory" not in input.sections,
         },
     )
     if instants is not None:

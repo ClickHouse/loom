@@ -20,7 +20,7 @@ import pytest
 
 from server.core import request_work
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
+from server.core.read_envelope import Coverage, LegCoverage, fanout_coverage, finish_coverage
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, sections
 from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
@@ -318,6 +318,8 @@ class _Reads:
 
     memory: Callable[[], Awaitable[Any]] | None = None
     knowledge_skipped: list[str] = field(default_factory=list)
+    # What an `all_mine` conversation search's own fan-out left unread.
+    conversations_skipped: list[str] = field(default_factory=lambda: ["team-x", "team-y"])
     asked: list[str] = field(default_factory=list)
 
 
@@ -360,9 +362,11 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         got.asked.append("profile")
         return []
 
-    async def turns(*_args: Any, **_kwargs: Any) -> ConversationSearchOutput:
+    async def turns(conv_input: Any) -> ConversationSearchOutput:
         got.asked.append("conversations")
-        return ConversationSearchOutput(hits=[])
+        unread = got.conversations_skipped if conv_input.namespace_scope == "all_mine" else []
+        coverage = fanout_coverage("conversations", unread=unread, hits=0, view="full")
+        return ConversationSearchOutput(hits=[], coverage=coverage)
 
     async def tracker(*_args: Any, **_kwargs: Any) -> None:
         got.asked.append("tracker")
@@ -464,6 +468,34 @@ async def test_a_knowledge_step_past_the_deadline_is_cut_and_served_nowhere(
     assert first.stopped == ["renewal" if mirrored else "widening", "discarded"]
 
 
+async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_the_deadline(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a section that runs to the deadline leaves the publication check of a
+    knowledge search over mirrored items no time, so the knowledge leg is cut although
+    its search finished, or when the answer leaves past the deadline."""
+    from server.knowledge.app.source_access import ReadPlan
+
+    async def scope(*_args: Any) -> tuple[str, ReadPlan]:
+        return "knowledge", ReadPlan(ORG, marked=True)
+
+    async def published(*_args: Any) -> dict[str, Any]:
+        await asyncio.sleep(0.05)  # the check reads the items' keys again
+        return {"results": []}
+
+    cancelled: list[str] = []
+    reads.memory = _blocking(cancelled, "memory")
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", scope)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    deadline = _At(0.5)
+    payload, cov = await fanout.search_sections(plan, deadline)
+    assert time.monotonic() < deadline.at + CUT_GRACE_S
+    assert _legs(cov)["memory"] == ("cut_off", "deadline") and cancelled == ["memory"]
+    assert _legs(cov)["knowledge"] == ("searched", None)
+    assert payload["knowledge"] == {"results": []}
+
+
 async def test_one_selected_section_is_the_one_leg(reads: _Reads) -> None:
     """Fails when a request for one corpus runs the others, lists them in coverage, or
     calls the answer incomplete for leaving them out."""
@@ -553,8 +585,10 @@ async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
 
 async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> None:
     """Fails when a namespace the fan-out's limit left unread is not named on the legs
-    that read the fan-out, or the knowledge leg names other names than its own."""
+    that read the fan-out, or the knowledge and conversations legs name other names than
+    their own searches left unread."""
     reads.knowledge_skipped = ["docs-z"]
+    reads.conversations_skipped = ["team-y"]
     plan = await search_plan(org=ORG, namespace=HOME, query="deploy day")
     _, cov = await fanout.search_sections(plan, NO_DEADLINE)
     unread = {leg.leg: (leg.state, leg.reason, leg.namespaces) for leg in cov.legs}
@@ -563,7 +597,7 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
         "memory": fanned,
         "knowledge": ("partial", "fanout_limit", ["docs-z"]),
         "profile": fanned,
-        "conversations": fanned,
+        "conversations": ("partial", "fanout_limit", ["team-y"]),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
 
@@ -623,6 +657,36 @@ async def test_the_answer_carries_coverage_and_no_top_level_lists(
     assert dumped["coverage"]["summary"].startswith("Searched")
 
 
+async def test_a_past_time_search_that_leaves_memory_out_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a search at another time, which reads memory alone, serves memory to a
+    request whose `sections` leave it out instead of refusing it, or refuses one whose
+    `sections` select memory."""
+    from datetime import UTC, datetime
+
+    from server.core.errors import PastTimeUnsupportedError
+    from server.memory.app.loom_search import handler
+
+    asked: list[SearchInput] = []
+
+    async def search_at(input: SearchInput, _instants: Any) -> None:
+        asked.append(input)
+
+    monkeypatch.setattr(handler, "_search_at", search_at)
+    at = datetime(2026, 1, 5, tzinfo=UTC)
+    with pytest.raises(PastTimeUnsupportedError, match="sections"):
+        await handler.handle_search(
+            SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["knowledge"])
+        )
+    assert asked == []
+    with_memory = SearchInput(
+        org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["memory", "knowledge"]
+    )
+    await handler.handle_search(with_memory)
+    assert asked == [with_memory]
+
+
 async def test_conversation_search_and_skill_list_name_unread_namespaces_in_coverage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -664,3 +728,34 @@ async def test_conversation_search_and_skill_list_name_unread_namespaces_in_cove
             "fanout_limit",
             ["team-x"],
         )
+
+
+async def test_the_search_finishes_the_conversation_leg_it_joins_with_every_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the conversation search loom_search runs cuts the names its fan-out
+    left unread to fit a summary view, which the conversations leg would then carry
+    into a `full` coverage block."""
+    from server.auth import fanout as auth_fanout
+    from server.knowledge.api.models_conversations import ConversationSearchInput
+    from server.knowledge.app import conversations, session_search
+
+    unread = [f"team-namespace-with-a-long-name-{n:03d}" for n in range(60)]
+
+    async def namespaces(org: str, namespace: str, scope: str) -> Any:
+        return auth_fanout.Split([namespace], unread)
+
+    async def no_turns(_query: Any) -> session_search.SessionPage:
+        return session_search.SessionPage(hits=[])
+
+    monkeypatch.setattr(conversations, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(session_search, "search", no_turns)
+    input = ConversationSearchInput(
+        org=ORG, namespace=HOME, agent="a", query="deploy", namespace_scope="all_mine"
+    )
+    summary = await conversations.handle_conversation_search(input, deletable=False)
+    assert summary.coverage is not None and summary.coverage.legs[0].namespaces_more
+    found = await fanout._conversation_leg(input)
+    assert found.coverage is not None
+    [leg] = found.coverage.legs
+    assert (leg.namespaces, leg.namespaces_more) == (unread, None)

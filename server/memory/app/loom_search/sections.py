@@ -10,8 +10,10 @@ then is cancelled, its reads stop in ClickHouse (`ch.stops_when_cut`), and it is
 raised is reported `unavailable` with its error code, and one that its own bound stopped
 is `cut_off` with reason `timeout`. A section that cannot answer the request reports a
 `skipped` leg from `applies` and is not started. A section's last step that waits until
-every section answered runs under the same deadline (`finish_section`). The built-in
-sections are registered by `fanout.py`.
+every section answered runs under the same deadline (`finish_section`), and the sections
+before it under one brought forward by the step's reserve (`Earlier`), so a section that
+runs to the deadline leaves the step its time. The built-in sections are registered by
+`fanout.py`.
 """
 
 from __future__ import annotations
@@ -114,6 +116,18 @@ class BudgetDeadline:
         return max(request_time_left_s(self.op) - self.reserve_s, window)
 
 
+@dataclass(frozen=True)
+class Earlier:
+    """`deadline` brought forward by `by_s`: the deadline of the sections when a step
+    after them must still answer by `deadline`."""
+
+    deadline: Deadline
+    by_s: float
+
+    def left(self) -> float:
+        return self.deadline.left() - self.by_s
+
+
 @dataclass
 class SectionResult:
     """One section's answer and its coverage leg."""
@@ -157,11 +171,6 @@ def register_section(section: Section) -> None:
 
 def _origin(section: Section) -> tuple[str, str]:
     return type(section).__module__, type(section).__qualname__
-
-
-def registered() -> tuple[str, ...]:
-    """The registered sections' names, in their order."""
-    return tuple(_SECTIONS)
 
 
 def failed(name: str, error: BaseException) -> SectionResult:

@@ -435,10 +435,12 @@ def finish_coverage(
     return out
 
 
-def fanout_coverage(leg: str, *, unread: Sequence[str], hits: int) -> Coverage:
-    """The finished summary view of a read with one leg over the caller's namespaces:
-    searched, or partly searched when the fan-out's limit left the readable `unread`
-    names out. `hits` counts what the answer holds."""
+def fanout_coverage(
+    leg: str, *, unread: Sequence[str], hits: int, view: CoverageView = "summary"
+) -> Coverage:
+    """The finished coverage (`view`) of a read with one leg over the caller's
+    namespaces: searched, or partly searched when the fan-out's limit left the readable
+    `unread` names out. `hits` counts what the answer holds."""
     one = (
         LegCoverage(
             leg=leg, state="partial", reason="fanout_limit", hits=hits, namespaces=[*unread]
@@ -447,7 +449,7 @@ def fanout_coverage(leg: str, *, unread: Sequence[str], hits: int) -> Coverage:
         else LegCoverage(leg=leg, state="searched", hits=hits)
     )
     return finish_coverage(
-        Coverage(complete=True, legs=[one], summary=""), empty=hits == 0, view="summary"
+        Coverage(complete=True, legs=[one], summary=""), empty=hits == 0, view=view
     )
 
 

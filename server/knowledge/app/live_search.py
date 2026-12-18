@@ -16,6 +16,7 @@ from server.clients._checked_access import CheckedAccess
 from server.core import request_tail, request_work
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
+from server.core.errors import BackendUnavailableError
 from server.knowledge.app import (
     connected_accounts,
     live_provider_search,
@@ -201,12 +202,16 @@ async def search(
     top_k: int,
     selection: Sequence[tuple[str, str]] | None = None,
 ) -> LiveResult | None:
-    """Unavailable private work contributes no section and exposes no error detail.
+    """The asker's connected sources in `namespaces`, searched natively under one
+    deadline. No error detail of an account or a provider is exposed.
 
     A refused request answers a result with no hits that names the refusal (`reason`),
-    which is not published. With a `selection` of `(namespace, name)` the sources
-    searched are the ones it names, in its order, and the answer is never None: it
-    carries one outcome per name."""
+    which is not published. With no `selection` the answer is None when the caller has
+    no connected source there to search, and a result with no hits when none answered;
+    a failure raises `BackendUnavailableError`, and the search's own deadline
+    `TimeoutError`. With a `selection` of `(namespace, name)` the sources searched are
+    the ones it names, in its order, and the answer is never None: it carries one
+    outcome per name."""
     auth = current_auth()
     refusal = _refusal(auth, org, query)
     if not refusal and not request_work.mark_mirrored():
@@ -259,17 +264,19 @@ async def search(
                             search_deadline=search_deadline,
                         )
                 except TimeoutError:
-                    if not search_timeout.expired():
+                    # The sources that answered in time are served; none is a timeout.
+                    if not search_timeout.expired() or not contributions:
                         raise
                     degradations.partial("knowledge", "live_results_dropped")
                     break
                 if part is not None and part.hits:
                     contributions.append(part)
                     remaining -= len(part.hits)
-            return LiveResult(tuple(contributions), deadline) if contributions else None
+            return LiveResult(tuple(contributions), deadline)
+        except TimeoutError:
+            raise TimeoutError from None  # its own deadline, without a provider's text
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
-            degradations.partial("knowledge", "live_results_dropped")
-            return None
+            raise BackendUnavailableError("the live sources could not be searched") from None
 
 
 async def _own_sources(auth: AuthInfo, org: str) -> tuple[str, list[KnowledgeSource]] | None:
@@ -395,10 +402,11 @@ async def _unlisted(
 
 async def publish(result: LiveResult | None) -> LiveResult | None:
     """Only selected, current contributions retain a final-response obligation. A result
-    with outcomes is always returned: one whose hits cannot be confirmed serves none."""
+    with no hits, or with outcomes, is always returned: one whose hits cannot be confirmed
+    serves none."""
     if result is None:
         return None
-    if result.outcomes is not None and not result.contributions:
+    if not result.contributions:
         return result
     with private_work():
         try:
