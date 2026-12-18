@@ -9673,6 +9673,7 @@ those tables in ClickHouse as before.
      so each build's MCP answer is its own. N-1's command line ignores the field. A rollback
      leaves nothing behind. `tests/unit/test_list_mine_inherited.py` and
      `tests/unit/test_cli_namespace.py` check N's side; the mixed-version gate does not check
+     this rule.
 
 472. **A CLI command that names no namespace, or runs on a `*` token, asks the server where
      it lands** (`GET /v1/me/default-namespace`; no migration, no stored form): N answers
