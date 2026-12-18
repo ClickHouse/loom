@@ -124,6 +124,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_gh_items": ("gap", "code"),
     "code_hook_events": ("builder", "test_code_hook_events.py"),
     "code_index_state": ("gap", "code"),
+    "code_paths_batches": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_pr_decision_reads": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_pr_history": ("gap", "code"),
     "code_pr_reviews": ("gap", "code"),

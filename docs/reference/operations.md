@@ -240,6 +240,8 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.outcome`](operations/code.md#codeoutcome) | Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer', 'opened_file' (targets = the paths), 'fell_back_grep' or 'ignored'. | viewer | idempotent | hidden |  |
 | [`code.outline`](operations/code.md#codeoutline) | "What is in this file?" — the question a whole-file read answers at the price of the whole file. | viewer | read | yes |  |
 | [`code.path_guards`](operations/code.md#codepath_guards) | The conditions that stand on the call path from `from_symbol` to `to_symbol`: the verify(reaches) chain, and for each hop the guards the call site sits under inside its caller… | viewer | read | no |  |
+| [`code.paths_ingest`](operations/code.md#codepaths_ingest) | Accept one part of an index that another Loom instance built and ships for an entry. | writer | idempotent | hidden | yes |
+| [`code.paths_status`](operations/code.md#codepaths_status) | Report a shipped index's batch: the parts stored and missing, and how far it is applied. | viewer | read | hidden |  |
 | [`code.pr_check`](operations/code.md#codepr_check) | A PR draft asks whether a PR like it already exists. | viewer | read | no |  |
 | [`code.read`](operations/code.md#coderead) | Read indexed lines. | viewer | read | no |  |
 | [`code.recent_commits`](operations/code.md#coderecent_commits) | List the most recently indexed commits of a repository, decorated with subject and time from the clone. | viewer | read | yes |  |

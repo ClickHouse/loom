@@ -22,6 +22,7 @@ it was last watched while still undelivered: watching it again keeps it waiting.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import logging
@@ -45,15 +46,45 @@ ACTOR = "process:code_coverage_notify"
 
 async def coverage_for(cfg: Any, commit: str, state: IndexState) -> dict[str, Any]:
     """`code.index_status`'s `commit_coverage` block for `commit`, judged
-    against the heads in `state` (the namespace's `code_index_state` rows)."""
+    against the heads in `state` (the namespace's `code_index_state` rows). For an
+    entry another Loom instance indexes, `state` is read sequentially consistent, and
+    no commit is ready while it names an unfinished shipment."""
     from server.code.app.index.commit_coverage import commit_coverage
     from server.code.app.index.mirrors import history_dir
     from server.code.domain.index.compiler_tiers import compiler_tiers, state_value
+    from server.code.domain.index.repos import externally_indexed
+    from server.code.domain.index.state import shipment_unfinished
 
     tiers = compiler_tiers(cfg.scip_producer, state, {})
     git_dir, gap = await history_dir(cfg)
     head = state_value(state, "git_head")
-    return await commit_coverage(git_dir, commit, head, tiers, gap=gap)
+    unfinished = shipment_unfinished(state, external=externally_indexed(cfg))
+    return await commit_coverage(git_dir, commit, head, tiers, gap=gap, unfinished=unfinished)
+
+
+async def shipment_moved(repo: Any, cfg: Any, state: IndexState) -> str:
+    """Why a ready answer judged on `state` may not be delivered, in `commit_coverage`'s
+    words; "" when it may. For an entry another Loom instance indexes the shipment marks
+    are read again now, sequentially consistent: when they moved since `state`
+    (`ShipmentWatch.moved`) a shipment is being applied, and when they cannot be read
+    the commit is not checked. An entry this deployment indexes itself reads nothing."""
+    from server.code.app.common import _marks_of, shipment_marks
+    from server.code.app.index.commit_coverage import SHIPMENT_UNFINISHED, STATE_UNREAD
+    from server.code.domain.index.repos import externally_indexed
+
+    if not externally_indexed(cfg):
+        return ""
+    try:
+        later = await shipment_marks(repo, cfg.org, cfg.namespace)
+    except Exception as e:  # noqa: BLE001 — unread marks: the watch waits for the next pass
+        log.warning("coverage watch: shipment marks of %s unread: %s", cfg.namespace, e)
+        return STATE_UNREAD
+    return SHIPMENT_UNFINISHED if _marks_of(state).moved(later) else ""
+
+
+async def still_settled(repo: Any, cfg: Any, state: IndexState) -> bool:
+    """Whether a ready answer judged on `state` may be delivered (`shipment_moved`)."""
+    return not await shipment_moved(repo, cfg, state)
 
 
 def tier_summary(coverage: dict[str, Any]) -> list[dict[str, Any]]:
@@ -214,8 +245,13 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     moves past each watch before checking it, so a pass cut by its deadline goes on
     after the watch it was cut on, which the next lap checks again."""
     from server.code.app.index import shards
-    from server.code.domain.index.repos import derived_once, repo_for_namespace
+    from server.code.domain.index.repos import (
+        derived_once,
+        externally_indexed,
+        repo_for_namespace,
+    )
     from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
 
     global _walked_to
     refused = await org_registry.work_refused()
@@ -243,10 +279,15 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     groups: dict[tuple[str, str], list[CoverageWatch]] = {}
     for w in watches:
         groups.setdefault((w.org, w.namespace), []).append(w)
-    states = await CodeRepo().all_state_many(list(groups))
-    with derived_once():  # each namespace is asked for its entry
+    with derived_once():  # each namespace is asked for its entry, and each watch's work
+        cfgs = {key: repo_for_namespace(*key) for key in groups}
+        # the state of an entry another Loom instance indexes is read sequentially
+        shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
+        repo_reads = CodeRepo()
+        with sequential_reads() if shipped else contextlib.nullcontext():
+            states = await repo_reads.all_state_many(list(groups))
         for (org, ns), rows in groups.items():
-            cfg = repo_for_namespace(org, ns)
+            cfg = cfgs[(org, ns)]
             if cfg is None:
                 unknown += len(rows)
                 if walking:
@@ -260,7 +301,8 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
                     _walked_to = pg_repo.key_of(w)
                 try:
                     coverage = await coverage_for(cfg, w.commit_sha, state)
-                    if coverage.get("ready"):
+                    # A shipment that moved since the state was read holds the watch back.
+                    if coverage.get("ready") and await still_settled(repo_reads, cfg, state):
                         posted, _ = await deliver(w, coverage)
                         delivered += 1
                         emitted += int(posted)
