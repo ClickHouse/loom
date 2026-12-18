@@ -4028,7 +4028,6 @@ e8ee753a0792	SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_
 e90cd8a9c971	ALTER TABLE loom.dataset_rows DELETE WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_t
 e926f4d894f5	SELECT toUInt64(count()) AS n, sumForEach( arrayMap(t -> toUInt64(position(concat(?, lexemes, ?), concat(?, t, ?)) > ?), {tokens:Array(String)}) ) AS dfs FROM loom.code_pr_history FINAL WHERE org = {o
 e92ed466d414	SELECT org, event_type, count() AS cnt, min(ts) AS first_ts, max(ts) AS last_ts FROM loom.audit_log WHERE ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, ?, ?) AND NOT match(namespace, ?) A
-e93358dca33f	SELECT DISTINCT team_id FROM (SELECT JSONExtractString(config_json, ?) AS team_id FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String}) WHERE team_id != ? ORDER BY te
 e94015d3425a	SELECT max(version) AS v FROM loom.knowledge_source_rules WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} AND kind NOT IN {profile_kinds:Array(String)}
 e96515d6d6ad	SELECT namespace, source_uri FROM ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY JOIN arrayFilter(x -> startsWith(x, ?), tags) AS stag WHERE org = {org:String} AND namespace IN {held_n
 e99222b4aa5c	SELECT entity, sum(degree) AS n FROM loom.entity_degree WHERE org = {org:String} AND namespace = {ns:String} AND entity IN {names:Array(String)} GROUP BY entity

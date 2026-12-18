@@ -105,6 +105,7 @@ CALLS: dict[str, Call] = {
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
+    "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
     "worker_restore_inventory": lambda ch: sources.worker_restore_inventory(ch=ch),
     "worker_account_sources": lambda ch: sources.worker_account_sources(ORG, ["c1"], ch=ch),
     "erase_worker_accounts": lambda ch: sources.erase_worker_accounts(ORG, NS, ["c1"], ch=ch),

@@ -10034,7 +10034,7 @@ in ClickHouse as before.
      `tests/integration/test_record_schemas_pg.py` check the paths; the mixed-version gate
      does not check this rule.
 
-473. **A legal hold on a mirrored source or a repository's documents**
+488. **A legal hold on a mirrored source or a repository's documents**
      (`273_legal_hold_targets.sql`, no statement). N projects a namespace's active holds
      onto its mirror (their source targets keep the mirror's copies), reading which
      namespace a mirror belongs to from the mirror registry where the deployment keeps
@@ -10052,6 +10052,65 @@ in ClickHouse as before.
      those holds, or remove those targets, before rolling back.
      `tests/unit/test_legal_hold_ops.py` and `tests/unit/test_legal_holds_domain.py`
      check the gate and the N-1 reader; the mixed-version gate does not check this rule.
+
+489. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
+     no migration, no stored form): N's `loom migrate`, and a boot of N that applies
+     migration files, adds `content_text` and `context_text` to the table's
+     `exclude_materialize_skip_indexes_on_merge` after the files when the setting is off
+     and removes them when it is on, keeping every other name, and sends the change only
+     when the value differs. N-1 runs no such step and leaves the
+     value as it finds it. The setting changes merges from the next merge on, whichever
+     build wrote the parts, and both builds read the same columns either way. N's ranked
+     lexical statement and its tie-group statement carry a `hasAnyTokens` guard on the
+     query's tokens as the text indexes split them, which keeps every row the candidate
+     test keeps, so N and N-1 return the same rows from the same table. A rollback leaves
+     the value the last N run set: N-1 serves with it, and turning the setting off and
+     running N's `loom migrate` before the rollback restores the default.
+     `tests/unit/test_chunks_text_index_merges.py`, `tests/unit/test_knowledge_lexical_sql.py`
+     and `tests/integration/test_text_index_merges.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
+     its field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N
+     holds the tables, the `record.publish` publisher that sends a job's rows to
+     `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that
+     order, the retention sweep of its finished jobs (`swept_record_jobs`), the erasure
+     step `pg_records.delete`, and the Postgres steps of a redaction and of the decision
+     purge. No record write of N commits a head or a job yet: under the Postgres
+     authority a record write inserts into ClickHouse as N-1 does, and the new steps find
+     nothing. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N. Under the ClickHouse authority N sends the statements N-1
+     sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables.
+     `tests/unit/test_pg_records.py` and `tests/integration/test_pg_records.py` check the
+     paths; the mixed-version gate does not check this rule.
+
+491. **Outbound host enforcement** (`274_egress_gate.sql`, no statement; the live settings
+     `outbound_hosts_allowlist` and `outbound_hosts_mode`). N checks every outbound call
+     against the [outbound host allowlist](security.md#outbound-hosts); N-1 checks none,
+     ignores the two override rows it does not know, and keeps sending to any host. N's
+     `settings.set outbound_hosts_mode=enforce` answers 409 `PRECONDITION_FAILED`, reason
+     `fleet_not_ready`, storing no override and no `setting.changed` row, until
+     `machines.fleet_at` says every live process runs the gate migration. `report` and
+     `off` save at any time: an N-1 that does not report sends nothing it would not send
+     anyway. `enforce` set in the environment is not gated: while an N-1 process is live,
+     N's `ops.capabilities` answers `egress: pending` and its Health raises
+     `egress_pending`. N-1 answers `ops.capabilities` without `egress`, which N's SDKs
+     read as `off`. A call N reports or refuses writes a `loom.agent_events` row in
+     columns N-1 has (org and namespace `''`, kind `egress`), at most one a minute per
+     host, component and mode in each N process, and none under `off`. Every per-org read
+     filters by org, every view over the table keeps to requests, tenant rows, priced
+     calls or a token's calls, and N's reads across orgs leave kind `egress` out. N-1's do
+     not: until the rollout ends, N-1's `fleet.cost` counts these rows as calls of org
+     `''`, its deploy delta as the operation `egress.refused` (failed under `enforce`),
+     and a day of the analytics export that N-1 writes holds them as `usage` rows of org
+     `''` and kind `egress`; delete that day's objects and export it again on N to drop
+     them. Rolled back to N-1 with `enforce` stored, the rolled-back processes ignore the
+     override and check nothing, and an N process still live raises `egress_pending`.
+     `tests/unit/test_setting_gates.py` and `tests/unit/test_observability_egress.py`
+     check N's side; the mixed-version gate checks that N refuses `enforce` while N-1
+     serves and still answers `egress: off` (`egress_enforce_waits_for_the_fleet`). It
+     does not save `enforce` once N-1 stops: the mode would refuse the other cases' calls
+     on the shared processes.
 
 ## What checks them
 

@@ -22,8 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from server.core import hosts
+from server.core.errors import EgressRefused
 from server.settings import settings
-from server.settings.catalog import LOCAL_EMBEDDING_MODELS
+from server.settings.catalog import LOCAL_EMBEDDING_MODELS, url_host
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,21 @@ PINNED: dict[str, PinnedModel] = {
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
 
 
+class _EgressChecked(urllib.request.BaseHandler):
+    """Runs the outbound host check on each request the download sends, the first and
+    each redirect's: a `resolve/` URL redirects to a file host on another domain."""
+
+    def https_request(self, req: urllib.request.Request) -> urllib.request.Request:
+        if refused := hosts.egress_check(url_host(req.full_url)):
+            raise EgressRefused(refused)
+        return req
+
+    http_request = https_request
+
+
+_OPENER = urllib.request.build_opener(_EgressChecked)
+
+
 class ModelFileMismatch(RuntimeError):
     """A model file is not the pinned one, or is missing from the pins."""
 
@@ -146,7 +163,8 @@ def check_listing() -> None:
 
 
 def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
-    """Download one file at the pinned revision; it lands only once its hash matches."""
+    """Download one file at the pinned revision; it lands only once its hash matches.
+    Its URL and each redirect's pass the outbound host check first (`_EgressChecked`)."""
     url = f"https://huggingface.co/{repo}/resolve/{model.revision}/{name}"
     digest = hashlib.sha256()
     # Named so a fetch killed mid-download leaves a file plainly not the model.
@@ -155,7 +173,7 @@ def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
     ) as tmp:
         partial = Path(tmp.name)
         try:
-            with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
+            with _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
                 for block in iter(lambda: resp.read(1 << 20), b""):
                     digest.update(block)
                     tmp.write(block)

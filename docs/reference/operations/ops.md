@@ -27,6 +27,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `consumer_field` | `str` | Every field of every request model that names the consumer — the tag stored on every ledger row. |
 | `extractors` | `list[ExtractorRoute]` | Additive: the extractor services the checked formats go to, from this process's last read of their capabilities; empty before the first read or with none set. |
 | `hidden_text_unchecked` | `list[str]` | Additive: the checked formats whose extractor does not detect hidden text: their documents are not checked, and text hidden in them reaches agents. |
+| `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: whether outbound hosts are checked: `off`, `report` (a call to an unlisted host is logged and sent), `pending` (enforce is set but a live process runs a release without the check) or `enforced` (such a call is refused… |
 
 ## `ops.health`
 

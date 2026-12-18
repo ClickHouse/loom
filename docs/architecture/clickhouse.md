@@ -586,8 +586,11 @@ in `server/core/retention_stamps.py`, which `server/wiring.py` fills with
 `server/identity/app/retention_stamp.py`: one keyed read of `loom.namespaces` and one of
 `loom.org_retention` per batch on a miss, cached per process for
 `namespace_retention_cache_ttl_s`, an entry aging from the start of its read. A read
-that fails fails the insert: a row stamped 0 would follow the table default. An insert
-outside `ch.insert` sets the stamps of its target or copies within one
+that fails fails the insert: a row stamped 0 would follow the table default. A block
+that holds a pooled Postgres connection through a stamped insert (a memory send's
+refusal-lock transaction, `refusals.publication`) reads its stamps before it takes the
+connection (`retention_stamps.read_ahead`): the stamper reads Postgres, and a read inside
+the block waits for a second connection. An insert outside `ch.insert` sets the stamps of its target or copies within one
 `(org, namespace)`, and `tests/unit/test_retention_stamp_census.py` lists each one;
 `memory_versions_mv` copies them from `memory`.
 
@@ -648,13 +651,35 @@ to the next TTL merge.
 
 A part count that keeps rising almost always means merges are failing. A skip index a merge
 cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`. Loom keeps
-such indexes out of merges with `exclude_materialize_skip_indexes_on_merge` (the text
-indexes `content_text` and `context_text` on `chunks`): inserted parts still build the
-index, merged parts do without it. The `clickhouse_parts` check of `ops.health`
-(`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts` events in the
-last quarter hour and reports the error code and this repair; the exception's text stays in
-`system.part_log`. For the same reason memory-content tables carry no rows TTL. The runbook
-is in [troubleshooting](../operations/troubleshooting.md).
+such indexes out of merges with `exclude_materialize_skip_indexes_on_merge`: inserted parts
+still build the index, merged parts do without it. The `clickhouse_parts` check of
+`ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts`
+events in the last quarter hour and reports the error code and this repair; the exception's
+text stays in `system.part_log`. For the same reason memory-content tables carry no rows
+TTL. The runbook is in [troubleshooting](../operations/troubleshooting.md).
+
+On `chunks` the two text indexes, `content_text` and `context_text`, follow
+`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`. Off (the default), the exclusion names both, so a
+merged part carries neither and a literal filter (`contains`, `match: "all"`) scans it.
+On, it names neither, so merges build both and the filter reads the index on every part.
+The setting covers both indexes or neither: one that a merge cannot build fails every
+merge either way. `loom migrate` adds or removes the two names after the files
+(`server/core/schema/chunks_text_index_merges.py`) and keeps every other index the
+exclusion names, in its place. A run that is not dry sends one `ALTER TABLE … MODIFY
+SETTING` only when the value changes, a metadata change that applies from the next merge
+whichever build wrote the parts; a dry run prints it. It sends no `MATERIALIZE`: the
+parts merged before the change are built out of band
+([upgrades](../operations/upgrades.md#text-indexes-on-document-chunks-through-merges)).
+Every process sets the same value, or each `loom migrate` flips the table. A merge that
+fails on one of the two text indexes is repaired by turning the setting off and running
+`loom migrate`, not by editing the exclusion: the next run would set it back. Another
+`chunks` index is excluded by hand as on any table, and every run keeps it.
+
+The statements over `chunks` that go through `lexical.text_index_settings` read a text
+index as a skip index only (`query_plan_direct_read_from_text_index = 0`). A direct read
+answers the filter from the index's posting lists and can drop rows under
+`ORDER BY … LIMIT`; the skip-index read keeps the gain of skipping the granules no posting
+names and reads the rows of the rest.
 
 `memory_embeddings` also names `embedding_hnsw_idx` in that setting, an index no migration
 declares. The setting does nothing unless an operator adds a vector index of that name by
@@ -1735,14 +1760,14 @@ tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
-| Table             | Index                        | Indexed expression   | Tokenizer         |
-| ----------------- | ---------------------------- | -------------------- | ----------------- |
-| `chunks`          | `content_text`               | `content_lc`         | `splitByNonAlpha` |
-| `chunks`          | `context_text`               | `context_lc`         | `splitByNonAlpha` |
-| `code_chunks`     | `idx_code_chunks_content_ng` | `lower(content)`     | `ngrams(3)`       |
-| `code_chunks`     | `idx_code_chunks_lexemes`    | `lexemes`            | `splitByNonAlpha` |
-| `conversations`   | `content_text`               | `lowerUTF8(content)` | `splitByNonAlpha` |
-| `memory_evidence` | `content_lc_text`            | `content_lc`         | `splitByNonAlpha` |
+| Table             | Index                        | Indexed expression   | Tokenizer         | Merged parts                               |
+| ----------------- | ---------------------------- | -------------------- | ----------------- | ------------------------------------------ |
+| `chunks`          | `content_text`               | `content_lc`         | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `chunks`          | `context_text`               | `context_lc`         | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `code_chunks`     | `idx_code_chunks_content_ng` | `lower(content)`     | `ngrams(3)`       | yes                                        |
+| `code_chunks`     | `idx_code_chunks_lexemes`    | `lexemes`            | `splitByNonAlpha` | yes                                        |
+| `conversations`   | `content_text`               | `lowerUTF8(content)` | `splitByNonAlpha` | yes                                        |
+| `memory_evidence` | `content_lc_text`            | `content_lc`         | `splitByNonAlpha` | yes                                        |
 
 All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
@@ -1850,11 +1875,19 @@ key, after the order, keeps the best-scored row of each, and a key takes one pla
 With a `LIMIT BY` between the order and the limit ClickHouse sorts every candidate and
 not the first `2 × top_k`, so the statement's memory grows with the candidates of the
 query's words, by one key and one score for each.
-It names no vector, no `content` and no text-index function. A candidate is
-decided on the words the score counts, so no candidate scores 0: the text indexes'
-tokenizer splits at `~` and at control bytes, where the `splitByNonAlpha` function the
-score uses does not. The search ordered by date is the read of `chunks` that uses the
-two text indexes.
+It names no vector and no `content`. A candidate is decided on the words the score
+counts, so no candidate scores 0. Beside that test a token guard lets the text indexes
+skip the parts and granules that hold no query token: `hasAnyTokens` over each of the two
+columns, joined by `OR`, with the query's tokens as the indexes split them
+(`lexical.index_tokens`). Neither index alone can rule a granule out of an `OR` over two
+columns; the plan's `<Combined skip indexes>` step joins their answers and skips the
+granules both rule out. The indexes' tokenizer splits at every ASCII byte that is not a
+letter or a digit, so it also splits at `~`, at the control bytes and at DEL, where the
+`splitByNonAlpha` function the score uses does not: `head~1` is guarded by `head` and
+`1`. A chunk whose words hold a token holds each of its pieces as an index token, so the
+guard keeps every candidate. A query token made only of those bytes has no piece, and the
+statement then carries no guard. The statement that orders a tie group carries the same
+guard.
 
 **The row read** fetches the hit's columns and `cosineDistance(embedding, query)` at
 exact keys, at most 64 a statement, under the same filters as the ranking. It returns

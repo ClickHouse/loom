@@ -31208,6 +31208,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     consumer_field: NotRequired[str]
     extractors: NotRequired[list["ExtractorRoute"]]
     hidden_text_unchecked: NotRequired[list[str]]
+    egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
 
 
 class OpCapability(TypedDict, total=False):

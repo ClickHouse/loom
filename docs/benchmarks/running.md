@@ -1493,6 +1493,33 @@ and answers give the same report bytes.
 **Private inputs.** A real recording and id map describe a deployment's own documents and
 queries: keep them, and the report of a `--show-queries` run, outside the repository.
 
+#### From an installed SDK
+
+`loom parity run` runs the same replay from the Python SDK, with no checkout, no bench
+extras and no model. It takes the harness's flags except `--token-env`, writes the same
+report byte for byte and sets the same exit code. Here `BOT_TOKEN` and `PERSON_TOKEN` hold
+the two principals' viewer tokens:
+
+```bash
+pip install clickhouse-loom
+python -m loom parity run --recording recording.jsonl --map idmap.csv \
+  --server https://loom.example.com \
+  --principal-token bot=env:BOT_TOKEN --principal-token person=env:PERSON_TOKEN \
+  --out ./parity
+```
+
+Where the server package is installed, `loom parity run` is the same command: its `loom`
+hands `loom parity` to the SDK. The command sends `GET /v1/whoami`, `knowledge.get` and
+`knowledge.search`, and nothing else. It goes only to the server that `--server` or
+`LOOM_BASE_URL` names, never to the one `loom login` signed in to. A query whose principal
+no `--principal-token` maps replays under the token `default=env:VAR` names, else the first
+of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, `token` in `~/.loom/config.json`
+and, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. That is the order of every other
+`loom` command less a bot's `LOOM_CLIENT_ID` and a stored sign-in, which is never read: it
+is a person's session, not a viewer token.
+
+A missing server or default token is bad input: exit 2.
+
 ### The corrections study (Harbor)
 
 The study spends real provider money and runs for days, so each paid stage needs the

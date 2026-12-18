@@ -54,6 +54,7 @@ SITES = {
     "server/auth/identity_index.py::named": "ch_only: the head's writer or reader under Postgres",
     "server/auth/jit.py::accounts_naming": "ch_only: the head's writer or reader under Postgres",
     "server/auth/jit.py::registry_row": "ch_only: the head's writer or reader under Postgres",
+    "server/auth/local_orgs.py::unregistered": "ch_only: none under Postgres (org.list's unregistered)",
     "server/auth/login.py::_check_credentials": "ch_only: the head's writer or reader under Postgres",
     "server/auth/login.py::refreshed_roles": "orgs: 503; beside sso_links (the verified-email clause)",
     "server/auth/login.py::resolve_identity_for_email": "patch: 503; beside sso_links",

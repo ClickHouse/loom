@@ -10607,6 +10607,19 @@ pub struct ExtractorRoute {
     pub hidden_text: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputEgress {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -10622,6 +10635,8 @@ pub struct OpsCapabilitiesOutput {
     pub extractors: Vec<ExtractorRoute>,
     #[serde(default = "default_ops_capabilities_output_hidden_text_unchecked")]
     pub hidden_text_unchecked: Vec<String>,
+    #[serde(default = "default_ops_capabilities_output_egress")]
+    pub egress: OpsCapabilitiesOutputEgress,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103055,6 +103070,9 @@ fn default_ops_capabilities_output_extractors() -> Vec<ExtractorRoute> {
 }
 fn default_ops_capabilities_output_hidden_text_unchecked() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
+    serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
