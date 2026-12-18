@@ -9747,6 +9747,21 @@ those tables in ClickHouse as before.
      `tests/integration/test_upstream_budget_stores.py` checks both stores; the
      mixed-version gate does not check this rule.
 
+473. **A removed tracker source's row keeps no password** (migration
+     `270_tracker_source_removed_passwords.sql`): N's `tracker.source.remove` writes the
+     retired `loom.qa_sources` version with `password_enc` empty, and the migration writes
+     each row removed before it that still holds a password again without it, one version
+     above its own. Neither build reads a removed row: the source snapshot reads active rows
+     only (`refresh_db_sources`), and an add of the same name writes a new row with the
+     password it was given. A removal an N-1 replica serves after the migration ran still
+     copies the password into the retired row. When only `LOOM_JWT_SECRET_PREVIOUS` opens
+     such a password, N's `loom secrets reseal` writes it empty, one version above its row,
+     where it seals an active row's password again, so the rotation does not carry it to the
+     new root. N-1's reseal seals it again, as it seals every stored password. A rollback
+     needs no step: N-1 reads no removed row.
+     `tests/integration/test_tracker_source_removed_password.py` checks the removal, the
+     migration and the reseal; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

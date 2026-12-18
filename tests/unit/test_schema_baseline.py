@@ -330,6 +330,7 @@ def test_the_journal_files() -> None:
         "267_ledger_turn_identity.sql",
         "268_issuer_conditions_gate.sql",
         "269_upstream_budgets_km.sql",
+        "270_tracker_source_removed_passwords.sql",
     ]
 
 

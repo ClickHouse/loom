@@ -3214,7 +3214,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
   the signing keys in `loom.signing_keys`. Changing the secret makes them
   undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
-  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty.
+  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
+  tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
+  writes it empty.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.

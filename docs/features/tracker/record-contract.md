@@ -85,10 +85,10 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    accepts. Self-service registration needs `LOOM_TRACKER_ORG` and is on by default
    (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per
    org, default 10; `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local
-   development ClickHouse). The password is stored encrypted and never returned. `inspect`
-   by name needs `admin` on one of the source's namespaces; `set_mapping`, `rotate` and
-   `remove` need it on every one, since each changes what every namespace of the source
-   reads. A standard namespace is decided by the gate at `admin`, and a restricted one
+   development ClickHouse). The password is stored encrypted and never returned, and a
+   removed source's row keeps none. `inspect` by name needs `admin` on one of the source's
+   namespaces; `set_mapping`, `rotate` and `remove` need it on every one, since each
+   changes what every namespace of the source reads. A standard namespace is decided by the gate at `admin`, and a restricted one
    by the restricted gate's rules except that the token need not name it; registering
    the source is not enough once the registrant's grant is revoked
    ([restricted namespaces](../../architecture/security.md#restricted-namespaces)). A
