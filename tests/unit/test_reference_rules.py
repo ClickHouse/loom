@@ -142,6 +142,20 @@ def test_a_negation_term_must_start_a_word() -> None:
         assert addresses(run(closing(line_start=False), text)) == ["github://o/r/issues/12"]
 
 
+def test_a_negation_term_must_end_a_word_before_the_reference() -> None:
+    c = rr.compile(
+        rule(r"(?P<value>[A-Z]+-\d+)", exclusions={"negation_window": {"terms": ["not"]}})
+    )
+    # "notABC-1" is one word; "#" after a term ends the word.
+    res = run(c, "notABC-1 not ABC-2")
+    assert addresses(res) == ["ref://ABC-1"]
+    assert res.counts["excluded_negation"] == 1
+    hashed = rr.compile(
+        rule(r"#(?P<value>\d+)", exclusions={"negation_window": {"terms": ["not"]}})
+    )
+    assert dict(run(hashed, "not#12").counts) == {"excluded_negation": 1}
+
+
 def test_a_negation_outside_the_window_or_the_line_excludes_nothing() -> None:
     c = closing(line_start=False)
     assert addresses(run(c, "not now\ncloses #12")) == ["github://o/r/issues/12"]
@@ -189,6 +203,29 @@ def test_an_html_comment_hides_its_references_and_ends_as_html_ends_it() -> None
 )
 def test_an_unended_comment_or_one_opened_in_code_hides_nothing(text: str) -> None:
     assert addresses(run(closing(), text)) == ["github://o/r/issues/12"]
+
+
+@pytest.mark.parametrize(
+    ("c", "text", "address"),
+    [
+        (closing(), "<!--\n```\n-->\nCloses #12", "github://o/r/issues/12"),
+        (
+            rr.compile(rr.default_rule("url_references")),
+            "<!-- ` --> see https://github.com/o/r/issues/1 `x`",
+            "github://o/r/issues/1",
+        ),
+    ],
+)
+def test_a_fence_or_backtick_inside_a_comment_hides_nothing_past_its_end(
+    c: rr.Compiled, text: str, address: str
+) -> None:
+    assert addresses(run(c, text)) == [address]
+
+
+def test_a_backtick_run_with_a_backtick_after_it_is_a_code_span_not_a_fence() -> None:
+    text = "```a``` b\nCloses #12"
+    assert addresses(run(closing(), text)) == ["github://o/r/issues/12"]
+    assert rr.code_spans(rr.prepare(text)) == [(2, 5)]
 
 
 def test_an_unclosed_fence_excludes_to_the_end_of_the_text() -> None:
@@ -359,6 +396,20 @@ def test_lower_applies_to_the_named_fields_before_the_template() -> None:
     assert addresses(run(rr.compile(r), "Acme/Widgets")) == ["ref://acme/Widgets"]
 
 
+def test_validators_read_a_lower_cased_field_as_the_address_holds_it() -> None:
+    r = rule(
+        r"(?:(?P<owner>\w+)/)?#(?P<value>\d+)",
+        "ref://{owner}/{value}",
+        address={"context": "container", "lower": ["owner"]},
+        validators=[
+            {"type": "known_set", "capture": "owner", "values": ["acme"], "case_sensitive": True}
+        ],
+    )
+    ctx = rr.MatchContext(container={"owner": "Acme"})
+    res = run(rr.compile(r, context_fields=frozenset({"owner"})), "#1 Acme/#2", ctx)
+    assert addresses(res) == ["ref://acme/1", "ref://acme/2"]
+
+
 def test_a_suffixed_group_fills_its_field_and_the_first_non_empty_wins() -> None:
     r = rule(r"(?:a:(?P<value>\w+)|b:(?P<value_1>\w+)|c:(?P<value_9>\w+))")
     res = run(rr.compile(r), "a:x b:y c:z")
@@ -459,14 +510,15 @@ def test_a_negative_pattern_on_the_line_excludes_the_match() -> None:
     assert res.counts["excluded_pattern"] == 2
 
 
+def test_a_negative_pattern_caret_is_the_text_start_unless_multiline() -> None:
+    text = "skip #1\nskip #2\nkeep #3"
+    first = rr.compile(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": ["^skip"]}))
+    assert addresses(run(first, text)) == ["ref://2", "ref://3"]
+    every = rr.compile(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": ["(?m)^skip"]}))
+    assert addresses(run(every, text)) == ["ref://3"]
+
+
 # ---- structure ----
-
-
-def test_past_the_structure_scan_bound_every_candidate_is_excluded() -> None:
-    spans = "`x` " * rr.EXCLUSION_SPANS_MAX
-    res = run(closing(), "Closes #1\n" + spans + "\nCloses #2\n" + "`y`\nCloses #3")
-    assert addresses(res) == ["github://o/r/issues/1", "github://o/r/issues/2"]
-    assert res.counts["excluded_saturated"] == 1
 
 
 def test_past_the_quote_scan_bound_every_candidate_is_excluded() -> None:
@@ -476,20 +528,15 @@ def test_past_the_quote_scan_bound_every_candidate_is_excluded() -> None:
     assert res.counts["excluded_saturated"] == 1
 
 
-def test_past_the_comment_scan_bound_every_candidate_is_excluded() -> None:
-    comments = "<!---->" * (rr.EXCLUSION_SPANS_MAX + 1)
-    text = "Closes #1\n" + comments + "\nCloses #2"
-    res = run(closing(), text)
-    assert addresses(res) == ["github://o/r/issues/1"]
-    assert res.counts["excluded_saturated"] == 1
-    assert len(run(closing(html_comments=False), text).matches) == 2
-
-
-def test_the_comment_scan_reads_no_further_than_the_code_scan() -> None:
-    spans = "`x` " * rr.EXCLUSION_SPANS_MAX
-    text = "Closes #1\n" + spans + "\nCloses #2\n" + "`y`\nCloses #3"
-    res = run(closing(fenced_code=False), text)
-    assert len(res.matches) == 2
+@pytest.mark.parametrize("marks", ["`x` ", "<!---->"])
+@pytest.mark.parametrize(
+    "excludes", [{}, {"fenced_code": False}, {"html_comments": False}], ids=str
+)
+def test_code_and_comments_share_one_scan_bound(marks: str, excludes: dict[str, bool]) -> None:
+    # Each decides where the other opens, so past the bound neither is known.
+    text = "Closes #1\n" + marks * rr.EXCLUSION_SPANS_MAX + "\nCloses #2\n`y`\nCloses #3"
+    res = run(closing(**excludes), text)
+    assert addresses(res) == ["github://o/r/issues/1", "github://o/r/issues/2"]
     assert res.counts["excluded_saturated"] == 1
     assert len(run(closing(fenced_code=False, html_comments=False), text).matches) == 3
 
@@ -523,6 +570,13 @@ def test_section_spans_run_to_the_next_heading_of_the_same_or_a_higher_level() -
     )
     assert addresses(res) == [f"github://o/r/issues/{n}" for n in (1, 2, 3)]
     assert rr.section_spans(p, ["missing"]) == []
+
+
+def test_a_heading_keeps_a_hash_no_blank_precedes() -> None:
+    p = rr.prepare("## Using C#\nCloses #1\n## Notes ##\nCloses #2")
+    assert len(rr.section_spans(p, ["Using C#"])) == 1
+    assert len(rr.section_spans(p, ["notes"])) == 1
+    assert rr.section_spans(p, ["Using C"]) == []
 
 
 def test_nested_sections_of_one_name_merge() -> None:
@@ -575,6 +629,18 @@ def test_a_pattern_re2_refuses_alone_is_refused_whatever_wraps_it(line_start: bo
     detail = refusal(rule("x\\", "ref://x", exclusions={"line_start": line_start}))
     assert detail["reason"] == "pattern_invalid"
     assert "(trailing \\)" in detail["message"]
+
+
+@pytest.mark.parametrize("line_start", [False, True])
+def test_a_pattern_ending_inside_a_literal_means_what_it_means_alone(line_start: bool) -> None:
+    # RE2 reads `\Qx` to the pattern's end; the wrapper's parenthesis stays outside it.
+    c = rr.compile(rule(r"(?P<value>\d+)\Qx)", exclusions={"line_start": line_start}))
+    assert addresses(run(c, "12x)\n13x")) == ["ref://12"]
+
+
+def test_negative_patterns_ending_inside_a_literal_join() -> None:
+    c = rr.compile(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": [r"\Qa", r"b\Q"]}))
+    assert addresses(run(c, "a #1\nb #2\nc #3")) == ["ref://3"]
 
 
 @pytest.mark.parametrize("pattern", [r"(?P<value>x*)", r"\b", r"\B", r"(?m)^", "x|"])

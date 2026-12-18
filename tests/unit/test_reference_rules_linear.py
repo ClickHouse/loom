@@ -1,6 +1,7 @@
-"""Every reference rule finishes a 1 MiB adversarial input within 100 ms: the shipped
-rules, every profile sample's rules and backtracking-prone patterns, over the inputs
-of tests/fixtures/links/adversarial_re2.py. RE2 is linear in the input for any program;
+"""Every reference rule finishes a 1 MiB adversarial input within 100 ms of CPU time,
+so a test running beside it does not count: the shipped rules, every profile sample's
+rules and backtracking-prone patterns, over the inputs of
+tests/fixtures/links/adversarial_re2.py. RE2 is linear in the input for any program;
 the program bound, the match bound and the scan budget keep the constant small."""
 
 from __future__ import annotations
@@ -49,9 +50,9 @@ def test_a_rule_finishes_a_mebibyte_within_the_bound(r: rr.ReferenceRule, name: 
     c = rr.compile(r, context_fields=frozenset(CONTEXT.container))
     best = float("inf")
     for _ in range(3):
-        started = time.perf_counter()
+        started = time.process_time()
         rr.match(c, rr.prepare(text), CONTEXT, rr.Budget(500, 2_000))
-        best = min(best, time.perf_counter() - started)
+        best = min(best, time.process_time() - started)
     assert best <= BOUND_S, f"{r.id} on {name}: {best * 1000:.0f} ms"
 
 

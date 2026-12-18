@@ -46,9 +46,11 @@ whose `detail.field` names the rule's part:
 
 The rule's own pattern compiles first, so a refusal is RE2's over the rule's text. With
 `line_start`, the pattern is then wrapped so the reference starts its line, after blanks
-or a list bullet. A pattern that matches empty text anywhere, such as `x*` or `\b`, is
-refused: an empty match names nothing, and one at every position would spend the item's
-scan budget.
+or a list bullet. RE2 reads a `\Q` that no `\E` closes as text to the pattern's end, so
+such a pattern gets its `\E` before it is wrapped, or joined with the rule's other
+negative patterns, and means what it meant alone. A pattern that matches empty text
+anywhere, such as `x*` or `\b`, is refused: an empty match names nothing, and one at
+every position would spend the item's scan budget.
 
 `compile_pattern` is the one entry for any other RE2 pattern a source profile carries.
 `compiled_json` caches compiled rules by their canonical JSON (`canonical_json`), and
@@ -63,15 +65,18 @@ context, budget)` then takes each candidate in text order:
    and the result is `saturated`.
 2. A candidate longer than 2,048 characters is dropped `too_long` before its groups are
    read.
-3. Its groups are read over the candidate alone, with one character of context each
-   side, so `^`, `$` and `\b` at its ends hold as they did in the whole text.
-4. Exclusions, the first that applies: past the bound of a scan of a structure the rule
+3. Exclusions apply where the reference starts: at the candidate's start, or with
+   `line_start` past the blanks and bullet before it, which the candidate's groups give.
+   The first that applies wins: past the bound of a scan of a structure the rule
    excludes (`excluded_saturated`), in fenced or inline code (`excluded_code`), in an HTML
    comment (`excluded_comment`), on a line starting with `>` (`excluded_quote`), a
    negation term in the window before the reference (`excluded_negation`), or a negative
    pattern on the reference's line, at most 200 characters each side (`excluded_pattern`).
+4. Its groups are read over the candidate alone, with one character of context each
+   side, so `^`, `$` and `\b` at its ends hold as they did in the whole text.
 5. Each placeholder takes its capture, else the item's container field; one with
-   neither drops the match as `unknown_container`. The `lower` fields are lower-cased.
+   neither drops the match as `unknown_container`. The `lower` fields are lower-cased,
+   and the validators and outputs read each template field as the address holds it.
 6. Validators run in order and the first failure wins: a value outside the known set or
    failing its checksum is `invalid`; a `range` value that is not a number or below `min`
    is `invalid`, and one above the container's highest known number plus `margin` is
@@ -89,9 +94,10 @@ reference.
 
 The negation window ends at the reference and starts at its line or `window_chars`
 back (24 by default). A term matches as a whole word, so `cannot` and `notably` hold no
-`not`, also where the window starts inside the word. A negative pattern is searched as
-in the whole text: where its reach cuts a line, `^`, `$` and `\b` see the characters
-past the cut, and `^` matches at a line start only under `(?m)`.
+`not`, also where the window starts inside the word, and neither does `notABC-1`, where
+the reference starts inside it. A negative pattern is searched as in the whole text:
+where its reach cuts a line, `^`, `$` and `\b` see the characters past the cut, and `^`
+matches at a line start only under `(?m)`.
 
 ### Drop reasons
 
@@ -114,24 +120,31 @@ not accepted, for a preview.
 
 ### Structure scans
 
-`prepare` reads each structure on first use and keeps it for every rule of the item:
+`prepare` reads each structure on first use and keeps it for every rule of the item.
+Code and HTML comments are read in one pass, whichever opens first, as
+`server/code/domain/markdown_code.py` reads them: a fence or a backtick inside a comment
+hides nothing, and a `<!--` inside code opens no comment.
 
 - Fenced blocks: a fence of three or more backticks or tildes opens a block, and a line
-  of the same character, at least as long, with nothing after it, closes it. An
-  unclosed fence runs to the end of the text.
-- Inline code: a backtick span on one line, outside fenced blocks.
-- HTML comments: from a `<!--` outside code to what ends it, as HTML ends it
+  of the same character, at least as long, with nothing after it, closes it
+  (`server/knowledge/domain/section_split.py`). A backtick fence with a backtick after
+  it on its line opens none: ` ```a``` b ` holds a code span. An unclosed fence runs to
+  the end of the text.
+- Inline code: a backtick span on one line.
+- HTML comments: from a `<!--` to what ends it, as HTML ends it
   (`server/core/html_comments.py`). A `<!--` that nothing ends hides nothing, as for
   every Loom reader of such text.
 - Quotes: lines starting with `>`.
 - Sections (`section_spans`): an ATX heading's body runs to the next heading of the same
-  or a higher level. A heading inside a fenced block is none. The caller passes a
-  section's span as the match context's `within`.
+  or a higher level. A heading inside a fenced block is none, and a closing `#` run
+  counts only after a blank, so `## Using C#` is the section `Using C#`. The caller
+  passes a section's span as the match context's `within`.
 
-Each scan reads at most 10,000 matches, and the comment scan reads no further than the
-code scan did. Past that point the structure is unknown: a candidate there of a rule
-that excludes that structure (`fenced_code`, `html_comments` or `quotes`) is
-`excluded_saturated`, and a rule that does not exclude it reads on.
+The code and comment pass and the quote scan each read at most 10,000 matches. Past
+that point the structure is unknown: a candidate there of a rule that excludes that
+structure (`fenced_code` or `html_comments` for the pass, `quotes` for the scan) is
+`excluded_saturated`, and a rule that excludes neither reads on. Code and comments share
+the bound because each decides where the other opens.
 
 ### Linear time
 

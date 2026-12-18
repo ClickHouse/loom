@@ -33,6 +33,11 @@ from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
 from server.core.html_comments import OPEN, comment_close
 from server.core.input_bounds import ClosedModel
+from server.knowledge.domain.section_split import (
+    closes_fence,
+    fence_marker,
+    without_closing_hashes,
+)
 
 RULE_ID: Final = r"^[a-z][a-z0-9_]{0,47}$"
 FIELD_NAME: Final = r"^[a-z][a-z0-9_]{0,31}$"
@@ -266,7 +271,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     # the line-start wrapper then closes only its own parenthesis.
     plain = compile_pattern(rule.pattern, where=where, case_sensitive=rule.case_sensitive)
     line_start = rule.exclusions.line_start
-    source = f"{_LINE_START}{rule.pattern})" if line_start else rule.pattern
+    source = f"{_LINE_START}{_closed(rule.pattern)})" if line_start else rule.pattern
     regex = (
         compile_pattern(source, where=where, case_sensitive=rule.case_sensitive)
         if line_start
@@ -320,7 +325,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     if (window := rule.exclusions.negation_window) is not None:
         terms = "|".join(re2.escape(term) for term in window.terms)
         negation = compile_pattern(
-            rf"(?i)[^\pL\pN_](?:{terms})(?:[^\pL\pN_]|$)",
+            rf"(?i)[^\pL\pN_](?:{terms})[^\pL\pN_]",
             where=f"{name} negation window",
             match_only=True,
         )
@@ -335,7 +340,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     # One alternation, so a candidate costs one negative search whatever their number.
     negative = (
         compile_pattern(
-            "|".join(f"(?:{p})" for p in patterns),
+            "|".join(f"(?:{_closed(p)})" for p in patterns),
             where=f"{name} negative patterns",
             case_sensitive=rule.case_sensitive,
             match_only=True,
@@ -365,6 +370,21 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
         negative=negative and _binding(negative),
         digest=hashlib.sha256(canonical_json(rule).encode()).hexdigest()[:16],
     )
+
+
+def _closed(pattern: str) -> str:
+    r"""`pattern` with an `\E` after a `\Q` it leaves open, which RE2 reads as text to the
+    pattern's end: wrapped or joined to other text, the pattern means what it meant
+    alone. Called on a pattern RE2 compiled, so every `\Q` stands outside a class."""
+    i = pattern.find("\\")
+    while i >= 0:
+        if pattern.startswith("Q", i + 1):
+            if (close := pattern.find("\\E", i + 2)) < 0:
+                return pattern + "\\E"
+            i = pattern.find("\\", close + 2)
+        else:
+            i = pattern.find("\\", i + 2)
+    return pattern
 
 
 def _openers(pattern: str, name: str) -> int:
@@ -451,8 +471,20 @@ class _Spans(NamedTuple):
     end: int | None
 
 
-_FENCE: Final = compile_caller_regex(r"(?m)^[ \t]{0,3}(?:\x60{3,}|~{3,})", match_only=True)
-_INLINE_CODE: Final = compile_caller_regex(r"\x60[^\x60\n]+\x60", match_only=True)
+class _Hidden(NamedTuple):
+    blocks: list[tuple[int, int]]  # fenced blocks
+    code: _Spans  # fenced blocks and code spans
+    comments: _Spans  # HTML comments; read in the same pass, so `end` is code's
+
+
+_FENCE: Final = _binding(
+    compile_caller_regex(r"(?m)^[ \t]{0,3}(?:\x60{3,}|~{3,})", match_only=True)
+)
+# A fence line (group 1) or a code span on one line (group 2), and with `_HIDING` a
+# comment's `<!--` (group 3): one search finds whichever opens first.
+_CODE_SOURCE: Final = r"(?m)(^[ \t]{0,3}(?:\x60{3,}|~{3,}))|(\x60[^\x60\n]+\x60)"
+_CODE: Final = _binding(compile_caller_regex(_CODE_SOURCE))
+_HIDING: Final = _binding(compile_caller_regex(f"{_CODE_SOURCE}|({OPEN})"))
 _QUOTE: Final = compile_caller_regex(r"(?m)^[ \t]{0,3}>[^\n]*", match_only=True)
 _HEADING: Final = compile_caller_regex(r"(?m)^(#{1,6})[ \t]+([^\n]{1,128})$")
 
@@ -463,9 +495,7 @@ class Prepared:
     of the item."""
 
     text: str
-    _blocks: _Spans | None = field(default=None, init=False, repr=False)
-    _code: _Spans | None = field(default=None, init=False, repr=False)
-    _comments: _Spans | None = field(default=None, init=False, repr=False)
+    _hidden: _Hidden | None = field(default=None, init=False, repr=False)
     _quotes: _Spans | None = field(default=None, init=False, repr=False)
     # (casefolded heading, body start, body end), by body start
     _sections: list[tuple[str, int, int]] | None = field(default=None, init=False, repr=False)
@@ -476,13 +506,13 @@ def prepare(text: str) -> Prepared:
 
 
 def code_spans(p: Prepared) -> list[tuple[int, int]]:
-    """Fenced blocks and inline code spans, sorted."""
-    return _code(p).spans
+    """Fenced blocks and inline code spans outside HTML comments, sorted."""
+    return _hidden(p).code.spans
 
 
 def comment_spans(p: Prepared) -> list[tuple[int, int]]:
     """HTML comments outside code, sorted."""
-    return _comments(p).spans
+    return _hidden(p).comments.spans
 
 
 def quote_spans(p: Prepared) -> list[tuple[int, int]]:
@@ -509,84 +539,61 @@ def section_spans(p: Prepared, names: Sequence[str]) -> list[tuple[int, int]]:
     return merged
 
 
-def _blocks(p: Prepared) -> _Spans:
-    """Fenced code blocks, each from its opening line to the end of its closing line. A
-    fence closes on a line of the same character, at least as long, with nothing after
-    it; an unclosed fence runs to the end of the text (CommonMark)."""
-    if p._blocks is not None:
-        return p._blocks
+def _hidden(p: Prepared) -> _Hidden:
+    """Fenced blocks, code spans and HTML comments, read in one pass where whichever
+    opens first wins, as `server.code.domain.markdown_code` reads them: a fence or a
+    backtick inside a comment hides nothing, and a `<!--` inside code opens no comment.
+    A fence opens and closes as `section_split` reads it, and an unclosed one runs to the
+    end of the text (CommonMark). A comment ends as HTML ends it
+    (`server.core.html_comments`); one that nothing ends hides nothing, and no later
+    `<!--` is read, since none of them has an end either."""
+    if p._hidden is not None:
+        return p._hidden
     text = p.text
-    spans: list[tuple[int, int]] = []
-    opened, mark, run, read = -1, "", 0, 0
-    end: int | None = None
-    for m in _FENCE.finditer(text):
-        start, stop = m.span()
-        if read == EXCLUSION_SPANS_MAX:
-            end = start
-            break
-        read += 1
-        fence = text[start:stop].lstrip(" \t")
-        if opened < 0:
-            opened, mark, run = start, fence[0], len(fence)
-            continue
-        line_end = text.find("\n", stop)
-        line_end = len(text) if line_end < 0 else line_end
-        if fence[0] == mark and len(fence) >= run and not text[stop:line_end].strip():
-            spans.append((opened, line_end))
-            opened = -1
-    if opened >= 0:
-        spans.append((opened, len(text) if end is None else end))
-    p._blocks = _Spans(spans, end)
-    return p._blocks
-
-
-def _code(p: Prepared) -> _Spans:
-    """Fenced blocks and the inline code spans outside them."""
-    if p._code is not None:
-        return p._code
-    blocks, end = _blocks(p)
+    # ASCII with each other character as `?`: one byte per character, so a byte offset is
+    # the character offset, and every mark the pass reads is ASCII.
+    data = text.encode("ascii", "replace")
+    n = len(data)
+    blocks: list[tuple[int, int]] = []
     inline: list[tuple[int, int]] = []
-    i, read = 0, 0
-    for m in _INLINE_CODE.finditer(p.text, 0, len(p.text) if end is None else end):
-        start, stop = m.span()
+    comments: list[tuple[int, int]] = []
+    finder, at, read = _HIDING, 0, 0
+    opened, opener = 0, ""  # the open fenced block's start and its fence run
+    end: int | None = None
+    while (spans := (_FENCE if opener else finder).Match(_UNANCHORED, data, at, n))[0][0] >= 0:
+        start, stop = spans[0]
         if read == EXCLUSION_SPANS_MAX:
             end = start
             break
         read += 1
-        while i < len(blocks) and blocks[i][1] <= start:
-            i += 1
-        if i == len(blocks) or start < blocks[i][0]:
+        if opener:  # a fence line inside the open block
+            at = _line_end(text, stop)
+            if closes_fence(text[start:at], opener):
+                blocks.append((opened, at))
+                opener = ""
+        elif spans[1][0] >= 0:
+            line_end = _line_end(text, stop)
+            if opener := fence_marker(text[start:line_end]):
+                opened, at = start, line_end
+            else:  # a backtick run with a backtick after it: a code span ("```a``` b")
+                at = start + 1
+        elif spans[2][0] >= 0:
             inline.append((start, stop))
-    p._code = _Spans(sorted(blocks + inline), end)
-    return p._code
+            at = stop
+        elif (close := comment_close(text, start)) is None:
+            finder = _CODE  # the search reads on from `at` for code alone
+        else:
+            comments.append((start, close.end))
+            at = close.end
+    if opener:
+        blocks.append((opened, n if end is None else end))
+    p._hidden = _Hidden(blocks, _Spans(sorted(blocks + inline), end), _Spans(comments, end))
+    return p._hidden
 
 
-def _comments(p: Prepared) -> _Spans:
-    """HTML comments, each from its `<!--` to what ends it (`server.core.html_comments`).
-    A `<!--` inside code opens none, and one that nothing ends hides nothing, so the scan
-    stops there: no later `<!--` has an end either. Past the code scan's bound no `<!--`
-    is read, since which of them are code is unknown there."""
-    if p._comments is not None:
-        return p._comments
-    text = p.text
-    code, end = _code(p)
-    stop = len(text) if end is None else end
-    spans: list[tuple[int, int]] = []
-    at = text.find(OPEN, 0, stop)
-    while at >= 0:
-        i = bisect_right(code, (at, sys.maxsize)) - 1
-        if i >= 0 and at < code[i][1]:
-            at = text.find(OPEN, code[i][1], stop)
-            continue
-        if len(spans) == EXCLUSION_SPANS_MAX:
-            end = at
-            break
-        if (close := comment_close(text, at)) is None:
-            break
-        spans.append((at, close.end))
-        at = text.find(OPEN, close.end, stop)
-    p._comments = _Spans(spans, end)
-    return p._comments
+def _line_end(text: str, at: int) -> int:
+    end = text.find("\n", at)
+    return len(text) if end < 0 else end
 
 
 def _quotes(p: Prepared) -> _Spans:
@@ -605,8 +612,8 @@ def _quotes(p: Prepared) -> _Spans:
 
 def _sections(p: Prepared) -> list[tuple[str, int, int]]:
     text = p.text
-    blocks, stop = _blocks(p)
-    stop = len(text) if stop is None else stop
+    blocks, code, _ = _hidden(p)
+    stop = len(text) if code.end is None else code.end
     sections: list[tuple[str, int, int]] = []
     opened: list[tuple[int, str, int]] = []  # (level, heading, body start), levels rising
     read = 0
@@ -622,7 +629,7 @@ def _sections(p: Prepared) -> list[tuple[str, int, int]]:
         while opened and opened[-1][0] >= level:
             _, heading, body = opened.pop()
             sections.append((heading, body, start))
-        opened.append((level, m.group(2).rstrip().rstrip("#").strip().casefold(), m.end()))
+        opened.append((level, without_closing_hashes(m.group(2)).strip().casefold(), m.end()))
     sections.extend((heading, body, stop) for _, heading, body in opened)
     sections.sort(key=lambda s: s[1])
     return sections
@@ -727,13 +734,17 @@ def match(c: Compiled, p: Prepared, ctx: MatchContext, budget: Budget) -> MatchR
         if end - start > MATCH_CHARS_MAX:
             note("too_long", (start, end), {}, _NONE)
             continue
-        ref, caps = _read(c, text, start, end)
+        # Without line_start the reference is the candidate, so its groups are read only
+        # once no exclusion drops it.
+        ref, caps = _read(c, text, start, end) if c.ref_group else (start, None)
         span = (ref, end)
         if scans is None:
             scans = _scans(c.rule.exclusions, p)
         if reason := _excluded(c, text, span, scans):
             note(reason, span, {}, _NONE)
             continue
+        if caps is None:
+            caps = _read(c, text, start, end)[1]
         got = _resolve(c, caps, context, own, ctx, res.counts)
         if isinstance(got, str):
             note(got, span, caps, _NONE)
@@ -775,7 +786,8 @@ def _resolve(
     for f in c.lower:
         fields[f] = fields[f].lower()
     same = bool(own) and all(fields[f] == v for f, v in own.items())
-    values = {**fields, **caps}
+    # Validators and outputs read a template field as the address holds it.
+    values = {**caps, **fields}
     if reason := _validate(c, values, ctx, same, counts):
         return reason
     if not (address := _fill(c, fields)):
@@ -817,8 +829,9 @@ def _read(c: Compiled, text: str, start: int, end: int) -> tuple[int, dict[str, 
             if b > a:
                 caps[stem] = window[a:b].decode()
                 break
-    # The line-start prefix is blanks and a bullet: its bytes are its characters.
-    return (start + spans[1][0] - lo if c.ref_group else start), caps
+    # The line-start prefix is blanks and a bullet: its bytes are its characters. Group 0
+    # starts at `lo`, so without the prefix the reference starts with the candidate.
+    return start + spans[c.ref_group][0] - lo, caps
 
 
 def _fields(
@@ -837,9 +850,9 @@ def _fields(
 def _scans(exclusions: Exclusions, p: Prepared) -> list[tuple[_Spans, str]]:
     scans = []
     if exclusions.fenced_code:
-        scans.append((_code(p), "excluded_code"))
+        scans.append((_hidden(p).code, "excluded_code"))
     if exclusions.html_comments:
-        scans.append((_comments(p), "excluded_comment"))
+        scans.append((_hidden(p).comments, "excluded_comment"))
     if exclusions.quotes:
         scans.append((_quotes(p), "excluded_quote"))
     return scans
@@ -861,13 +874,14 @@ def _excluded(
     window = c.rule.exclusions.negation_window
     if c.negation is not None and window is not None:
         # The window ends at the reference and starts at its line or `window_chars` back.
-        # The slice adds the character before it, which a term's leading boundary may take
-        # but no term may start at: the newline that starts the line, one put before the
-        # text's start, or the character before a cut inside a line.
+        # The slice adds one character each side, which bounds a term but is never part
+        # of one: before, the newline that starts the line, one put before the text's
+        # start, or the character before a cut inside a line; after, the reference's
+        # first, so a term that runs into the reference's word is none.
         floor = max(0, s - window.window_chars)
         line = text.rfind("\n", floor, s)
         cut = line if line >= 0 else floor - 1
-        data = text[cut:s].encode() if cut >= 0 else b"\n" + text[:s].encode()
+        data = text[cut : s + 1].encode() if cut >= 0 else b"\n" + text[: s + 1].encode()
         if _found(c.negation, data, 0, len(data)):
             return "excluded_negation"
     if c.negative is not None:
@@ -896,12 +910,16 @@ def _validate(
         elif isinstance(v, Checksum):
             if not _CHECKSUMS[v.algorithm](value):
                 return "invalid"
-        elif not (value.isascii() and value.isdigit()) or (number := int(value)) < v.min:
-            return "invalid"
-        elif not same or ctx.highest_known is None:
-            counts["range_unchecked"] += 1
-        elif number > ctx.highest_known + v.margin:
-            return "out_of_range"
+        else:
+            if not (value.isascii() and value.isdigit()):
+                return "invalid"
+            number = int(value)
+            if number < v.min:
+                return "invalid"
+            if not same or ctx.highest_known is None:
+                counts["range_unchecked"] += 1
+            elif number > ctx.highest_known + v.margin:
+                return "out_of_range"
     return ""
 
 
