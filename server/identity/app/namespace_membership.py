@@ -881,14 +881,12 @@ async def handle_namespace_list_mine(
             # token's claim would masquerade as a memory namespace and the header
             # picker would happily default to it.
             meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
-            held = await _held_roles(auth, input.org, jwt_only)
             for ns in jwt_only:
                 m = meta.get(ns) or {}
                 out_rows.append(
                     _MineEntry(
                         namespace=ns,
                         role="jwt",
-                        token_role=held.get(ns),
                         visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
                         kind=_kind(configured, ns, m.get("kind")),
                         title=m.get("title") or "",
@@ -914,11 +912,25 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        if auth is not None:
+            await _say_token_roles(auth, input.org, out_rows)
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)
         if input.include_review_counts:
             await _say_review_counts(input.org, out_rows)
         return NamespaceListMineOutput(rows=out_rows)
+
+
+async def _say_token_roles(auth: Any, org: str, rows: list[_MineEntry]) -> None:
+    """Sets `token_role` on each `jwt` row, and on every active row of a token scoped per
+    namespace (`ns_roles`) or delegated (`creator`): a grant row names the subject's role,
+    and such a token's own role there can be lower (its map's entry, its creator's grant)
+    or none. Every other row keeps None."""
+    own = bool(auth.has_ns_roles() or auth.creator)
+    asked = [r for r in rows if r.role == "jwt" or (own and r.status != "pending")]
+    held = await _held_roles(auth, org, list(dict.fromkeys(r.namespace for r in asked)))
+    for r in asked:
+        r.token_role = held.get(r.namespace)
 
 
 async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str]:

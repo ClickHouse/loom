@@ -14,9 +14,12 @@ import { isPersonalCollection } from "./namespace";
  *   the operator is the user — admin everywhere;
  * - an ADMIN / ORG_ADMIN / PLATFORM_ADMIN claim the token wields (`wieldedRoles`):
  *   admin everywhere (the server honours the claim before any grant row);
+ * - the role the server's gate gives the token on the row's namespace (list_mine's
+ *   `token_role`): answered on a claim-only row, and on every row of a token scoped per
+ *   namespace (`ns_roles`) or delegated, whose own role can be below the grant's;
  * - an active grant row from `namespace.list_mine`: its role;
- * - a claim-only row (`role: "jwt"`, no grant to join through): the token's flat
- *   VIEWER / WRITER claim, which the server honours there
+ * - a claim-only row (`role: "jwt"`, no grant to join through) the gate was not asked
+ *   about: the token's flat VIEWER / WRITER claim, which the server honours there
  *   (`server/auth/authz.py::check_authorized`). list_mine answers a `jwt` row for each
  *   namespace the token names whose claim still reaches it (`live_claims`), never for `*`;
  * - anything else (list_mine not loaded yet, failed, a pending request, or no row):
@@ -58,6 +61,7 @@ export function roleOnNamespace(
   if (mine === null) return null;
   const row = mine.find((m) => m.namespace === namespace);
   if (!row || row.status === "pending") return null;
+  if (row.token_role) return row.token_role;
   if (row.role === "jwt") return claim;
   return row.role;
 }

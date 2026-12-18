@@ -343,3 +343,35 @@ async def test_a_gate_that_cannot_answer_lists_the_claim_only_row_without_its_ro
         degraded = degradations.current()
     assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [("team", "jwt", None)]
     assert noted and degraded[0].startswith("namespace.list_mine: token_roles_unread")
+
+
+@pytest.mark.asyncio
+@pytest.mark.claim_cap
+async def test_a_scoped_tokens_rows_name_the_role_its_map_gives_there(wired, monkeypatch) -> None:
+    """A token scoped per namespace acts by its `ns_roles`, capped at the subject's live
+    grant: its claim-only row names its map's role, and a grant row names the token's own
+    role beside the grant's, which can be higher than the token holds."""
+    from server.core import grant_cache
+    from server.identity.api.models import NamespaceListMineInput
+
+    async def _grants(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"team": 3} if subject == "ben" else {})
+
+    monkeypatch.setattr(grant_cache, "_read", _grants)
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "ben")
+    auth = AuthInfo(
+        subject="ben",
+        org=ORG,
+        namespaces=("gated", "team"),
+        roles=(),
+        ns_roles=(("gated", "admin"), ("team", "viewer")),
+        is_service_account=False,
+    )
+    _install(monkeypatch, _FakeCH([_grant("team", "ben", "admin")], None), auth)
+    mine = await membership.handle_namespace_list_mine(
+        NamespaceListMineInput(org=ORG, subject="ben")
+    )
+    assert sorted((r.namespace, r.role, r.token_role) for r in mine.rows) == [
+        ("gated", "jwt", "admin"),
+        ("team", "admin", "viewer"),
+    ]

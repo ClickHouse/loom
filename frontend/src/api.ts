@@ -222,6 +222,11 @@ export interface WhoAmI {
   /** The token carries a `creator` and acts within that account's live grants; absent from
    *  an older replica. */
   delegated?: boolean;
+  /** A token scoped per namespace: its role on each, as minted (the gate caps each at a live
+   *  grant the subject holds there); absent for a flat token and from an older replica. */
+  ns_roles?: Record<string, string>;
+  /** Where a call that names no namespace saves, when the token records one. */
+  saves_to?: string;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -1297,7 +1302,9 @@ export interface ClaimReleaseResponse {
 export interface MyNamespaceEntry {
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
-  /** On a `jwt` row, the role the token holds there; null when it holds none or it was not read. */
+  /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
+   *  every active row of a token scoped per namespace or delegated, whose own role can be
+   *  below the grant's. Null on other rows, and when it holds none or it was not read. */
   token_role?: "viewer" | "writer" | "admin" | null;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;

@@ -289,8 +289,8 @@ export function unreadLine(loading: boolean, namespace: string): string {
 export const serverDecides = (namespace: string) =>
   `The server decides this token's access to ${namespace}; it does not show here.`;
 
-/** A signed-in token with no flat roles: one scoped per namespace (`ns_roles`), which whoami
- *  does not carry. */
+/** A signed-in token with no flat roles: one scoped per namespace (`ns_roles`). Its role on a
+ *  namespace is list_mine's `token_role` there; where that is not answered, the server decides. */
 export function rolesUnseen(whoami: WhoAmI | null): boolean {
   return !!whoami?.authenticated && (whoami.roles ?? []).length === 0;
 }

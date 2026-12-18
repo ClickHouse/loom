@@ -74,6 +74,23 @@ describe("roleOnNamespace", () => {
     expect(roleOnNamespace(user([]), mine, "reporter-public")).toBeNull();
   });
 
+  it("takes the role the server's gate gives the token there (token_role) over the claim and the grant", () => {
+    // A token scoped per namespace (`ns_roles`) carries no flat role.
+    const scoped: WhoAmI = { ...user([]), ns_roles: { gated: "admin", team: "viewer" } };
+    const mine = [
+      { ...row("gated", "jwt"), token_role: "admin" as const },
+      { ...row("team", "admin"), token_role: "viewer" as const },
+      row("notes", "writer"),
+    ];
+    expect(roleOnNamespace(scoped, mine, "gated")).toBe("admin");
+    // The person admins team; this token holds viewer there.
+    expect(roleOnNamespace(scoped, mine, "team")).toBe("viewer");
+    // A row the gate was not asked about keeps the grant's role.
+    expect(roleOnNamespace(scoped, mine, "notes")).toBe("writer");
+    // A token_role the gate could not read leaves the flat claim.
+    expect(roleOnNamespace(user(["WRITER"]), [{ ...row("x", "jwt"), token_role: null }], "x")).toBe("writer");
+  });
+
   it("a pending join or a namespace not in the list is unknown, not viewer", () => {
     expect(roleOnNamespace(user(["WRITER"]), [row("team", "writer", "pending")], "team")).toBeNull();
     expect(roleOnNamespace(user(["WRITER"]), [row("other", "writer")], "team")).toBeNull();

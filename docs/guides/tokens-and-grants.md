@@ -157,7 +157,8 @@ verified for a token: the first thing to check when a call is refused. Its `role
 the claim as minted, and its `wielded_roles` the flat roles the checks count: a
 `platform_admin` the token does not
 [wield](../architecture/security.md#who-wields-platform_admin) counts as `writer` there,
-and a token with `ns_roles` acts by those.
+and a token with `ns_roles` acts by those, which it lists in `ns_roles` as minted, beside
+`saves_to`, the namespace a call that names none saves to.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a

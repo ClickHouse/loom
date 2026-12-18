@@ -133,6 +133,18 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
     expect(isNamespaceAdmin(viewerJwt, [row("team-a", "jwt")], "team-a")).toBe(false);
   });
 
+  it("takes the role a scoped token holds there, as list_mine's token_role names it", () => {
+    // A token scoped per namespace (`ns_roles`) carries no flat role.
+    const scoped: WhoAmI = { ...viewerJwt, roles: [], ns_roles: { gated: "admin", "team-a": "viewer" } };
+    const mine = [
+      { ...row("gated", "jwt"), token_role: "admin" as const },
+      { ...row("team-a", "admin"), token_role: "viewer" as const },
+    ];
+    expect(isNamespaceAdmin(scoped, mine, "gated")).toBe(true);
+    // The person admins team-a; this token holds viewer there.
+    expect(isNamespaceAdmin(scoped, mine, "team-a")).toBe(false);
+  });
+
   it("is true on an admin claim regardless of grants", () => {
     expect(isNamespaceAdmin(adminJwt, [row("team-a", "viewer")], "team-a")).toBe(true);
     expect(isNamespaceAdmin(platform, [], "anything")).toBe(true);

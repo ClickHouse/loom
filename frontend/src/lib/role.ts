@@ -23,7 +23,8 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  *   org admin of that org (`server/identity/app/org_admin_changes.py`).
  * - `adminRoleLabel`: the role the account menu names, "Platform admin" or "Org admin".
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
- *   admin claim, or an active `admin` grant row from `namespace.list_mine`.
+ *   admin claim, or an active row from `namespace.list_mine` whose role there is
+ *   `admin`: the token's own (`token_role`) where the server answers it, else the grant's.
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
  *   `holdsAdminGrant` is the same rule for a screen that read the namespace's
@@ -114,8 +115,6 @@ export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[]
   if (hasAdminClaim(whoami)) return true;
   if (!whoami) return false;
   if (mine === null) return true;
-  return holdsAdminGrant(
-    whoami,
-    mine.find((m) => m.namespace === namespace),
-  );
+  const row = mine.find((m) => m.namespace === namespace);
+  return holdsAdminGrant(whoami, row && { role: row.token_role ?? row.role, status: row.status });
 }
