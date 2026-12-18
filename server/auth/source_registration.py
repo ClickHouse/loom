@@ -187,6 +187,11 @@ class Approval:
         ]
         if claims.creator:
             subjects.append((claims.creator, oldest))
+        # A removed org admin role ends the tokens that carry it in their org, as a request's
+        # verify refuses them (`jwt._check_org_admin_kept`); an org admin's own token holds
+        # its org's standard namespaces by that role, not by a grant (`authz.org_reach`).
+        if Role.ORG_ADMIN in claims.roles and claims.org not in ("", "*"):
+            subjects += [(revocation.org_admin_key(claims.org, s), iat) for s, iat in subjects]
         if claims.impersonated_by:
             subjects.append((claims.impersonated_by, claims.issued_at))
         cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)])

@@ -14,7 +14,7 @@ import httpx
 import jwt
 import pytest
 
-from server.auth import scim
+from server.auth import revocation, scim
 from server.auth import source_registration as registration
 from server.auth.jwt import verify_token
 from server.clients import gdrive
@@ -252,7 +252,7 @@ async def test_provider_address_rebind_during_grant_stops_before_native_drive(
     assert not crawl_world.native_requests
 
 
-@pytest.mark.parametrize("loss", ["grant", "registration", "deactivation"])
+@pytest.mark.parametrize("loss", ["grant", "org-admin", "registration", "deactivation"])
 async def test_native_response_never_returns_after_current_authority_loss(
     crawl_world: _World, loss: str
 ) -> None:
@@ -263,6 +263,10 @@ async def test_native_response_never_returns_after_current_authority_loss(
     def changed() -> None:
         if loss == "grant":
             crawl_world.grant = Role.WRITER
+        elif loss == "org-admin":
+            # org.admin.remove's cutoff, which ends the registrant's token at a request.
+            key = revocation.org_admin_key("team", "person@example.com")
+            crawl_world.cutoffs[key] = int(time.time())
         elif loss == "registration":
             crawl_world.source = dataclasses.replace(
                 crawl_world.source, crawl_generation="replacement"
