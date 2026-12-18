@@ -364,10 +364,13 @@ What a client gets with and without a plugin is in
   agents, and for the reads across agents (`memory.search`, `memory.list`,
   `memory.search_trace`, `memory.history`, `memory.related`), which still read every
   agent's rows. The span of an operation whose input has no `agent` field carries that
-  agent too, and so does its read receipt where the request names no consumer; for an
-  operation whose input declares `agent` they keep the agent its handler receives (`*`
-  for a read across agents, `-` for a `code.*` call and for `memory.update`), and so
-  does the `loom.code_search_trace` row of a served `code.*` call. A call that names
+  agent too, and so does its read receipt; for an operation whose input declares `agent`
+  they keep the agent its handler receives (`*` for a read across agents, `-` for a
+  `code.*` call and for `memory.update`), and so does the `loom.code_search_trace` row
+  of a served `code.*` call. A
+  [named consumer](../architecture/read-receipts.md#the-consumer) is the receipt's agent
+  in place of the connection's agent where the input has no `agent` field, and in place
+  of a `*` or `-` the handler receives. A call that names
   another agent, `*` included, is recorded under the one it names. A row filed under no
   org and a refusal answered before the caller is bound name no agent. The pre-dispatch
   namespace check reads a call's

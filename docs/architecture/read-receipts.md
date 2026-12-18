@@ -292,9 +292,10 @@ the request names: in its body over HTTP, and in the op's arguments over MCP (un
 An MCP request to one of the five with no agent field that names no agent is filed under
 the agent of its connection, the one its op ledger row carries
 ([sessions and identity](../reference/mcp.md#sessions-and-identity)). A read through an op
-whose input declares `agent` is filed under the agent its handler receives: over MCP that
-is `*` for a read across agents that names none, while its op ledger row carries the
-connection's agent.
+whose input declares `agent` is filed under the agent its handler receives, or, where
+that agent is `*` or `-` and the request names a consumer, under the consumer: over MCP
+the handler of a read across agents that names none receives `*`, while its op ledger row
+carries the connection's agent.
 A token pinned to a user is filed as that user, whatever the request names, where its
 read scope resolves ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)
 says how a read is filed where it does not). A request with a named consumer

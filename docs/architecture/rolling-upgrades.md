@@ -9241,15 +9241,16 @@ before.
      the connection's agent for every operation. Its row in the trace, its budget row and
      its `policy.decisions` rows carry that agent, and a history rule judges the call
      under it. The span of an op whose input has no agent field carries it too, and so
-     does its read receipt where the request names no consumer; for an op whose input
-     declares `agent` they keep the agent its handler receives (`*` for a read across
-     agents, `-` for a `code.*` call and for `memory.update`), and so does the
-     `loom.code_search_trace` row of a served `code.*` call. N-1 records a call that names
-     no agent under the label its operation gives: the connection's agent for an operation
-     whose input declares `agent` (on the assistant toolset the op's own default: `*` for
-     `memory.ask`, an empty agent for `mentor.brief`), `*` for a read across agents, `-`
-     for an operation whose input declares none and for a `code.*` call, and an empty
-     agent for `memory.update`.
+     does its read receipt; for an op whose input declares `agent` they keep the agent its
+     handler receives (`*` for a read across agents, `-` for a `code.*` call and for
+     `memory.update`), and so does the `loom.code_search_trace` row of a served `code.*`
+     call. A named consumer is the receipt's agent in place of the connection's agent
+     where the input has no agent field, and in place of a `*` or `-` the handler
+     receives. N-1 records a call that names no agent under the label its operation gives:
+     the connection's agent for an operation whose input declares `agent` (on the
+     assistant toolset the op's own default: `*` for `memory.ask`, an empty agent for
+     `mentor.brief`), `*` for a read across agents, `-` for an operation whose input
+     declares none and for a `code.*` call, and an empty agent for `memory.update`.
 
      The connection's agent is the name the client declares (`clientInfo.name`), so on N
      the calls of two client names are two histories for a rule keyed by agent, where N-1
