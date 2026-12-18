@@ -292,9 +292,17 @@ def unavailable_after_retries(provider: str, model: str) -> Iterator[None]:
     request or key the provider refused is not the provider being down, and keeps its own
     error: one a 401, 403 or 404 answered is tagged with the call (`ConfigurationRefused`)
     for the transports to answer as PROVIDER_REFUSED, unless the next call can succeed
-    with no operator step (`permanent_refusal`)."""
+    with no operator step (`permanent_refusal`). A retry the provider's share refused stays
+    RetryBudgetExhaustedError, named with the model and the last failure the same way."""
     try:
         yield
+    except RetryBudgetExhaustedError as exc:
+        raise RetryBudgetExhaustedError(
+            provider,
+            model=model,
+            failure=_failure_text(last_failure(exc)),
+            retry_after_s=exc.extra["retry_after_s"],
+        ) from exc.__cause__
     except Exception as exc:
         if not (isinstance(exc, TimeoutError) or is_retryable(exc)):
             if isinstance(exc, httpx.HTTPStatusError) and permanent_refusal(exc):

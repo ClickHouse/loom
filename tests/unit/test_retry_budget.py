@@ -234,6 +234,32 @@ async def test_secondary_skipped_when_budget_spent(
     assert raised.value.message == "down" and _Never.calls == 0
 
 
+@pytest.mark.parametrize("secondary_reply", [200, 503])
+async def test_a_primary_timeout_past_the_budget_still_hands_over(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, no_floor: None, secondary_reply: int
+) -> None:
+    # The default attempt timeout (300 s) outlasts the budget (120 s): a primary that never
+    # answers spends it in one attempt, and the secondary still gets one attempt, no retry.
+    monkeypatch.setattr(settings, "llm_retry_total_s", 120.0)
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append("primary" if '"primary"' in request.content.decode() else "secondary")
+        if asked[-1] == "primary":
+            clock.advance(300.0)
+            raise httpx.ReadTimeout("read timed out")
+        return httpx.Response(secondary_reply, json=_OK)
+
+    _local(monkeypatch, handler)
+    fallback = FallbackLLMClient(LocalLLMClient("primary"), LocalLLMClient("secondary"))
+    if secondary_reply == 200:
+        assert (await fallback.complete("s", "u", max_tokens=10)).model == "secondary"
+    else:
+        with pytest.raises(ProviderUnavailableError):
+            await fallback.complete("s", "u", max_tokens=10)
+    assert asked == ["primary", "secondary"] and fallback.fallbacks == 1
+
+
 @pytest.mark.parametrize("total_s", [0.0, -1.0, float("inf"), float("nan")])
 def test_a_budget_that_is_not_a_positive_finite_number_is_refused(total_s: float) -> None:
     with pytest.raises(ValueError):

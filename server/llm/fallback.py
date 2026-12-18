@@ -10,9 +10,12 @@ routing.
 
 Both models share one retry budget, `llm_retry_total_s`: the primary's
 retries end at `PRIMARY_SHARE` of it, so the secondary has time left, and the
-secondary is not asked once the whole budget is spent. The budget bounds when
-a retry or the fallback may start, never an attempt in flight, which keeps
-`llm_request_timeout_s`.
+secondary is not asked once the whole budget is spent, unless the primary's
+last attempt ended on its own timeout. The budget bounds when a retry or the
+fallback may start, never an attempt in flight, which keeps
+`llm_request_timeout_s`. That timeout is longer than the budget by default, so
+a primary that never answers spends the budget in one attempt; the secondary
+is still asked then (`timed_out`), with no time left for its own retries.
 
 `FallbackLLMClient` wraps a primary client and a secondary one. A call goes
 to the primary; if it raises a PROVIDER-SIDE failure (rate limit, 5xx,
@@ -74,6 +77,11 @@ def hands_over(exc: BaseException) -> bool:
     return isinstance(exc, ProviderUnavailableError) or request_rejected(exc)
 
 
+def timed_out(exc: BaseException) -> bool:
+    """True when the primary's last attempt ended on its own request timeout."""
+    return isinstance(last_failure(exc), (TimeoutError, httpx.TimeoutException))
+
+
 class FallbackLLMClient:
     """An LLMClient that answers from `secondary` when `primary`'s provider
     is unavailable. `provider` / `model` name the primary, so callers that
@@ -107,7 +115,7 @@ class FallbackLLMClient:
             except BaseException as exc:
                 if not hands_over(exc):
                     raise
-                if spent(deadline):
+                if spent(deadline) and not timed_out(exc):
                     raise  # no time left for the secondary
                 self.fallbacks += 1
                 reason = _reason(exc)

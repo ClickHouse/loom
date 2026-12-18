@@ -230,6 +230,12 @@ def test_a_set_past_the_retry_share_answers_when_to_resend_and_writes_nothing(
     detail = _answer(monkeypatch, "memory.set", WRITE)
     assert detail["code"] == "RETRY_BUDGET_EXHAUSTED" and detail["provider"] == "compatible"
     assert (detail["category"], detail["retryable"]) == ("dependency", True)
+    # Named like PROVIDER_UNAVAILABLE, so the request ledger's row keeps the model and the
+    # failure the share refused to retry.
+    assert detail["model"] == "stub-trigram"
+    assert bounded_error(detail["message"])[1].startswith(
+        "the compatible model stub-trigram failed (HTTP 503 overloaded); retries to it are past"
+    )
     # Refused 3.5 s in, after waits of 0.5, 1 and 2 s: the first retry leaves the window at 60.
     assert detail["retry_after_s"] == 57 and BODY not in str(detail)
     assert len(sent) == 1 + 3  # the first try and the three retries the floor allows

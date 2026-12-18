@@ -1435,16 +1435,27 @@ class RetryBudgetExhaustedError(ProviderUnavailableError):
     `LOOM_UPSTREAM_RETRY_BUDGET_RATIO` of the first attempts over the last 60 s, and never
     fewer than 3 retries a minute; the call ends with its last failure as the cause. The
     provider is failing many calls at once: back off for `retry_after_s` before resending.
-    `provider` names it."""
+    `provider` and `model` name the call; the message names the last failure's status and
+    any error code the body adds to it, as PROVIDER_UNAVAILABLE's does."""
 
     code = "RETRY_BUDGET_EXHAUSTED"
     status_code = 503
 
-    def __init__(self, upstream: str, *, retry_after_s: int) -> None:
+    def __init__(
+        self, provider: str, *, retry_after_s: int, model: str = "", failure: str = ""
+    ) -> None:
+        # The retry loop knows only the provider; `unavailable_after_retries`, around every
+        # provider call, raises the error again with the model and the last failure.
+        retries = (
+            f"the {provider} model {model} failed ({failure}); retries to it"
+            if model
+            else f"retries to {provider}"
+        )
         super().__init__(
-            f"retries to {upstream} are past this server's share of first attempts "
+            f"{retries} are past this server's share of first attempts "
             f"(upstream_retry_budget_ratio); no retry was sent; try again in {retry_after_s} s",
-            provider=upstream,
+            provider=provider,
+            model=model,
             retry_after_s=retry_after_s,
         )
 

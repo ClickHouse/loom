@@ -548,7 +548,10 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   (400, 413, 422); 401, 403 and 404 propagate. Both models share the one retry budget:
   the primary's retries end at half of it (`PRIMARY_SHARE`), so the second model has time
   left, and the second model is not asked once the whole budget is spent. A provider
-  that fails fast therefore ends within `LOOM_LLM_RETRY_TOTAL_S` plus one attempt. Each
+  that fails fast therefore ends within `LOOM_LLM_RETRY_TOTAL_S` plus one attempt. The
+  one exception is a primary whose last attempt timed out: the request timeout (300 s) is
+  longer than the budget, so a provider that never answers spends the budget in one
+  attempt, and the second model is still asked, with no time left for its retries. Each
   hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
   that answered. Fallbacks do not chain.
 - **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
