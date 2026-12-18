@@ -10,7 +10,8 @@ after it less the margin; every head too when the journal may lack some of those
 (`covers`). Then each redaction made after the point is run again (`replay_redaction`),
 which scrubs what ClickHouse restored and the caches and precedents quoting it. After a
 Postgres restore each redaction ClickHouse records after the point is run again on the
-restored copy.
+restored copy. After either, once every erasure and redaction ran again, the shared
+copies' projection is made to follow their heads (`shared_follow_heads`).
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.memory.store import pg_journal, pg_memory, restore_backlog
+from server.core import mode_steps, pg
+from server.memory.store import pg_journal, pg_memory, pg_shared, restore_backlog
 from server.memory.store import redaction as redaction_store
 
 if TYPE_CHECKING:
@@ -102,3 +104,56 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
         profiles=[(str(p["session_id"]), str(p["memory_key"])) for p in profiles],
     )
     return "redacted"
+
+
+async def shared_heads_follow() -> bool:
+    """Whether the shared copies' projection follows the heads: the boot copy of loom.shared
+    into them has passed. Before, after a Postgres restore to a point before it, the next
+    boot's copy builds the heads from the projection."""
+    return pg.enabled() and not await mode_steps.open_steps([pg_shared.COPY_STEP])
+
+
+async def shared_follow_heads(ch: Any, restored: Restored, *, page: int = 1000) -> tuple[int, int]:
+    """Make loom.shared and its scope='shared' vectors follow the shared heads after a
+    restore of either store: a head ClickHouse lacks or holds at another version gets a
+    ready job built from it, the key's rows and vectors above the head's version deleted
+    first (after a Postgres restore, those of commits the restore lost); a projection key
+    with no head has every row and vector deleted (a copy an erasure or a demote removed
+    after a ClickHouse restore's point). A version-only head the projection holds no row
+    of already matches it. Versions compare with tombstones counted. Each page is one
+    (org, namespace) and at most `page` keys, sends one DELETE a table for the keys that
+    fit one bound field, and enqueues its jobs in one statement. After a ClickHouse
+    restore, loom.shared restored with a partition key is first rebuilt without it.
+    Returns (jobs enqueued, rows deleted). Run only once `shared_heads_follow`; the
+    delivery worker sends the jobs once the deployment starts."""
+    if restored == "clickhouse":
+        await pg_shared.unpartition(ch)
+    enqueued = deleted = 0
+    namespaces = await pg_shared.head_namespaces() | await pg_shared.projection_namespaces(ch=ch)
+    for org, namespace in sorted(namespaces):
+        after = ""
+        while True:
+            heads = await pg_shared.head_page(org, namespace, after, page)
+            rows = await pg_shared.projection_page(org, namespace, after, page, ch=ch)
+            # The page ends where the first full read ends: a key past it may be in the
+            # other read's next page.
+            full = [read[-1][0] for read in (heads, rows) if len(read) == page]
+            end = min(full) if full else None
+            held = [h for h in heads if end is None or h.memory_key <= end]
+            projected = {k: v for k, v in rows if end is None or k <= end}
+            above = {
+                h.memory_key: h.version
+                for h in held
+                if projected.get(h.memory_key) != h.version
+                and not (h.version_only and h.memory_key not in projected)
+            }
+            gone = sorted(projected.keys() - {h.memory_key for h in held})
+            deleted += await pg_shared.delete_off_heads(org, namespace, above, gone, ch=ch)
+            if above:
+                async with pg.transaction() as conn:
+                    keys = [(namespace, k) for k in sorted(above)]
+                    enqueued += await pg_shared.enqueue_head_jobs(conn, org, keys)
+            if end is None:
+                break
+            after = end
+    return enqueued, deleted

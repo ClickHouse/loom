@@ -3,7 +3,8 @@
 (docs/architecture/storage-layout.md, "Deliveries").
 
 A `Publisher` is a job kind, the projection it fills and the read of the rows its jobs
-name; the loop owns the rest. Each round takes every publisher in turn: it claims up to
+name, or, for a kind that writes more than one table, its own send of a claimed batch;
+the loop owns the rest. Each round takes every publisher in turn: it claims up to
 `pg_delivery_batch_rows` of the kind's due jobs across orgs (`jobs.claim_spread`), sends
 their rows under the earliest claimed lease in committed inserts of at most
 `pg_publish_insert_rows` rows, and completes the round's jobs in one statement
@@ -82,7 +83,10 @@ class Publisher:
     table: str
     # (jobs, page) -> pages of at most `page` projection rows, each at its head's version;
     # an id with no head gives no row.
-    rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[list[dict[str, Any]]]]
+    rows: Callable[[Sequence[jobs.Job], int], AsyncIterator[list[dict[str, Any]]]] | None = None
+    # jobs -> None: a kind's own send of the batch in place of `rows`, under the batch's
+    # lease; it raises for the loop to retry the batch.
+    send: Callable[[Sequence[jobs.Job]], Awaitable[None]] | None = None
     # None: the round's jobs end in one autocommit statement.
     landed: Landed[Any] | None = None
 
@@ -194,10 +198,15 @@ async def publish_held(publisher: Publisher, held: Sequence[jobs.Job]) -> None:
 
 
 async def _send(publisher: Publisher, batch: Sequence[jobs.Job]) -> list[Any]:
-    """The rows of the batch's jobs in committed inserts; what the kind's `Landed.sent`
-    gave for them."""
+    """The rows of the batch's jobs in committed inserts, or the kind's own send of them;
+    what the kind's `Landed.sent` gave for them."""
+    if publisher.send is not None:
+        await publisher.send(batch)
+        return []
     landed = publisher.landed
     picked: list[Any] = []
+    if publisher.rows is None:
+        return picked
     async for rows in publisher.rows(batch, settings.pg_publish_insert_rows):
         if not rows:
             continue
