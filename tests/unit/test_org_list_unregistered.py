@@ -34,9 +34,11 @@ def test_the_orgs_holding_namespaces_with_no_directory_row_are_unregistered() ->
     ]
     # Each org once, in name order: a deactivated namespace still holds the org's data; any
     # directory row, a deleted org's tombstone included, registers it.
-    rows = run(setup, local_orgs._UNREGISTERED, {"limit": 500})
+    rows = run(setup, local_orgs._unregistered("loom.namespaces"), {"limit": 500})
     assert [r["org"] for r in rows] == ["acme", "gone", "oth"]
-    assert [r["org"] for r in run(setup, local_orgs._UNREGISTERED, {"limit": 2})] == [
+    assert [
+        r["org"] for r in run(setup, local_orgs._unregistered("loom.namespaces"), {"limit": 2})
+    ] == [
         "acme",
         "gone",
     ]

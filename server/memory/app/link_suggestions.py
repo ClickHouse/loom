@@ -61,6 +61,7 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError, V
 from server.core.hashing import hash_text
 from server.core.instances import every_live_replica_at
 from server.core.secrets_at_rest import open_sealed, seal
+from server.embedding.documents import fit_inputs
 from server.embedding.embedder import get_embedder
 from server.identity.app.capture_switches import LINK_SUGGESTIONS
 from server.identity.app.request_scope import request_scope
@@ -1161,7 +1162,8 @@ async def candidates(
     not `high`, and read by every reader of every new row. The workstream's rows first,
     then the repository's, then the rest, nearest first."""
     embedder = get_embedder()
-    vectors = await embedder.embed_many([r.value[: domain.CANDIDATE_CHARS] for r in new])
+    texts = [r.value[: domain.CANDIDATE_CHARS] for r in new]
+    vectors = await embedder.embed_many(await fit_inputs(embedder, texts, path="memory"))
     workstream = workstream_of(job.line_tags)
     repo = fact_scope.tag_value(job.line_tags, fact_scope.REPO_PREFIX)
     searches = [_search(job, scope, embedder.model_name, v) for v in vectors]
