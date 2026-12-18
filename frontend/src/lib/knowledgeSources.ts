@@ -359,6 +359,12 @@ export interface KnowledgeSource {
   /** Whether decisions are mined from the source's documents; false on a mirrored or
    *  assigned source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
+  /** How the source is read: indexed, a rolling window, a cache or live; a server without
+   *  the field sends none. */
+  mode?: string;
+  /** How far the source's import has come, in the server's words; a server without the
+   *  field sends none. */
+  progress?: { summary: string } | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */
@@ -669,6 +675,21 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
       `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
   ],
 ]);
+
+// The same rules in a list's few words: who reads the copies.
+const POLICY_SHORT = new Map<string, string>([
+  ["collection_wide", "Everyone here"],
+  ["source_permission_checked", "Per provider permissions"],
+  ["owner_only", "Its owner"],
+  ["current_team_access", "Its owner and linked members"],
+  ["unavailable", "Nobody for now"],
+]);
+
+/** Who reads a source's copies, in a list column's few words; "—" where the server states
+ *  no rule, or one this dashboard does not know. */
+export function readerPolicyShort(rule: AccessRule | null | undefined): string {
+  return POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+}
 
 const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
@@ -1435,6 +1456,11 @@ export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | und
 /** A Slack source's opt-out row in Source details' Excluded list. */
 export function optoutRow(reaction: string): string {
   return `Threads with the :${reaction}: reaction`;
+}
+
+/** What every reader of a Slack source is told of its opt-out reaction. */
+export function optoutLine(reaction: string): string {
+  return `To leave out your messages, add the :${reaction}: reaction to a message, or to the first message of its thread.`;
 }
 
 /** The button on the opt-out row: it opens Privacy and retention… at the reaction field. */

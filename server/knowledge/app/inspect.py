@@ -47,6 +47,7 @@ from typing import Any, cast
 from server.core import pg
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
 from server.core.diagnostics import private_work
+from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
 from server.embedding import get_embedder
@@ -1828,10 +1829,12 @@ async def _ordinary_inspect(
 
 
 async def _extractor_configured() -> bool:
-    """An extractor URL is set: the default one, or a route. The routes are parsed from
+    """A document extractor URL is set: the default one, or a document format's route; a
+    transcriber's route extracts no document. The routes are parsed from
     LOOM_DOCUMENT_EXTRACTORS_JSON, which raises on a value that is not a JSON object of
     strings."""
-    return bool(settings.document_extractor_url or settings.document_extractor_routes())
+    routes = settings.document_extractor_routes()
+    return bool(settings.document_extractor_url or any(map(serves_documents, routes)))
 
 
 async def _embedder_model() -> str:

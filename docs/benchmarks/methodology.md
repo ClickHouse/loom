@@ -669,8 +669,9 @@ lookup), and the recordings that serve them. The arms:
 | `b`  | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                      |
 | `aa` | `b` again on 20% of the items, to measure the noise band                                                                                                                           |
 
-Every arm reads one system prompt; the tool-surface description is the only difference
-between the arms' prompts.
+Every arm reads one system prompt, then its tool-surface text: the cohort's description
+of its per-system tools for `a0` and `a5`, the listing's instructions for `b` and `aa`.
+Every arm but `a0` adds the parallel-call instruction where the cohort records one.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
 `cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
@@ -703,8 +704,9 @@ the items (by a hash of their records, gold included), the strata, the hold-out 
 A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
 `--judge-model`), the budget against the high estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
-offered before a tool search, the surface text, the recordings file and the A5 record.
-The instruction is pinned by its hash and length, not its text.
+offered before a tool search, the surface text, the recordings file, the A5 record, the
+hash of each arm's system prompt and the number of planned items. The instruction is
+pinned by its hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
 holds. Every line prints together, and the exit code is 2.
@@ -726,6 +728,68 @@ holds. Every line prints together, and the exit code is 2.
   recording or A5 record); arm B's tools other than the recorded listing plus the residual
   tools; and with `--base-url`, a cohort whose client fetches another listing than the
   recorded one, or whose fetch fails. The refusals above apply to the plan's own entries.
+
+**The run.** `run` checks the plan as `check --base-url` does, then refuses before any
+model request unless the bench server's request ledger records each call's prompt and
+tool-call ids, the token names its org, and every cohort's recordings load. Without
+`--paid` it prints the estimate and stops. A trial is one loop of one arm on one item
+under the plan's loop limits:
+
+- A per-system tool answers from its recording, after the recorded latency. A recording
+  is keyed by the tool and its arguments, with empty values dropped and strings
+  normalised; two recordings that answer one request differently refuse the run.
+- Each Loom call declares the trial's prompt id `<run>:<item>:<arm>:<trial>` and its
+  tool_use id in `params._meta.loom`, so the server's ledger row carries both.
+- A reduce path offers the provider's code-execution tool. A call made by the model's
+  code is answered with tool results alone, in the container the reply named. A turn the
+  provider paused is sent back as it is, and the next request resumes it.
+- Each trial reserves its high estimate on the spend ledger before it starts and settles
+  its observed cost when it ends. A reservation the cap refuses stops the scheduling.
+
+**Broken runs.** A trial is a broken run when the recordings lack one of its calls, a
+Loom call never reached the server, a model request failed after its retries, or its code
+kept calling tools, or the provider kept pausing its turn, past the turn cap. So is a trial the label judge could not grade after
+its retries. A broken run stays out of its arm's checks and scores; its proof names it
+with the reason.
+
+**Proofs.** Before any score prints, `run` proves each (cohort, arm) from its requests as
+sent, its calls and its ledger rows, never from a reply. A proof fails, and its arm prints
+no number, when:
+
+- a request's system prompt differs from the arm's planned prompt, so a missing
+  instruction fails `a5` and `b`;
+- the first request offers other tools than planned, a later request drops one of them,
+  or a tool no tool search loaded is offered or called;
+- the cohort records a reduce path and no trial's code called a tool;
+- in `a0` or `a5`, a Loom tool is called, or a ledger row carries the trial's prompt id;
+- in `b` or `aa`: the tool definitions the runner built differ from the plan's arm B
+  tools, a per-system read tool is called, a Loom call that reached the server owns no
+  ledger row, several, or one outside the corpus namespace, a ledger row has no call in
+  the transcript, or the ledger read hit its cap.
+
+Residual write and lookup calls, Loom writes the dispatcher refused before sending, and
+tool searches are counted apart beside the proof; none of them fails it.
+
+**Labels and rows.** The label judge is the `longmemeval` judge under the plan's judge
+model. It grades only trials of proved arms that are not broken and whose item has a
+gold record. It also grades up to 100 known-correct answers (each item's own gold) and,
+for each, a known-wrong one: another item's gold in the same stratum, where neither
+normalised text contains the other. Its TPR and FPR on them go to `calibration.json`, which `--judge-calibration`
+reads. Each trial's row holds:
+
+- its measured tokens, split by decomposition component, and its cost;
+- its tool calls and turns, the time to the first result that holds a gold source URI,
+  and the slowest call of each turn, summed;
+- the calls a per-system tool answered, and the Loom cost from its ledger rows;
+- its label, and whether its arm could reach the gold evidence. A selection error is
+  evidence in reach that no call addressed.
+
+The model cost counts tokens only: a reduce path's container time is not priced.
+
+**The run folder.** `plan.json` (a copy), `trials.jsonl`, `transcripts/`,
+`ledger.jsonl`, `proofs.json`, `rows.jsonl`, `aa_rows.jsonl`, `calibration.json` and
+`spend.jsonl` (`RUN_FILES` in `bench/goal_records.py`). A proof can be computed again
+from the plan, the trials and the ledger rows alone.
 
 ## When two numbers compare
 

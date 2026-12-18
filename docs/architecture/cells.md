@@ -1949,7 +1949,9 @@ created before owner claims: a platform admin issues one with
   meanwhile, so the retry binds that account. A sign-up's own claim needs the email it was
   made for. Under `'password'` the owner chooses an account name (its subject and first
   namespace, under self-signup's rules) and a password, and signs in at the org's cell host
-  from then on; under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either
+  from then on: the page the redeem answers links the sign-in with the org (`/?org=<org>`),
+  which fills in its Org field, since a sign-in that names no org signs in to the default
+  one; under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either
   way the redeem checks that the name is free, and for a password account that no other
   password account of the org has its email, under the name, account and email claims a
   sign-up holds, so a sign-up of the same name cannot pass the same checks meanwhile.

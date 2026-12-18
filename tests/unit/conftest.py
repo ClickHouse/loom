@@ -194,6 +194,33 @@ def _no_vector_index_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_retry_share() -> Iterator[None]:
+    """A provider call counts its first attempt and its retries in the process's retry
+    share for a minute: each test starts with none, so one test's retries never use up
+    another's."""
+    from server.clients import _retry
+
+    _retry.reset()
+    yield
+    _retry.reset()
+
+
+@pytest.fixture
+def no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A provider call's backoff between retries waits no time; returns the waits it
+    asked for."""
+    from server.clients import _retry
+
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(_retry, "_sleep", wait)
+    return waits
+
+
+@pytest.fixture(autouse=True)
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
 

@@ -36,7 +36,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.naming import SENTINEL, named, names_session
+from server.core.naming import SENTINEL, WILDCARD_REFUSED, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
@@ -877,6 +877,9 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             f"{len(input.memories_used)} memories_used: send one version for each key, "
             "0 for unknown"
         )
+    # A run an earlier build began under `*` may end there, but a lesson is a new memory.
+    if input.namespace == "*" and input.reflection is not None and not input.reflection.is_empty():
+        raise ValidationError(WILDCARD_REFUSED)
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # Before the close and its credit: a close the run's limit of checks refuses, or whose

@@ -377,6 +377,11 @@ settings:
   # thresholds were set on this model; a cheaper one is only safe for clears. [restart]
   # conflict_resolver_model: "gpt-6.1-sol"
 
+  # Chat model of the link and kind suggestion pass over coding captures. Its recorded
+  # precision was measured on this model at a pinned reasoning effort; "" = `llm_model`.
+  # Without this model's provider key the pass is off. [restart]
+  # memory_link_suggestions_model: "gpt-6.1-sol"
+
   # Model of the profile fold, which consolidates an identity's memories into its
   # profile; "" = `llm_model`. [restart]
   # profile_consolidation_model: ""
@@ -477,11 +482,10 @@ settings:
   # 0 = unknown, and no input is checked or cut; otherwise at least 64. [restart]
   # embedding_max_input_tokens: 0
 
-  # Attempts an embedding call makes on a retryable failure. [live]
-  # embedding_retry_attempts: 3
-
-  # Longest backoff, in seconds, between two attempts of an embedding call. [live]
-  # embedding_retry_max_wait_s: 10.0
+  # Seconds an embedding call and its retries may take before it fails
+  # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
+  # (http_client_timeout_s, or llm_request_timeout_s on Bedrock). [live]
+  # embedding_retry_total_s: 60.0
 
   # OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it
   # at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
@@ -679,18 +683,22 @@ settings:
   # the most it has spent) and capped here. [restart]
   # llm_hidden_reasoning_reserve_max: 16384
 
-  # Seconds an LLM call waits for its reply before the client retries. Generous for
-  # hosted models, where only a hung connection reaches it; a model server on a CPU can
-  # need longer (the local preset sets 900). Calls that must be fast set their own,
-  # shorter deadline (HyDE, search budgets). [restart]
+  # Seconds an LLM call waits for its reply. Generous for hosted models, where only a
+  # hung connection reaches it; a model server on a CPU can need longer (the local
+  # preset sets 900). It bounds each attempt, which llm_retry_total_s never cuts. Calls
+  # that must be fast set their own, shorter deadline (HyDE, search budgets). [restart]
   # llm_request_timeout_s: 300.0
 
-  # Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped
-  # connection) before the fallback model takes over. [live]
-  # llm_retry_attempts: 4
+  # Seconds an LLM call and its retries may take before it fails PROVIDER_UNAVAILABLE,
+  # the fallback model included; an attempt in flight keeps llm_request_timeout_s.
+  # [live]
+  # llm_retry_total_s: 120.0
 
-  # Longest backoff, in seconds, between two attempts of an LLM call. [live]
-  # llm_retry_max_wait_s: 20.0
+  # Retries one process sends to one model or embedding provider, as a share of its
+  # first attempts to it over the last 60 s, never fewer than 3 a minute (0 turns
+  # retries off); past it a call fails RETRY_BUDGET_EXHAUSTED and no retry is sent.
+  # [live]
+  # upstream_retry_budget_ratio: 0.1
 
   # JSON {call: tokens} over LLM_MAX_TOKENS (in server/settings/catalog.py): the most
   # tokens one kind of LLM call may write, keyed by its `llm_stage`. A count below 1 is
@@ -3672,7 +3680,8 @@ settings:
   # --- document extraction ---
 
   # Seconds one call to an extractor may take as a whole: reading its capabilities, or
-  # sending the original and reading its artifact. [restart]
+  # sending the original and reading its artifact. A call given a deadline of its own (a
+  # transcription's, from the media's length bound) takes that instead. [restart]
   # document_extractor_timeout_s: 180.0
 
   # Bytes of an extractor's response the server reads; a larger artifact is refused.
@@ -4291,6 +4300,32 @@ settings:
   # Seconds before the re-check of unjudged `conflicted` rows runs again once its read
   # came back short; the read scans every `conflicted` row. [live]
   # memory_conflict_resolver_recheck_idle_seconds: 300.0
+
+  # Suggest kinds and links for the rows coding captures write, for a person to accept
+  # or reject; off (the default) writes no job, runs no pass, and the suggestion list
+  # says off. [live]
+  # memory_link_suggestions_enabled: false
+
+  # Seconds the suggestion worker waits after a pass; at least 1. [restart]
+  # memory_link_suggestions_interval_seconds: 15.0
+
+  # Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s
+  # lease a job is claimed for, so no other pass takes a job this one still runs.
+  # [restart]
+  # memory_link_suggestions_max_pass_seconds: 120.0
+
+  # Model calls a suggestion pass makes at once. [live]
+  # memory_link_suggestions_concurrency: 4
+
+  # Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and
+  # the share it leaves to every other caller: it also stops once the namespace has
+  # spent all but this share. Above half, that stop would come before the suggestion
+  # pass's own share. [live]
+  # memory_link_suggestions_cap_share: 0.25
+
+  # USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0
+  # leaves it unbounded. [live]
+  # memory_link_suggestions_fallback_cap_usd: 0.25
 
   # Entries per bulk call that get the conflict check; later entries are written
   # unchecked and counted. 0 = none are checked. memory.import checks every entry
@@ -6555,14 +6590,18 @@ settings:
   # The sweep that deletes originals no live document points at: those of deleted and
   # re-uploaded documents, and of documents that retention (retention_documents_days, a
   # namespace's retention_days; the ClickHouse authority only) aged out. Their bucket
-  # objects go with them; a walk of the bucket deletes any object left. [restart]
+  # objects go with them; a walk of the bucket deletes any object left. Under the
+  # Postgres authority it also switches the walk of the context offload objects (the
+  # context_offload_gc worker). [restart]
   # document_blob_gc_enabled: true
 
-  # Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last
-  # stopped: one walk takes a pass per this many thousand keys. [restart]
+  # Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads a
+  # pass, from where the last stopped: one walk takes a pass per this many thousand
+  # keys. [restart]
   # document_blob_gc_object_pages: 20
 
-  # Seconds between document-original GC sweeps. [restart]
+  # Seconds between document-original GC sweeps, and between passes of the context
+  # offload objects' walk. [restart]
   # document_blob_gc_interval_seconds: 3600
 
   # Seconds an original must have gone unwritten before the sweep may remove it. A write
@@ -6578,19 +6617,23 @@ settings:
 
   # Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object
   # in document_s3_bucket); an original is read from where its row says. Under the
-  # Postgres authority it also places a new compiler-tier upload's parts. [restart]
+  # Postgres authority it also places a new compiler-tier upload's parts, and a new
+  # context offload's bytes: an object with `s3`, a `loom.context_blobs` row of their
+  # own with `clickhouse`. [restart]
   # document_object_store: "clickhouse"
 
-  # The S3-compatible bucket originals are written to, read from and erased from;
-  # required with document_object_store=s3 and while any object is left under the prefix
-  # or the compiler-tier parts' root: an erasure of a namespace whose originals or parts
-  # lie elsewhere fails. [restart]
+  # The S3-compatible bucket originals, and context offloads under the Postgres
+  # authority, are written to, read from and erased from; required with
+  # document_object_store=s3 and while any object is left under the prefix, the
+  # compiler-tier parts' root or the context offloads' root: an erasure of a namespace
+  # whose originals or parts lie elsewhere fails. [restart]
   # document_s3_bucket: ""
 
-  # Key prefix inside document_s3_bucket; each object is
-  # `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit
-  # beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days
-  # after they are written. [restart]
+  # Key prefix inside document_s3_bucket; each original is
+  # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the
+  # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`.
+  # Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a
+  # lifecycle rule expiring them 7 days after they are written. [restart]
   # document_s3_prefix: "loom/originals"
 
   # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.

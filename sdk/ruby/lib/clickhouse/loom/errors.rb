@@ -14,8 +14,9 @@ module ClickHouse
     CODE_NETWORK = "NETWORK"
 
     # 5xx codes never resent, with their category (the TypeScript SDK's NEVER_RETRIED):
-    # a deployment's configuration, a model call that names no customer, and a write
-    # already committed whose rows are still on their way.
+    # a deployment's configuration, a model call that names no customer, a write already
+    # committed whose rows are still on their way, and a model provider past the server's
+    # retry share (a resend adds to the load the share sheds).
     NEVER_RETRIED = {
       "ANALYSIS_UNAVAILABLE" => "configuration",
       "ASSISTANT_UNAVAILABLE" => "configuration",
@@ -23,6 +24,7 @@ module ClickHouse
       "GATEWAY_REQUIRED" => "configuration",
       "MODEL_CALL_UNATTRIBUTED" => "internal",
       "PUBLICATION_PENDING" => "dependency",
+      "RETRY_BUDGET_EXHAUSTED" => "dependency",
       "TENANCY_REFUSED" => "configuration"
     }.freeze
 

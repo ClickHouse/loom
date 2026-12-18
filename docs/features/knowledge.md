@@ -383,11 +383,12 @@ A source added from a person's **My files** is always reported with **Open**.
 
 The dashboard words who reads a source's copies from the server's `access_rule`
 ([who reads a source's copies](#who-reads-a-sources-copies)) and states no rule of its
-own. A source's details show the policy, one line per limit, how a token that is no
-person reads where the provider's permissions decide, and whether Loom keeps a copy and
-imports later matches, each only when the answer carries it; the verified owner of a
-connected source that is served also reads there that their own searches get live results from the
-provider. In Add a source, the Account choice says that everyone who can see the place
+own. The **Access** section of a source's details shows the place's administrator the
+policy, one line per limit and how a token that is no person reads where the provider's
+permissions decide; **Overview** shows every reader whether Loom keeps a copy and imports
+later matches, each only when the answer carries it, and the verified owner of a connected
+source that is served also reads there that their own searches get live results from the
+provider. The source list's **Who reads** column gives the policy in a few words. In Add a source, the Account choice says that everyone who can see the place
 reads a shared credential's copies, and that a connected account's rule depends on the
 provider and the account. Check's answer states the rule, shown under the check's
 result, and Add also stays off until that answer carries a policy the dashboard words
@@ -3727,7 +3728,8 @@ loom call knowledge.grep mode=regex pattern='^## (Auth|Tokens)' ignore_case:=tru
   plain characters; `mode: "regex"` reads it as RE2, which has no backreferences or
   lookaround. `ignore_case` folds case as RE2 does, in both modes. A pattern holds at most
   500 characters. A regex RE2 refuses, and a literal that holds a line break, answer 422
-  `reason: "bad_pattern"` with RE2's message.
+  `reason: "bad_pattern"` with RE2's message; where RE2 names the refused fragment, the
+  answer adds it as `refused` and where it stands in the pattern as `position`.
 - **One line at a time.** A line never holds its line break, and a carriage return before
   a line feed is not part of the line. `^` and `$`, and `\A` and `\z`, are a line's start
   and end.
@@ -4406,12 +4408,13 @@ default 20) bounds the listed documents and every finding's samples.
   first ingest, or one after a delete, queued or failed; not a source deleted after its
   last job ended), listed newest first in `without_document_listed`. `worker_enabled` and
   `extractor_configured` are this server's settings (`LOOM_KNOWLEDGE_INGEST_ENABLED`,
-  `LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`); the jobs show what
-  the deployment did. Under the Postgres authority these counts and the listed jobs read
-  ClickHouse's copy of each job, with the cancels Postgres holds, and `skipped` counts the
-  compared jobs whose latest state that copy does not hold; a job that ended before its last
-  state reached that copy shows its earlier state until it expires ([storage
-  authority](../architecture/storage-authority.md#ingestion-jobs)).
+  `LOOM_DOCUMENT_EXTRACTOR_URL` or a document format's route in
+  `LOOM_DOCUMENT_EXTRACTORS_JSON`, where a transcriber's `audio` or `video` route does not
+  count); the jobs show what the deployment did. Under the Postgres authority these counts
+  and the listed jobs read ClickHouse's copy of each job, with the cancels Postgres holds,
+  and `skipped` counts the compared jobs whose latest state that copy does not hold; a job
+  that ended before its last state reached that copy shows its earlier state until it
+  expires ([storage authority](../architecture/storage-authority.md#ingestion-jobs)).
 - **`extraction`**: the live documents an extraction published, how many are incomplete,
   and per capability the artifact's `coverage.lost` names (`sql_structure`, `exact_keys`,
   ...), the documents that lost it.
@@ -5506,9 +5509,12 @@ the rows merge). An object a crash leaves is the sweep's, as an upload's is. The
 is idempotent: run it again after a stop or a failure.
 
 The server's credentials need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and
-`s3:ListBucket` on the bucket and prefix. Without `s3:ListBucket`, S3 answers a read of a
-missing object with `403 AccessDenied` instead of `404 NoSuchKey`, so a gone original
-answers `503` rather than `410`, and the sweep's walk and every erasure of the bucket fail.
+`s3:ListBucket` on the bucket and prefix, and under the Postgres authority on
+`<document_s3_prefix>-offloads/` too, where context offloads keep their bytes ([storage
+layout](../architecture/storage-layout.md#context-offloads)). Without `s3:ListBucket`, S3
+answers a read of a missing object with `403 AccessDenied` instead of `404 NoSuchKey`, so a
+gone original answers `503` rather than `410`, and the sweep's walk and every erasure of the
+bucket fail.
 
 The `document_blob_gc` sweep, with a bucket:
 

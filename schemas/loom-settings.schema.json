@@ -3081,18 +3081,18 @@
         "document_blob_gc_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The sweep that deletes originals no live document points at: those of deleted and re-uploaded documents, and of documents that retention (retention_documents_days, a namespace's retention_days; the ClickHouse authority only) aged out. Their bucket objects go with them; a walk of the bucket deletes any object left."
+          "description": "The sweep that deletes originals no live document points at: those of deleted and re-uploaded documents, and of documents that retention (retention_documents_days, a namespace's retention_days; the ClickHouse authority only) aged out. Their bucket objects go with them; a walk of the bucket deletes any object left. Under the Postgres authority it also switches the walk of the context offload objects (the context_offload_gc worker)."
         },
         "document_blob_gc_interval_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between document-original GC sweeps."
+          "description": "Seconds between document-original GC sweeps, and between passes of the context offload objects' walk."
         },
         "document_blob_gc_object_pages": {
           "default": 20,
           "minimum": 1,
           "type": "integer",
-          "description": "Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last stopped: one walk takes a pass per this many thousand keys."
+          "description": "Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads a pass, from where the last stopped: one walk takes a pass per this many thousand keys."
         },
         "document_blob_min_age_seconds": {
           "default": 3600,
@@ -3109,7 +3109,7 @@
           "default": 180.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact."
+          "description": "Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact. A call given a deadline of its own (a transcription's, from the media's length bound) takes that instead."
         },
         "document_object_store": {
           "default": "clickhouse",
@@ -3118,12 +3118,12 @@
             "s3"
           ],
           "type": "string",
-          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it also places a new compiler-tier upload's parts."
+          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it also places a new compiler-tier upload's parts, and a new context offload's bytes: an object with `s3`, a `loom.context_blobs` row of their own with `clickhouse`."
         },
         "document_s3_bucket": {
           "default": "",
           "type": "string",
-          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix or the compiler-tier parts' root: an erasure of a namespace whose originals or parts lie elsewhere fails."
+          "description": "The S3-compatible bucket originals, and context offloads under the Postgres authority, are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix, the compiler-tier parts' root or the context offloads' root: an erasure of a namespace whose originals or parts lie elsewhere fails."
         },
         "document_s3_connect_timeout_s": {
           "default": 5.0,
@@ -3139,7 +3139,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each object is `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
+          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,
@@ -3214,17 +3214,12 @@
           "type": "string",
           "description": "\"\" = infer from `embedding_model` (fake-ngram-* → fake, text-embedding-* → openai, gemini* → gemini, local/local:* → local CPU embedder); or pin \"openai\", \"gemini\", \"bedrock\" (Cohere Embed v4), \"local\", \"fake\". Switching providers changes the embedding space: a full re-embed is required."
         },
-        "embedding_retry_attempts": {
-          "default": 3,
+        "embedding_retry_total_s": {
+          "default": 60.0,
+          "maximum": 3600,
           "minimum": 1,
-          "type": "integer",
-          "description": "Attempts an embedding call makes on a retryable failure."
-        },
-        "embedding_retry_max_wait_s": {
-          "default": 10.0,
-          "minimum": 0,
           "type": "number",
-          "description": "Longest backoff, in seconds, between two attempts of an embedding call."
+          "description": "Seconds an embedding call and its retries may take before it fails PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout (http_client_timeout_s, or llm_request_timeout_s on Bedrock)."
         },
         "embedding_send_dimensions": {
           "default": false,
@@ -4549,7 +4544,7 @@
           "default": 300.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an LLM call waits for its reply before the client retries. Generous for hosted models, where only a hung connection reaches it; a model server on a CPU can need longer (the local preset sets 900). Calls that must be fast set their own, shorter deadline (HyDE, search budgets)."
+          "description": "Seconds an LLM call waits for its reply. Generous for hosted models, where only a hung connection reaches it; a model server on a CPU can need longer (the local preset sets 900). It bounds each attempt, which llm_retry_total_s never cuts. Calls that must be fast set their own, shorter deadline (HyDE, search budgets)."
         },
         "llm_rerank_skip_above": {
           "default": 0.62,
@@ -4561,17 +4556,12 @@
           "type": "string",
           "description": "The table the LLM response cache reads and writes; an isolated server whose boot migrations are off points this at its own scratch mirror."
         },
-        "llm_retry_attempts": {
-          "default": 4,
+        "llm_retry_total_s": {
+          "default": 120.0,
+          "maximum": 3600,
           "minimum": 1,
-          "type": "integer",
-          "description": "Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped connection) before the fallback model takes over."
-        },
-        "llm_retry_max_wait_s": {
-          "default": 20.0,
-          "minimum": 0,
           "type": "number",
-          "description": "Longest backoff, in seconds, between two attempts of an LLM call."
+          "description": "Seconds an LLM call and its retries may take before it fails PROVIDER_UNAVAILABLE, the fallback model included; an attempt in flight keeps llm_request_timeout_s."
         },
         "local_embedding_batch_size": {
           "default": 16,
@@ -5714,6 +5704,48 @@
           "minimum": 1,
           "type": "integer",
           "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
+        },
+        "memory_link_suggestions_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 0.5,
+          "type": "number",
+          "description": "Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the share it leaves to every other caller: it also stops once the namespace has spent all but this share. Above half, that stop would come before the suggestion pass's own share."
+        },
+        "memory_link_suggestions_concurrency": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Model calls a suggestion pass makes at once."
+        },
+        "memory_link_suggestions_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Suggest kinds and links for the rows coding captures write, for a person to accept or reject; off (the default) writes no job, runs no pass, and the suggestion list says off."
+        },
+        "memory_link_suggestions_fallback_cap_usd": {
+          "default": 0.25,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0 leaves it unbounded."
+        },
+        "memory_link_suggestions_interval_seconds": {
+          "default": 15.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Seconds the suggestion worker waits after a pass; at least 1."
+        },
+        "memory_link_suggestions_max_pass_seconds": {
+          "default": 120.0,
+          "exclusiveMaximum": 180,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s lease a job is claimed for, so no other pass takes a job this one still runs."
+        },
+        "memory_link_suggestions_model": {
+          "default": "gpt-6.1-sol",
+          "type": "string",
+          "description": "Chat model of the link and kind suggestion pass over coding captures. Its recorded precision was measured on this model at a pinned reasoning effort; \"\" = `llm_model`. Without this model's provider key the pass is off."
         },
         "memory_list_viewer_limit": {
           "default": 100,
@@ -8777,6 +8809,13 @@
           "maximum": 10000,
           "type": "number",
           "description": "The rate of an upstream budget with no declared, header or learned limit, requests a second, shared by every process (docs/architecture/upstream-budgets.md)."
+        },
+        "upstream_retry_budget_ratio": {
+          "default": 0.1,
+          "maximum": 0.5,
+          "minimum": 0,
+          "type": "number",
+          "description": "Retries one process sends to one model or embedding provider, as a share of its first attempts to it over the last 60 s, never fewer than 3 a minute (0 turns retries off); past it a call fails RETRY_BUDGET_EXHAUSTED and no retry is sent."
         },
         "usage_cost_ch_insert_us": {
           "default": 2927.0,

@@ -39,7 +39,7 @@ import {
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
-import { sharedTagVocabulary } from "../lib/sharedReads";
+import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
   applyEverywhere,

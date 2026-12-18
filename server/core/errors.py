@@ -1404,7 +1404,8 @@ class EmbedTimeoutError(LoomServerError):
 class ProviderUnavailableError(LoomServerError):
     """503 — a model or embedding provider did not answer after the client's own retries.
     No connection, a timeout, or a status the client retries (`RETRYABLE_STATUS`) on its
-    last try (`LOOM_LLM_RETRY_ATTEMPTS`, `LOOM_EMBEDDING_RETRY_ATTEMPTS`). The op that
+    last try, once the call's retry budget (`LOOM_LLM_RETRY_TOTAL_S`,
+    `LOOM_EMBEDDING_RETRY_TOTAL_S`) leaves no time for another. The op that
     needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
     write, so they have stored nothing, and `memory.ask` has no answer without its
     synthesis. `provider` and `model` name the call; the message names the last failure's
@@ -1426,6 +1427,37 @@ class ProviderRefusedError(LoomServerError):
 
     code = "PROVIDER_REFUSED"
     status_code = 503
+
+
+class RetryBudgetExhaustedError(ProviderUnavailableError):
+    """503 — this server's retries to a model or embedding provider are past their share
+    of its first attempts, so no retry was sent. The share is
+    `LOOM_UPSTREAM_RETRY_BUDGET_RATIO` of the first attempts over the last 60 s, and never
+    fewer than 3 retries a minute; the call ends with its last failure as the cause. The
+    provider is failing many calls at once: back off for `retry_after_s` before resending.
+    `provider` and `model` name the call; the message names the last failure's status and
+    any error code the body adds to it, as PROVIDER_UNAVAILABLE's does."""
+
+    code = "RETRY_BUDGET_EXHAUSTED"
+    status_code = 503
+
+    def __init__(
+        self, provider: str, *, retry_after_s: int, model: str = "", failure: str = ""
+    ) -> None:
+        # The retry loop knows only the provider; `unavailable_after_retries`, around every
+        # provider call, raises the error again with the model and the last failure.
+        retries = (
+            f"the {provider} model {model} failed ({failure}); retries to it"
+            if model
+            else f"retries to {provider}"
+        )
+        super().__init__(
+            f"{retries} are past this server's share of first attempts "
+            f"(upstream_retry_budget_ratio); no retry was sent; try again in {retry_after_s} s",
+            provider=provider,
+            model=model,
+            retry_after_s=retry_after_s,
+        )
 
 
 class CodedWidthMismatchError(LoomServerError):
@@ -1697,6 +1729,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # read a store; or the first cell's upstream (its main port) cannot be reached yet.
     "PROBE_BUSY": ("capacity", True),
     "PROBE_UNREACHABLE": ("dependency", True),
+    # The provider fails many calls at once: the same request may succeed after the wait.
+    "RETRY_BUDGET_EXHAUSTED": ("dependency", True),
     # Listed, not left to the status: the MCP screen's refusals carry none.
     "RATE_LIMITED": ("capacity", True),
     "AUTH_INVALID": ("auth", False),

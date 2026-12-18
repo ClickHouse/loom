@@ -308,8 +308,7 @@ async def _count(work: _Pass) -> None:
     for org in orgs:
         if not org_admins.local():
             left[org].update(await org_scope.pg_counts(org))
-        if objects := await org_scope.object_residue(org):
-            left[org][org_scope.bucket_prefix(org)] = objects
+        left[org].update(await org_scope.object_residue(org))
         if parts := await org_scope.part_residue(org):
             left[org][object_store.scip_org_prefix(org)] = parts
     for record in batch:

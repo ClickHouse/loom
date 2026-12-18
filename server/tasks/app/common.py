@@ -90,6 +90,17 @@ def _conflict(code: str, message: str, **extra: Any) -> HTTPException:
     return _err(409, code, message, **extra)
 
 
+def _refuse_wildcard_owner(inbox: InboxRow) -> None:
+    """Nothing new is filed in an inbox `*` owns: the task or question would land under
+    `*`, which names every namespace a token reaches. What it holds is still answered
+    and moved."""
+    if inbox["owner_namespace"] == "*":
+        raise _invalid(
+            f"inbox {inbox['inbox']!r} belongs to `*`, which names every namespace a token "
+            "reaches: nothing new is filed in it"
+        )
+
+
 class TaskMoved(Exception):
     """Under the Postgres authority, a write whose guard found the task changed since its
     handler read it: nothing was written, and the handler runs again (`task_write`)."""

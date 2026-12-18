@@ -257,7 +257,7 @@ func permanentErrorCategory(code string) (Category, bool) {
 		return CategoryConfiguration, true
 	case "MODEL_CALL_UNATTRIBUTED":
 		return CategoryInternal, true
-	case "PUBLICATION_PENDING":
+	case "PUBLICATION_PENDING", "RETRY_BUDGET_EXHAUSTED":
 		return CategoryDependency, true
 	}
 	return "", false

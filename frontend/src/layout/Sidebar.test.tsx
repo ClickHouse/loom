@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 
@@ -16,6 +17,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { afterPaint } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
 import { readReviewCounts, reviewDecided, useStore, viewHref } from "../lib/state";
+import { SourcesList } from "../views/SourcesList";
 import { Sidebar } from "./Sidebar";
 import { MobileNav } from "./MobileNav";
 import { invalidateShared, resetReviewWork } from "../lib/sharedReads";
@@ -48,6 +50,33 @@ vi.mock("../api/upstreamProbe", () => ({
 vi.mock("../api/runsNeedYou", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/runsNeedYou")>()),
   runsNeedingYou: vi.fn(async () => 0),
+}));
+// The Library's Sources section beside the rail: one source, and no worker account.
+const SOURCE = vi.hoisted(() => ({
+  name: "design-docs",
+  kind: "gdrive",
+  credential_mode: "shared",
+  access: "namespace",
+  config: {},
+  created_by: "alice",
+  created_at: "2026-01-01T00:00:00Z",
+  sync: {
+    requested_at: "",
+    last_synced_at: "2026-01-01T00:10:00Z",
+    status: "ok",
+    documents_seen: 1,
+    changed: 1,
+    removed: 0,
+    unconverted: 0,
+    unconverted_reasons: {},
+    skipped: 0,
+    error: "",
+  },
+}));
+vi.mock("../api/knowledgeSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
+  listKnowledgeSources: vi.fn(async () => ({ enabled: true, sources: [SOURCE] })),
+  listWorkerAccounts: vi.fn(async () => ({ status: "unavailable" })),
 }));
 import { getBudgetStatus, countNewAgents, listMine } from "../api";
 import { readReviewWork, type ReviewWork } from "../api/reviewWork";
@@ -891,5 +920,100 @@ describe("the Runs rail badge", () => {
     render(<Sidebar />);
     await painted();
     expect(runsNeedingYou).not.toHaveBeenCalled();
+  });
+});
+
+// Fails when Document sources opens anything but the Library with its Sources panel, when
+// both of the Library's entries read as current, or when Documents opened from the panel
+// leaves it open.
+describe("Document sources in the rail", () => {
+  beforeEach(() => {
+    seed(viewer, [row("team-a", "viewer")]);
+    history.replaceState(null, "", "/memories?namespace=team-a");
+  });
+  afterEach(() => {
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+    history.replaceState(null, "", "/");
+  });
+  /** The Library's entries that read as the current page. */
+  const current = () =>
+    ["Documents", "Document sources"].filter(
+      (name) => screen.getByRole("link", { name }).getAttribute("aria-current") === "page",
+    );
+
+  it("links to the Library with its Sources panel open, for the namespace picked", () => {
+    render(<Sidebar />);
+    const link = screen.getByRole("link", { name: "Document sources" });
+    expect(link).toHaveAttribute("href", "/library?namespace=team-a&sources=open");
+    expect(link).toHaveAccessibleDescription(/picked above/);
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/library");
+  });
+
+  it("opens the panel and becomes the one current entry, and Documents closes it", async () => {
+    const user = userEvent.setup();
+    render(<Sidebar />);
+    await user.click(screen.getByRole("link", { name: "Document sources" }));
+    expect(useStore.getState().view).toBe("knowledge");
+    expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
+    expect(current()).toEqual(["Document sources"]);
+    // Documents closes the panel and its tab, and keeps the place and the document in view.
+    history.replaceState(null, "", "/library?namespace=team-a&collection=c1&doc=d1&sources=open&sources_tab=live");
+    await user.click(screen.getByRole("link", { name: "Documents" }));
+    expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
+      namespace: "team-a",
+      collection: "c1",
+      doc: "d1",
+    });
+    expect(useStore.getState().pendingDocSourceUri).toBeNull();
+    expect(current()).toEqual(["Documents"]);
+    // Documents again keeps the Library's address, as before.
+    history.replaceState(null, "", "/documents?namespace=team-a&collection=c1");
+    await user.click(screen.getByRole("link", { name: "Documents" }));
+    expect(new URLSearchParams(window.location.search).get("collection")).toBe("c1");
+  });
+
+  // Fails when the panel's toggle patches the address without a navigation, so the rail's
+  // current entry goes stale, or when a press moves the focus off the toggle.
+  it("moves the current entry with the panel's toggle, and the focus stays on it", async () => {
+    useStore.setState({ view: "knowledge" });
+    history.replaceState(null, "", "/library?namespace=team-a");
+    const user = userEvent.setup();
+    function Library() {
+      const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+      return (
+        <>
+          <Sidebar />
+          <SourcesList
+            org="dev"
+            namespace="team-a"
+            place={{ label: "dev/team-a", noun: "namespace" }}
+            manageable={false}
+            section="Sources"
+            panel={panel}
+          />
+          <div ref={setPanel} />
+        </>
+      );
+    }
+    render(<Library />);
+    const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+    expect(current()).toEqual(["Documents"]);
+    await user.click(toggle);
+    expect(current()).toEqual(["Document sources"]);
+    expect(toggle).toHaveFocus();
+    await user.click(toggle);
+    expect(current()).toEqual(["Documents"]);
+    expect(toggle).toHaveFocus();
+  });
+
+  it("follows the panel when it is opened or closed on the page", () => {
+    useStore.setState({ view: "knowledge" });
+    history.replaceState(null, "", "/library?namespace=team-a");
+    render(<Sidebar />);
+    expect(current()).toEqual(["Documents"]);
+    act(() => useStore.getState().navigate("knowledge", { changes: { sources: "open" } }));
+    expect(current()).toEqual(["Document sources"]);
+    act(() => useStore.getState().navigate("knowledge", { changes: { sources: null } }));
+    expect(current()).toEqual(["Documents"]);
   });
 });

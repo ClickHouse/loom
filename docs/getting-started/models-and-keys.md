@@ -385,7 +385,6 @@ LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1
 LOOM_MEMORY_EXTRACT_VERIFY_MODELS=
 LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false
 LOOM_LLM_REQUEST_TIMEOUT_S=900
-LOOM_LLM_RETRY_ATTEMPTS=1
 LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS=1
 LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS=3600
 LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS=2
@@ -412,8 +411,15 @@ window that holds Loom's prompts: extraction sends about 15,000 tokens, and Olla
 longer prompt to its window without an error, so run it with
 `OLLAMA_CONTEXT_LENGTH=32768` (the window `qwen2.5` takes). A CPU can take minutes to
 read a prompt that long, so the preset waits `LOOM_LLM_REQUEST_TIMEOUT_S=900` seconds for
-a reply rather than the hosted default of 300, and tries it once
-(`LOOM_LLM_RETRY_ATTEMPTS=1`): a server that timed out answers no faster a second time.
+a reply rather than the hosted default of 300. A call's retries must start within
+`LOOM_LLM_RETRY_TOTAL_S` (120 s by default), and the budget never cuts an attempt in
+flight, so a call that timed out after 900 s is not tried again: a server that timed out
+answers no faster a second time. Retries to one provider are also held to its retry
+share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`), never fewer than 3 a minute, which is what a
+quiet server gets. A fast failure, such as a model server still loading its model, is
+therefore retried up to 3 times within about 4 s, and a server that takes longer to load
+fails the call with 503 `RETRY_BUDGET_EXHAUSTED`, whose `Retry-After` says when to send
+it again.
 
 The worker that replays the captures the coding plugins send gives a pass a deadline, so
 the preset lets a deferred-extraction pass run an hour on one batch

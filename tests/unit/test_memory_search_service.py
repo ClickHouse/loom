@@ -131,6 +131,28 @@ async def test_optional_filters_thread_through() -> None:
 
 
 @pytest.mark.asyncio
+async def test_memory_types_filters_in() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append([])
+    await vector_search(_q(memory_types=("decision", "hypothesis")), ch=ch)
+    sql, params = ch.query_all_calls[0]
+    assert "e.memory_type IN {types:Array(String)}" in sql
+    assert params["types"] == ["decision", "hypothesis"]
+    assert "non_searchable" not in params
+
+
+@pytest.mark.asyncio
+async def test_memory_type_wins_over_memory_types() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append([])
+    await vector_search(_q(memory_type="decision", memory_types=("hypothesis",)), ch=ch)
+    sql, params = ch.query_all_calls[0]
+    assert "e.memory_type = {type:String}" in sql
+    assert "{types:Array(String)}" not in sql
+    assert params["type"] == "decision" and "types" not in params
+
+
+@pytest.mark.asyncio
 async def test_triple_match_filters_to_current_valid_triples() -> None:
     ch = StubCH()
     ch.query_all_returns.append([{"memory_key": "current_employer"}])

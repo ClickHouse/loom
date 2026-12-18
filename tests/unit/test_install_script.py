@@ -2473,7 +2473,6 @@ LOCAL_PRESET = {
     "LOOM_LOCAL_LLM_BASE_URL": "http://host.docker.internal:11434/v1",
     "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED": "false",
     "LOOM_LLM_REQUEST_TIMEOUT_S": "900",
-    "LOOM_LLM_RETRY_ATTEMPTS": "1",
     "LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS": "1",
     "LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS": "3600",
     "LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS": "2",
@@ -2517,10 +2516,12 @@ def test_the_local_preset_loads_with_the_verifier_resolver_and_entity_tagging_of
     assert loaded.assistant_answer_ceiling_usd == 0.10
     assert loaded.assistant_enabled is False
     # A call with every retry fits in the extraction queue's pass (its lease follows the
-    # pass: test_extraction_queue).
-    tries = loaded.llm_retry_attempts
-    call = loaded.llm_request_timeout_s * tries + loaded.llm_retry_max_wait_s * (tries - 1)
+    # pass: test_extraction_queue): its last retry starts within the retry budget, and the
+    # budget never cuts the attempt in flight.
+    call = loaded.llm_retry_total_s + loaded.llm_request_timeout_s
     assert loaded.extraction_queue_max_pass_seconds > call
+    # An attempt that times out outlasts the budget, so it is not tried again.
+    assert loaded.llm_request_timeout_s > loaded.llm_retry_total_s
 
 
 def test_without_a_terminal_ollama_is_not_offered(install, installer_env) -> None:

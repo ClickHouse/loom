@@ -50,7 +50,7 @@ from server.core.ttl_cache import TtlCache
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app.directory import IdentityDirectory
 from server.identity.store.namespace_census import REQUEST_TRACES
-from server.operations.base import Operation, Role
+from server.operations.base import Operation
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -108,7 +108,7 @@ def should_autoregister(op: Operation, org: str | None, namespace: str | None) -
         return False
     if not org or not namespace or org in _MISSING or namespace in _MISSING:
         return False
-    if not Role.WRITER <= op.required_role < Role.ORG_ADMIN:
+    if not op.writes_in_namespace:
         return False
     skip = _csv(settings.namespace_autoregister_skip_prefixes)
     return not any(op.name.startswith(p) for p in skip)

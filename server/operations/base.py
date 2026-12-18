@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from pydantic.config import JsonDict
 
 from server.core.admission import Criticality
+from server.operations.wildcard_namespace import ADMITTED
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
 
@@ -209,6 +210,21 @@ class Operation:
             and not self.audit
             and not self.writes
         )
+
+    @property
+    def writes_in_namespace(self) -> bool:
+        """Whether the op is write-shaped: the writer role or above, below an org admin's,
+        whose ops set org-wide controls whatever namespace they name. First-write
+        registration (`namespace_autoregister.should_autoregister`) and the refusal of the
+        namespace `*` read it."""
+        return Role.WRITER <= self.required_role < Role.ORG_ADMIN
+
+    @property
+    def refuses_wildcard_namespace(self) -> bool:
+        """Whether a call of the op whose namespace is `*` is refused: every write-shaped
+        op that `server.operations.wildcard_namespace.ADMITTED` does not admit, so a new
+        one is refused on `*` by default."""
+        return self.writes_in_namespace and self.name not in ADMITTED
 
     @property
     def reach(self) -> frozenset[str]:
