@@ -76,6 +76,18 @@ async def test_retained_metadata_is_exact_scoped_and_never_becomes_a_request_pri
         await authz.check_authorized(approval.claims, Role.ADMIN, "team", "shared-space")
 
 
+async def test_an_org_admin_token_of_every_org_approves_no_source(
+    world: Any,
+    key_view: list[str],
+) -> None:
+    """An org admin administers its own org: a token of `*` that holds org_admin is the
+    org admin of no org (`authz.org_admin_of`), though its claim admits it to the
+    namespace."""
+    state, _http = world
+    with pytest.raises(registration.Refused):
+        await _approval(state, org="*")
+
+
 @pytest.mark.parametrize("field", ["org", "namespace", "source_id"])
 async def test_an_approval_copied_from_another_scope_fails_its_scope_check(
     world: Any,
