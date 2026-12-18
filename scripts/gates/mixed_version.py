@@ -1591,7 +1591,7 @@ class Scenario:
         """A namespace whose `decision` schema N-1 registered with the fields it knows:
         N's `decision.record` and `decision.outcome` add the optional provenance fields to
         that schema, never a second schema of the name, and N-1 records into it after
-        them. N reads the decision's record as `memory.chain`'s seed (rule 431); what it
+        them. N reads the decision's record as `memory.chain`'s seed (rule 449); what it
         reads after N-1 records an outcome on it is printed, not checked: a base build that
         knows the fields keeps them (rule 287)."""
         scope = {"org": self.org, "namespace": "mixed-decisions"}

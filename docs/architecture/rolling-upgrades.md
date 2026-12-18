@@ -8434,7 +8434,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      form): N serves `memory.chain`, which walks a row's edges up to four hops over every
      relation and serves each shown row's kind, status, label and assessments. N-1 answers
      it as an unknown operation, and a client that sends it succeeds on a retry that
-     reaches N (N's callers: the memory drawer's Why section and those rule 431 names).
+     reaches N (N's callers: the memory drawer's Why section and those rule 449 names).
      N walks `decision.chain` with the same walk over its four relations, as N-1 does
      under one 200-key cap for both directions and reading on past a hop whose edges fill
      a read, so its answer is the one N-1 serves.
@@ -9043,7 +9043,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      and `tests/unit/test_aliases_verified_email_sql.py` check N's side; the
      mixed-version gate does not check this rule.
 
-431. **A decision's record is read through `memory.chain`** (no migration, no stored
+449. **A decision's record is read through `memory.chain`** (no migration, no stored
      form): N's dashboard (a question's panel and **Edit and confirm**),
      `loom review correct` and `loom memory chain` send `memory.chain`, which N-1
      answers as an unknown operation. While both builds serve:
@@ -9147,7 +9147,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves
-  that decision's record as `memory.chain`'s seed (rule 431); what it reads there after
+  that decision's record as `memory.chain`'s seed (rule 449); what it reads there after
   the base build records an outcome on it is printed and not judged: a base build that
   knows the fields keeps them (`decision_schema_across`, rule 287);
 - a build on a ledger newer than itself logs the WARNING;
