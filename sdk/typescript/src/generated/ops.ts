@@ -4754,29 +4754,6 @@ export interface CuratorStatusOutput {
   drafts?: CuratorDrafts | null;
 }
 
-export interface DecisionChainInput {
-  org: string;
-  namespace: string;
-  memory_key: string;
-  direction?: "upstream" | "downstream" | "both";
-  max_hops?: number;
-}
-
-export interface ChainNodeRow {
-  memory_key: string;
-  hop: number;
-  relation: string;
-  direction: string;
-  via: string;
-  decision?: DecisionRow | null;
-}
-
-export interface DecisionChainOutput {
-  seed: string;
-  seed_decision?: DecisionRow | null;
-  nodes: ChainNodeRow[];
-}
-
 export interface DecisionOutcomeInput {
   org: string;
   namespace: string;
@@ -20746,7 +20723,6 @@ export type OpName =
   | "cost.summary"
   | "curator.opinions_request"
   | "curator.status"
-  | "decision.chain"
   | "decision.outcome"
   | "decision.pr_block"
   | "decision.precedents"
@@ -21298,7 +21274,6 @@ export interface OpMap {
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
   "curator.opinions_request": { input: CuratorOpinionsRequestInput; output: CuratorOpinionsRequestOutput };
   "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
-  "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.pr_block": { input: DecisionPrBlockInput; output: DecisionPrBlockOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
@@ -21850,7 +21825,6 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": ""} },

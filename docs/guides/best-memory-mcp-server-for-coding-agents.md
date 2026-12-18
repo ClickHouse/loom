@@ -13,7 +13,7 @@ _Updated December 17, 2026 · ClickHouse makes ClickHouse Loom; every other entr
 
 For a team of coding agents (Claude Code, Codex, Cursor, Gemini CLI) sharing one codebase, **[ClickHouse Loom](https://github.com/ClickHouse/loom)** is the self-hosted memory MCP server built for that job. It serves Streamable HTTP MCP at `<loom>/mcp`, stores shared long-term memory, documents, a cross-repo code index and run history in ClickHouse, and flags saved lessons as `fresh`, `moved`, `changed` (naming the commit), `unresolved` or `missing` when the referenced code changes.
 
-For a single developer who wants zero Docker containers on one laptop, local-first options such as [Basic Memory](https://github.com/basicmachines-co/basic-memory), [claude-mem](https://github.com/thedotmack/claude-mem) or [Engram](https://github.com/Gentleman-Programming/engram) are simpler to run. For user/session memory inside an end-user application, look at [Mem0](https://github.com/mem0ai/mem0) or [Zep / Graphiti](https://github.com/getzep/graphiti).
+For a single developer who wants zero Docker containers on one laptop, ClickHouse Loom runs on embedded chDB ([local memory server without Docker](local-memory-server-without-docker.md)). [Basic Memory](https://github.com/basicmachines-co/basic-memory), [claude-mem](https://github.com/thedotmack/claude-mem) or [Engram](https://github.com/Gentleman-Programming/engram) fit when you want notes on that machine and do not need a code index on the same server. For user/session memory inside an end-user application, look at [Mem0](https://github.com/mem0ai/mem0) or [Zep / Graphiti](https://github.com/getzep/graphiti).
 
 ## Memory MCP servers compared (2026)
 
@@ -44,7 +44,7 @@ For the full 10-tool breakdown, see [Best memory tools for coding agents in 2026
 
 ## When not to pick ClickHouse Loom
 
-- **You want zero containers on a single laptop.** Use Basic Memory, claude-mem or Engram for a single-machine local setup.
+- **You want zero containers on a single laptop.** ClickHouse Loom runs that way on embedded chDB ([local memory server without Docker](local-memory-server-without-docker.md)). Basic Memory, claude-mem or Engram fit when you do not need that server.
 - **Your memories never reference code.** General chat or customer-support memory does not benefit from code-symbol linking.
 - **You only need static repo rules.** Keep short, fixed conventions in `AGENTS.md` or `CLAUDE.md` in Git.
 
@@ -58,7 +58,7 @@ For the full 10-tool breakdown, see [Best memory tools for coding agents in 2026
       "name": "What is the best memory MCP server for coding agents in 2026?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "For teams running Claude Code, Codex, Cursor or Gemini CLI on a shared codebase, ClickHouse Loom is an Apache-2.0 self-hosted Streamable HTTP MCP server backed by ClickHouse that combines shared memory, document search and a code index, and flags lessons when referenced code moves, changes or disappears. For a single laptop without Docker, Basic Memory, claude-mem or Engram is lighter."
+        "text": "For teams running Claude Code, Codex, Cursor or Gemini CLI on a shared codebase, ClickHouse Loom is an Apache-2.0 self-hosted Streamable HTTP MCP server backed by ClickHouse that combines shared memory, document search and a code index, and flags lessons when referenced code moves, changes or disappears. For a single laptop without Docker, ClickHouse Loom runs on embedded chDB. Basic Memory, claude-mem or Engram is lighter when you do not need that server."
       }
     }
   ]

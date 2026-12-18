@@ -24,7 +24,8 @@ as a degradation, and that event is not sent.
 Under the Postgres authority each (event, webhook) is a job of kind `webhook` at
 its event id (`server/memory/store/pg_webhook_jobs.py`), enqueued in one transaction
 after the write as the outbox row is inserted, and webhook.deliveries reads the
-jobs; neither outbox table is read or written.
+jobs; neither outbox table is read or written. A run's announcement past its lease
+enqueues nothing, as its ClickHouse inserts are refused then.
 """
 
 from __future__ import annotations
@@ -32,12 +33,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from server.core import jobs, pg
+from server.core import jobs, pg, rmt_carry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
@@ -220,6 +222,11 @@ async def announce(
             if event in events
         ]
         if pg.enabled():
+            # A run's events land within its lease, as its ClickHouse inserts do: an
+            # erasure waits out the lease of a run it fenced, then counts what landed.
+            end = rmt_carry.lease_end()
+            if rows and end is not None and time.monotonic() >= end:
+                raise RuntimeError("the run's lease has ended")
             await jobs.enqueue_many([pg_webhook_jobs.new_job(r) for r in rows])
         else:
             await store.insert_outbox(rows)

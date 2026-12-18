@@ -592,6 +592,14 @@ class AuthSettings(BaseModel):
     # `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by
     # it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead.
     oauth_device_starts_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
+    # Under the Postgres authority, the OAuth client registrations (/oauth/register) the
+    # deployment admits per 15 minutes, beside the 60 per address. Past it a registration
+    # answers 429 and /v1/health reports `auth_attempts_full`; ClickHouse-only has no such
+    # bound.
+    oauth_registrations_per_window: Annotated[int, LIVE] = Field(default=10000, ge=1)
+    # Under the Postgres authority, seconds a registered OAuth client is kept while no
+    # sign-in has used it; one a sign-in used is kept 90 days after its registration.
+    oauth_unused_client_seconds: Annotated[int, LIVE] = Field(default=86400, ge=60)
     # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
     # deployment-wide; past it /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
@@ -5113,8 +5121,9 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use or from
-    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # inserts one: owner = the person whose own token wrote (none on a name
+    # already in use, for a service account's or delegated token, or from a token
+    # of another org), `kind = 'bench'` under a bench prefix,
     # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
@@ -7715,7 +7724,6 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # their proposals' ids. For a namespace in `assist` mode, three more: the mode, the
     # pending proposals without their values and the guide.
     "curator.status": 1500,
-    "decision.chain": 500,
     "decision.outcome": 1500,
     # Per namespace read (the trunk and one or two more, four at once): the runs' keys
     # from their field rows, then the keys' rows and active records side by side; the

@@ -1023,6 +1023,17 @@ settings:
   # instead. [live]
   # oauth_device_starts_per_window: 500000
 
+  # Under the Postgres authority, the OAuth client registrations (/oauth/register) the
+  # deployment admits per 15 minutes, beside the 60 per address. Past it a registration
+  # answers 429 and /v1/health reports `auth_attempts_full`; ClickHouse-only has no such
+  # bound. [live]
+  # oauth_registrations_per_window: 10000
+
+  # Under the Postgres authority, seconds a registered OAuth client is kept while no
+  # sign-in has used it; one a sign-in used is kept 90 days after its registration.
+  # [live]
+  # oauth_unused_client_seconds: 86400
+
   # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
   # deployment-wide; past it /oauth/token answers 429 until older ones age out.
   # [restart]
@@ -5818,9 +5829,10 @@ settings:
   # --- namespace registration and GC ---
 
   # A principal's first write into a namespace with no loom.namespaces row inserts one:
-  # owner = token subject (none on a name already in use or from a token of another
-  # org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No
-  # ALTER. [restart]
+  # owner = the person whose own token wrote (none on a name already in use, for a
+  # service account's or delegated token, or from a token of another org), `kind =
+  # 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER.
+  # [restart]
   # namespace_autoregister_enabled: true
 
   # Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into
