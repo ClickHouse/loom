@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX, _MemorySearchHit
 from server.operations.base import MCP_HIDDEN

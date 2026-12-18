@@ -444,7 +444,7 @@ module ClickHouse
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
         "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
-        "org.issuers.set" => OpSpec.new("org.issuers.set", "org", "issuers_set", true, false, "org_admin", "experimental", %w[org issuer jwks_url audiences enabled].freeze, %w[org issuer].freeze),
+        "org.issuers.set" => OpSpec.new("org.issuers.set", "org", "issuers_set", true, false, "org_admin", "experimental", %w[org issuer jwks_url audiences enabled required_claims].freeze, %w[org issuer].freeze),
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),

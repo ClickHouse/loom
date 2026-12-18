@@ -142,7 +142,6 @@ const REVIEW: Record<string, string> = {
   "ui.review.remove": "Remove",
   "ui.review.add": "Add",
   "ui.review.saved": "Document rules saved",
-  "ui.review.rules_unknown": "This server does not set document rules yet.",
   "ui.review.dialog_title": "Document rules · {collection}",
   "ui.review.loading": "Loading document rules",
   "ui.review.one_collection": "Applies to this collection only.",

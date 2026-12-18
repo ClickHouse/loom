@@ -117,6 +117,10 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
+        # The token leg of the count of what a user erasure leaves (`_TOKENS_MADE`).
+        "server/erasure/store/writes_left.py:<module>": (
+            "pg:server.erasure.store.writes_left._pg_counts"
+        ),
         "server/identity/app/me_service_accounts.py:_listed_clickhouse": (
             "pg:server.identity.app.me_service_accounts._listed_postgres"
         ),

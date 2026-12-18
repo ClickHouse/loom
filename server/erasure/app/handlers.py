@@ -87,7 +87,7 @@ from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
-from server.memory.app.copy_rule_audit import readable_sources
+from server.memory.app.copy_rule_audit import readable_sources, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit, degradations
@@ -528,22 +528,30 @@ async def _export_audit_log(
         rows = await erasure_exports.export_audit_by_subject_substring(
             org, scope_value, limit=limit + 1, shown=shown
         )
-    # An erasure failure an older build wrote with the driver's text is cut here too, a
-    # copy rule run's source counts go only to a caller who reads that source, and a
-    # repository group's members only to one `code.repos` lists them to.
-    events = [(str(r.get("event_type")), str(r.get("subject"))) for r in rows]
-    readable = await readable_sources(org, events, op="erasure.export")
+    return _page(rows, limit)
+
+
+async def _as_the_caller_reads(
+    org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """The ledger and audit sections as the caller reads them: an erasure failure an
+    older build wrote with the driver's text is cut, a copy's source is named only to a
+    caller who reads it, with one check per source of both sections, and a repository
+    group's members only to one `code.repos` lists them to."""
+    events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
+    readable = await readable_sources(org, events, op="erasure.export", ledger_rows=evt_rows)
     listed = await listed_members(org, events)
-    rows = [
+    ledger = [scoped_ledger_row(r, readable) for r in evt_rows]
+    audited = [
         {
             **r,
             "subject": caller_audit_subject(
                 event, subject, readable_sources=readable, listed_members=listed
             ),
         }
-        for r, (event, subject) in zip(rows, events, strict=True)
+        for r, (event, subject) in zip(aud_rows, events, strict=True)
     ]
-    return _page(rows, limit)
+    return ledger, audited
 
 
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
@@ -665,6 +673,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         limit=input.section_limit,
         shown=shown,
     )
+    evt_rows, aud_rows = await _as_the_caller_reads(input.org, evt_rows, aud_rows)
     await _audit_high_rows(input.org, mem_rows)
     await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
     await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)

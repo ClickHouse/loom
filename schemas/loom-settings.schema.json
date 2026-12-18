@@ -3722,7 +3722,7 @@
         "jwt_end_user_issuers_json": {
           "default": "",
           "type": "string",
-          "description": "The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {\"orgs\": [...], \"jwks_url\": \"https://…\", \"keys\": {kid: RS256 public PEM}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres authority an org's admin also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped."
+          "description": "The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {\"orgs\": [...], \"jwks_url\": \"https://…\", \"keys\": {kid: RS256 public PEM}, \"required_claims\": {...}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. `required_claims` maps a claim name to an exact value or `prefix*`, at most 16 and never a bare `*`: every token must meet all of them, or it is refused (401, reason `authorized_party`), so a token the service signed for another application (its `azp`, say) is not accepted. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres authority an org's admin also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped."
         },
         "jwt_end_user_jwks_refresh_seconds": {
           "default": 300.0,
@@ -8751,6 +8751,32 @@
           "default": "127.0.0.1",
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
+        },
+        "upstream_budget_fair_share": {
+          "default": true,
+          "type": "boolean",
+          "description": "Off: one GCRA per budget, with no shares between principals."
+        },
+        "upstream_budget_lease_seconds": {
+          "default": 5,
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds a source worker's reservation lasts without a renewal; per-call grants are sent within it."
+        },
+        "upstream_budget_sync_weight": {
+          "default": 1.0,
+          "maximum": 100,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "The sync principal's weight in an upstream budget's fair share; a live caller weighs 1."
+        },
+        "upstream_budget_unknown_rps": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10000,
+          "type": "number",
+          "description": "The rate of an upstream budget with no declared, header or learned limit, requests a second, shared by every process (docs/architecture/upstream-budgets.md)."
         },
         "usage_cost_ch_insert_us": {
           "default": 2927.0,

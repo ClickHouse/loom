@@ -1,10 +1,15 @@
 // The memory drawer's Upstream changes section: its lines, the per-edge settles and what a
 // read that could not check shows.
-import { cleanup, render, screen } from "../test/rtl";
+import { act, cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getMemoryById, type MemoryById } from "../api";
+import { setAside, type KindState } from "../api/kinds";
 import { linkEdge, type UpstreamChange } from "../api/upstream";
 import { ApiError } from "../lib/errors";
+import { errorLine } from "../lib/errorWords";
+import { asideConfirm } from "../lib/kinds";
+import { invalidateShared } from "../lib/sharedReads";
 import { confirmAction } from "./ConfirmDialog";
 import { toast } from "./Toast";
 import * as U from "../lib/upstream";
@@ -12,6 +17,11 @@ import { axeViolations } from "../test/axe";
 import { UpstreamChangesSection } from "./UpstreamChangesSection";
 
 vi.mock("../api/upstream", () => ({ linkEdge: vi.fn(), countDependents: vi.fn() }));
+vi.mock("../api/kinds", () => ({ setAside: vi.fn() }));
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  getMemoryById: vi.fn(),
+}));
 vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("./Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./Toast")>()),
@@ -64,7 +74,34 @@ const section = (over: Partial<Parameters<typeof UpstreamChangesSection>[0]> = {
     />,
   );
 
+// A line under a refuted hypothesis, on a row of one of the four kinds.
+const refuted = change({
+  key: "hyp:x",
+  memory_id: "u-h",
+  change: "refuted",
+  changed_at: "2026-12-14 10:00:00",
+  successor: null,
+  cause: { kind: "experiment", experiment_key: "exp:run" },
+});
+const decided: KindState = { kind: "decision", status: "decided", status_by: "", status_on: "" };
+const hypothesisRow = (value: unknown): MemoryById => ({
+  found: true,
+  memory_id: "u-h",
+  namespace: "team",
+  memory_key: "hyp:x",
+  value,
+  version: 1,
+  pinned: false,
+  created_at: null,
+});
+const ASIDE = U.lineNames.setAsideToo("hyp:x");
+const onStateChanged = vi.fn();
+
 beforeEach(() => {
+  invalidateShared("excerpt:");
+  vi.mocked(getMemoryById).mockReset().mockResolvedValue(hypothesisRow("Ledger p99 stays under 50 ms"));
+  vi.mocked(setAside).mockReset();
+  onStateChanged.mockClear();
   vi.mocked(linkEdge).mockReset();
   vi.mocked(confirmAction).mockClear();
   vi.mocked(toast).mockClear();
@@ -263,6 +300,88 @@ describe("the drawer's Upstream changes section", () => {
     expect(keep).toHaveAttribute("aria-disabled", "true");
     await userEvent.click(keep);
     expect(linkEdge).not.toHaveBeenCalled();
+  });
+
+  it("offers Set this aside too after Still holds on a row of the four kinds that is pursued", async () => {
+    const openHypothesis: KindState = { kind: "hypothesis", status: "open", status_by: "", status_on: "" };
+    for (const kindState of [decided, openHypothesis]) {
+      const { container, unmount } = section({
+        changes: [refuted],
+        memoryType: kindState.kind,
+        kindState,
+        onStateChanged,
+      });
+      const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+      expect(names.slice(-2)).toEqual([U.lineNames.stillHolds("hyp:x"), ASIDE]);
+      expect(await axeViolations(container)).toEqual([]);
+      unmount();
+    }
+  });
+
+  it("does not offer it on a plain fact, a set-aside or refuted row, or a trunk", () => {
+    const aside: KindState = { ...decided, set_aside: { reason: "scope", note: "", on: "2026-12-15" } };
+    const refutedRow: KindState = {
+      kind: "hypothesis",
+      status: "refuted",
+      status_by: "exp:a",
+      status_on: "2026-12-14",
+    };
+    for (const over of [
+      { memoryType: "semantic" },
+      { memoryType: "decision", kindState: aside },
+      { memoryType: "hypothesis", kindState: refutedRow },
+      { memoryType: "decision", kindState: decided, readOnly: true },
+    ]) {
+      const { unmount } = section({ changes: [refuted], ...over });
+      expect(screen.queryByRole("button", { name: ASIDE })).toBeNull();
+      unmount();
+    }
+  });
+
+  it("asks first, sets the row aside for its premise and announces its new label", async () => {
+    vi.mocked(setAside).mockResolvedValue({
+      memory_key: "dec:y",
+      rows: [{ memory_id: "r-1", agent: "a", user_id: "-", session_id: "-", changed: true }],
+      kind_state: { ...decided, set_aside: { reason: "premise", note: "hyp:x", on: "2026-12-15" } },
+      notes_settled: [],
+    });
+    section({ memoryKey: "dec:y", changes: [refuted], memoryType: "decision", kindState: decided, onStateChanged });
+    await userEvent.click(screen.getByRole("button", { name: ASIDE }));
+    expect(confirmAction).toHaveBeenCalledWith(asideConfirm("dec:y", 1));
+    expect(setAside).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team" },
+      { key: "dec:y", memory_id: "r-1", agent: "a", user_id: "-", session_id: "-" },
+      "premise",
+      "hyp:x",
+    );
+    expect(toast).toHaveBeenCalledWith('dec:y (set aside: a premise changed, "hyp:x", 15 Dec)', "ok");
+    expect(onStateChanged).toHaveBeenCalled();
+    expect(linkEdge).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when the set-aside is cancelled, and words a refusal by errorLine", async () => {
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    section({ changes: [refuted], memoryType: "decision", kindState: decided, onStateChanged });
+    await userEvent.click(screen.getByRole("button", { name: ASIDE }));
+    expect(setAside).not.toHaveBeenCalled();
+    const refusal = new ApiError({ status: 404, code: "NOT_FOUND", message: "no live row under 'decisions/db'" });
+    vi.mocked(setAside).mockRejectedValue(refusal);
+    await userEvent.click(screen.getByRole("button", { name: ASIDE }));
+    expect(toast).toHaveBeenCalledWith(errorLine(refusal), "error");
+    expect(onStateChanged).not.toHaveBeenCalled();
+  });
+
+  it("prints the line's note once the upstream's text is read, busy until then", async () => {
+    let answer: (r: MemoryById) => void = () => {};
+    vi.mocked(getMemoryById).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    section({ changes: [refuted] });
+    const line = screen.getByText(/hyp:x was refuted on 14 Dec by bob/).closest("li");
+    expect(line).toHaveAttribute("aria-busy", "true");
+    await act(async () => answer(hypothesisRow("Ledger p99 stays under 50 ms")));
+    expect(
+      screen.getByText('Rests on "Ledger p99 stays under 50 ms", refuted by exp:run on 14 Dec. Does this still hold?'),
+    ).toBeInTheDocument();
+    expect(line).not.toHaveAttribute("aria-busy");
   });
 
   it("says it could not check, and offers no settle", () => {

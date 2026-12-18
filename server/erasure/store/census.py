@@ -1111,7 +1111,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.qa_sources": (
         "A tracker source a person registered (host, database, read-only user, "
         "an encrypted password, the tracker namespaces reading it) — deployment configuration "
-        "keyed by (org, name), holding no memory or record content; retired by active=false."
+        "keyed by (org, name), holding no memory or record content; retired by active=false, "
+        "a version that keeps no password."
     ),
     "loom.task_inboxes": (
         "An inbox a namespace admin registered (owner agent, posters, "
@@ -1286,6 +1287,12 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data."
     ),
     "loom.instances": "one heartbeat row per Loom process: build, fingerprints, host; no content.",
+    "loom.upstream_budgets_km": (
+        "one upstream budget per org, credential id, upstream and method class (KeeperMap): "
+        "rates, times, a fencing token, and each drawing principal as a pseudonymous digest, "
+        "dropped at the key's next write once idle for two leases, else kept until the org's "
+        "deletion; no content. The org's keys are deleted with it."
+    ),
     "loom.cell_heartbeats": (
         "per Loom process, its LOOM_CELL, tenancy mode and configuration fingerprint; no content."
     ),

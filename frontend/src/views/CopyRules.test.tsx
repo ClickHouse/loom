@@ -46,6 +46,8 @@ const ABSENT = "Copy rules are not available on this deployment yet.";
 const DESCRIPTION =
   "A copy rule proposes memories from another namespace to this one's reviewers. It approves nothing and gives nobody access to the source. To limit what agents may write here, use a guardrail policy.";
 const UNREADABLE = "This server cannot read what this rule selects.";
+const WITHHELD = "withheld";
+const SOURCE_UNNAMED = "This rule's source is not named to you, so you can't change the rule.";
 const OLGA = "olga@example.com";
 const PAVEL = "pavel@example.com";
 
@@ -403,6 +405,22 @@ describe("CopyRules", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       await user.keyboard("{Escape}");
     }
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a source the server withheld reads as a blank cell, or if its owner can
+  // switch or revise the rule: a save would send the blank source back and be refused.
+  it("a rule whose source is withheld reads withheld and cannot be changed", async () => {
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [{ ...RUNBOOKS, from_namespace: "" }] });
+    const user = userEvent.setup();
+    page();
+    const row = await rowOf("runbooks");
+    expect(within(row).getByText(WITHHELD)).toBeInTheDocument();
+    expect(within(row).queryByRole("switch")).toBeNull();
+    expect(within(row).getByText("On")).toBeInTheDocument();
+    const { revise } = await menuOf(user, "runbooks");
+    expect(revise).toHaveAttribute("aria-disabled", "true");
+    expect(revise).toHaveAccessibleDescription(SOURCE_UNNAMED);
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
   });
 

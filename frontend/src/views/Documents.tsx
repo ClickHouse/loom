@@ -2419,9 +2419,10 @@ export function Documents() {
         onOpenChange={(v) => {
           if (!v) setAddingSource(false);
         }}
-        onAdded={(name, to) =>
-          // The source is in another place than the one in view: Open leads to it.
-          toast(`Added ${name} to ${to.title}`, "ok", {
+        onAdded={(name, to, _shared, complete) =>
+          // The source is in another place than the one in view: Open leads to it. One
+          // stored without a field keeps Open in a toast that is no success.
+          toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
             action: { label: "Open", run: () => goTo(to.namespace) },
           })
         }

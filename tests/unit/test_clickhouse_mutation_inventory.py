@@ -102,6 +102,9 @@ _EXPECTED_MUTATIONS = Counter(
         # and the drop of the keys the copy into Postgres moved.
         ("server/auth/claims.py", "oauth_signin_state", "UPDATE"): 1,
         ("server/auth/claims.py", "oauth_signin_state", "DELETE"): 3,
+        # An upstream budget, a KeeperMap key under the ClickHouse authority: a strict-mode
+        # compare-and-set on the fencing token the writer read, a Keeper write and no part.
+        ("server/core/upstream_budget.py", "upstream_budgets_km", "UPDATE"): 1,
         # Conditional Keeper key recovery, only after a kernel death proof and
         # a server-side quiescence check; not a MergeTree data mutation.
         # memory.redact scrubs the named historical version and the profile

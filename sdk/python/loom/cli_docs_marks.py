@@ -1050,11 +1050,7 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
         print_text(args, unknown[0].get("note") or "")
         print_note_lines(listed.notes)
         return EXIT_FAILED
-    kept: dict[tuple[str, str], list[Marked]] = {}
-    for row in listed.rows:
-        for mark in row.get("marks") or []:
-            if _made_by(mark, args.commit, args.kind):
-                kept.setdefault((row["namespace"], row["source_uri"]), []).append((row, mark))
+    kept = _marked_by(listed.rows, args.commit, args.kind)
     what = CLI_TEXT[f"cli.confirm_commit_what.{args.kind}"]
     n = sum(len(pairs) for pairs in kept.values())
     say_text(args, "cli.confirm_commit_list", n=n, c=args.commit[:COMMIT_CHARS], what=what)
@@ -1109,6 +1105,18 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
         if args.json:
             print(json.dumps(answers, indent=2, default=str))
     return EXIT_NEGATIVE if left else EXIT_OK
+
+
+def _marked_by(
+    rows: list[dict[str, Any]], commit: str, kind: str
+) -> dict[tuple[str, str], list[Marked]]:
+    """The listed marks `commit` made of the kind named, by (namespace, document)."""
+    kept: dict[tuple[str, str], list[Marked]] = {}
+    for row in rows:
+        for mark in row.get("marks") or []:
+            if _made_by(mark, commit, kind):
+                kept.setdefault((row["namespace"], row["source_uri"]), []).append((row, mark))
+    return kept
 
 
 def _made_by(mark: Mapping[str, Any], commit: str, kind: str) -> bool:

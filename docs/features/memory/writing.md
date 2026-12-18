@@ -665,7 +665,8 @@ from the dashboard, the CLI or an SDK. See
 
 Each listed proposal that a copy rule's run wrote names where it came from: `copied_from`
 is the source namespace stored on the row and `copy_rule` is `<rule_id>@<revision>`. Both
-are empty for every other proposal. A proposal rewritten at the key of a run's proposal
+are empty for every other proposal. A caller who cannot read the source gets `copy_rule`
+with `copied_from` empty. A proposal rewritten at the key of a run's proposal
 names neither: text that a writer proposed there again, or revised, is the writer's and
 not the rule's. A server a release behind answers neither field.
 
