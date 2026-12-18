@@ -24,7 +24,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
 import { oneOf } from "../lib/oneOf";
 import { ApiError } from "../lib/errors";
-import { asSentence, humanizeError } from "../lib/errorWords";
+import { refusalLine } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
 import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
@@ -203,7 +203,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       // rollout refusal is worded here.
       if (e instanceof ApiError && e.status === 503 && e.serverMessage.startsWith(ROLLOUT_REFUSAL))
         refused = ROLLOUT_UNFINISHED;
-      else refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
+      else refused = refusalLine(e);
     }
     // A read that fails leaves the row as it was, with the rule the server took.
     const next = await getNamespace({ org, namespace }).catch(() =>
@@ -236,7 +236,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         else toast("Settings saved", "ok");
       }
     } catch (e) {
-      refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
+      refused = refusalLine(e);
     }
     const next = await getNamespace({ org, namespace }).catch(() => ns);
     setSaving(false);

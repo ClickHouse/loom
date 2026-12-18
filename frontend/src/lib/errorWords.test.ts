@@ -6,6 +6,7 @@ import {
   errorLine,
   humanizeError,
   isRolloutIncomplete,
+  refusalLine,
   ROLLOUT_LINE,
 } from "./errorWords";
 
@@ -632,5 +633,23 @@ describe("errorLine", () => {
 
   it("closes the upgrade's line before the request id, with nothing between them", () => {
     expect(errorLine(rollout({ requestId: "req-r" }))).toBe(`${ROLLOUT_LINE} Request id req-r.`);
+  });
+});
+
+describe("refusalLine", () => {
+  // Fails if a dialog's refused change shows the server's words for the upgrade's refusal,
+  // or a lead-in and a retry tail for a refusal the server worded.
+  it("says the server's words alone, and the upgrade's line for the upgrade's refusal", () => {
+    const busy = new ApiError({
+      status: 503,
+      code: "OVERLOADED",
+      message: "Another change of these rules is running",
+      detail: { retryable: true, retry_after_s: 5 },
+    });
+    expect(refusalLine(busy)).toBe("Another change of these rules is running.");
+    expect(refusalLine(rollout())).toBe(ROLLOUT_LINE);
+    const unworded = new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" });
+    expect(refusalLine(unworded)).toBe(humanizeError(unworded));
+    expect(refusalLine(new TypeError("Failed to fetch"))).toMatch(/may still have committed/);
   });
 });

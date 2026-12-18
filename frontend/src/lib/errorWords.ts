@@ -349,6 +349,15 @@ export function errorLine(err: unknown, opts: { read?: boolean } = {}): string {
   return rid && !text.includes(rid) ? withTail(text, `Request id ${rid}.`) : text;
 }
 
+/** A dialog's line for a refused change, shown beside the control that sent it: the
+ *  server's words alone as a sentence, since the dialog already names the change, and
+ *  `humanizeError` for a failure the server did not word. A refusal that waits for every
+ *  server to run the release reads `ROLLOUT_LINE` here too, as on every other page. */
+export function refusalLine(err: unknown): string {
+  if (isRolloutIncomplete(err)) return ROLLOUT_LINE;
+  return err instanceof ApiError && err.serverMessage ? asSentence(err.serverMessage) : humanizeError(err);
+}
+
 /** The control of the Library's passage search a refusal is shown under, by the server's
  *  code (`server/core/errors.py`): the order, the date range or the query. */
 export type RefusedSearchControl = "order" | "range" | "query";
