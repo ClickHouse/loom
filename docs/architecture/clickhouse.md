@@ -289,7 +289,7 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                    | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                             | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -2631,6 +2631,13 @@ versions.
   are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
   are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
   Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
+- **Upstream budgets** (`loom.upstream_budgets_km`, KeeperMap) hold one key per budget
+  under the ClickHouse authority. A write is an `ALTER … UPDATE` under strict mode,
+  conditioned on the fencing token the writer read, then a read of the key for the write's
+  grant id, since the UPDATE reports no row count: a Keeper operation, not a MergeTree
+  mutation. An org's deletion drops the org's keys. Under the Postgres authority the
+  budgets are `loom.upstream_budgets` rows, and no statement reaches the KeeperMap
+  ([upstream budgets](upstream-budgets.md)).
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of

@@ -2820,6 +2820,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
+    "loom.upstream_budgets": (
+        "one upstream budget per org, credential id, upstream and method class: rates, "
+        "times and a fencing token; a token subject only as a share key, gone two leases "
+        "after its last draw; no content. The org's rows are deleted with it."
+    ),
     "loom.cell_heartbeats": (
         "each running process's cell, tenancy mode and configuration fingerprint, by instance "
         "id; no tenant data, and the leader deletes a row an hour past its last beat."

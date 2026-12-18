@@ -8752,6 +8752,32 @@
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
         },
+        "upstream_budget_fair_share": {
+          "default": true,
+          "type": "boolean",
+          "description": "Off: one GCRA per budget, with no shares between principals."
+        },
+        "upstream_budget_lease_seconds": {
+          "default": 5,
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds a source worker's reservation lasts without a renewal; per-call grants are sent within it."
+        },
+        "upstream_budget_sync_weight": {
+          "default": 1.0,
+          "maximum": 100,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "The sync principal's weight in an upstream budget's fair share; a live caller weighs 1."
+        },
+        "upstream_budget_unknown_rps": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10000,
+          "type": "number",
+          "description": "The rate of an upstream budget with no declared, header or learned limit, requests a second, shared by every process (docs/architecture/upstream-budgets.md)."
+        },
         "usage_cost_ch_insert_us": {
           "default": 2927.0,
           "minimum": 0,

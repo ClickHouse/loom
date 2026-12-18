@@ -6430,6 +6430,16 @@ class RateLimitSettings(BaseModel):
     # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
     # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
+    # The rate of an upstream budget with no declared, header or learned limit, requests
+    # a second, shared by every process (docs/architecture/upstream-budgets.md).
+    upstream_budget_unknown_rps: Annotated[float, LIVE] = Field(default=5.0, gt=0, le=10_000)
+    # Seconds a source worker's reservation lasts without a renewal; per-call grants are
+    # sent within it.
+    upstream_budget_lease_seconds: Annotated[int, LIVE] = Field(default=5, ge=1, le=60)
+    # The sync principal's weight in an upstream budget's fair share; a live caller weighs 1.
+    upstream_budget_sync_weight: Annotated[float, LIVE] = Field(default=1.0, ge=0.1, le=100)
+    # Off: one GCRA per budget, with no shares between principals.
+    upstream_budget_fair_share: Annotated[bool, LIVE] = True
 
 
 # ===== Runtime ================================================================

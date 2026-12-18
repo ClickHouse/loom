@@ -6286,6 +6286,21 @@ settings:
   # [live]
   # tenant_pool_reserve: 0.0
 
+  # The rate of an upstream budget with no declared, header or learned limit, requests a
+  # second, shared by every process (docs/architecture/upstream-budgets.md). [live]
+  # upstream_budget_unknown_rps: 5.0
+
+  # Seconds a source worker's reservation lasts without a renewal; per-call grants are
+  # sent within it. [live]
+  # upstream_budget_lease_seconds: 5
+
+  # The sync principal's weight in an upstream budget's fair share; a live caller weighs
+  # 1. [live]
+  # upstream_budget_sync_weight: 1.0
+
+  # Off: one GCRA per budget, with no shares between principals. [live]
+  # upstream_budget_fair_share: true
+
   # ===== Process shape, deployment, event stream and cost budgets =====
 
   # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in

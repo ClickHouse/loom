@@ -1,0 +1,177 @@
+# Upstream budgets
+
+An upstream budget is the rate at which a deployment calls one upstream API with one
+credential. Every process of the deployment draws from the same budget, kept in the
+deployment's own store, so all of them together stay within the upstream's limit, a
+throttle one process meets pauses them all, and the budget outlives a restart. This page
+explains what a budget holds, where it lives, how a draw is decided and written, and how
+it fails.
+
+## A budget
+
+A budget is keyed by four parts:
+
+| Part            | What                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| `org`           | the organization the credential belongs to                                                       |
+| `credential_id` | the credential's id, never its secret                                                            |
+| `upstream`      | the upstream the client calls, such as a source kind                                             |
+| `method_class`  | `default`, or a class of the upstream's methods that the upstream limits apart (search and bulk) |
+
+Each part is 1 to 256 characters with no NUL (`BudgetKey`). Method classes of one
+credential draw from separate budgets: a bulk export drawn to its limit leaves searches
+on the same credential admitted.
+
+A draw names its principal: who waits for the calls. A principal is `live`, a caller
+waiting for an answer, or `sync`, background synchronization. A live principal weighs 1
+and the sync principal weighs `LOOM_UPSTREAM_BUDGET_SYNC_WEIGHT`, which sets how the rate
+is shared while several principals draw (below).
+
+The budget's rate is the lowest limit it knows:
+
+1. the limit the caller's client declares (`Declared(rps, burst)`), and the limit the
+   upstream's rate-limit headers state, whichever is lower: the cap;
+2. the learned rate, when throttles have pushed it below the cap;
+3. `LOOM_UPSTREAM_BUDGET_UNKNOWN_RPS` when neither a declared nor a header limit is known.
+
+## The operations
+
+`server/core/upstream_budget.py` holds five calls:
+
+| Call         | Answers                                                                                                                                                   |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `acquire`    | a `Grant` of `n` calls (at most 100), to send before its `lease_until`, or a `Deny` with the wait and its reason: `rate_limited`, `paused` or `contended` |
+| `reserve`    | a `Reservation`: a share of the rate a remote holder paces its own calls at, until its `until`; a renewal by the same holder replaces it                  |
+| `release`    | nothing: drops a holder's reservation, one attempt, never raised                                                                                          |
+| `report`     | what an upstream answer taught the budget: a throttle, a pause or a limit in its headers                                                                  |
+| `states_for` | the budgets under each (credential, upstream) pair of an org, as a surface shows them: rate, declared and learned rate, pause, throttles of 24 hours      |
+
+## Where a budget lives
+
+A budget lives in the store the deployment's storage authority names
+([storage authority](storage-authority.md)), never in a process:
+
+| Authority  | Store                                                                               | Clock               |
+| ---------- | ----------------------------------------------------------------------------------- | ------------------- |
+| Postgres   | a row of `loom.upstream_budgets`, keyed by the four parts                           | `clock_timestamp()` |
+| ClickHouse | a key of the KeeperMap `loom.upstream_budgets_km`, the SHA-256 of the parts as JSON | `now64(6)`          |
+
+Every decision is judged on the clock the store returned with the read, never on a
+process clock, so processes whose clocks disagree draw from one timeline. A decision
+written late used an earlier time than the write's, so a slow write can only grant less.
+
+What a draw costs:
+
+- **Postgres.** A grant is two statements on one row, a read and a compare-and-set write
+  whose commit waits for the synchronous standbys. Draws on one key serialize on that
+  row, so a key admits at most about one grant per commit latency, and concurrent draws
+  on it retry their conflicts.
+- **KeeperMap.** A grant is a read, an `ALTER UPDATE` and a read-back, each a Keeper
+  round trip. It costs about 15 to 20 ms of ClickHouse CPU, most of it the
+  `ALTER UPDATE`: the sum of `ProfileEvents['OSCPUVirtualTimeMicroseconds']` over the
+  statements tagged `upstream_budget.acquire` in `system.query_log`, divided by the
+  grants, while `tests/integration/test_upstream_budget_stores.py` runs. Concurrent
+  draws on one key conflict and run the statements again, so a key's grants a second
+  are bounded by those round trips: on one test machine, eight concurrent drawers on
+  one key were granted about a tenth as many calls a second as from Postgres.
+
+## The decision
+
+`server/core/gcra.py` decides, with no I/O: the state read and the store's time in, the
+answer and the state to write out.
+
+- **GCRA.** The rate less the live reservations is drawn by one generic cell rate
+  algorithm: a theoretical arrival time `tat` moves by `n / rate` a grant, and `n` calls
+  are admitted while `tat` stays within the burst ahead of now. The burst is the declared
+  burst, else the rate (at least 1), and never below `n`. In any window of `L` seconds a
+  budget grants at most `rate × L + burst`.
+- **Fair share with lending.** With `LOOM_UPSTREAM_BUDGET_FAIR_SHARE` on and two
+  principals or more active, each principal's share is the rate times its weight over the
+  active weights. A principal past its share is held to half the burst headroom, so it
+  takes only what the others leave: an idle principal lends its share, and one that has
+  not drawn for two leases stops counting. A refused principal writes a seen mark, at
+  most every half lease, so a waiting principal counts as active.
+- **Reservations.** A remote holder that paces its own calls reserves up to the rate the
+  other reservations leave, within its principal's share while another principal is
+  active. A reservation lasts `LOOM_UPSTREAM_BUDGET_LEASE_SECONDS` unless renewed; during
+  a pause, or past 64 holders, it grants 0.
+- **Learned rate.** A throttle halves the learned rate, at most once a second and never
+  below 5% of the cap. Each clean 60 s window after it adds one step of 5% of the cap, at
+  least one call a second; back at the cap the learned rate is unset again.
+- **Pauses.** A throttle's `Retry-After` (seconds, or an HTTP date read against the
+  answer's `Date`) pauses the budget, at most an hour, and so does an answer that says no
+  calls remain until its reset. A pause refuses every draw whatever the rate.
+- **Headers.** `RateLimit-Policy` and `RateLimit` of the IETF draft and their older
+  forms, and `X-RateLimit-*`, set the header limit. A reset above 10^9 is epoch seconds,
+  otherwise a delta. A value that is unreadable is named in the observation's `unparsed`
+  and changes nothing.
+
+## Writes
+
+A write is a compare-and-set on the row's `fencing_token`: it lands only on the token it
+read. In Postgres it is an `UPDATE … WHERE fencing_token = $n`; in KeeperMap an
+`ALTER UPDATE` under `keeper_map_strict_mode = 1`, which reports no row count, so the
+writer reads the key back for its grant id among the last 32. The first write of a key is
+an insert, of which one of two concurrent writers lands.
+
+- A grant, a reservation and an observation that changes the state write durably: in
+  Postgres the transaction keeps `synchronous_commit` on, so a grant survives a primary's
+  loss.
+- A refusal writes nothing, or only a stale seen mark, with `synchronous_commit` off for
+  that transaction alone, never retried: a mark lost to another writer is covered by that
+  writer's.
+- A conflict reads again and decides again, at most 6 times, with a full-jitter wait of up
+  to `min(200 ms, 5 ms × 2^k)` before attempt `k + 1`. Past them the draw is refused
+  `contended`.
+
+## Failure
+
+A store that fails or does not answer within a second refuses: `acquire`, `reserve` and
+`states_for` raise `Unavailable`, which answers 503 `BACKEND_UNAVAILABLE`, and no upstream
+call is made. A caller's own deadline (`within_s`) shortens the wait, and none left sends
+no statement. `release` and `report` never raise: an unreleased reservation ends at its
+own `until`, and an unwritten observation costs only what it would have taught. The log
+line of a refusal names the call, the store, the upstream and the method class, never the
+credential's id.
+
+## Rolling upgrades and erasure
+
+The budget rows live in Postgres or ClickHouse, the deployment's stores, so the rule that
+builds N-1 and N serve side by side with nothing replica-wide outside those stores holds
+as written ([rolling upgrades](rolling-upgrades.md)). Both tables belong to the build that
+draws from them: a build that does not draw keeps its own pacing, and its calls reach the
+budget only through the headers the drawing build sees. A rollback leaves the tables
+unread. A state's unknown JSON keys are ignored on read, so a later build may add keys.
+
+The rows hold ids, rates and times, never memory content
+([storage layout](storage-layout.md)). An org deletion deletes the org's Postgres rows by
+key prefix and its KeeperMap keys by their `org` column. A token subject appears only as
+a share's key, which leaves the row two leases after its last draw. A removed source's
+budgets stay until the org is deleted; a credential used again reads them as its state.
+
+## Settings
+
+| Setting                              | Default | What                                                                |
+| ------------------------------------ | ------- | ------------------------------------------------------------------- |
+| `LOOM_UPSTREAM_BUDGET_UNKNOWN_RPS`   | 5       | the rate of a budget with no declared, header or learned limit      |
+| `LOOM_UPSTREAM_BUDGET_LEASE_SECONDS` | 5       | how long a reservation lasts without a renewal, and a grant's lease |
+| `LOOM_UPSTREAM_BUDGET_SYNC_WEIGHT`   | 1.0     | the sync principal's weight in the fair share                       |
+| `LOOM_UPSTREAM_BUDGET_FAIR_SHARE`    | on      | off: one GCRA per budget, no shares between principals              |
+
+Each is live: a draw reads it, so a change applies at the next draw
+([configuration](../reference/configuration.md)).
+
+## Source entry points
+
+- `server/core/gcra.py`: `decide`, `reserve`, `release`, `observe`, `parse_headers`.
+- `server/core/upstream_budget.py`: `acquire`, `reserve`, `release`, `report`,
+  `states_for`, `_PgBudgets`, `_KeeperBudgets`.
+- `schemas/pg_migrations/103_upstream_budgets.sql`,
+  `schemas/migrations/267_upstream_budgets_km.sql`.
+
+## Invariants
+
+- A refusal never writes a grant; only a grant, a reservation and an observation that
+  changes the state write durably.
+- A decision uses the store's clock from its read.
+- A store that cannot answer refuses the draw.

@@ -1286,6 +1286,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data."
     ),
     "loom.instances": "one heartbeat row per Loom process: build, fingerprints, host; no content.",
+    "loom.upstream_budgets_km": (
+        "one upstream budget per org, credential id, upstream and method class (KeeperMap): "
+        "rates, times, a fencing token and grant ids; a token subject only as a share key, "
+        "gone two leases after its last draw; no content. The org's keys are deleted with it."
+    ),
     "loom.cell_heartbeats": (
         "per Loom process, its LOOM_CELL, tenancy mode and configuration fingerprint; no content."
     ),
