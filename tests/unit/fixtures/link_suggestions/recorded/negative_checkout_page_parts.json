@@ -1,0 +1,36 @@
+{
+  "about": "Rows on nearby topics with no relation stated between them.",
+  "synthetic": true,
+  "negative": true,
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "none",
+  "prompt_version": "suggest-1",
+  "prompt_sha256": "cf253bcadaea05cc46756df2154811db344bc2c1532b6ed1a914d2139c11bce1",
+  "new_rows": [
+    {
+      "label": "N1",
+      "key": "checkout_page_parts",
+      "value": "Checkout.tsx renders the cart summary, the address form and the pay button.",
+      "tags": [
+        "source_role:assistant"
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "label": "S1",
+      "key": "dec:checkout-redesign",
+      "value": "Redesign the checkout flow next quarter.",
+      "kind": "decision",
+      "status": "decided"
+    }
+  ],
+  "reply": {
+    "kinds": [],
+    "links": []
+  },
+  "gold": {
+    "kinds": [],
+    "links": []
+  }
+}

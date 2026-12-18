@@ -4485,8 +4485,10 @@ def test_key_filter_on_an_unreadable_key_counts_nothing(control_plane_url, mint_
 
     empty = {"suggestions": [], "total": 0, "next_cursor": "", "hidden": 0}
     for count_only in (False, True):
-        assert listed(tokens["u-2"], theirs.memory_key, count_only) == empty
-        assert listed(tokens["u-2"], "never-written", count_only) == empty
+        unreadable = listed(tokens["u-2"], theirs.memory_key, count_only)
+        unwritten = listed(tokens["u-2"], "never-written", count_only)
+        # `paused_reason` is the namespace's, whatever the key.
+        assert unreadable == unwritten == empty | {"paused_reason": unwritten["paused_reason"]}
         assert listed(tokens["whole"], theirs.memory_key, count_only)["total"] == 1
 
 

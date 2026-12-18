@@ -1,0 +1,36 @@
+{
+  "about": "Rows on nearby topics with no relation stated between them.",
+  "synthetic": true,
+  "negative": true,
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "none",
+  "prompt_version": "suggest-1",
+  "prompt_sha256": "bc835bfe271a98368928244bde050ae4aa52b35de5851d530deccc1e5bde27d6",
+  "new_rows": [
+    {
+      "label": "N1",
+      "key": "invoice_quantity_type",
+      "value": "InvoiceLine.quantity is a Decimal and __post_init__ rejects negative values.",
+      "tags": [
+        "source_role:assistant"
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "label": "S1",
+      "key": "req:invoice-validation",
+      "value": "Invoices are validated before they are sent.",
+      "kind": "requirement",
+      "status": ""
+    }
+  ],
+  "reply": {
+    "kinds": [],
+    "links": []
+  },
+  "gold": {
+    "kinds": [],
+    "links": []
+  }
+}

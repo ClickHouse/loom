@@ -3109,7 +3109,7 @@
           "default": 180.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact."
+          "description": "Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact. A call given a deadline of its own (a transcription's, from the media's length bound) takes that instead."
         },
         "document_object_store": {
           "default": "clickhouse",
@@ -5714,6 +5714,48 @@
           "minimum": 1,
           "type": "integer",
           "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
+        },
+        "memory_link_suggestions_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 0.5,
+          "type": "number",
+          "description": "Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the share it leaves to every other caller: it also stops once the namespace has spent all but this share. Above half, that stop would come before the suggestion pass's own share."
+        },
+        "memory_link_suggestions_concurrency": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Model calls a suggestion pass makes at once."
+        },
+        "memory_link_suggestions_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Suggest kinds and links for the rows coding captures write, for a person to accept or reject; off (the default) writes no job, runs no pass, and the suggestion list says off."
+        },
+        "memory_link_suggestions_fallback_cap_usd": {
+          "default": 0.25,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0 leaves it unbounded."
+        },
+        "memory_link_suggestions_interval_seconds": {
+          "default": 15.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Seconds the suggestion worker waits after a pass; at least 1."
+        },
+        "memory_link_suggestions_max_pass_seconds": {
+          "default": 120.0,
+          "exclusiveMaximum": 180,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s lease a job is claimed for, so no other pass takes a job this one still runs."
+        },
+        "memory_link_suggestions_model": {
+          "default": "gpt-6.1-sol",
+          "type": "string",
+          "description": "Chat model of the link and kind suggestion pass over coding captures. Its recorded precision was measured on this model at a pinned reasoning effort; \"\" = `llm_model`. Without this model's provider key the pass is off."
         },
         "memory_list_viewer_limit": {
           "default": 100,

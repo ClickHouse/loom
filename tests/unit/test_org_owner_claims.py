@@ -541,6 +541,18 @@ def test_a_password_redeem_spends_the_claim_first_and_makes_an_org_admin(
     assert len(cell_writes.accounts) == 1 and ("acme", "bob") not in cell_writes.admins
 
 
+def test_the_claimed_page_links_the_sign_in_with_its_org(
+    directory: _Directory, cell_writes: _Cell, no_failed_counts: None, password_redeem: None
+) -> None:
+    """The owner signs in to the org claimed, not the default org: the page's link fills the
+    sign-in's Org field, and the page says so."""
+    claim = asyncio.run(_made(directory))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 200, page.text
+    assert '<a href="/?org=acme">Sign in to acme</a>' in page.text
+    assert "The link fills in the Org field of the sign-in." in page.text
+
+
 async def test_two_concurrent_redeems_of_one_claim_make_one_org_admin(
     directory: _Directory, cell_writes: _Cell
 ) -> None:

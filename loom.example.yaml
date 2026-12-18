@@ -377,6 +377,11 @@ settings:
   # thresholds were set on this model; a cheaper one is only safe for clears. [restart]
   # conflict_resolver_model: "gpt-6.1-sol"
 
+  # Chat model of the link and kind suggestion pass over coding captures. Its recorded
+  # precision was measured on this model at a pinned reasoning effort; "" = `llm_model`.
+  # Without this model's provider key the pass is off. [restart]
+  # memory_link_suggestions_model: "gpt-6.1-sol"
+
   # Model of the profile fold, which consolidates an identity's memories into its
   # profile; "" = `llm_model`. [restart]
   # profile_consolidation_model: ""
@@ -3672,7 +3677,8 @@ settings:
   # --- document extraction ---
 
   # Seconds one call to an extractor may take as a whole: reading its capabilities, or
-  # sending the original and reading its artifact. [restart]
+  # sending the original and reading its artifact. A call given a deadline of its own (a
+  # transcription's, from the media's length bound) takes that instead. [restart]
   # document_extractor_timeout_s: 180.0
 
   # Bytes of an extractor's response the server reads; a larger artifact is refused.
@@ -4291,6 +4297,32 @@ settings:
   # Seconds before the re-check of unjudged `conflicted` rows runs again once its read
   # came back short; the read scans every `conflicted` row. [live]
   # memory_conflict_resolver_recheck_idle_seconds: 300.0
+
+  # Suggest kinds and links for the rows coding captures write, for a person to accept
+  # or reject; off (the default) writes no job, runs no pass, and the suggestion list
+  # says off. [live]
+  # memory_link_suggestions_enabled: false
+
+  # Seconds the suggestion worker waits after a pass; at least 1. [restart]
+  # memory_link_suggestions_interval_seconds: 15.0
+
+  # Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s
+  # lease a job is claimed for, so no other pass takes a job this one still runs.
+  # [restart]
+  # memory_link_suggestions_max_pass_seconds: 120.0
+
+  # Model calls a suggestion pass makes at once. [live]
+  # memory_link_suggestions_concurrency: 4
+
+  # Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and
+  # the share it leaves to every other caller: it also stops once the namespace has
+  # spent all but this share. Above half, that stop would come before the suggestion
+  # pass's own share. [live]
+  # memory_link_suggestions_cap_share: 0.25
+
+  # USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0
+  # leaves it unbounded. [live]
+  # memory_link_suggestions_fallback_cap_usd: 0.25
 
   # Entries per bulk call that get the conflict check; later entries are written
   # unchecked and counted. 0 = none are checked. memory.import checks every entry

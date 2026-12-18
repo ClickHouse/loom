@@ -523,6 +523,16 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_conflict_resolver_interval_seconds",
         max_pass_setting="memory_conflict_resolver_max_pass_seconds",
     ),
+    # One model call per coding capture that wrote rows: kind and link suggestions. Always
+    # on: each pass reads the live switch `memory_link_suggestions_enabled`, which a row
+    # here would read once at boot, and idles while it is off or the model has no key.
+    _Worker(
+        "link_suggestions",
+        "server.memory.workers.link_suggestions",
+        None,
+        "memory_link_suggestions_interval_seconds",
+        max_pass_setting="memory_link_suggestions_max_pass_seconds",
+    ),
     # Always on: links the facts a row holds by its memory key's link alone to the row.
     # A sweep is cut into passes a minute apart; the next sweep waits the setting.
     _Worker(
@@ -1366,6 +1376,15 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "conflict_resolver": _picks(
         "server.memory.workers.conflict_resolver._queued",
         "server.memory.workers.conflict_resolver._resolve_one",
+    ),
+    # The stale sweep ends a job past the due read's window; it reads every org's and ends
+    # only an active org's.
+    "link_suggestions": _picks(
+        "server.memory.store.link_suggestions.due_jobs",
+        (
+            "server.memory.workers.link_suggestions._run_one",
+            "server.memory.workers.link_suggestions._sweep_stale",
+        ),
     ),
     "graph_relink": _picks("server.memory.app.graph_relink.relink"),
     "entity_redecide": _picks(

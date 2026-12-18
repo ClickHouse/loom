@@ -141,6 +141,9 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if q.memory_type:
         where.append("e.memory_type = {type:String}")
         params["type"] = q.memory_type
+    elif q.memory_types:
+        where.append("e.memory_type IN {types:Array(String)}")
+        params["types"] = list(q.memory_types)
     else:
         # NON_SEARCHABLE_TYPES (episodic = session replay, profile =
         # always-loaded context) pollute NL-query ranking, and

@@ -3301,6 +3301,89 @@ capture: it notes `user_corrections_record_failed`.
   replica runs the table's migration (`instances.every_live_replica_at`): an older
   replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
+## Link suggestions
+
+A coding capture's rows get kind and link suggestions that a person accepts or rejects
+([link suggestions](../features/memory/link-suggestions.md)). A suggestion is held in
+`loom.memory_suggestions`, apart from the graph: no read path serves it as an edge or a
+kind, and it changes a row only through `memory.suggestion_decide`, which writes the edge
+as `memory.link` does and the kind as a version of the row, as the acceptor.
+
+The flow has three tables ([storage layout](storage-layout.md)):
+
+1. **The job.** After the capture's batch write, `link_suggestions.enqueue_after_capture`
+   writes one row to `loom.memory_suggestion_jobs`: the ids of the rows the capture wrote
+   or adopted, its line tags, its writer's principals and the writer's read scope, no
+   text. The capture pipeline's bulk-write step runs the write's body unchanged, then the
+   enqueue, so a capture that only adopted rows still writes a job and the extraction path
+   is the same with suggestions on or off. The gate, cheapest check first: the deployment
+   setting (off by default), a coding plugin's source tag, a declared source class, a session, a written or
+   adopted row, every live replica on the tables' migration, a key for the pinned model,
+   the namespace's switch and a read scope that resolves. The setting, the source tag and
+   the rows, which stop almost every capture outside a coding session, are counted by
+   metric alone; every other reason is counted in the drop ledger (stage
+   `link_suggestions`). The enqueue never
+   fails the capture: a failed write notes `job_not_enqueued` in `degraded`.
+2. **The pass.** The leader's `link_suggestions` worker
+   (`server/memory/workers/link_suggestions.py`) reads up to 32 jobs of the last day that
+   are owed or whose lease ran out, and ends older ones `skipped`/`stale`. A job out of
+   attempts, as a pass cut mid-call leaves one, ends `failed`; one whose namespace is over
+   the pass's cap, or whose org's model calls are off, ends `skipped`. Before it claims a
+   job or ends it without a call, a stale one included, the pass reads it again in
+   sequence and leaves it when it is gone or has a newer version, so a job a user erasure
+   deleted since the read is not written back. The version that ends a job after its call
+   has no such read: an erasure during the call can leave that version, with the person's
+   principals, until the TTL drops it, as it can leave any row a running pass writes. It
+   claims a job by writing it `running` with a 180-second lease and one more attempt, then
+   reads it back and runs it only when its own version is the newest, so two replicas
+   seldom pay for one job. A customer hold leaves it owed with its attempt given back
+   until the hold ends; a reply with nothing usable, or a stored read scope that does not
+   replay, ends it `failed`; any other error leaves it owed for 30 seconds per attempt
+   from the failure, until its third attempt fails. Each claimed job emits its own cost
+   event, and one job's error never cancels another's call.
+3. **The suggestions.** `link_suggestions.run_job` runs as the capture's writer, under the
+   read scope the job stored, and bills that writer. It reads the new rows by id (served or
+   held for review, neither `high` nor session-scoped, each with the readers of the first),
+   then the candidates: one embedding call over the new rows, one fact-plane search per
+   new row restricted to the four kinds (`SearchQuery.memory_types`), and, when the
+   capture has a workstream, one search with the workstream's tag over the mean of the new
+   rows' vectors, at most four at once; plus the rows with a pending kind suggestion. Each
+   candidate is read again inside the scope, on the capture's line, served, not `high`,
+   and kept only when every reader of every new row reads it (`record_kinds.reaches`): a
+   reason may paraphrase any row of its prompt, and a suggestion is shown to every reader
+   of its ends. One model call follows, on the pinned model and reasoning effort, never a
+   fallback (`get_llm_client_without_fallback`), asked once more at twice the output cap
+   when cut; the complete items of a reply cut twice are kept. The reply is validated
+   (labels, relation ends, a quote from a new row's own text) and filtered (the blacklist
+   and values its writer deleted on the reason, a pair rejected or accepted before, a live
+   edge), and each survivor is stored `pending`. A suggestion made again keeps its first
+   sighting, since the table is partitioned by it, adds the capture's owner to its owners,
+   and its retention never shortens. A rejection writes its fingerprint to
+   `loom.memory_suggestion_rejections`, which the pass reads by primary key.
+
+**The cap.** The pass is the namespace's lowest-priority spender. Every check of it, the
+`paused_reason` of `memory.suggestions` included, passes the same arguments
+(`link_suggestions.cap_args`): over when its own spend
+(operation `worker.link_suggestions`) reaches `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE` of
+the namespace's daily cap, when the namespace's whole spend reaches the rest of the cap
+(`reserve`), or, with no cap, when its own spend reaches
+`LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` (`fallback_cap`). Both keywords default to
+0, so every other caller reads as before. The pass reads the cap once for all due
+namespaces (`budget.namespaces_over_share`) and again before each call
+(`budget.operation_over_share`, uncached), after flushing the costs of the calls already
+made, since the calls in flight at once can cross it together. Both raise on a failed
+read, which is no reached cap: the first ends the pass and the second leaves its job, both
+owed for the next pass, with no call made. `paused_reason` reads it fail-open
+(`budget.namespace_over_cap`), so the notice does not flap with a failed read; before it,
+the notice answers `off` for an org whose model calls are switched off, whose jobs the
+pass skips. The share is both the pass's part and the part it leaves, so the setting
+takes at most 0.5: above that, the stop on the namespace's spend would come before the
+pass's own share.
+
+**The fleet.** No job is written until every live replica runs the tables' migration
+(`instances.every_live_replica_at`): an older replica's erasure has no step for them
+([rolling upgrades](rolling-upgrades.md#the-rules)).
+
 ## Audit rows
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`

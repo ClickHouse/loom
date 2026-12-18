@@ -1148,10 +1148,10 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_DOCUMENT_EXTRACTOR_URL` | `str` | *(unset)* |  | The extractor service a format goes to unless LOOM_DOCUMENT_EXTRACTORS_JSON routes it elsewhere, an http(s) base URL. Empty and unrouted: the format is not extracted. |
-| `LOOM_DOCUMENT_EXTRACTORS_JSON` | `str` | *(unset)* |  | JSON {format or media type: http(s) base URL}: per-format extractor services, over LOOM_DOCUMENT_EXTRACTOR_URL; docs/reference/extractor-contract.md has the routing. |
+| `LOOM_DOCUMENT_EXTRACTORS_JSON` | `str` | *(unset)* |  | JSON {format or media type: http(s) base URL}: per-format extractor services, over LOOM_DOCUMENT_EXTRACTOR_URL, which `audio` and `video` (a transcriber's formats) never fall back to; docs/reference/extractor-contract.md has the routing. |
 | `LOOM_DOCUMENT_EXTRACTOR_TOKEN` | `str` | *(unset)* |  | The bearer token the server sends an extractor service, which checks it, unless LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON holds one for that service's URL. |
 | `LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON` | `str` | *(unset)* |  | JSON {base URL: bearer token}: each extractor service's own token, so none holds another's. Each URL must be one an extractor URL setting names. |
-| `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S` | `float` | `180.0` |  | Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact. |
+| `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S` | `float` | `180.0` |  | Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact. A call given a deadline of its own (a transcription's, from the media's length bound) takes that instead. |
 | `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES` | `int` | `67108864` |  | Bytes of an extractor's response the server reads; a larger artifact is refused. |
 
 ### Document sources
@@ -1348,6 +1348,12 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_ATTEMPTS` | `int` | `3` | live | Times a row is judged and left owed (a flagged peer the answer leaves out, an error after the call) before it is stamped, errored: each is a paid call. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_PAUSE_AFTER_STOP_SECONDS` | `float` | `300.0` | live | Seconds the resolver waits after a pass the model, the locks or a provider outage stopped, and a namespace whose rows got the same refusal row after row waits alone. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_RECHECK_IDLE_SECONDS` | `float` | `300.0` | live | Seconds before the re-check of unjudged `conflicted` rows runs again once its read came back short; the read scans every `conflicted` row. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED` | `bool` | `False` | live | Suggest kinds and links for the rows coding captures write, for a person to accept or reject; off (the default) writes no job, runs no pass, and the suggestion list says off. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_INTERVAL_SECONDS` | `float` | `15.0` |  | Seconds the suggestion worker waits after a pass; at least 1. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_MAX_PASS_SECONDS` | `float` | `120.0` |  | Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s lease a job is claimed for, so no other pass takes a job this one still runs. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_CONCURRENCY` | `int` | `4` | live | Model calls a suggestion pass makes at once. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE` | `float` | `0.25` | live | Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the share it leaves to every other caller: it also stops once the namespace has spent all but this share. Above half, that stop would come before the suggestion pass's own share. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` | `float` | `0.25` | live | USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0 leaves it unbounded. |
 | `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` | `int` | `200` |  | Entries per bulk call that get the conflict check; later entries are written unchecked and counted. 0 = none are checked. memory.import checks every entry whatever this says. |
 | `LOOM_MEMORY_BULK_FOLLOW_MAX_PAIRS` | `int` | `1024` | live | Supersession pairs one bulk write follows on the triple plane in the request; the rest are recorded for the projection repair to follow. 0 = the repair follows all. |
 | `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` | `int` | `8` |  | Similarity reads one request runs at once (at least 1): a bulk write's conflict checks and value-update peer reads, and a coding capture's reads of the stored memories nearest its facts. |
@@ -1847,6 +1853,7 @@ Models: which model does each job.
 | `LOOM_MEMORY_ASK_MID_MODEL` | `str` | `''` |  | memory.ask mid tier. "" = none. With a model set, strong-routed asks whose reason is in memory_ask_synth_mid_routes go mid; an empty, uncited or hedging mid answer escalates to strong once. |
 | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS` | `str` | `'claude-opus-5-5'` |  | The durability check on a coding capture: one batched call per capture per listed model (CSV) judges each fact durable or not, folds same-claim paraphrases and replaced states, and names the facts a stored memory already states. A fact is dropped as non-durable only when every model says drop; folds and stored restatements come from the first. Fails open. "" turns it off. |
 | `LOOM_CONFLICT_RESOLVER_MODEL` | `str` | `'gpt-6.1-sol'` |  | The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence thresholds were set on this model; a cheaper one is only safe for clears. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` | `str` | `'gpt-6.1-sol'` |  | Chat model of the link and kind suggestion pass over coding captures. Its recorded precision was measured on this model at a pinned reasoning effort; "" = `llm_model`. Without this model's provider key the pass is off. |
 | `LOOM_PROFILE_CONSOLIDATION_MODEL` | `str` | `''` |  | Model of the profile fold, which consolidates an identity's memories into its profile; "" = `llm_model`. |
 | `LOOM_STRUCTURED_PROFILE_MODEL` | `str` | `''` |  | Model of the structured profile builder, which fills a user's profile in the namespace's schema; "" = `llm_model`. |
 | `LOOM_REFLECTION_DISTILL_MODEL` | `str` | `''` |  | Reflection distillation: the outcome labeller and the contrast writer. |
