@@ -1750,14 +1750,16 @@ def _announced_to(monkeypatch: pytest.MonkeyPatch, org: str, ns: str) -> None:
     monkeypatch.setattr(webhooks, "_fresh_hooks", hooks)
 
 
-def _tombstoned_events(ch_client: Any, org: str, ns: str) -> int:
+async def _tombstoned_events(pg_conn: Any, org: str, ns: str) -> int:
+    """The namespace's memory.tombstoned events: under the Postgres authority each is a
+    `webhook` job (`server/memory/store/pg_webhook_jobs.py`)."""
     return int(
-        ch_client.query(
-            "SELECT count() FROM loom.memory_webhook_outbox WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND event_type = 'memory.tombstoned'",
-            parameters={"org": org, "ns": ns},
-            settings={"select_sequential_consistency": 1},
-        ).first_row[0]
+        await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = $2"
+            " AND kind = 'webhook' AND payload->>'event_type' = 'memory.tombstoned'",
+            org,
+            ns,
+        )
     )
 
 
@@ -1830,7 +1832,7 @@ async def test_a_deferred_delete_leaves_one_job_the_worker_finishes(
 
     assert len(await _open_check_jobs(pg_conn, org)) == 1
     assert (await _head(pg_conn, org, ns, "k"))["gone"] is not None
-    assert _tombstoned_events(ch_client, org, ns) == 0
+    assert await _tombstoned_events(pg_conn, org, ns) == 0
     assert live_vectors() == 1  # the deferred delete leaves the vectors to the worker
     checks = ch_client.query(
         "SELECT count() FROM loom.delete_version_checks WHERE org = {org:String}",
@@ -1841,7 +1843,7 @@ async def test_a_deferred_delete_leaves_one_job_the_worker_finishes(
 
     assert await delete_version_check.run_pass() >= 1
     assert await _open_check_jobs(pg_conn, org) == []
-    assert _tombstoned_events(ch_client, org, ns) == 1
+    assert await _tombstoned_events(pg_conn, org, ns) == 1
     assert live_vectors() == 0
 
 
@@ -1896,9 +1898,10 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
 ) -> None:
     """A worker run paused between its retirement and its announce, while an erasure of its
     key's namespace or user runs: resumed while `pg_cell_jobs.delete` waits out its job's
-    lease, its event lands under the lease and the erasure's outbox step removes it;
-    resumed after the erasure, it is past its lease and sends nothing. Either way no job
-    of the kind and no memory.tombstoned event of the erased key is left."""
+    lease, its event job lands under the lease, the residue census counts it, the saga fails
+    closed and its resume runs the step again; resumed after the erasure, it is past its
+    lease and enqueues nothing. Either way no job of the kind and no memory.tombstoned event
+    of the erased key is left."""
     from server.core import rmt_carry
     from server.memory.app import webhooks
     from server.memory.workers import delete_version_check
@@ -1947,9 +1950,40 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
         resume.set()
     assert await asyncio.wait_for(run, 120) == 0
     erased = await asyncio.wait_for(erasure, 600)
-    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
+    assert erased.status_code == 200, erased.text
+    body = erased.json()
+    if resumed == "during_the_fence":
+        # The event job entered the scope during the step's wait, after its fence: the
+        # census finds it, and the resume the recovery worker runs deletes it.
+        assert (body["status"], body["residue"]) == ("failed", {"pg:loom.jobs": 1}), body
+        assert await _resume_erasure(org, body["erasure_id"]) == 0
+    else:
+        assert body["status"] == "completed", body
     assert await pg_conn.fetchval("SELECT count(*) FROM loom.jobs WHERE org = $1", org) == 0
-    assert _tombstoned_events(ch_client, org, ns) == 0
+    assert await _tombstoned_events(pg_conn, org, ns) == 0
+
+
+async def _resume_erasure(org: str, erasure_id: str) -> int:
+    """`loom erasure-re-verify --org <org> --id <erasure_id> --resume`: its exit code."""
+    import argparse
+
+    from server.cli import hygiene
+    from server.core.ch import get_client
+
+    args = argparse.Namespace(
+        org=org,
+        id=[erasure_id],
+        resume=True,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="itest",
+        purge=False,
+        completed_since=None,
+    )
+    return await hygiene._re_verify_run(get_client(), args)
 
 
 async def _carry(ch_client: Any, org: str, check: dict[str, Any]) -> None:
@@ -2051,7 +2085,7 @@ async def test_a_carried_check_is_finished_by_the_worker(
     assert len(await _open_check_jobs(pg_conn, org)) == 1
     assert await delete_version_check.run_pass() >= 1
     assert await _open_check_jobs(pg_conn, org) == []
-    assert _tombstoned_events(ch_client, org, ns) == 1
+    assert await _tombstoned_events(pg_conn, org, ns) == 1
     assert live_vectors() == 0
 
 

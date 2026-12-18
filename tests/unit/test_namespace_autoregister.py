@@ -13,6 +13,7 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.identity.app import namespace_autoregister as ar
+from server.identity.store.namespace_census import STATE_TABLES
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -64,6 +65,7 @@ def _principal(
     creator: str = "",
     personal: bool = False,
     acting_for: bool = False,
+    pinned: str = "",
 ) -> AuthInfo:
     return AuthInfo(
         subject=subject,
@@ -74,6 +76,7 @@ def _principal(
         creator=creator,
         reads_as_creator=personal,
         impersonated_by="gateway" if acting_for else "",
+        read_user_id=pinned,
     )
 
 
@@ -253,13 +256,18 @@ async def test_a_service_accounts_first_write_names_no_owner(
 
 
 class _GrantedCH(_RecordingCH):
-    """No registry row, and a live grant on the name: the one through which the gate
-    admitted a delegated token (`authz._check_delegated`)."""
+    """No registry row, and a live grant on o/team: only the in-use statement's grant
+    branch, with its live-grant condition and bound to that name, finds it."""
+
+    granted = False
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         self.statements.append(("query_one", sql, params))
-        granted = "FROM loom.namespace_grants " in sql
-        return {"in_use": 1} if "AS in_use" in sql and granted else None
+        branch = f"(SELECT 1 FROM loom.namespace_grants {STATE_TABLES['loom.namespace_grants']} "
+        if "AS in_use" in sql and branch in sql and params == {"org": "o", "ns": "team"}:
+            self.granted = True
+            return {"in_use": 1}
+        return None
 
 
 @pytest.mark.asyncio
@@ -271,14 +279,50 @@ class _GrantedCH(_RecordingCH):
 async def test_a_delegated_tokens_first_write_names_no_owner(
     monkeypatch: pytest.MonkeyPatch, service_account: bool, personal: bool
 ) -> None:
-    """A delegated token writes only where its creator holds a live grant on the name, and
-    that grant puts the name in use: the row names nobody, the token in its description."""
+    """A delegated token that can write has a service account's subject (`sa:<name>-<hex>`),
+    so it names nobody before the grant through which the gate admitted it is read; the row
+    names the token in its description."""
     token = _principal(
         "sa:ci-0a1b2c", service_account=service_account, creator="alice", personal=personal
     )
-    row = await _first_write(monkeypatch, token, _GrantedCH())
+    ch = _GrantedCH()
+    row = await _first_write(monkeypatch, token, ch)
     assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
     assert row["description"] == "Auto-registered on first write (memory.set) by sa:ci-0a1b2c."
+    assert not ch.granted
+
+
+@pytest.mark.asyncio
+async def test_a_live_grant_on_the_name_takes_it_from_its_first_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The grant a delegated token's creator holds on the name puts it in use, whoever
+    `row_owner` would name: alice's own first write there names nobody."""
+    ch = _GrantedCH()
+    row = await _first_write(monkeypatch, _principal("alice"), ch)
+    assert ch.granted
+    assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token",
+    [
+        _principal("sa:x"),
+        _principal("SA:X"),
+        _principal("sa:deploy-bot:triage"),
+        _principal("ana", pinned="u1"),
+    ],
+    ids=["sa-subject-user-token", "sa-subject-any-case", "agent-user-token", "pinned-to-a-user"],
+)
+async def test_a_token_no_person_writes_as_their_own_names_no_owner(
+    monkeypatch: pytest.MonkeyPatch, token: AuthInfo
+) -> None:
+    """`loom mint-token --subject sa:x --user-token` carries no `sa` claim, but an `sa:`
+    subject is never a person's; a token pinned to one end user's rows (`--read-user-id`)
+    writes for that user, not as a person."""
+    row = await _first_write(monkeypatch, token)
+    assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
 
 
 @pytest.mark.asyncio

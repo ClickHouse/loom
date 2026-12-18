@@ -135,7 +135,6 @@ module ClickHouse
         "cost.summary" => OpSpec.new("cost.summary", "cost", "summary", true, true, "viewer", "stable", %w[org namespace from_date to_date group_by agent operation user_id traffic_class instance_label include_cache].freeze, %w[org from_date to_date].freeze),
         "curator.opinions_request" => OpSpec.new("curator.opinions_request", "curator", "opinions_request", true, false, "admin", "experimental", %w[org namespace memory_ids dry_run].freeze, %w[org namespace memory_ids].freeze),
         "curator.status" => OpSpec.new("curator.status", "curator", "status", true, false, "admin", "experimental", %w[org namespace sections limit memory_ids candidate_ids].freeze, %w[org namespace].freeze),
-        "decision.chain" => OpSpec.new("decision.chain", "decision", "chain", true, true, "viewer", "experimental", %w[org namespace memory_key direction max_hops].freeze, %w[org namespace memory_key].freeze),
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[org namespace memory_key realized_outcome success agent].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.pr_block" => OpSpec.new("decision.pr_block", "decision", "pr_block", true, true, "viewer", "experimental", %w[org namespace repo pr_number run_id branch pr_files pr_files_complete body namespaces].freeze, %w[org namespace].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only namespaces].freeze, %w[org namespace query].freeze),
@@ -1471,12 +1470,6 @@ module ClickHouse
 
       # The `decision.*` operations.
       class DecisionOps < OpGroup
-        # `decision.chain` (viewer, read-only, experimental).
-        # Required: org, namespace, memory_key.
-        def chain(body = nil, request_options: nil, **fields)
-          call_op("decision.chain", body, fields, request_options)
-        end
-
         # `decision.outcome` (writer, experimental).
         # Required: org, namespace, memory_key, realized_outcome.
         def outcome(body = nil, request_options: nil, **fields)

@@ -7,15 +7,17 @@ retention policy and no kind.
 The first write a principal makes into an unregistered namespace inserts the registry row
 `namespace.register` would have written for it, with that op's defaults: owner = the person
 who uses the token (`row_owner`), or none when the name is already in use
-(`IdentityDirectory.in_use`), the token is a service account's or delegated (which writes
-only where its creator's grant already puts the name in use), or it is of another org (a
-platform admin's); the description names the token that wrote; `kind = 'bench'` when the
-name is under one of
-`namespace_bench_prefixes` (else `memory`); `retention_days = 0`. The row is the only
-write: no TTL clause is touched (a per-namespace retention is a clause in eight tables' TTL
-expressions, and setting one re-issues `MODIFY TTL` on all of them), no ALTER is issued,
-and no grant is written. An owner row is not elevation: the register op's admin grant for
-its caller would have made a writer an admin of every namespace it touched (`memory.unlock`
+(`IdentityDirectory.in_use`), the subject a request acts for is a service account's, the
+token acts for nobody and is a service account's, delegated (it writes only where its
+creator's grant already puts the name in use) or a minted token pinned to one end user's
+rows (`--read-user-id`), or it is of another org (a platform admin's); the description
+names the token that wrote;
+`kind = 'bench'` when the name is under one of `namespace_bench_prefixes` (else `memory`);
+`retention_days = 0`. The row is the only write: no TTL clause is touched (a
+per-namespace retention is a clause in eight tables' TTL expressions, and setting one
+re-issues `MODIFY TTL` on all of them), no ALTER is issued, and no grant is written. An
+owner row is not elevation: the register op's admin grant for its caller would have made a
+writer an admin of every namespace it touched (`memory.unlock`
 open to writers; `grants.revoke` refusing to remove "the only admin"), and
 `resolve_my_namespaces` unions a wildcard token's grants, so a subject's searches fanned
 out across every namespace it had ever written to. The owner named on an auto-registered
@@ -29,8 +31,9 @@ Runs from both transports after authorization, before the handler.
 Best-effort: a registry failure never fails the write, and the process
 cache is filled only on success so the next write retries; a retry that finds
 the earlier write's data records no owner. One point read per (org, namespace) per
-process, plus the in-use check when no row exists (one ClickHouse statement, and a
-Postgres read under the Postgres authority); the hot path is a set lookup.
+process, plus the in-use check when no row exists and `row_owner` names someone (one
+ClickHouse statement, and a Postgres read under the Postgres authority); the hot path is a
+set lookup.
 """
 
 from __future__ import annotations
@@ -120,23 +123,26 @@ def row_owner(org: str, auth: AuthInfo) -> str:
     """The person a first write by `auth` into `org` names as the row's owner, '' for none.
 
     - A token of another org (a platform admin's): none, as a name in `org` is that org's.
-    - A request acting for a subject (`X-Loom-On-Behalf-Of` from a trusted caller, an end
-      user's token from its issuer): that subject, for whom the caller writes, unless it is
-      a service account's (`sa:`, a bot or one of its agents, which `check_acted_for` admits).
+    - A service account's subject (`sa:` in any case: a bot, one of its agents, a token made
+      in Settings → Tokens, one minted as `--user-token`, whose `sa` claim is the minter's
+      choice), its own or the one a request acts for: none, as an `sa:` subject is never a
+      person's (`principals.account_address_refusal`).
+    - A request acting for any other subject (`X-Loom-On-Behalf-Of` from a trusted caller,
+      an end user's token from its issuer): that subject, for whom the caller writes.
       `person_behind` names nobody here, as it decides whose private reads a token may make.
-    - Any other token: `person_behind`, the person who uses it, a sign-in's subject or a
-      `--user-token` token's; a service account (`loom mint-token` without `--user-token`, a
-      bot's token, a dashboard token) and a token pinned to an end user's rows name nobody.
+    - Any other token: `person_behind`, a sign-in's subject or a `--user-token` token's; a
+      service account (`loom mint-token` without `--user-token`) and a minted token pinned
+      to an end user's rows (`--read-user-id`) name nobody.
 
     A delegated token's first write names nobody whatever this answers: the gate admits it
     only through its creator's live grant on the name (`authz._check_delegated`), and that
     grant puts the name in use."""
     from server.auth.own_namespace import person_behind
 
-    if auth.org not in ("*", org):
+    if auth.org not in ("*", org) or auth.subject.lower().startswith("sa:"):
         return ""
     if auth.impersonated_by:
-        return "" if auth.subject.lower().startswith("sa:") else str(auth.subject)
+        return str(auth.subject)
     return person_behind(auth)
 
 

@@ -433,6 +433,8 @@ class WorkerCapabilitiesInput(BaseModel):
 _Support = Literal["supported", "unsupported", "unknown"]
 
 
+# The eight `_Support` fields are `source_contract.WORKER_WORDS`, in that order; a unit
+# test holds the two together.
 class WorkerCapabilitiesOutput(BaseModel):
     status: Literal[
         "ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"

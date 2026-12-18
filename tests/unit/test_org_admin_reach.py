@@ -72,6 +72,48 @@ async def test_an_org_admin_reaches_no_other_org(org, role, token_org):
         await authz.check_authorized(_org_admin(org=token_org), role, ORG, STANDARD)
 
 
+@pytest.mark.parametrize("authority", ["own", "third-party session"])
+async def test_an_op_naming_no_namespace_admits_an_org_admin_of_its_org(
+    org, monkeypatch, authority
+):
+    """The org's own ops that name no namespace (its settings, accounts and policies) admit
+    an org admin's token of the org, its principal's own or a third-party client's session
+    (`authz.org_admin_of`), and a platform admin of any org."""
+    auth = _org_admin() if authority == "own" else _not_own(_org_admin(), authority, monkeypatch)
+    await authz.check_authorized(auth, Role.ORG_ADMIN, ORG)
+    root = principal(Role.PLATFORM_ADMIN, org="*", service_account=False)
+    await authz.check_authorized(root, Role.ORG_ADMIN, ORG)
+
+
+async def test_an_op_naming_no_namespace_admits_no_org_admin_of_every_org(org):
+    """An org admin administers its own org, and only a platform admin spans orgs: a token
+    of `*` that holds org_admin passes none of an org's ops that name no namespace, whatever
+    its claim, though a role below org_admin still admits it as any token of `*`."""
+    for namespaces in (("personal",), ("*",)):
+        wide = _org_admin(org="*", namespaces=namespaces)
+        with pytest.raises(PermissionError, match="an org admin of org 'example' required"):
+            await authz.check_authorized(wide, Role.ORG_ADMIN, ORG)
+        await authz.check_authorized(wide, Role.ADMIN, ORG)
+
+
+async def test_a_platform_admin_of_every_org_passes_no_org_op_on_an_org_host(org):
+    """On an org host a platform admin's token counts as org admin of the host's org at
+    most (`AuthInfo.wielded_roles`): one of `*` is the org admin of no org, so the host
+    org's ops that name no namespace refuse it and point it to the deployment's own host,
+    while a platform admin's token of the host's org passes them."""
+    from server.auth import org_host
+
+    root = principal(Role.PLATFORM_ADMIN, org="*", service_account=False)
+    bound = org_host.bind(ORG)
+    try:
+        with pytest.raises(PermissionError) as refused:
+            await authz.check_authorized(root, Role.ORG_ADMIN, ORG)
+        assert str(refused.value).endswith(authz.ORG_HOST_NOTE)
+        await authz.check_authorized(replace(root, org=ORG), Role.ORG_ADMIN, ORG)
+    finally:
+        org_host.unbind(bound)
+
+
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.ADMIN])
 async def test_an_org_admin_is_refused_a_restricted_namespace_in_a_writers_words(org, role):
     with pytest.raises(PermissionError) as refused:
@@ -219,7 +261,9 @@ async def test_an_erasure_of_a_user_refuses_an_org_admin_not_signed_in_itself_sa
         org=ORG, scope_type="user_id", scope_value="u-1", requester="human:admin"
     )
     with acting_as(_not_own(_org_admin(), authority, monkeypatch)):
-        with pytest.raises(AuthInsufficientError, match="an org admin signed in itself"):
+        with pytest.raises(
+            AuthInsufficientError, match="an org admin of org 'example' signed in itself"
+        ):
             await handle_erasure_request(body)
 
 

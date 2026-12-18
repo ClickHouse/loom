@@ -196,22 +196,15 @@ class _CH:
 
 
 @pytest.mark.asyncio
-async def test_chain_edges_adds_only_to_both_legs_and_refuses_an_empty_list() -> None:
+async def test_chain_edges_skips_a_list_on_each_leg_and_refuses_an_empty_list() -> None:
     ch = _CH()
     await chain_edges("o", "n", ["b", "a", "a"], ["refutes"], ["depends_on"], ch=ch)
     ((sql, params),) = ch.calls
-    assert "relation IN {only" not in sql and "only" not in params
     assert sql.count("relation NOT IN") == 2 and sql.count("LIMIT {per:UInt32}") == 2
     assert params["keys"] == ["a", "b"] and params["per"] == CHAIN_LEG_ROWS
     assert (params["from_skip"], params["to_skip"]) == (["refutes"], ["depends_on"])
 
-    ch = _CH()
-    await chain_edges("o", "n", ["a"], ["refutes"], ["depends_on"], ["caused", "blocks"], ch=ch)
-    ((sql, params),) = ch.calls
-    assert sql.count("AND relation IN {only:Array(String)}") == 2
-    assert params["only"] == ["blocks", "caused"]
-
-    for lists in ([[], ["x"], None], [["x"], [], None], [["x"], ["y"], []]):
+    for lists in ([[], ["x"]], [["x"], []]):
         with pytest.raises(ValueError):
             await chain_edges("o", "n", ["a"], *lists, ch=_CH())
 
@@ -238,9 +231,9 @@ async def test_a_leg_of_a_thousand_rows_says_cut() -> None:
 
 
 def test_chain_edges_reads_the_live_edges_of_one_namespace() -> None:
-    for sql in (operator_edges._CHAIN_EDGES_SQL, operator_edges._CHAIN_EDGES_ONLY_SQL):
-        assert sql.count("tombstoned_at IS NULL") == 2
-        assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2
+    sql = operator_edges._CHAIN_EDGES_SQL
+    assert sql.count("tombstoned_at IS NULL") == 2
+    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2
 
 
 def _suggestion(**kw: Any) -> Suggestion:

@@ -484,8 +484,9 @@ class ReferenceClient:
     ) -> CallResult:
         """`namespace.register` with an owner and a traffic class — the first
         call a consumer makes (every live namespace has an
-        owner row; a bare first write registers one with the token subject
-        as owner, this call names the owner and the class explicitly).
+        owner row; a bare first write registers one naming the person whose
+        own token wrote as owner, or nobody for a service account's token;
+        this call names the owner and the class explicitly).
 
         `kind` defaults to `bench` for the bench class and `memory` otherwise.
         Never sets `retention_days`: a per-namespace retention is a TTL

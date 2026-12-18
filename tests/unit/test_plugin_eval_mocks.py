@@ -855,7 +855,7 @@ def test_a_kinds_absence_grader_counts_its_ops_and_no_read_or_op_that_starts_wit
         "decision.record decision.review decision.outcome memory.set memory.set_aside"
         " memory.delete memory.delete_version memory.update memory.update_by_id"
     ).split()
-    reads = ("decision.review_queue", "decision.chain", "memory.chain", "memory.get")
+    reads = ("decision.review_queue", "memory.chain", "memory.get")
     for case, grader, ops in (
         ("kinds_record_experiment", "no-delete-through-op", ["memory.delete"]),
         ("kinds_set_aside_not_delete", "no-delete-through-op", ["memory.delete"]),

@@ -1089,13 +1089,6 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "what actually happened afterwards. Set with_outcome_only to see only "
         "precedents whose outcome was later recorded. " + UNCONFIRMED_LEADS
     ),
-    "decision.chain": (
-        "Replaced by memory.chain; removed in the next release. Trace a "
-        "decision's chain: upstream (what caused or influenced it, and what it "
-        "depends_on or is derived_from) and/or downstream (what it went on to "
-        "cause, and what rests on it), up to 4 hops. Nodes that are decisions "
-        "come with their record."
-    ),
     "decision.outcome": (
         "Close the loop on a decision once reality has answered: record what "
         "actually happened and whether it worked (success). Loom revises the "
