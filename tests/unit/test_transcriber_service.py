@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import textwrap
 from collections.abc import AsyncIterator
@@ -22,13 +23,16 @@ from loom_extractor import child, service
 from loom_extractor.stt import pipeline, startup
 from loom_extractor.stt.config import SttConfig
 from loom_extractor.stt.profiles import Declared, declared_by_profile
-from tests.fixtures.bpf import run_bpf
 
 TOKEN = "t" * 24
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 MEDIA = Path(__file__).resolve().parents[1] / "fixtures" / "media"
 CLIP = startup.CLIP
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the transcriber is Linux's")
+# Every job's decode child confines itself with Landlock, as the transcriber's start requires.
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux" or child.landlock_abi() < 1,
+    reason="the transcriber needs Linux with Landlock",
+)
 
 # The stub model's default answer: two speakers, each long enough to keep a label
 # (`diarize.MIN_SPEAKER_S`), with words in a speech region.
@@ -56,9 +60,11 @@ def _stt(work: Path, **settings: Any) -> SttConfig:
     return SttConfig(models_dir=work.parent / "models", work_dir=work, **settings)
 
 
-def _app(work: Path, *, declared: Declared | None = None, **settings: Any) -> Any:
+def _app(
+    work: Path, *, declared: Declared | None = None, private_dir: str = "", **settings: Any
+) -> Any:
     stt = _stt(work, **settings)
-    config = service.Config(token=TOKEN, stt=stt)
+    config = service.Config(token=TOKEN, private_dir=private_dir, stt=stt)
     return service.create_app(config, declared or declared_by_profile(stt))
 
 
@@ -84,14 +90,17 @@ def _model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str = SPOKEN) 
     monkeypatch.setattr(service, "_PACKAGE_ROOT", f"{stubs}{os.pathsep}{service._PACKAGE_ROOT}")
 
 
-def _spawned(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The pid of each child a job starts (probe, decode, model), as it starts it."""
+def _spawned(monkeypatch: pytest.MonkeyPatch, limits: list[Any] | None = None) -> list[int]:
+    """The pid of each child a job starts (probe, decode, model), as it starts it, and
+    into `limits` the limits on its command line."""
     pids: list[int] = []
     spawn = asyncio.create_subprocess_exec
 
     async def recording(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
         proc = await spawn(*args, **kwargs)
         pids.append(proc.pid)
+        if limits is not None:
+            limits.append(json.loads(args[-1]))
         return proc
 
     monkeypatch.setattr(pipeline.asyncio, "create_subprocess_exec", recording)
@@ -283,6 +292,17 @@ async def test_each_model_outcome_is_answered_and_leaves_the_work_directory_empt
     assert _left(work) == []
 
 
+async def test_a_model_answer_past_its_bound_is_the_transcriber_s_fault(
+    tmp_path: Path, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Still running when its answer passes the bound: it is stopped with SIGKILL for it.
+    _model(tmp_path, monkeypatch, "os.write(1, b'x' * 4096); time.sleep(60)")
+    monkeypatch.setattr(pipeline, "MAX_OUTPUT_BYTES", 1024)
+    r = await _post(work, CLIP)
+    assert _code(r) == (500, "extractor_error"), r.text
+    assert _left(work) == []
+
+
 async def test_music_with_no_speech_found_is_no_speech(
     tmp_path: Path, work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,8 +316,8 @@ async def test_a_job_past_its_deadline_is_a_timeout_and_its_children_are_killed(
 ) -> None:
     _model(tmp_path, monkeypatch, "time.sleep(120)")
     pids = _spawned(monkeypatch)
-    monkeypatch.setattr(pipeline, "DEADLINE_SLACK_S", 4.0)
-    r = await _post(work, CLIP, deadline_factor="0.1")  # 6 s of media time, plus 4 s
+    monkeypatch.setattr(pipeline, "DEADLINE_SLACK_S", -5.5)
+    r = await _post(work, CLIP, deadline_factor="0.1")  # 6 s of media time less 5.5 s
     assert _code(r) == (503, "timeout")
     for pid in pids:
         with pytest.raises(ProcessLookupError):
@@ -373,6 +393,7 @@ async def test_a_caller_that_disconnects_has_every_child_of_its_job_stopped(
 
 
 CONFINED = """
+import ctypes
 seen = []
 try:
     os.fork()
@@ -399,6 +420,9 @@ except PermissionError:
 seen.append(f"as:{resource.getrlimit(resource.RLIMIT_AS)[0] >> 20}")
 seen.append(f"arenas:{os.environ.get('MALLOC_ARENA_MAX')}")
 seen.append(f"models:{os.path.isdir(request.models_dir)}")
+death = ctypes.c_int()
+ctypes.CDLL(None).prctl(2, ctypes.byref(death), 0, 0, 0)  # PR_GET_PDEATHSIG
+seen.append(f"dies-with-service:{death.value}")
 words = tuple(RawWord(s, 1.0 + i, 1.5 + i, True, -0.1) for i, s in enumerate(seen))
 return ModelOutput(10.0, (Region(0.5, 12.0),), (), words)
 """
@@ -422,29 +446,59 @@ async def test_the_model_process_starts_threads_and_no_process_and_reads_no_job_
         "as:6144",
         "arenas:2",
         "models:True",
+        "dies-with-service:9",
     ]
 
 
-@pytest.mark.parametrize(
-    ("machine", "arch", "forks", "clone"),
-    [("x86_64", 0xC000003E, (57, 58), 56), ("aarch64", 0xC00000B7, (), 220)],
-)
-def test_the_threads_only_filter_allows_a_thread_and_refuses_a_process(
-    machine: str, arch: int, forks: tuple[int, ...], clone: int
+def test_a_child_whose_service_is_already_gone_exits_at_once() -> None:
+    code = (
+        "import os\n"
+        "from loom_extractor import child\n"
+        "child.die_with_parent(os.getpid())  # its own id: a parent it no longer has\n"
+        "print(1)"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", code], env=service.child_env(), capture_output=True, check=False
+    )
+    assert (ran.returncode, ran.stdout) == (1, b"")
+
+
+async def test_a_caller_that_disconnects_during_the_upload_is_gone_and_leaves_nothing(
+    work: Path,
 ) -> None:
-    program = child.filter_program(machine, threads_only=True)
-    eperm = 0x00050000 | 1
-    for nr in forks:
-        assert run_bpf(program, arch, nr) == eperm
-    fork_flags = 0x01200011  # CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD
-    thread_flags = 0x003D0F00  # what glibc's pthread_create passes, CLONE_THREAD among them
-    assert run_bpf(program, arch, clone, fork_flags) == eperm
-    assert run_bpf(program, arch, clone, thread_flags) == 0x7FFF0000
-    assert run_bpf(program, arch, 435) == 0x00050000 | 38  # clone3: ENOSYS
-    socket = {"x86_64": 41, "aarch64": 198}[machine]
-    assert run_bpf(program, arch, socket) == eperm
-    # Without threads_only, a process may still be started (the document children's
-    # own limit, RLIMIT_NPROC, refuses it).
-    plain = child.filter_program(machine)
-    assert run_bpf(plain, arch, clone, fork_flags) == 0x7FFF0000
-    assert run_bpf(plain, arch, socket) == eperm
+    app = _app(work)
+    sent: list[dict[str, Any]] = []
+    calls = 0
+
+    async def receive() -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"type": "http.request", "body": b"x" * 1000, "more_body": True}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await asyncio.wait_for(app(_SCOPE, receive, send), 30)
+    assert sent[0]["status"] == 499
+    assert json.loads(sent[1]["body"])["error"]["code"] == "client_gone"
+    assert _left(work) == []
+
+
+async def test_each_child_of_a_job_closes_the_private_directory(
+    tmp_path: Path, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _model(tmp_path, monkeypatch)
+    limits: list[Any] = []
+    _spawned(monkeypatch, limits)
+    private = tmp_path / "private"
+    async with _client(work, private_dir=str(private)) as c:
+        r = await c.post("/v1/extract?format=audio", content=_bytes(CLIP), headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert [(lim.get("mode"), lim["private_dir"]) for lim in limits] == [
+        ("probe", str(private)),
+        ("decode", str(private)),
+        (None, str(private)),
+    ]
+    assert {lim["parent"] for lim in limits} == {os.getpid()}

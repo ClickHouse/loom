@@ -163,4 +163,6 @@ call while it runs is answered `429 busy`.
 | `LOOM_EXTRACTOR_STT_MAX_BYTES`         | `2147483648` | the largest media accepted, 1 MiB to 16 GiB                                    |
 | `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`   | `6144`       | a model process's address space: at least 6,144 up to 7,200 s, 8,192 past that |
 
-The decode children keep `LOOM_EXTRACTOR_MEMORY_MB` as their address space.
+The decode children keep `LOOM_EXTRACTOR_MEMORY_MB` as their address space. The
+work directory may not lie at, above or under the models directory or one
+Python loads from, since a job's children read those.

@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import platform
+import signal
 import site
 import struct
 import sys
@@ -31,6 +32,7 @@ from loom_extractor.source import ExtractionError, Options, extract
 
 EXIT_REFUSED = 3
 EXIT_RESOURCE_LIMIT = 4
+_PR_SET_PDEATHSIG = 1
 _PR_SET_DUMPABLE = 4
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_SECCOMP = 22
@@ -47,6 +49,16 @@ def no_new_privileges() -> None:
     """No exec from this process or its children gains privileges (setuid, file
     capabilities). Kept across fork and exec."""
     _prctl(_PR_SET_NO_NEW_PRIVS, 1, "PR_SET_NO_NEW_PRIVS")
+
+
+def die_with_parent(parent: int) -> None:
+    """Linux: this process is killed when the service that started it (`parent`)
+    ends, so it does not outlive a service killed before it could stop it: outside a
+    container, whose PID namespace would end with the service, nothing else would.
+    One whose parent is already gone exits at once."""
+    _prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, "PR_SET_PDEATHSIG")
+    if os.getppid() != parent:
+        os._exit(1)
 
 
 def no_dump() -> None:

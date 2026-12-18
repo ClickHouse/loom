@@ -175,7 +175,10 @@ os._exit(1)
 def refuse_unconfinable_stt(config: Config) -> None:
     """The transcriber's children need Linux with Landlock and a socket filter for the
     machine, and a throwaway child must confine itself as the model process does
-    (threads allowed, no process)."""
+    (threads allowed, no process). As Landlock only allows, a job's files stay closed
+    to its children only outside every directory they read (`child.import_roots`,
+    `child.LINUX_READS`, the models directory), and a private directory stays closed
+    only outside the models directory."""
     stt = config.stt
     assert stt is not None
     prefix = "the transcriber needs Linux with Landlock and seccomp"
@@ -187,11 +190,26 @@ def refuse_unconfinable_stt(config: Config) -> None:
         socket_filter(platform.machine())
     except OSError as e:
         raise SystemExit(f"{prefix}: {e}") from e
-    _, env = service.child_command("loom_extractor", {})
+    work = os.path.realpath(stt.work_dir)
+    for read in sorted({*import_roots(service._PACKAGE_ROOT), *LINUX_READS, str(stt.models_dir)}):
+        held = os.path.realpath(read)
+        if os.path.commonpath([work, held]) in (work, held):
+            raise SystemExit(
+                f"LOOM_EXTRACTOR_STT_WORK_DIR ({stt.work_dir}) overlaps {read}, which a job's "
+                "children read; put the work directory in a directory of its own"
+            )
+    if config.private_dir:
+        private, models = os.path.realpath(config.private_dir), os.path.realpath(stt.models_dir)
+        if os.path.commonpath([private, models]) == models:
+            raise SystemExit(
+                f"LOOM_EXTRACTOR_PRIVATE_DIR ({config.private_dir}) lies inside "
+                f"LOOM_EXTRACTOR_STT_MODELS_DIR ({stt.models_dir}), which every model process "
+                "reads; put the private data elsewhere"
+            )
     probe = subprocess.run(
         [sys.executable, "-B", "-s", "-P", "-c", _CONFINED_AS_MODEL, str(stt.models_dir)],
         cwd="/",
-        env=env,
+        env=service.child_env(),
         capture_output=True,
         text=True,
         check=False,
@@ -276,7 +294,7 @@ def main() -> None:
         _serve(config, port, declared)
 
 
-def _serve(config: Config, port: int, declared: Declared | None = None) -> None:
+def _serve(config: Config, port: int, declared: Declared | None) -> None:
     app = create_app(config, declared)
     uvicorn.run(
         app,

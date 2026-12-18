@@ -18,11 +18,15 @@ the International Phonetic Association" (1912) and Aesop's "The Ant and the Gras
 text; each word's start is placed within its sentence's synthesized span in proportion to its characters, so word times
 are checked against it by their median error, not one by one.
 
-To write them again, unpack a speech synthesis model the synthesis package reads with an English lexicon, install the
-`transcriber` extra, and run:
+The voices are speakers 3 and 16 of the Kokoro-82M v1.0 speech synthesis model (Apache License 2.0), as the
+`kokoro-int8-multi-lang-v1_0.tar.bz2` archive of the sherpa-onnx `tts-models` release packages it: `model.int8.onnx`,
+`voices.bin`, `tokens.txt`, `espeak-ng-data/` and `lexicon-us-en.txt`. The clips are Apache License 2.0, as the rest of
+this repository ([the bundled clip's note](../../../extractor/loom_extractor/stt/fixtures/README.md)).
+
+To write them again, unpack that archive, install the `transcriber` extra, and run:
 
 ```bash
-python tests/fixtures/media/make_clips.py --voices <model directory>
+python tests/fixtures/media/make_clips.py --voices <the unpacked directory>
 ```
 
 The output depends on the model and on the encoder build, so a rewrite changes every file.

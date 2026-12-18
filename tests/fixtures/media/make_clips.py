@@ -190,7 +190,7 @@ def main() -> None:
     # The dialogue ships in the package: the transcriber checks itself on it at start.
     BUNDLED.mkdir(parents=True, exist_ok=True)
     write_opus(BUNDLED / "two_speakers_60s.opus", speech, 24_000)
-    (BUNDLED / "two_speakers_60s.json").write_text(json.dumps(reference, indent=1) + "\n")
+    (BUNDLED / "two_speakers_60s.json").write_text(json.dumps(reference, indent=2) + "\n")
     write_opus(HERE / "music_10min.opus", music(600.0), 12_000)
     write_video(HERE / "talk_with_frames.mp4", speech)
     write_truncated(HERE / "truncated.m4a", speech)

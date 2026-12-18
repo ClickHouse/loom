@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 
 import pytest
 
@@ -90,6 +91,46 @@ def test_a_word_takes_the_speaker_it_overlaps_most_else_the_nearest_else_the_las
     words = [_word("a", 1.0), _word("b", 4.9, 5.6), _word("c", 9.5), _word("d", 20.0)]
     assert transcript.assign_speakers(words, found) == [0, 1, 1, 1]
     assert transcript.assign_speakers(words, []) == [None, None, None, None]
+
+
+def _every_segment(words: list[RawWord], found: list[SpeakerSegment]) -> list[int | None]:
+    """`assign_speakers` as its rule reads, each word against every segment."""
+
+    def gap(w: RawWord, s: SpeakerSegment) -> float:
+        return max(s.start - w.end, w.start - s.end)
+
+    out: list[int | None] = []
+    for w in words:
+        overlaps = [(min(w.end, s.end) - max(w.start, s.start), s.cluster) for s in found]
+        best = max(overlaps, key=lambda o: o[0], default=(0.0, None))
+        who = best[1] if best[0] > 0 else None
+        near = min(found, key=lambda s: gap(w, s), default=None)
+        if who is None and near is not None and gap(w, near) <= transcript.NEAREST_S:
+            who = near.cluster
+        out.append(who if who is not None else (out[-1] if out else None))
+    return out
+
+
+def _spans(rng: random.Random, n: int, longest: float) -> list[tuple[float, float]]:
+    out = []
+    for _ in range(n):
+        start = round(rng.uniform(0, 300), 2)
+        out.append((start, round(start + rng.choice((0.0, rng.uniform(0, longest))), 2)))
+    return out
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_speakers_and_speech_found_by_bisection_match_every_segment_read(seed: int) -> None:
+    rng = random.Random(seed)
+    found = sorted(
+        (SpeakerSegment(a, b, rng.randrange(4)) for a, b in _spans(rng, 60, 20.0)),
+        key=lambda s: (s.start, s.end),
+    )
+    words = [_word(f"w{i}", a, b) for i, (a, b) in enumerate(sorted(_spans(rng, 300, 1.0)))]
+    assert transcript.assign_speakers(words, found) == _every_segment(words, found)
+    regions = [Region(a, b) for a, b in _spans(rng, 40, 8.0)]
+    voiced = [w for w in words if any(r.start - 0.2 <= w.start <= r.end + 0.2 for r in regions)]
+    assert transcript.guard(words, regions) == (voiced, len(words) - len(voiced))
 
 
 def test_speakers_are_labelled_by_first_appearance_and_a_brief_cluster_is_merged() -> None:

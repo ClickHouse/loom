@@ -551,7 +551,8 @@ no format from a transcriber's capabilities. The document mode never loads the d
 
 **A job.** The service spools the body into a directory of its own under `LOOM_EXTRACTOR_STT_WORK_DIR` (mode 0700, the
 file 0600, refused as `too_large` past `LOOM_EXTRACTOR_STT_MAX_BYTES`), then runs three children, each in its own
-session and process group, each inheriting one read-only descriptor and nothing else:
+session and process group, each inheriting one read-only descriptor and nothing else, and each killed by the kernel if
+the service ends first:
 
 1. A decode child probes the container: the media's first bytes name the demuxer (MP3, AAC, WAV, FLAC, Ogg, Matroska,
    MP4), which reads through Python's file object, never a path or a URL, so a playlist or a list that names other
@@ -578,10 +579,10 @@ confidence is the probability of its mean token log-probability. A transcript ov
 | decode child  | everything a document child is held to, and always the Landlock ruleset, so it reads no file of the work directory: the inherited descriptor is its one way to the body. Address space `LOOM_EXTRACTOR_MEMORY_MB`; CPU 30 s to probe (60 s of wall time) and 60 s plus 1 s per 20 s of the bound to decode; a file size of 0; no process and no thread, so the decoder runs on one thread; the decoder is imported only once all of this holds                                                                 |
 | model process | no socket, no new privilege, non-dumpable, and the Landlock ruleset with the models directory added; it may start threads and no process (its seccomp filter refuses `fork`, `vfork` and a `clone` without `CLONE_THREAD`, and answers `clone3` with ENOSYS so the C library falls back to `clone`). Address space `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`, with two malloc arenas so threads reserve little of it; CPU three times the media's length plus 300 s; it confines itself before it reads its request |
 
-A job's deadline is the media's length times `deadline_factor` (from 0.1 to 4, 1 by default) plus 240 s, under the
-server's own slack on such a call; past it the answer is `503 timeout`. One job runs per slot
-(`LOOM_EXTRACTOR_CONCURRENCY`), and a call while every slot is taken is `429 busy` with `Retry-After`, since a job can
-hold its slot for an hour and a queued call would hold its caller's connection as long. Whatever ends a job (an
+A job's deadline is the media's length times `deadline_factor` (from 0.1 to 4, 1 by default) plus 240 s; past it the
+answer is `503 timeout`. One job runs per slot (`LOOM_EXTRACTOR_CONCURRENCY`), and a call while every slot is taken is
+`429 busy` with `Retry-After`, since a job can hold its slot for hours, up to its deadline, and a queued call would hold
+its caller's connection as long. Whatever ends a job (an
 answer, a refusal, the deadline, the caller's disconnect or a cancel), its children's process groups are killed and its
 directory is removed before the slot is freed, so the transcriber holds nothing of a caller's past the call. One log
 line a job names its id, format, media and speech seconds, speaker and word counts, outcome and wall time, never a file
@@ -590,7 +591,9 @@ name or a word.
 **The startup check.** The transcriber refuses to start (exit 78, as above) unless it runs on Linux with Landlock, a
 throwaway child confined as the model process starts a thread and cannot fork, each model file matches its pinned
 SHA-256 (`extractor/loom_extractor/stt/models.py`; the service never downloads one, the image build does), and the
-working directory is a writable directory, from which it removes the job directories a stopped process left. Then it
+working directory is a writable directory at, above or under no directory a child reads (Python's, the system's, the
+models), from which it removes the job directories a stopped process left. With `LOOM_EXTRACTOR_PRIVATE_DIR` both
+children close that directory as a document child does, and the models directory may not hold it. Then it
 transcribes its bundled clip (`extractor/loom_extractor/stt/fixtures/`, a synthesized minute of two voices reading
 public-domain text) under a call's limits and stops the start when a declared capability does not come back: two
 speakers of at least 5 s each, word times in order inside their turns with a median error against the reference of at

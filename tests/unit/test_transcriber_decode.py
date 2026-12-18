@@ -151,7 +151,8 @@ def test_the_decode_child_runs_under_its_limits_and_decodes_the_audio_stream_alo
 
     if child.landlock_abi() < 1:
         pytest.skip("this kernel has no Landlock")
-    limits = {"mode": "decode", "memory_bytes": 768 << 20, "cpu_s": 63, "max_samples": 16_000 * 90}
+    limits = {"mode": "decode", "memory_bytes": 768 << 20, "cpu_s": 63, "private_dir": ""}
+    limits["max_samples"] = 16_000 * 90
     ended = _child_run(MEDIA / "talk_with_frames.mp4", limits, tmp_path)
     assert ended.code == 0, ended.stderr
     stats = json.loads(ended.stderr.strip().splitlines()[-1])
@@ -165,7 +166,7 @@ def test_the_decode_child_answers_a_refusal_on_its_last_line(tmp_path: Path) -> 
 
     if child.landlock_abi() < 1:
         pytest.skip("this kernel has no Landlock")
-    limits = {"mode": "probe", "memory_bytes": 768 << 20, "cpu_s": 30}
+    limits = {"mode": "probe", "memory_bytes": 768 << 20, "cpu_s": 30, "private_dir": ""}
     ended = _child_run(MEDIA / "mislabelled.wav", limits, tmp_path)
     assert ended.code == service.child.EXIT_REFUSED
     with pytest.raises(service._Refused) as refused:

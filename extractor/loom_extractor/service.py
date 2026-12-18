@@ -41,13 +41,13 @@ import re
 import signal
 import struct
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
@@ -241,14 +241,43 @@ async def _watch_memory(pid: int, limit: int, stop: Callable[[], None]) -> None:
         await asyncio.sleep(_MEMORY_POLL_S)
 
 
+def child_env() -> dict[str, str]:
+    """A Linux or macOS child's whole environment: what Python needs to find this
+    package, and the native libraries' settings (`_NATIVE_ENV`)."""
+    return {"PYTHONPATH": _PACKAGE_ROOT, "PATH": os.defpath, "LC_ALL": "C.UTF-8", **_NATIVE_ENV}
+
+
 def child_command(module: str, limits: Mapping[str, object]) -> tuple[list[str], dict[str, str]]:
     """The argv and environment of a Linux or macOS child that runs `module`: no
     directory of its own on `sys.path` (`-P`), only its limits on its command line,
-    and no environment beyond what Python needs to find this package and the native
-    libraries' settings (`_NATIVE_ENV`)."""
-    argv = [sys.executable, "-B", "-s", "-P", "-m", module, json.dumps(limits)]
-    env = {"PYTHONPATH": _PACKAGE_ROOT, "PATH": os.defpath, "LC_ALL": "C.UTF-8", **_NATIVE_ENV}
-    return argv, env
+    and no environment beyond `child_env`."""
+    return [sys.executable, "-B", "-s", "-P", "-m", module, json.dumps(limits)], child_env()
+
+
+def stop_child(proc: asyncio.subprocess.Process) -> None:
+    """Kill a child started in its own session, with its process group (on Windows the
+    helper, whose job closes with it)."""
+    with contextlib.suppress(ProcessLookupError):
+        if sys.platform == "win32":
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+
+
+async def reap_child(proc: asyncio.subprocess.Process) -> None:
+    """A child still running when its call ends (a timeout, a cancel) is stopped, and
+    what it left in its pipes read so they close and `wait` returns, within a bound."""
+    if proc.returncode is not None:
+        return
+    stop_child(proc)
+    assert proc.stdout is not None and proc.stderr is not None
+    try:
+        async with asyncio.timeout(_REAP_S):
+            await asyncio.gather(proc.stdout.read(), proc.stderr.read())
+            await proc.wait()
+    except TimeoutError:
+        # The child is killed. Logging this request would reveal its existence.
+        pass
 
 
 async def run_child(config: Config, data: bytes, request: dict[str, object]) -> bytes:
@@ -289,6 +318,7 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
     )
     stdin, stdout, stderr = proc.stdin, proc.stdout, proc.stderr
     assert stdin is not None and stdout is not None and stderr is not None
+    stop = functools.partial(stop_child, proc)
 
     async def feed() -> None:
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
@@ -296,13 +326,6 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
             stdin.write(data)
             await stdin.drain()
             stdin.close()
-
-    def stop() -> None:
-        with contextlib.suppress(ProcessLookupError):
-            if sys.platform == "win32":
-                proc.kill()  # Closing the helper also closes its job.
-            else:
-                os.killpg(proc.pid, signal.SIGKILL)
 
     async def run() -> tuple[bytes | None, int]:
         _, out, _ = await asyncio.gather(
@@ -322,17 +345,7 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
     finally:
         if memory is not None and not memory.done():
             memory.cancel()
-        # On a timeout or a cancel the child is still running: it is stopped, and what
-        # it left in the pipes read so they close and `wait` returns, within a bound.
-        if proc.returncode is None:
-            stop()
-            try:
-                async with asyncio.timeout(_REAP_S):
-                    await asyncio.gather(stdout.read(), stderr.read())
-                    await proc.wait()
-            except TimeoutError:
-                # The child is killed. Logging this request would reveal its existence.
-                pass
+        await reap_child(proc)  # on a timeout or a cancel the child is still running
     if memory is not None and memory.done() and not memory.cancelled():
         raise _Refused("resource_limit", "the extraction ran out of its memory limit")
     if out is None:
@@ -358,13 +371,37 @@ async def _disconnected(request: Request) -> None:
         pass
 
 
+async def unless_disconnected[T](request: Request, work: Awaitable[T]) -> T:
+    """`work`'s result, run beside a watch on the connection once the body is read; on
+    a disconnect first, `work` is cancelled, which stops what it started, before
+    ClientDisconnect is raised, so nothing of it runs on once the slot is given back."""
+    job = asyncio.ensure_future(work)
+    gone = asyncio.ensure_future(_disconnected(request))
+    try:
+        await asyncio.wait({job, gone}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        # The caller left, or this handler was cancelled.
+        gone.cancel()
+        if not job.done():
+            job.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await job
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError  # the handler's own cancel goes on
+    if job.cancelled():
+        raise ClientDisconnect
+    return job.result()
+
+
 def create_app(config: Config, declared: Declared | None = None) -> Starlette:
     """The service's routes: the document parsers', or with `config.stt` the
-    transcriber's (`stt.app`), serving what `declared` holds."""
+    transcriber's (`stt.app`), serving what its start `declared`."""
     if config.stt is not None:
-        from loom_extractor.stt import app, profiles
+        from loom_extractor.stt import app
 
-        return app.create(config, declared or profiles.Declared({}))
+        assert declared is not None, "the transcriber serves what its start declared"
+        return app.create(config, declared)
     slots = asyncio.Semaphore(config.concurrency)
     authorized = authorizer(config.token)
 
@@ -408,27 +445,13 @@ def create_app(config: Config, declared: Declared | None = None) -> Starlette:
                 body += chunk
                 if len(body) > config.max_bytes:
                     return _error(422, "too_large", f"the source is over {config.max_bytes} bytes")
-            extraction = asyncio.ensure_future(
-                run_child(config, bytes(body), {"format": fmt, "name": name, "options": params})
+            extraction = run_child(
+                config, bytes(body), {"format": fmt, "name": name, "options": params}
             )
-            gone = asyncio.ensure_future(_disconnected(request))
             try:
-                await asyncio.wait({extraction, gone}, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                # The caller left, or this handler was cancelled: the child is stopped
-                # before the slot is given back, so no second child runs beside it.
-                gone.cancel()
-                if not extraction.done():
-                    extraction.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await extraction
-                    task = asyncio.current_task()
-                    if task is not None and task.cancelling():
-                        raise asyncio.CancelledError  # the handler's own cancel goes on
-            if extraction.cancelled():
+                out = await unless_disconnected(request, extraction)
+            except ClientDisconnect:
                 return _error(499, "client_gone", "the caller disconnected")
-            try:
-                out = extraction.result()
             except _Refused as e:
                 return _error(422, e.code, str(e))
         return Response(out, media_type="application/json")

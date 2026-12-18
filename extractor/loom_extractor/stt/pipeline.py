@@ -2,9 +2,9 @@
 decode child's probe and PCM, the model process's words, and the artifact.
 
 Every child starts in its own session from `service.child_command`, inherits one
-read-only descriptor (the media, or the PCM) and nothing else, and its process group
-is killed in a `finally` whatever ended the job: an answer, a refusal, the deadline,
-the caller's disconnect or a cancel.
+read-only descriptor (the media, or the PCM) and nothing else, dies with the service
+(`child.die_with_parent`), and its process group is killed in a `finally` whatever
+ended the job: an answer, a refusal, the deadline, the caller's disconnect or a cancel.
 """
 
 from __future__ import annotations
@@ -25,7 +25,14 @@ from typing import Any
 from starlette.requests import Request
 
 from loom_extractor import child
-from loom_extractor.service import _REAP_S, Config, _drain, _Refused, child_command
+from loom_extractor.service import (
+    Config,
+    _drain,
+    _Refused,
+    child_command,
+    reap_child,
+    stop_child,
+)
 from loom_extractor.stt import diarize, transcript
 from loom_extractor.stt.decode import SAMPLE_RATE, Probe
 from loom_extractor.stt.model import MAX_OUTPUT_BYTES, MIN_SPEECH_S, ModelOutput, ModelRequest
@@ -34,8 +41,7 @@ from loom_extractor.stt.profiles import FormatCaps
 
 _DECODE_MODULE = "loom_extractor.stt.decode"  # tests point these at stub modules
 _MODEL_MODULE = "loom_extractor.stt.model"
-# Under the server's own slack on a media call, so the transcriber answers first.
-DEADLINE_SLACK_S = 240.0
+DEADLINE_SLACK_S = 240.0  # a job's deadline past its media's length times deadline_factor
 PROBE_CPU_S = 30
 PROBE_WALL_S = 60.0
 MODEL_CPU_FACTOR = 3.0  # the model process's CPU seconds per media second, plus slack
@@ -117,8 +123,8 @@ async def _run(
 ) -> _Ended:
     """A child of `module` with `fd` inherited, `stdin` fed and `env` over the child
     environment, its stdout kept or written to the file `stdout`; past `stdout_cap`
-    bytes the child is stopped."""
-    argv, base = child_command(module, {**limits, "fd": fd})
+    bytes the child is stopped. The child learns this process's id to die with it."""
+    argv, base = child_command(module, {**limits, "fd": fd, "parent": os.getpid()})
     env = {**base, **(env or {})}
     proc = await asyncio.create_subprocess_exec(
         *argv,
@@ -132,10 +138,6 @@ async def _run(
     )
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
     pipe_in, pipe_out, pipe_err = proc.stdin, proc.stdout, proc.stderr
-
-    def stop() -> None:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
 
     async def feed() -> None:
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
@@ -157,7 +159,7 @@ async def _run(
             while chunk := await pipe_out.read(_CHUNK):
                 size += len(chunk)
                 if size > stdout_cap:
-                    stop()
+                    stop_child(proc)
                     await _drain(pipe_out)
                     return b"", True
                 if sink is None:
@@ -175,14 +177,7 @@ async def _run(
         _, (out, over), err = await asyncio.gather(feed(), read(), tail())
         return _Ended(await proc.wait(), err, out, over)
     finally:
-        if proc.returncode is None:
-            stop()
-            # What the stopped child left in its pipes is read, so they close and `wait`
-            # returns within a bound.
-            with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(_REAP_S):
-                    await asyncio.gather(pipe_out.read(), pipe_err.read())
-                    await proc.wait()
+        await reap_child(proc)
 
 
 def _last_line(stderr: bytes) -> dict[str, Any]:
@@ -213,8 +208,17 @@ def _decode_answer(ended: _Ended) -> dict[str, Any]:
     return doc
 
 
+def _decode_limits(config: Config, mode: str, cpu_s: int) -> dict[str, Any]:
+    return {
+        "mode": mode,
+        "memory_bytes": config.memory_mb << 20,
+        "cpu_s": cpu_s,
+        "private_dir": config.private_dir,
+    }
+
+
 async def _probe(config: Config, job: Job) -> Probe:
-    limits = {"mode": "probe", "memory_bytes": config.memory_mb << 20, "cpu_s": PROBE_CPU_S}
+    limits = _decode_limits(config, "probe", PROBE_CPU_S)
     fd = os.open(job.media, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         async with asyncio.timeout(PROBE_WALL_S):
@@ -232,12 +236,8 @@ async def _probe(config: Config, job: Job) -> Probe:
 async def _decode(config: Config, job: Job, *, bound: int) -> float:
     """The first audio stream into `job.pcm`; its length in seconds."""
     max_samples = bound * SAMPLE_RATE
-    limits = {
-        "mode": "decode",
-        "memory_bytes": config.memory_mb << 20,
-        "cpu_s": 60 + math.ceil(bound / 20),
-        "max_samples": max_samples,
-    }
+    limits = _decode_limits(config, "decode", 60 + math.ceil(bound / 20))
+    limits["max_samples"] = max_samples
     fd = os.open(job.media, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         ended = await _run(
@@ -263,6 +263,7 @@ async def _model(config: Config, job: Job, request: ModelRequest) -> ModelOutput
         "models_dir": str(stt.models_dir),
         "memory_bytes": stt.model_memory_mb << 20,
         "cpu_s": math.ceil(request.seconds * MODEL_CPU_FACTOR) + MODEL_CPU_SLACK_S,
+        "private_dir": config.private_dir,
     }
     fd = os.open(job.pcm, os.O_RDONLY | os.O_NOFOLLOW)
     try:
@@ -272,11 +273,14 @@ async def _model(config: Config, job: Job, request: ModelRequest) -> ModelOutput
         )
     finally:
         os.close(fd)
+    # An answer past its bound is checked first: the child stopped for it was killed.
+    if ended.over:
+        raise RuntimeError("the model process answered past its bound")
     if _resource_ended(ended.code):
         raise _Refused("resource_limit", "the model reached its CPU or memory limit")
-    if ended.code != 0 or ended.over:
+    if ended.code != 0:
         raise RuntimeError("the model process failed")
-    return ModelOutput.of(ended.stdout, seconds=request.seconds)
+    return await asyncio.to_thread(ModelOutput.of, ended.stdout, seconds=request.seconds)
 
 
 async def run_job(
@@ -304,6 +308,14 @@ async def run_job(
             out = await _model(config, job, request)
     except TimeoutError as e:
         raise DeadlineExceeded from e
+    return await asyncio.to_thread(_assemble, fmt, probe, caps, opts, seconds, out)
+
+
+def _assemble(
+    fmt: str, probe: Probe, caps: FormatCaps, opts: JobOptions, seconds: float, out: ModelOutput
+) -> Transcribed:
+    """The artifact of a model process's answer. Run off the event loop: an answer
+    within `ModelOutput.of`'s bounds can still take a while to assemble."""
     if out.speech_seconds < MIN_SPEECH_S:
         raise _Refused("no_speech", "no speech was found")
     words, dropped = transcript.guard(out.words, out.regions)

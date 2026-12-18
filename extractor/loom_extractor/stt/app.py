@@ -17,22 +17,21 @@ directory is removed whatever ends the call.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
 
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from loom_extractor.service import (
     CONTRACT_VERSION,
     Config,
-    _disconnected,
     _error,
     _Refused,
     authorizer,
+    unless_disconnected,
 )
 from loom_extractor.stt import options, pipeline
 from loom_extractor.stt.profiles import Declared
@@ -87,29 +86,6 @@ def create(config: Config, declared: Declared) -> Starlette:
             }
         )
 
-    async def _job(
-        request: Request, job: pipeline.Job, fmt: str, opts: options.JobOptions
-    ) -> pipeline.Transcribed | None:
-        """The job's result, or None when the caller disconnected: once the body is in,
-        the job runs beside a watch on the connection, and on a disconnect it is
-        cancelled, and its process groups killed, before the slot is given back."""
-        await pipeline.spool(request, job.media, cap=stt.max_bytes)
-        caps = declared.formats[fmt]
-        work = asyncio.ensure_future(pipeline.run_job(config, job, fmt, opts, caps))
-        gone = asyncio.ensure_future(_disconnected(request))
-        try:
-            await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            gone.cancel()
-            if not work.done():
-                work.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await work
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    raise asyncio.CancelledError  # the handler's own cancel goes on
-        return None if work.cancelled() else work.result()
-
     async def _transcribe_request(request: Request) -> Response:
         if not authorized(request):
             return _error(401, "unauthorized", "a valid bearer token is required")
@@ -132,12 +108,16 @@ def create(config: Config, declared: Declared) -> Starlette:
             started, code = time.monotonic(), "extractor_error"
             done: pipeline.Transcribed | None = None
             try:
-                done = await _job(request, job, fmt, opts)
-                if done is None:
-                    code = "client_gone"
-                    return _error(499, "client_gone", "the caller disconnected")
+                await pipeline.spool(request, job.media, cap=stt.max_bytes)
+                # Once the body is in, a disconnect cancels the job and kills its
+                # children before the slot is given back.
+                work = pipeline.run_job(config, job, fmt, opts, declared.formats[fmt])
+                done = await unless_disconnected(request, work)
                 code = "ok"
                 return Response(done.artifact, media_type="application/json")
+            except ClientDisconnect:  # during the upload or the job
+                code = "client_gone"
+                return _error(499, "client_gone", "the caller disconnected")
             except _Refused as e:
                 code = e.code
                 return _error(422, e.code, str(e))

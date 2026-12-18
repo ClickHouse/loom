@@ -6,12 +6,13 @@ writes the first audio stream to stdout as mono 16 kHz s16le PCM. Either writes 
 result (`Probe`, `DecodeStats`) or a refusal (`{"error": {"code", "message"}}`, exit
 3) as the last line of stderr.
 
-It confines itself as a document child does (no socket, no new privilege, Landlock
-reads, no process and no thread, its memory, CPU and file limits) before it imports
-the decoder. The container is opened with a named demuxer, so the decoder never
-guesses one (a playlist or a list that names other files), through Python's file
-object, never a URL. Every stream's decoder is held to the audio decoders
-(`AUDIO_DECODERS`), so no video decoder opens, not even while the streams are probed.
+It dies with the service (`child.die_with_parent`) and confines itself as a document
+child does (no socket, no new privilege, Landlock reads, no process and no thread, its
+memory, CPU and file limits) before it imports the decoder. The container is opened
+with a named demuxer, so the decoder never guesses one (a playlist or a list that
+names other files), through Python's file object, never a URL. Every stream's decoder
+is held to the audio decoders (`AUDIO_DECODERS`), so no video decoder opens, not even
+while the streams are probed.
 """
 
 from __future__ import annotations
@@ -112,7 +113,7 @@ class Probe:
 
 @dataclass(frozen=True)
 class DecodeStats:
-    streams_decoded: tuple[int, ...]  # exactly (audio_index,)
+    streams_decoded: tuple[int, ...]  # the streams whose packets were decoded
     samples: int
     vm_peak_kb: int
     limits: Mapping[str, int]  # RLIMIT_AS, CPU, FSIZE and NPROC as set
@@ -182,6 +183,7 @@ def decode(fd: int, out: BinaryIO, *, max_samples: int) -> DecodeStats:
 
     container, _ = open_container(fd)
     written = 0
+    decoded: set[int] = set()
 
     def write(frames: list[av.AudioFrame]) -> None:
         nonlocal written
@@ -189,7 +191,7 @@ def decode(fd: int, out: BinaryIO, *, max_samples: int) -> DecodeStats:
             written += pcm.samples
             if written > max_samples:
                 raise Refused("too_long", "the audio is longer than its bound")
-            out.write(bytes(pcm.planes[0])[: pcm.samples * 2])
+            out.write(memoryview(pcm.planes[0])[: pcm.samples * 2])
 
     with container:
         stream = container.streams.audio[0]
@@ -200,14 +202,15 @@ def decode(fd: int, out: BinaryIO, *, max_samples: int) -> DecodeStats:
         resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
         try:
             for packet in container.demux(stream):
+                if packet.size:  # the last packet, empty, only flushes the decoder
+                    decoded.add(packet.stream_index)
                 for frame in packet.decode():
                     write(resampler.resample(frame))
             write(resampler.resample(None))
         except (av.FFmpegError, ValueError) as e:
             raise Refused("corrupt", f"the audio does not decode: {type(e).__name__}") from e
-        index = stream.index
     out.flush()
-    return DecodeStats((index,), written, _vm_peak_kb(), _limits())
+    return DecodeStats(tuple(sorted(decoded)), written, _vm_peak_kb(), _limits())
 
 
 def _result(doc: Mapping[str, Any]) -> None:
@@ -217,7 +220,8 @@ def _result(doc: Mapping[str, Any]) -> None:
 
 def main(argv: list[str]) -> int:
     limits = json.loads(argv[1])
-    child.confine(landlock=True)
+    child.die_with_parent(limits["parent"])
+    child.confine(limits["private_dir"], landlock=True)
     child.limit(limits["memory_bytes"], limits["cpu_s"])
     import av.logging
 

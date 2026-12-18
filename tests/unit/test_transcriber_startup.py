@@ -158,6 +158,38 @@ def test_a_machine_without_landlock_or_linux_refuses_the_transcriber(
         entry.refuse_unconfinable_stt(config)
 
 
+@pytest.mark.parametrize(
+    ("work", "named"),
+    [
+        ("models/work", r"WORK_DIR \(.*/models/work\) overlaps .*/models, which a job's children"),
+        ("", r"WORK_DIR \(.*\) overlaps .*/models, which a job's children read"),
+        ("/etc/loom-work", r"WORK_DIR \(/etc/loom-work\) overlaps /etc, which a job's children"),
+    ],
+)
+def test_a_work_directory_a_child_could_read_refuses_the_transcriber(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: str, named: str
+) -> None:
+    """Landlock only allows: a work directory at, above or under a directory a job's
+    children read (the models, the system's, Python's) would hold its media open to them."""
+    monkeypatch.setattr(entry.sys, "platform", "linux")
+    monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
+    monkeypatch.setattr(entry, "socket_filter", lambda machine: (0, ()))
+    env = _env(tmp_path) | {"LOOM_EXTRACTOR_STT_WORK_DIR": str(tmp_path / work)}
+    with pytest.raises(SystemExit, match=named):
+        entry.refuse_unconfinable_stt(service.Config.from_env(env))
+
+
+def test_a_private_directory_inside_the_models_one_refuses_the_transcriber(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(entry.sys, "platform", "linux")
+    monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
+    monkeypatch.setattr(entry, "socket_filter", lambda machine: (0, ()))
+    env = _env(tmp_path) | {"LOOM_EXTRACTOR_PRIVATE_DIR": str(tmp_path / "models" / "mine")}
+    with pytest.raises(SystemExit, match="lies inside LOOM_EXTRACTOR_STT_MODELS_DIR"):
+        entry.refuse_unconfinable_stt(service.Config.from_env(env))
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Landlock and seccomp are Linux's")
 def test_a_child_confined_as_the_model_process_starts_threads_and_no_process(
     tmp_path: Path,

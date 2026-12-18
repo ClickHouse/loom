@@ -3,9 +3,10 @@
 inherited at `limits["fd"]` and the request (`ModelRequest`) as JSON on stdin. It
 writes `ModelOutput` as JSON to stdout and exits 0.
 
-Before it reads stdin it confines itself as a decode child does (no socket, no new
-privilege, Landlock reads of what Python loads it from and the models directory)
-and may start threads but no process, under its own address-space and CPU limits.
+Before it reads stdin it arranges to die with the service and confines itself as a
+decode child does (no socket, no new privilege, Landlock reads of what Python loads it
+from and the models directory), and may start threads but no process, under its own
+address-space and CPU limits.
 It works on PCM alone: voice activity regions, whole-file speaker clustering, then
 recognition with word times. The diarizer is freed before the recognizer loads, so
 the peak is the larger of the two plus the PCM.
@@ -138,8 +139,9 @@ def run(request: ModelRequest, fd: int) -> ModelOutput:
 
     with mmap.mmap(fd, 0, prot=mmap.PROT_READ) as pcm:
         samples = np.frombuffer(pcm, dtype=np.int16)
-        audio = samples.astype(np.float32) / 32768.0
+        audio = samples.astype(np.float32)
         del samples  # the map closes only once nothing views it
+    audio *= 1 / 32768  # in place: a second copy of the recording would count against RLIMIT_AS
     regions = vad.speech_regions(audio, request.models_dir)
     speech = sum(r.end - r.start for r in regions)
     if speech < MIN_SPEECH_S:
@@ -160,7 +162,10 @@ def _resource_fault(e: BaseException) -> bool:
 
 def main(argv: list[str]) -> int:
     limits = json.loads(argv[1])
-    child.confine(landlock=True, reads=(limits["models_dir"],), threads_only=True)
+    child.die_with_parent(limits["parent"])
+    child.confine(
+        limits["private_dir"], landlock=True, reads=(limits["models_dir"],), threads_only=True
+    )
     child.limit(limits["memory_bytes"], limits["cpu_s"], nproc=False)
     request = ModelRequest(**json.loads(sys.stdin.buffer.read()))
     try:

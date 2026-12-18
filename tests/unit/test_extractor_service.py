@@ -660,6 +660,35 @@ def test_a_machine_with_no_socket_filter_refuses_to_extract(
         child.confine()
 
 
+@pytest.mark.parametrize(
+    ("machine", "arch", "forks", "clone"),
+    [("x86_64", 0xC000003E, (57, 58), 56), ("aarch64", 0xC00000B7, (), 220)],
+)
+def test_the_threads_only_filter_allows_a_thread_and_refuses_a_process(
+    machine: str, arch: int, forks: tuple[int, ...], clone: int
+) -> None:
+    """The transcriber's model process: it may start threads, and no process."""
+    from loom_extractor import child
+    from tests.fixtures.bpf import run_bpf
+
+    program = child.filter_program(machine, threads_only=True)
+    eperm = 0x00050000 | 1
+    for nr in forks:
+        assert run_bpf(program, arch, nr) == eperm
+    fork_flags = 0x01200011  # CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD
+    thread_flags = 0x003D0F00  # what glibc's pthread_create passes, CLONE_THREAD among them
+    assert run_bpf(program, arch, clone, fork_flags) == eperm
+    assert run_bpf(program, arch, clone, thread_flags) == 0x7FFF0000
+    assert run_bpf(program, arch, 435) == 0x00050000 | 38  # clone3: ENOSYS
+    socket = {"x86_64": 41, "aarch64": 198}[machine]
+    assert run_bpf(program, arch, socket) == eperm
+    # Without threads_only, a process may still be started (the document children's
+    # own limit, RLIMIT_NPROC, refuses it).
+    plain = child.filter_program(machine)
+    assert run_bpf(plain, arch, clone, fork_flags) == 0x7FFF0000
+    assert run_bpf(plain, arch, socket) == eperm
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="the Seatbelt profile is macOS's")
 async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_home_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

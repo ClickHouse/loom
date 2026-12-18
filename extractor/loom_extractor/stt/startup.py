@@ -124,7 +124,7 @@ def check_capabilities(config: Config, declared: Declared) -> None:
         done = asyncio.run(_transcribe(config, opts, declared))
     except _Refused as e:
         raise SystemExit(f"the bundled clip was refused: {e.code}") from e
-    except Exception as e:  # any failure stops the start, which names it
+    except Exception as e:  # any failure of the clip must stop the start, which names it
         raise SystemExit(f"the bundled clip was refused: {type(e).__name__}") from e
     turns = json.loads(done.artifact)["transcript"]["turns"]
     reference = json.loads(REFERENCE.read_text())["turns"]

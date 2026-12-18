@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from typing import Any
 
@@ -35,8 +36,18 @@ def normalize(text: str) -> str:
     return "".join(_WORD.findall(text.lower()))
 
 
-def _in_regions(word: RawWord, regions: Sequence[Region], pad_s: float) -> bool:
-    return any(r.start - pad_s <= word.start <= r.end + pad_s for r in regions)
+def _spans(regions: Sequence[Region], pad_s: float) -> tuple[list[float], list[float]]:
+    """The regions widened by `pad_s` and merged where they meet, in time order: the
+    starts and the ends of disjoint spans, so a time is looked up by bisection."""
+    starts: list[float] = []
+    ends: list[float] = []
+    for r in sorted(regions, key=lambda r: r.start):
+        if ends and r.start - pad_s <= ends[-1]:
+            ends[-1] = max(ends[-1], r.end + pad_s)
+        else:
+            starts.append(r.start - pad_s)
+            ends.append(r.end + pad_s)
+    return starts, ends
 
 
 def _repeats(keys: Sequence[str], at: int, n: int) -> int:
@@ -54,7 +65,8 @@ def guard(
     """The words a recognizer heard rather than made up, and how many were dropped:
     each starting outside every speech region (with `pad_s`) is dropped, and a loop
     (an n-gram said REPEAT_MIN times or more in a row) keeps its first KEEP_REPEATS."""
-    voiced = [w for w in words if _in_regions(w, regions, pad_s)]
+    starts, ends = _spans(regions, pad_s)
+    voiced = [w for w in words if (i := bisect_right(starts, w.start)) and w.start <= ends[i - 1]]
     keys = [normalize(w.text) for w in voiced]
     kept: list[RawWord] = []
     at = 0
@@ -79,21 +91,38 @@ def confidence(word: RawWord) -> float | None:
     return min(1.0, max(0.0, math.exp(word.logprob)))
 
 
+def _gap(w: RawWord, s: SpeakerSegment) -> float:
+    return max(s.start - w.end, w.start - s.end)
+
+
 def assign_speakers(words: Sequence[RawWord], found: Sequence[SpeakerSegment]) -> list[int | None]:
     """Each word's speaker: the segment overlapping it most, else the nearest within
-    NEAREST_S, else the previous word's."""
+    NEAREST_S, else the previous word's. The segments are put in time order once, and
+    each word reads only those a bisection leaves, not all of them."""
+    segs = sorted(found, key=lambda s: (s.start, s.end))
+    starts = [s.start for s in segs]
+    latest: list[int] = []  # latest[i]: the first of segs[: i + 1] to end last
+    for i, s in enumerate(segs):
+        latest.append(i if not latest or s.end > segs[latest[-1]].end else latest[-1])
+    reach = [segs[i].end for i in latest]  # in ascending order
     out: list[int | None] = []
     for w in words:
-        best: tuple[float, int] | None = None
-        for s in found:
+        # Each segment before `lo` ends by the word's start and each from `hi` on starts
+        # at or after its end, so only those between can overlap it; the nearest is one
+        # of them, the one before `lo` that ends last, or the one at `hi`.
+        lo, hi = bisect_right(reach, w.start), bisect_left(starts, w.end)
+        who: int | None = None
+        most = 0.0
+        for s in segs[lo:hi]:
             overlap = min(w.end, s.end) - max(w.start, s.start)
-            if overlap > 0 and (best is None or overlap > best[0]):
-                best = (overlap, s.cluster)
-        if best is None:
-            near = min(found, key=lambda s: max(s.start - w.end, w.start - s.end), default=None)
-            if near is not None and max(near.start - w.end, w.start - near.end) <= NEAREST_S:
-                best = (0.0, near.cluster)
-        out.append(best[1] if best else (out[-1] if out else None))
+            if overlap > most:
+                most, who = overlap, s.cluster
+        if who is None:
+            near = ([segs[latest[lo - 1]]] if lo else []) + segs[lo : hi + 1]
+            best = min(near, key=lambda s: _gap(w, s), default=None)
+            if best is not None and _gap(w, best) <= NEAREST_S:
+                who = best.cluster
+        out.append(who if who is not None else (out[-1] if out else None))
     return out
 
 
