@@ -315,11 +315,12 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
-## The person erasure request
+## The speaker erasure request
 
-`erasure.request` with `scope_type` `speaker` changes in a later minor release, never in the
-release that first carries this notice ([removing something](./supported-versions.md#removing-something)).
-Its other scopes stay as they are. In that release:
+`erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
+release, never in the release that first carries this notice
+([removing something](./supported-versions.md#removing-something)). Its other scopes stay as they
+are. In that release:
 
 - MCP refuses the `speaker` scope, naming the dashboard's Erasures tab and
   `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
@@ -327,14 +328,20 @@ Its other scopes stay as they are. In that release:
 - A request carries the preview's `preview_id`, a `selection` holding only the documents left out
   and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
   the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
-- A request is confirmed only from a preview Loom still holds. A preview taken before the upgrade
-  (one saved with `loom erasure speaker preview --save` too) or more than 90 days before the
-  request answers `preview_stale`: preview again.
+- A request is confirmed only from a preview Loom still holds. A preview Loom no longer holds
+  answers `preview_stale`: one taken by an earlier release (one saved with
+  `loom erasure speaker preview --save` included), or one past the 90 days Loom keeps a preview.
+  Preview again.
 - A request also removes the person's words from the code-host, issue-tracker and wiki items and
   the code index rows the preview lists, which `selection` narrows as it narrows meeting and chat
   documents, and from the mirrored items of each source line that `mirrors` includes.
-- A request also erases, each whole, the rows its requester added to the preview from a search for
-  the person's identifiers, other than those `added_left_out` names.
+- A request also acts on the rows its requester added to the preview from a search for the
+  person's identifiers, other than those `added_left_out` names, as the preview's label for each
+  says: a row is erased whole, loses only the person's words, or, for a repository document, keeps
+  its current text and loses its earlier versions. A row matched by name only, or one outside what
+  the requester may erase, is left, and a held one waits for its hold's release. An added row whose
+  matched line changed since the preview answers `preview_stale`, unless the row was deleted since
+  or is a repository document.
 - A request also erases the derived documents and memories that quote the person, judged against
   the person's words in the items they record as their sources, and removes the earlier versions
   that quote the person from the derived records it keeps.

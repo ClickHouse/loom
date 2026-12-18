@@ -1204,6 +1204,12 @@ its mirrors, removes the copies.
 How the steps, suppression, holds and recovery work:
 [speaker erasure](../../architecture/speaker-erasure.md#the-erasure).
 
+**Announced changes.** In a later minor release, not the one that first carries this notice, MCP
+refuses `erasure.request` with `scope_type` `speaker`, and the request is built around the
+preview's `preview_id`, so that release refuses the request an earlier release's SDK or CLI
+sends, or one built by hand. The upgrade notes list every change:
+[the speaker erasure request](../../operations/upgrades.md#the-speaker-erasure-request).
+
 #### Words kept out after erasures
 
 A speaker erasure leaves one entry in each namespace it erased: it keeps the person's
@@ -1248,48 +1254,6 @@ sx_41a2c9e0b7d1`, or **Remove…** and type the entry id. The audit log records 
 
 A speaker erasure's **Details** links to the panel (**Words kept out**) when the erasure
 reached the selected namespace. How an entry is read and removed: [speaker erasure](../../architecture/speaker-erasure.md#words-kept-out).
-
-#### Announced changes to the request
-
-`erasure.request` with `scope_type` `speaker` changes in a later minor release, never in the
-release that first carries this notice ([upgrades](../../operations/upgrades.md#the-person-erasure-request)).
-Its other scopes stay as they are. In that release:
-
-- MCP refuses the `speaker` scope, naming the dashboard's Erasures tab and
-  `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
-  scopes stay callable over MCP.
-- A request carries the preview's `preview_id`, a `selection` holding only the documents left out
-  and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
-  the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
-- A request is confirmed only from a preview Loom still holds. A preview taken before the upgrade
-  (one saved with `loom erasure speaker preview --save` too) or more than 90 days before the
-  request answers `preview_stale`: preview again.
-- A request also removes the person's words from the code-host, issue-tracker and wiki items and
-  the code index rows the preview lists, which `selection` narrows as it narrows meeting and chat
-  documents, and from the mirrored items of each source line that `mirrors` includes.
-- A request also erases, each whole, the rows its requester added to the preview from a search for
-  the person's identifiers, other than those `added_left_out` names.
-- A request also erases the derived documents and memories that quote the person, judged against
-  the person's words in the items they record as their sources, and removes the earlier versions
-  that quote the person from the derived records it keeps.
-- `include_naming_decisions` also erases the derived documents and memories that only name the
-  person, not only decisions, and removes the earlier versions that name the person from the
-  derived records the erasure keeps.
-- A previewed turn removed since the preview refuses nothing unless its words moved into another
-  author's turn: the receipt reports it `already_removed`, or `erased` where a stored version
-  still held its words. Any other change to the person's previewed turns still answers
-  `preview_stale`.
-- No request is refused, and no erasure stops, for the number of the person's items.
-
-Two changes to the same flow in that release need no notice, and are listed here for its readers:
-
-- MCP stops serving `erasure.speaker_preview`, an experimental op: a person previews on the
-  dashboard's Erasures tab or with `loom erasure speaker preview`.
-- `erasure.export` takes a `speaker` scope, which MCP refuses from its first release.
-
-A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
-the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
-dashboard of that release send the new one.
 
 ## Checking whether a document was deleted
 

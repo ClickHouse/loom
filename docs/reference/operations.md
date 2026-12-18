@@ -112,9 +112,9 @@ Each change below is announced in the release notes of a minor release before th
 it ([removing something](../operations/supported-versions.md#removing-something)), and is not made
 yet:
 
-| Operation         | Change                                                                                                                                                                                                                                                                      | Notice                                                                             |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `erasure.request` | The `speaker` scope is refused over MCP, takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the person erasure request](../operations/upgrades.md#the-person-erasure-request) |
+| Operation         | Change                                                                                                                                                                                                                                                                      | Notice                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `erasure.request` | The `speaker` scope is refused over MCP, takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the speaker erasure request](../operations/upgrades.md#the-speaker-erasure-request) |
 
 ## How the table is generated
 

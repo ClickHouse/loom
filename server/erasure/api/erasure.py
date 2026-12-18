@@ -58,7 +58,7 @@ class ErasureRequestInput(BaseModel):
     # `session` (one session's raw turns and its queued extraction, admin on its namespace)
     # or `speaker` (one person's turns in meetings and chats, from a speaker preview: admin
     # on its one namespace, org admin for several). Over MCP, a later minor release refuses
-    # `speaker`; the other routes keep it (docs/operations/upgrades.md).
+    # `speaker`; the other routes keep it (docs/operations/upgrades.md#the-speaker-erasure-request).
     scope_type: ScopeType
     # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
     # {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ...,
@@ -68,7 +68,7 @@ class ErasureRequestInput(BaseModel):
     # preview's selection builds (`loom.erasure.speaker_request_from_preview`): namespaces,
     # identifiers, selection, preview_turns, titles, include_naming_decisions and
     # retitle_later; the ledger stores it hashed. A later minor release changes the `speaker`
-    # JSON (docs/operations/upgrades.md#the-person-erasure-request).
+    # JSON (docs/operations/upgrades.md#the-speaker-erasure-request).
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")
     # `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way.
