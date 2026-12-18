@@ -16808,6 +16808,7 @@ export interface WorklistKind {
   listing_role?: string;
   capped?: boolean;
   groups_total?: number | null;
+  open_conflicts?: number | null;
 }
 
 export interface WorklistItem {

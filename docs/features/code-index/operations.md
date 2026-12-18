@@ -176,7 +176,9 @@ read only with `lead`. A server older than the field ignores it and names it in
 
 The three answers run at once: in `code.symbol` beside the op's own reads, in
 `code.grep` once the page's reads are done. Each passes the
-[history policy](../tasks-and-decisions.md#history-policies) gate its op has.
+[history policy](../tasks-and-decisions.md#history-policies) gate its op has,
+under the agent, user and session the `code.symbol` or `code.grep` call is
+recorded under.
 The answers write no `agent_events` row of their own, so a rule leaf that reads
 past events (`formerly`, `count_within`, `not_since`) on `code.callers`,
 `code.coverage_claim` or `code.symbol_history` does not count them: a rule meant

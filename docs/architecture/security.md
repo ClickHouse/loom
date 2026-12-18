@@ -720,18 +720,40 @@ The handler authorizes the caller on the scope that holds the row, on one of two
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
-A stored idempotent answer skips the handler, so the transport makes the same check
-before it serves one. The answer of a row-scoped op records the namespace its handler
-admitted the caller on as the one that holds the row, and a repeat of the key is served
-it only once `authz.row_in_scope` admits the caller on that namespace at the op's role
-(`gates.idempotency_check`). A repeat is checked at the op's declared role, not at a
-finer role its handler asks for the action. Any other repeat runs its handler as a call
-with no key. For its own key, a caller the check does not admit is still answered 409
+A stored idempotent answer skips the handler, so the transport makes the handler's
+checks before it serves one. Every stored answer records each check that admitted the
+caller on a namespace while its handler ran (`authz.check_authorized`, which
+`row_in_scope`, `row_reach` and `CachedGate` pass), as the namespace and the highest
+role admitted there, less the checks a repeat makes anyway: the namespace the role gate
+checked and, for a row-scoped op, the namespace recorded as holding the row, each at the
+op's role or a lower one. A repeat of the key is served the answer only once
+`authz.row_in_scope` admits the caller at each recorded role, in the org the call is
+admitted in (`gates.idempotency_check`); a check that cannot be verified and a role name
+the build does not know do not serve it. A call that would record more than 32 checks,
+or a check of another org, stores no answer. The restricted-namespace predicates, the
+org-wide and platform roles a handler reads from the token, and a collection a handler
+reads through the sharing reads (`sharing.readable`, `sharing.roles`) record nothing. A
+stored answer whose handler admitted the caller by an org-wide or platform role is
+served to any token of the same org, subject and pinned end user that passes the role
+gate and the checks the answer records.
+`tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
+by their own rule and record it at admin; the repeat's check also asks that the token
+names the namespace, so a caller whose token does not name it has the call run. A keyed
+retry of `tracker.source.remove` that is not served its stored answer answers
+`NOT_A_SOURCE` once the removal landed, and a client reads that as done; a retry of
+`tracker.source.set_mapping` writes the same mapping again.
+
+The answer of a row-scoped op also records the namespace its handler admitted the caller
+on as the one that holds the row, and a repeat of the key is served it only once
+`authz.row_in_scope` admits the caller on that namespace at the op's role. A higher role
+its handler asked there for the action is one of the recorded checks. Any other repeat
+runs its handler as a call with no key. For its own key, a caller the check does not admit is still answered 409
 `IDEMPOTENT_CONFLICT` for another body and 503 `IDEMPOTENT_IN_PROGRESS` while the first
 call runs, which says that it sent the key before and nothing of the row. An answer
 whose handler admitted the caller on no namespace (an answer as for a missing row, the
 removal of an org or global blacklist pattern) records that and is served with no
-check. An answer that records nothing is not served for a row-scoped op.
+check of a row's namespace. An answer that records no row namespace is not served for a
+row-scoped op.
 
 `extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
 cannot authorize, because a transport may fill it from the caller's session. Both declare
@@ -1135,7 +1157,7 @@ call answered as for an id no namespace holds writes none. A call by a row's id 
 from a stored idempotent result writes it for the namespace that result records, once the
 caller is admitted there, and so does `memory.verify` by key answered from a stored
 result. A stored result of any other op runs no handler and writes none from a handler's
-check.
+check; the checks it records are asked again and write none.
 Code search traces keep only the query digest. Neither the audit row nor the digest-only
 trace can be switched off.
 
