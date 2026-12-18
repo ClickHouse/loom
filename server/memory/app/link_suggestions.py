@@ -49,7 +49,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched, chain, groupby
-from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
@@ -75,7 +74,7 @@ from server.identity.domain.read_scope import (
 )
 from server.llm import customer, json_text
 from server.llm.fake import FakeLLMClient
-from server.memory.api.models_decision import SUPERSEDES_MAX, DecisionRecordInput
+from server.memory.api.models_decision import CATEGORY_CHARS, SUPERSEDES_MAX, DecisionRecordInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_suggestions import (
     MemorySuggestionDecideInput,
@@ -543,6 +542,10 @@ def _code(
     return ""
 
 
+# A suggestion an accept writes, with its row and, for a link, its target.
+type _Queued = tuple[Mapping[str, Any], MemoryRow, MemoryRow | None]
+
+
 async def decide(
     org: str, namespace: str, input: MemorySuggestionDecideInput
 ) -> list[SuggestionDecided]:
@@ -560,7 +563,7 @@ async def decide(
     found = [r for r in picked.values() if r is not None]
     ends = await heads_in_scope(org, namespace, _end_ids(found), scope, strong=True)
     refusals: list[dict[str, Any]] = []
-    queue: list[tuple[Mapping[str, Any], MemoryRow, MemoryRow | None]] = []
+    queue: list[_Queued] = []
     for sid in ids:
         r = picked[sid]
         if r is None:
@@ -591,8 +594,9 @@ async def decide(
     return [call.out[sid] for sid in ids]
 
 
-# A suggestion's type and relation, which `domain.accept_group` takes.
-_type_and_relation: Final = itemgetter("type", "relation")
+def _type_and_relation(q: _Queued) -> tuple[str, str]:
+    """A queued suggestion's type and relation, which `domain.accept_group` takes."""
+    return q[0]["type"], q[0]["relation"]
 
 
 @dataclass
@@ -608,7 +612,7 @@ class _Accepted:
 
 async def _accept(
     call: _Call,
-    queue: Sequence[tuple[Mapping[str, Any], MemoryRow, MemoryRow | None]],
+    queue: Sequence[_Queued],
     scope: ReadFilters,
 ) -> None:
     """Write the accepted suggestions as the caller, one write per group in
@@ -639,17 +643,16 @@ async def _accept(
     if kinds:
         await _adopt(call, kinds, acc, writer)
     planned = await _planned_sources(call, edges.values(), scope) if gate else set()
-    links = [r for r, _, _ in queue if r["type"] == "link"]
+    links = [q for q in queue if q[0]["type"] == "link"]
     for _, group in groupby(
         domain.order_for_accept(links, _type_and_relation),
-        key=lambda r: domain.accept_group(*_type_and_relation(r)),
+        key=lambda q: domain.accept_group(*_type_and_relation(q)),
     ):
         batch = list(group)
-        if batch[0]["relation"] == domain.SUPERSEDES:
-            ends = {r["id"]: (m, t) for r, m, t in queue}
-            await _supersede(call, batch, ends, edges, live, acc)
+        if batch[0][0]["relation"] == domain.SUPERSEDES:
+            await _supersede(call, batch, edges, live, acc)
         else:
-            await _link(call, batch, edges, live, planned, acc)
+            await _link(call, [r for r, _, _ in batch], edges, live, planned, acc)
     rows = {r["id"]: r for r, _, _ in queue}
     if acc.recheck and gate:
         await _recompute(call, acc, rows, writer)
@@ -746,16 +749,12 @@ async def _link(
             acc.recheck[to_key].append(r["id"])
 
 
-# The text each required field of a supersede's `decision.record` input carries: the new
-# decision's own, cut to the smallest of their bounds (`category`).
-_INPUT_CHARS: Final = 120
-
-
 def _supersedes_input(call: _Call, new: MemoryRow, keys: Sequence[str]) -> DecisionRecordInput:
     """The `decision.record` input by which `supersede_keys` retires `keys` behind the
     decision `new`, as `new`'s writer; never written. A decision a kind suggestion made has
     no record, so the text it requires is `new`'s own."""
-    text = (domain.row_text(new.value).strip() or new.memory_key)[:_INPUT_CHARS]
+    # Cut to the smallest bound of the fields it fills.
+    text = (domain.row_text(new.value).strip() or new.memory_key)[:CATEGORY_CHARS]
     return DecisionRecordInput(
         org=call.org,
         namespace=call.namespace,
@@ -772,25 +771,25 @@ def _supersedes_input(call: _Call, new: MemoryRow, keys: Sequence[str]) -> Decis
 
 async def _supersede(
     call: _Call,
-    group: Sequence[Mapping[str, Any]],
-    ends: Mapping[str, tuple[MemoryRow, MemoryRow | None]],
+    group: Sequence[_Queued],
     edges: Mapping[str, tuple[str, str, str]],
     live: set[tuple[str, str, str]],
     acc: _Accepted,
 ) -> None:
     """Retire the older decisions the accepted `supersedes` links name behind each new
     decision, as `decision.record(supersedes=...)` retires them, then write the links of the
-    decisions retired: an edge alone would leave the older one served as current. A new
-    decision no longer decided, or an older one no longer a decision, answers
-    `row_changed`; an older decision left live answers `not_permitted` (another person's or
-    session's, pinned, locked or outranking the new one) or `not_found` (none the caller
-    can read), and a failed retirement `write_failed`."""
+    decisions retired: an edge alone would leave the older one served as current. The
+    acceptor read both decisions and chose the retirement, so the older one's standing is
+    not read (`person_decided`). A new decision no longer decided, or an older one no
+    longer a decision, answers `row_changed`; an older decision left live answers
+    `not_permitted` (another person's or session's, pinned or locked) or `not_found` (none
+    the caller can read), and a failed retirement `write_failed`."""
     news: dict[str, MemoryRow] = {}
     olds: defaultdict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
-    for r in group:
-        new, old = ends[r["id"]]
+    for r, new, old in group:
+        assert old is not None  # `_code` answers not_found without it
         decided = new.memory_type == "decision" and memory_stage.row_stage(new) == "decided"
-        if decided and old is not None and old.memory_type == "decision":
+        if decided and old.memory_type == "decision":
             news[new.memory_id] = new
             olds[new.memory_id].append((old.memory_key, r))
         else:
@@ -806,6 +805,7 @@ async def _supersede(
                     new_key=new.memory_key,
                     new_row=new.model_dump(),
                     follows=follows,
+                    person_decided=True,
                 )
             except Exception as e:  # noqa: BLE001 — the other decisions' retirements still stand
                 log.warning(

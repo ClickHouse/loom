@@ -3,9 +3,10 @@ decision their successor. Same-key supersession's steps
 (`key_supersession.supersede_same_key_rows`) over other keys, with the caller's authority:
 team rows and the caller's own rows retire; another person's row, a pinned or locked one,
 or one that outranks the new row is reported and stays live, and a new decision stored as
-a proposal retires nothing. The same call sent again answers a key whose rows already
-left behind its decision as superseded, so a call that failed after rows retired closes
-their records when it is sent again."""
+a proposal retires nothing. A retirement a person chose after reading both decisions (an
+accepted `supersedes` suggestion) reads no standing: no row outranks that choice. The same
+call sent again answers a key whose rows already left behind its decision as superseded,
+so a call that failed after rows retired closes their records when it is sent again."""
 
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from server.memory.app.auto_resolution import (
     refuse_outranked,
     settle_retirements,
 )
-from server.memory.domain import lock
+from server.memory.domain import lock, standing
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision_key
 from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS
 from server.memory.store import MemoryRow, next_version, tombstone_kind_records
@@ -96,6 +97,7 @@ async def supersede_keys(
     new_key: str,
     new_row: Mapping[str, Any],
     follows: list[Follow],
+    person_decided: bool = False,
 ) -> SupersedeResult:
     """Retire the live decision rows of `input.supersedes` the caller may retire behind
     `new_row`, the row of the decision `new_key` this call wrote (as stored, so it ranks
@@ -106,7 +108,10 @@ async def supersede_keys(
     BackendUnavailableError before any record closes. A key outside the caller's read
     scope answers as one that holds no live decision. A new row the namespace's review
     rule stored as a proposal retires nothing: each decision key named other than its own
-    answers `not_permitted`."""
+    answers `not_permitted`. `person_decided`: a person read both decisions and chose the
+    retirement, so no row outranks `new_row` (`standing.DECIDED`, as
+    `conflicts.apply_refines(by_decision=True)`); a pin, a lock or another person's row
+    still stays live."""
     new_memory_id = str(new_row["memory_id"])
     keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
     wanted = named_keys(keys, new_key)
@@ -122,7 +127,7 @@ async def supersede_keys(
         for r in live
         if _may_retire(r, input.user_id, input.session_id) and not r.get("pinned")
     ]
-    retired, held, outranked = await _retire(input, planned, new_row, follows)
+    retired, held, outranked = await _retire(input, planned, new_row, follows, person_decided)
     superseded: list[str] = []
     skipped: list[SupersedeSkipped] = []
     for key in keys:
@@ -181,18 +186,25 @@ async def _retire(
     planned: list[dict[str, Any]],
     new_row: Mapping[str, Any],
     follows: list[Follow],
+    person_decided: bool,
 ) -> tuple[set[str], set[str], set[str]]:
     """Retire `planned` behind `new_row` as same-key supersession does: the ids whose
     retirement the re-read confirmed, those left live as pinned or locked, and those left
-    live as outranking their successor (both rows flagged for review). A retirement the
-    re-read could not confirm raises BackendUnavailableError once it is recorded: the
-    same call sent again finds the row behind the new one, or retires it again."""
+    live as outranking their successor (both rows flagged for review; never when
+    `person_decided`). A retirement the re-read could not confirm raises
+    BackendUnavailableError once it is recorded: the same call sent again finds the row
+    behind the new one, or retires it again."""
     if not planned:
         return set(), set(), set()
     org, ns, ch = input.org, input.namespace, get_client()
-    # Ranked as stored: a read back of the row this call wrote that missed would rank it
-    # lowest, below every row it names.
-    tracker = _Tracker(await row_standing.behind(org, ns, planned, ch=ch, known=[new_row]))
+    # A person's choice is outranked by no row. Otherwise ranked as stored: a read back of
+    # the row this call wrote that missed would rank it lowest, below every row it names.
+    behind = (
+        dict.fromkeys((str(v["memory_id"]) for v in planned), standing.DECIDED)
+        if person_decided
+        else await row_standing.behind(org, ns, planned, ch=ch, known=[new_row])
+    )
+    tracker = _Tracker(behind)
     intent = await owe_retirements(
         org=org, namespace=ns, victims=planned, reason=DECISION_SUPERSEDES, agent=input.agent
     )

@@ -272,6 +272,33 @@ async def test_the_new_decision_ranks_as_stored_with_no_read_of_it(
         assert _skipped(result) == {_D: ("not_permitted", ds._OUTRANKED)}
 
 
+async def test_a_retirement_a_person_decided_reads_no_standing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A person read both decisions and chose the retirement (an accepted suggestion): a row
+    # above the new decision retires and nothing goes to review; a pin and a lock still hold.
+    from server.memory.app import standing as row_standing
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no row outranks a person's choice, so none is ranked")
+
+    monkeypatch.setattr(row_standing, "behind", unread)
+    world.rows = [
+        _row("trusted-d", _D, source_class="asserted"),
+        _row("pinned-e", _E, pinned=1),
+        _row("locked-f", _F),
+    ]
+    world.locked = {"locked-f"}
+    inp = record_input(supersedes=[_D, _E, _F], user_id="u1", session_id="s1")
+    extracted = {**_NEW_ROW, "source_class": "extracted"}
+    result = await ds.supersede_keys(
+        inp, new_key=_NEW, new_row=extracted, follows=[], person_decided=True
+    )
+    assert world.retired == ["trusted-d"] and world.kept == []
+    assert result.superseded_keys == [_D] and world.closed == [([_D], "superseded")]
+    assert _skipped(result) == dict.fromkeys([_E, _F], ("not_permitted", ds._PINNED_OR_LOCKED))
+
+
 async def test_a_decision_stored_as_a_proposal_supersedes_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

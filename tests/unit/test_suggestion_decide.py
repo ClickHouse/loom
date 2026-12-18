@@ -148,7 +148,9 @@ class World:
     sequential: dict[str, bool] = field(default_factory=dict)
     # The decision keys a supersede leaves live, with why; any other key named retires.
     kept: dict[str, str] = field(default_factory=dict)
-    supersedes: list[tuple[DecisionRecordInput, str, dict[str, Any]]] = field(default_factory=list)
+    supersedes: list[tuple[DecisionRecordInput, str, dict[str, Any], bool]] = field(
+        default_factory=list
+    )
     followed: list[tuple[str, str, str]] = field(default_factory=list)
 
     def add(self, *rows: MemoryRow) -> None:
@@ -259,11 +261,12 @@ class World:
         new_key: str,
         new_row: dict[str, Any],
         follows: list[Follow],
+        person_decided: bool = False,
     ) -> SupersedeResult:
         """As `decision_supersede.supersede_keys` answers: each key named retires unless
         `kept` names it; a new key in `fail` raises after its rows retired."""
         self.calls.append(("supersede_keys", [new_key, *input.supersedes]))
-        self.supersedes.append((input, new_key, new_row))
+        self.supersedes.append((input, new_key, new_row, person_decided))
         follows.append(Follow(loser="old", winner=str(new_row["memory_id"]), intent=""))
         if new_key in self.fail:
             raise RuntimeError("no read confirmed the retirement")
@@ -1040,7 +1043,7 @@ async def test_supersedes_accept_retires_through_supersede_keys(world: World) ->
         ("supersede_keys", [other.memory_key, its_old.memory_key]),
         ("link_edge", ["supersedes"]),
     ]
-    (record, new_key, new_row), _ = world.supersedes
+    (record, new_key, new_row, person_decided), _ = world.supersedes
     # As the new decision's writer, in the caller's namespace; the input is never written.
     assert (record.org, record.namespace, record.agent, record.user_id, record.session_id) == (
         ORG,
@@ -1055,6 +1058,8 @@ async def test_supersedes_accept_retires_through_supersede_keys(world: World) ->
         "m-1",
         new.source_class,
     )
+    # The acceptor read both decisions and chose: no row outranks that choice.
+    assert person_decided
     assert world.followed == [
         ("memory.suggestion_decide", "m-1", "-"),
         ("memory.suggestion_decide", "m-4", "-"),
@@ -1078,7 +1083,8 @@ async def test_supersedes_not_permitted_maps(world: World) -> None:
     world.add(new, old)
     s = supersedes(new, old)
     world.rows = [s]
-    world.kept = {old.memory_key: "not_permitted"}  # another person's, pinned, or outranking
+    # Another person's or session's, pinned or locked.
+    world.kept = {old.memory_key: "not_permitted"}
     assert codes(await decide([s])) == [(False, "pending", "not_permitted")]
     assert world.linked == [] and world.versions == []
 

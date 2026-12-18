@@ -555,10 +555,12 @@ const CODE_WORDS = {
  *  kind on another person's row; any link (an item with no kind) under a
  *  token narrowed to one user or session, since an edge reaches every user's
  *  rows at its keys; and a decision replacing an older one the caller may not
- *  retire (another person's or session's, pinned, locked, or standing above it). */
+ *  retire (another person's or session's, pinned or locked). */
 const codeWords = (code, item) => {
   if (code !== "not_permitted" || item.kind) return CODE_WORDS[code] || "run list again";
-  return item.relation === "supersedes" ? "you may not retire the older decision" : "this token cannot add links here";
+  return item.relation === "supersedes"
+    ? "this token cannot add links here, or you may not retire the older decision"
+    : "this token cannot add links here";
 };
 
 /** What a round did: rows kept, edited and dropped, the keeps whose revision

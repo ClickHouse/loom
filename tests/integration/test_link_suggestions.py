@@ -585,15 +585,14 @@ NEW_EXPORT = {
 }
 
 
-async def test_accept_supersedes_retires_the_older_decision(ns: _Ns, model: _Model) -> None:
-    """A capture of a decision that says it replaces an older one: accepting the suggestion
-    leaves the older decision superseded with the new one as its successor, then writes the
-    `supersedes` edge with the acceptor as its author. Fails when the edge is written and
-    the older decision is still served as current."""
-    from server.memory.app.decision_targets import key_states
+async def _accept_replaces(ns: _Ns, model: _Model, new: str, old: str) -> MemoryRow:
+    """The model says the decision at `new` replaces the one at `old`, and the person
+    accepts it: the older decision leaves `superseded` behind the new one, then the
+    `supersedes` edge is written with the acceptor as its author. The older row as it
+    reads after."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.reads import get_by_id
 
-    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
-    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
     rows = await ns.rows(old, new)
     model.answer = lambda p: {
         "links": [
@@ -614,8 +613,53 @@ async def test_accept_supersedes_retires_the_older_decision(ns: _Ns, model: _Mod
     assert result["decided"], result
     assert result["edge"] == {"from_key": new, "to_key": old, "relation": "supersedes"}
     async with _in_process.stores():
+        retired = await get_by_id(
+            rows[old].memory_id,
+            org=ns.org,
+            namespace=ns.namespace,
+            scope=WHOLE_NAMESPACE,
+            strong=True,
+        )
+    assert retired is not None
+    assert (retired.status, retired.superseded_by) == ("superseded", rows[new].memory_id)
+    (edge,) = await ns.edges(new, "supersedes")
+    assert edge["to_key"] == old and ACCEPTOR in edge["author"]
+    return retired
+
+
+async def test_accept_supersedes_retires_the_older_decision(ns: _Ns, model: _Model) -> None:
+    """A capture of a decision that says it replaces an older one: accepting the suggestion
+    retires the older decision before the edge is written, and the older key names its
+    successor. Fails when the edge is written and the older decision is still served as
+    current."""
+    from server.memory.app.decision_targets import key_states
+
+    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
+    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
+    await _accept_replaces(ns, model, new, old)
+    async with _in_process.stores():
         state = (await key_states(ns.org, ns.namespace, [old]))[old]
     assert not state.live
     assert (state.departure, state.successor_key) == ("superseded", new)
-    (edge,) = await ns.edges(new, "supersedes")
-    assert edge["to_key"] == old and ACCEPTOR in edge["author"]
+
+
+async def test_accept_supersedes_retires_a_recorded_decision_behind_an_extracted_one(
+    ns: _Ns, model: _Model
+) -> None:
+    """The new decision is the capture's own extracted row, which stands below the
+    decision `decision.record` asserted: the person read both and chose, so the accept
+    retires the older one and flags neither for review. Fails when the older decision's
+    standing refuses the accept (`not_permitted`) and leaves both rows `conflicted`."""
+    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
+    new = "export/source"
+    await ns.set(
+        new,
+        "Export from the event stream: it replaces the nightly ledger dump, which no longer runs.",
+        memory_type="decision",
+        tags=list(CAPTURE_TAGS),
+        source_trace="pipeline:set_from_messages",
+    )
+    rows = await ns.rows(old, new)
+    assert (rows[new].source_class, rows[old].source_class) == ("extracted", "asserted")
+    await _accept_replaces(ns, model, new, old)
+    assert (await ns.rows(new))[new].status == "active"

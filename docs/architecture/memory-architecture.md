@@ -799,7 +799,9 @@ the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
 `kept_in_review`): the listing showed the caller every row the keep retires that its
 read scope covers, so its decision names them. A token narrowed below the namespace
 also retires the rows of the capture's writer outside that scope, which it was not
-shown. A pin, a lock or a definition still refuses it.
+shown. A pin, a lock or a definition still refuses it. An accepted `supersedes`
+suggestion does not ask either (`decision_supersede.supersede_keys(person_decided=True)`,
+[link suggestions](#link-suggestions)): the card showed the acceptor both decisions.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
   `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
@@ -3306,10 +3308,16 @@ A coding capture's rows get kind and link suggestions that a person accepts or r
 `loom.memory_suggestions`, apart from the graph: no read path serves it as an edge or a
 kind, and it changes a row only through `memory.suggestion_decide`, which writes the edge
 as `memory.link` does and the kind as a version of the row, as the acceptor. An accepted
-`supersedes` link first retires the older decision through `decision_supersede.supersede_keys`,
-the step `decision.record(supersedes=...)` runs after its write, once per new decision, with
-the new decision's writer as the caller and its row as the successor; the edge is written
-only for the decisions it retired.
+`supersedes` link first retires the older decision through
+`decision_supersede.supersede_keys`, the step `decision.record(supersedes=...)` runs after
+its write, once per new decision and per five older decisions it replaces, with the new
+decision's writer as the caller and its row as the successor; the edge is written only for
+the decisions it retired. The older decision's standing is not read (`person_decided`):
+the new decision is most often a capture's `extracted` row, which stands below the
+`asserted` row `decision.record` wrote, and the retirement is the acceptor's choice after
+reading both, as a keep in review retires the rows it was shown
+([standing](#standing-of-a-retiring-row)). A pin, a lock, and a decision of another person
+or session still stay live, and the suggestion stays pending.
 
 The flow has three tables ([storage layout](storage-layout.md)):
 
@@ -3488,8 +3496,9 @@ both tables (`server/memory/app/webhook_boot.py`).
   is kept, so an unattested `external` row stays out of `memory.ask` synthesis. Its
   audit row names `process:code_rename`.
 - No automatic path retires a row behind one of lower standing: the pair is flagged for
-  review ([standing](#standing-of-a-retiring-row)). A write that names its row, and a
-  writer's keep in review of the rows it was shown it replaces, are not held to it.
+  review ([standing](#standing-of-a-retiring-row)). A write that names its row, a
+  writer's keep in review of the rows it was shown it replaces, and a person's accept of
+  a suggestion that one decision replaces another are not held to it.
 - A `high`-sensitivity row and a non-searchable type have no embedding row.
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM

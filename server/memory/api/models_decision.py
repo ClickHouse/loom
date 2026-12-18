@@ -33,6 +33,8 @@ from server.operations.base import MCP_HIDDEN
 
 # Decision keys one `decision.record` call may supersede.
 SUPERSEDES_MAX: Final = 5
+# The longest category, the smallest bound of a record's required text fields.
+CATEGORY_CHARS: Final = 120
 
 
 class DecisionRecordInput(BaseModel):
@@ -46,7 +48,7 @@ class DecisionRecordInput(BaseModel):
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).
-    category: str = Field(min_length=1, max_length=120)
+    category: str = Field(min_length=1, max_length=CATEGORY_CHARS)
     # The situation that needed deciding; `decision.precedents` matches a query against
     # the decision's statement, which opens with the scenario.
     scenario: str = Field(min_length=1, max_length=2000)
@@ -226,7 +228,7 @@ class DecisionPrecedentsInput(BaseModel):
     # The scenario at hand, phrased as the deciding agent sees it.
     query: str = Field(min_length=1, max_length=2000)
     # Only decisions in this category (case-insensitive); "" searches every category.
-    category: str = Field(default="", max_length=120)
+    category: str = Field(default="", max_length=CATEGORY_CHARS)
     # At most this many precedents, 1-25.
     top_k: int = Field(default=5, ge=1, le=25)
     # Only decisions whose realized outcome is known (decision.outcome called).
@@ -284,7 +286,7 @@ class CorrectFields(BaseModel):
     alternatives: list[str] | None = Field(default=None, max_length=10)
     # Must equal the current category: a correction keeps the decision's key. To change it,
     # record a new decision with decision.record (refused: key_change).
-    category: str | None = Field(default=None, max_length=120)
+    category: str | None = Field(default=None, max_length=CATEGORY_CHARS)
     # Must equal the current scenario, as `category` (refused: key_change).
     scenario: str | None = Field(default=None, max_length=2000)
 

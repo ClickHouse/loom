@@ -9,10 +9,10 @@ seo:
 After a coding session's capture writes memories, Loom asks a model how they relate to
 what the namespace already records: that a new memory is a requirement, a hypothesis, an
 experiment or a decision, that it rests on, comes from, supports, refutes or tests another
-memory, or that a new decision replaces an older one. Each answer is a suggestion. A suggestion is not an edge, sets no kind or
-status and raises no note until a person accepts it. This page covers when suggestions
-are made, what they can say, how they are reviewed and decided, how long they last, the
-model and its cost, and the switches.
+memory, or that a new decision replaces an older one. Each answer is a suggestion. A
+suggestion is not an edge, sets no kind or status and raises no note until a person
+accepts it. This page covers when suggestions are made, what they can say, how they are
+reviewed and decided, how long they last, the model and its cost, and the switches.
 
 ## When suggestions are made
 
@@ -109,9 +109,10 @@ you" only in that person's own session).
   it leaves `superseded` with the new decision as its successor, and its record closes. The
   edge is written only once the older decision has left, so no edge says "replaces" over a
   decision still served as current. The acceptor may retire team decisions and the new
-  decision's writer's own; an older decision of another person or session, a pinned or
-  locked one, or one that stands above the new decision stays live, and the suggestion
-  stays pending.
+  decision's writer's own, whatever their source: a decision the capture extracted
+  replaces one `decision.record` wrote, since the acceptor read both and chose. An older
+  decision of another person or session, or a pinned or locked one, stays live, and the
+  suggestion stays pending.
 - **Rejecting** writes nothing to the memories and stops the same suggestion for that pair
   coming back.
 - **Held memories.** With capture review on, a suggestion on a memory held for review is
