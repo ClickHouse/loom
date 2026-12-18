@@ -179,6 +179,7 @@ def _store(
         ],
     )
     ch.on("content_sha256 IN ('', '0')", [])
+    ch.on("duplicate_of AS moved_to FROM loom.memory_versions", [])
     redacted = {
         "namespace": "n",
         "memory_id": "m-0",
@@ -212,7 +213,6 @@ def _store(
                 "memory_id": "m-1",
                 "version": 7,
                 "swept": "",
-                "moved_to": "",
                 "tombstoned_at": "2000-01-01T00:00:00Z",
                 "source_trace": "",
             }
@@ -290,13 +290,16 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert refusal["org"] == "o" and refusal["actor"] == "human:alice"
     assert refusal["fingerprints"] == [["literal", 5, "b" * 64], ["value", 0, "a" * 64]]
     assert delete["memory_key"] == "k1" and delete["version"] == 7
-    # A blacklist sweep's tombstones, which record no refusal, are read too.
-    (deletes,) = ch.statements("expire_reason, '') AS swept")
-    assert deletes.params["sweep"] == "blacklist.sweep:"
-    # And an apply's, which keeps the value of the older head it tombstoned, by its trace;
-    # the unhashed read leaves those to this one.
-    assert deletes.params["carried"] == "restore-carry:"
-    assert "startsWith(source_trace, {carried:String})" in deletes.sql
+    # A blacklist sweep's tombstones, which record no refusal, are read too, by the read
+    # of those that name no row and by the paged read of those that do.
+    deletes = ch.statements("expire_reason, '') AS swept")
+    assert sorted("AS moved_to" in d.sql for d in deletes) == [False, True]
+    for read in deletes:
+        assert read.params["sweep"] == "blacklist.sweep:"
+        # And an apply's, which keeps the value of the older head it tombstoned, by its
+        # trace; the unhashed read leaves those to these.
+        assert read.params["carried"] == "restore-carry:"
+        assert "startsWith(source_trace, {carried:String})" in read.sql
     (unhashed,) = ch.statements("content_sha256 IN ('', '0')")
     assert unhashed.params["carried"] == "restore-carry:"
     assert "NOT startsWith(source_trace, {carried:String})" in unhashed.sql
@@ -2961,24 +2964,18 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
-def test_a_session_census_before_the_point_whose_checkpoints_a_merge_replaced_is_not_carried(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The last run's census found the session empty 10 seconds before the backup, a turn
-    landed, and the run's completed row and the backup's start fell in one second. On
-    clickhouse-local, once a merge kept only that row, neither the trusted read (`<` the
-    point) nor the later-checkpoint read (`>`) names the saga. The copy holds the turn
-    written since the census, or, with a point later than the backup's start, the turns
-    the steps deleted: no step runs, the entry is not carried and the apply exits 3. A copy
-    that holds no row of the session runs every step, which finds nothing to delete."""
+def test_a_merge_that_keeps_a_checkpoint_in_the_point_s_second_leaves_both_reads_empty() -> None:
+    """On clickhouse-local: a session saga's last run checkpointed every step and found
+    the session empty 10 seconds before the backup, and its completed row and the backup's
+    start fell in one second. Before a merge, the trusted read (`<` the point) names the
+    checkpoint; once a merge kept only the completed row, neither it nor the
+    later-checkpoint read (`>`) names the saga (`_ledger_unproven`)."""
     from server.core.datetimes import to_naive_utc_second
     from server.erasure.app.saga import SESSION_CARRIED_STEPS
     from server.erasure.store.ledger import trusted_row
-    from server.storage.retention_state import CLOCK_MARGIN_S
     from tests.unit import clickhouse_local
 
     eid, census = "00000000-0000-0000-0000-0000000000e1", POINT - timedelta(seconds=10)
-    assert census < POINT - timedelta(seconds=CLOCK_MARGIN_S)
 
     def ledger(at: datetime, version: int, status: str) -> str:
         def naive(t: datetime) -> str:
@@ -3002,20 +2999,45 @@ def test_a_session_census_before_the_point_whose_checkpoints_a_merge_replaced_is
     params = {"ids": [eid], "point": to_naive_utc_second(POINT), "actor": actor}
     assert clickhouse_local.run(merged.setup, restore_carry._LATER_CHECKPOINTS, params) == []
 
+
+def test_a_session_census_before_the_point_the_copy_s_ledger_does_not_prove_is_not_carried(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The last run's census found the session empty 10 seconds before the point, and the
+    copy's ledger holds no checkpoint of the saga from before the point naming every step:
+    none, as when a merge kept only a row in the point's second, or one with a step left.
+    The copy holds the turns written since the census, or, with a point later than the
+    backup's start, the turns the steps deleted: no step runs, the entry is not carried
+    and the apply exits 3. A copy that holds no row of the session runs every step, which
+    finds nothing to delete."""
+    from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    census = POINT - timedelta(seconds=10)
+    assert census < POINT - timedelta(seconds=CLOCK_MARGIN_S)
     entry = _erasure(POINT) | _SESSION | {"verified_at": _iso(census)}
     entry["requested_at"] = _iso(census - timedelta(seconds=20))
-    for apply in (False, True):
-        copy = _Copy(monkeypatch, _copy())
-        copy.sessions[_SESSION["scope_value"]] = 1
-        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == 3
-        out, err = capsys.readouterr()
-        assert "naming every step, which a copy from before the census lacks" in out
-        assert "and the copy holds 1 rows of the session" in out
-        assert "1 erasures are not carried" in err
-        assert copy.names() == [] and copy.audits == []
-    copy = _Copy(monkeypatch, _copy())
-    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
-    assert copy.names() == ["erasure"]
+    steps = [n for n, _ in authority_steps(SESSION_STEPS)]
+    left = _ledger("in_progress", steps[:-1]) | {"saga_scope": "session"}
+
+    def copy_of(held: list[dict[str, Any]], rows: int) -> _Copy:
+        ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", held)
+        copy = _Copy(monkeypatch, _copy(ch))
+        copy.sessions[_SESSION["scope_value"]] = rows
+        return copy
+
+    for held in ([], [left]):
+        for apply in (False, True):
+            copy = copy_of(held, 1)
+            assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == 3
+            out, err = capsys.readouterr()
+            assert "naming every step, which a copy from before the census lacks" in out
+            assert "and the copy holds 1 rows of the session" in out
+            assert "1 erasures are not carried" in err
+            assert copy.names() == [] and copy.audits == []
+        copy = copy_of(held, 0)
+        assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+        assert copy.names() == ["erasure"]
 
 
 def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_the_point(
@@ -4390,7 +4412,8 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     was a duplicate the writer deleted, whose version below names the same canonical:
     both are deletes. kH moved to kI, which its write found a duplicate of kX, and the
     writer deleted kI: kX serves another value, so kH's move leads to no live head that
-    serves what it moved, and is a delete too."""
+    serves what it moved, and is a delete too. Those that name a row are read a page a
+    row."""
     from server.core import ch_stream
     from tests.unit import clickhouse_local
 
@@ -4399,6 +4422,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
             yield row
 
     monkeypatch.setattr(ch_stream, "stream_rows", stream)
+    monkeypatch.setattr(restore_carry, "_NAMED_PAGE", 1)
     alpha, beta, gamma = "a" * 64, "b" * 64, "c" * 64
     m_a, m_c, m_b, m_d, m_e, m_f, m_g = (str(uuid.UUID(int=i)) for i in range(80, 87))
     m_h, m_i, m_x = (str(uuid.UUID(int=i)) for i in range(87, 90))

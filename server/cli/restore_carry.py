@@ -84,20 +84,43 @@ _REFUSALS = (
 # the value of the copy's head it tombstoned, older than the one the delete refused, and
 # a version of its own: its trace names the delete's (`_entries`). An expiry or
 # supersession tombstone of a value its identity also deleted under another key is read
-# as a delete too, and so is a move's, unless the row it moved to (`moved_to`) leads to
-# a live head the store still serves (`_moved_live`).
-_DELETES = (
+# as a delete too, and so is a move's, unless the row it moved to leads to a live head
+# the store still serves (`_moved_live`): `_DELETES` streams those that name no row, and
+# `_NAMED_DELETES` reads the others a page at a time (`_named_deletes`).
+_DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
-    "if(startsWith(expire_reason, {sweep:String}) OR startsWith(source_trace, "
-    "{carried:String}), '', duplicate_of) AS moved_to, "
-    "tombstoned_at, source_trace FROM loom.memory_versions WHERE org = {org:String} "
+    "tombstoned_at, source_trace"
+)
+_DELETE_MATCH = (
+    " FROM loom.memory_versions WHERE org = {org:String} "
     "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
     "startsWith(source_trace, {carried:String}) OR "
     "(namespace, agent, user_id, session_id, content_sha256) IN (SELECT scope_value, agent, "
     "user_id, session_id, digest FROM loom.memory_refusals WHERE org = {org:String} "
     "AND scope_kind = 'identity' AND kind = 'value')) "
-    "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
+)
+# A tombstone that names another row (`duplicate_of`), as a move's does, and that no
+# sweep or apply wrote.
+_NAMES_ROW = (
+    "duplicate_of != '' AND NOT startsWith(expire_reason, {sweep:String}) "
+    "AND NOT startsWith(source_trace, {carried:String})"
+)
+_DELETES = (
+    _DELETE_COLUMNS + _DELETE_MATCH + "AND NOT (" + _NAMES_ROW + ") ORDER BY tombstoned_at "
+    "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
+)
+_NAMED_DELETES = (
+    _DELETE_COLUMNS
+    + ", duplicate_of AS moved_to"
+    + _DELETE_MATCH
+    + "AND "
+    + _NAMES_ROW
+    + " AND (namespace, agent, user_id, session_id, memory_key, version) > "
+    "{after:Tuple(String, String, String, String, String, UInt64)} "
+    "ORDER BY namespace, agent, user_id, session_id, memory_key, version "
+    "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
+    "LIMIT {page:UInt32}"
 )
 # The tombstones of rows stored with no hash of their value (written before the column, or
 # restored from a snapshot entry without one) in a scope with a point refusal: the
@@ -190,6 +213,8 @@ _FINGERPRINT_KEY = (
 )
 # Rows of `_UNHASHED` a page: each carries its value, read whole, until it is hashed.
 _UNHASHED_PAGE = 500  # not a setting: the values one read of a stopped store holds
+# Rows of `_NAMED_DELETES` a page: each page's moves are read before the next.
+_NAMED_PAGE = 500  # not a setting: the tombstones one read of a stopped store holds
 # A tombstone's identity, less its org, and the page's cursor: the identity and the key.
 _UNHASHED_IDENTITY = ("namespace", "agent", "user_id", "session_id")
 _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
@@ -687,17 +712,10 @@ async def _entries(
             at = r.pop("created_at")
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
         marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
-        # Those that name a row are read once the stream ended: a move's may be none.
-        named: list[tuple[dict[str, Any], tuple[_KeyVersion, str]]] = []
         async for r in stream_rows(ch, _DELETES, marks):
-            if to := r.pop("moved_to"):
-                named.append((r, (_key_version(r, r["version"]), str(to))))
-            else:
-                yield _delete_entry(org, r)
-        live = await _moved_live(ch, org, [t for _, t in named])
-        for r, (at, _) in named:
-            if at not in live:
-                yield _delete_entry(org, r)
+            yield _delete_entry(org, r)
+        async for r in _named_deletes(ch, marks):
+            yield _delete_entry(org, r)
         async for r in _unhashed(ch, org):
             yield _delete_entry(org, r)
         async for entry in _redaction_entries(ch, org):
@@ -907,7 +925,9 @@ _Moved = tuple[str, str]
 _Hop = tuple[_Moved, str]
 
 
-async def _moved_heads(ch: Any, org: str, starts: Collection[_Moved]) -> dict[_Moved, Any]:
+async def _moved_heads(
+    ch: Any, org: str, starts: Collection[_Moved]
+) -> dict[_Moved, dict[str, Any]]:
     """The live head each `(namespace, memory id)` a move named leads to in the store, by
     the rows of that id in its namespace: one live serves the value there, and a row that
     left names the one it moved to in turn, if it did (`_hops`). A namespace restored from
@@ -989,6 +1009,26 @@ async def _moved_live(
     return {at: head for at in moves if (head := heads.get((at[0], named[at]))) is not None}
 
 
+async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
+    """The tombstones `_NAMED_DELETES` reads, which name another row, a page at a time,
+    less those a move wrote to a row that leads to a live head (`_moved_live`), which are
+    no delete."""
+    after: tuple[str | int, ...] = ("", "", "", "", "", 0)
+    while True:
+        params = {**marks, "after": after, "page": _NAMED_PAGE}
+        page = await ch.query_all(_NAMED_DELETES, params=params)
+        named: list[tuple[_KeyVersion, str]] = []
+        for r in page:
+            named.append((_key_version(r, r["version"]), str(r.pop("moved_to"))))
+        live = await _moved_live(ch, marks["org"], named)
+        for r, (at, _) in zip(page, named, strict=True):
+            if at not in live:
+                yield r
+        if len(page) < _NAMED_PAGE:
+            return
+        after = named[-1][0]
+
+
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
     holds, or whose value a redaction replaced, a page at a time, each page's refusals
@@ -1021,8 +1061,13 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         rows = await query_all_sliced(ch, _UNHASHED_HELD, keys, "keys")
         held = {(*(str(h[c]) for c in _UNHASHED_IDENTITY), str(h["digest"])) for h in rows}
         # Those it reads as deletes, less a move's to a live head.
-        deletes = [r for k, r in page if r.pop("scrubbed") or k in held]
-        named = [(_key_version(r, r["version"]), str(r.pop("moved_to"))) for r in deletes]
+        deletes: list[dict[str, Any]] = []
+        named: list[tuple[_KeyVersion, str]] = []
+        for k, r in page:
+            scrubbed, to = r.pop("scrubbed"), str(r.pop("moved_to"))
+            if scrubbed or k in held:
+                deletes.append(r)
+                named.append((_key_version(r, r["version"]), to))
         kept = await _moved_live(ch, org, [(at, to) for at, to in named if to])
         for r, (at, _) in zip(deletes, named, strict=True):
             if at not in kept:
