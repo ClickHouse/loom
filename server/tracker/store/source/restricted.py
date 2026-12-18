@@ -259,7 +259,9 @@ class RestrictedReads(SourceBase):
             return ctx
         scope = self._restricted_scope_or_none("slack_incidents")
         if scope is None:
-            if not head:
+            # the lifecycle is a part only beside a found incident; with none, the
+            # refused lifecycle read is the whole answer
+            if not ctx:
                 raise AudienceRequired(
                     ["audience:slack_incidents"],
                     f"{self.namespace}'s audience does not reach slack_incidents",

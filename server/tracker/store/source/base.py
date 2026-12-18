@@ -23,9 +23,9 @@ from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.contract import ContractFailed
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
-from server.tracker.domain.scope import ScopeClause, bugs_scope, scope_sql
+from server.tracker.domain.scope import CONTAINER_TABLES, ScopeClause, bugs_scope, scope_sql
 from server.tracker.store.source import contract_reports
-from server.tracker.store.source.sql import KIND_TABLES, RESTRICTED_TABLES
+from server.tracker.store.source.sql import KIND_TABLES
 
 if TYPE_CHECKING:
     from server.tracker.domain.namespaces import TrackerNamespace
@@ -355,13 +355,13 @@ class SourceBase:
             "github_prs",
         }
         if not self.cfg.restricted:
-            tables -= RESTRICTED_TABLES
+            tables -= CONTAINER_TABLES
         if not ids or not tables:
             return []
         parts = []
         for table in sorted(tables):
             kind = next(k for k, t in KIND_TABLES.items() if t == table)
-            if table in RESTRICTED_TABLES:
+            if table in CONTAINER_TABLES:
                 clause = self._restricted_scope_or_none(table)
                 if clause is None:
                     continue

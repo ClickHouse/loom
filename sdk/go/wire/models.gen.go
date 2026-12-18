@@ -22371,6 +22371,7 @@ type TrackerSourceAddOutput struct {
 	DryRun        *bool                         `json:"dry_run,omitempty"`
 	Written       *bool                         `json:"written,omitempty"`
 	ViewTemplates *map[string]string            `json:"view_templates,omitempty"`
+	Audiences     *[]AudienceCheck              `json:"audiences,omitempty"`
 }
 
 // TrackerSourceCheckInput is the request to tracker.source.check.

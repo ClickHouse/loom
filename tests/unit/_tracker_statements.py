@@ -3,11 +3,14 @@ with no upstream: what each statement binds, and what it never writes into its t
 
 `configure` sets one source and its namespaces the way a deploy does; `capture` runs one
 reader of `READER_CALLS` on a namespace and returns the statements it sent and the error
-it ended with, if any."""
+it ended with, if any. Each statement is answered with one plausible row
+(`plausible_rows`), so a reader's later statements, the ones its first rows lead to, are
+sent and captured too."""
 
 from __future__ import annotations
 
 import inspect
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,12 +22,14 @@ import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.settings import settings
 from server.tracker.domain import sources as tracker_sources
+from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import TrackerSource, base
 from tests.unit._tracker_config import tracker_credentials_json
 
 ORG = "acme"
 SOURCE = "qa"
+DATABASE = "loom"
 REPO = "acme/zz-repo"
 INCIDENTS = "acme/incidents"
 ESCALATIONS = "acme/cases"
@@ -33,6 +38,54 @@ T0 = datetime(2026, 9, 1)
 T1 = datetime(2026, 9, 15)
 
 Respond = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
+
+_ID = "00000000-0000-0000-0000-000000000007"
+_TABLE = re.compile(rf"\b{DATABASE}\.(\w+)")
+_ALIAS = re.compile(r"\bAS\s+(\w+)", re.IGNORECASE)
+# every column name the readers read, at its type in the first table that lists it
+_KNOWN = {name: kind for cols in reversed(COLUMNS_READ.values()) for name, kind in cols.items()}
+# an item's ref, under either name the readers select it by
+_REFS = ("source_id", "sid")
+
+
+def _value(kind: str, name: str, uuid: str) -> Any:
+    if name in _REFS:
+        return f"{REPO}#7"
+    return {
+        "UUID": uuid,
+        "String": "",
+        "UInt": 1,
+        "Float": 1.0,
+        "DateTime": T0,
+        "Array(String)": [],
+        "Array(Float)": [0.5],
+    }[kind]
+
+
+def plausible_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row for any statement: each column `COLUMNS_READ` lists for the tables it names,
+    and each `AS` alias that is a known column or an id, at a value of its type. An id is
+    the first one the statement binds, so a read by ids finds the rows it asked for."""
+    bound = params.get("ids") or ([params["id"]] if "id" in params else [])
+    uuid = str(bound[0]) if bound else _ID
+    kinds: dict[str, str] = {}
+    for table in _TABLE.findall(sql):
+        kinds.update(COLUMNS_READ.get(table, {}))
+    for alias in _ALIAS.findall(sql):
+        if alias in _REFS:
+            kinds[alias] = "String"
+        elif (
+            kind := kinds.get(alias)
+            or _KNOWN.get(alias)
+            or ("UUID" if alias.endswith("_id") else "")
+        ):
+            kinds[alias] = kind
+    return [{name: _value(kind, name, uuid) for name, kind in kinds.items()}]
+
+
+def no_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Nothing for any statement: the paths a reader takes when its first read is empty."""
+    return []
 
 
 @dataclass
@@ -46,7 +99,7 @@ class RecordingGate:
     """The source gate, answering every statement from `respond` and keeping it."""
 
     restricted: set[str]
-    respond: Respond = lambda sql, params: []
+    respond: Respond = plausible_rows
     statements: list[Captured] = field(default_factory=list)
 
     async def refresh_sources(self) -> None:
@@ -79,7 +132,9 @@ def configure(monkeypatch: pytest.MonkeyPatch, namespaces: Mapping[str, Mapping[
     import json
 
     entries = {ns: {"source": SOURCE, **spec} for ns, spec in namespaces.items()}
-    sources = {SOURCE: {"host": "db.example.com", "port": 8443, "secure": True, "database": "loom"}}
+    sources = {
+        SOURCE: {"host": "db.example.com", "port": 8443, "secure": True, "database": DATABASE}
+    }
     monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings, "tracker_sources_json", json.dumps({"sources": sources, "namespaces": entries})
@@ -98,6 +153,9 @@ def configure(monkeypatch: pytest.MonkeyPatch, namespaces: Mapping[str, Mapping[
     tracker_sources.reset_warnings_for_tests()
 
 
+Call = tuple[tuple[Any, ...], dict[str, Any]]
+
+
 async def capture(
     monkeypatch: pytest.MonkeyPatch,
     namespace: str,
@@ -105,11 +163,13 @@ async def capture(
     *,
     restricted: set[str],
     respond: Respond | None = None,
+    call: Call | None = None,
 ) -> tuple[list[Captured], Exception | None]:
-    """The statements `reader` sends on `namespace`, and the tracker error it raised."""
-    gate = RecordingGate(restricted, respond or (lambda sql, params: []))
+    """The statements `reader` sends on `namespace` (with `call`'s arguments, else its
+    `READER_CALLS` ones), and the tracker error it raised."""
+    gate = RecordingGate(restricted, respond or plausible_rows)
     monkeypatch.setattr(base, "_gate", gate)
-    args, kwargs = READER_CALLS[reader]
+    args, kwargs = call or READER_CALLS[reader]
     source = TrackerSource(ORG, namespace)
     try:
         await getattr(source, reader)(ORG, namespace, *args, **kwargs)
@@ -135,7 +195,7 @@ def readers() -> set[str]:
 
 
 # One call per reader, after `(org, namespace)`: positional and keyword arguments.
-READER_CALLS: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {
+READER_CALLS: dict[str, Call] = {
     "backport_prs_of": ((7,), {}),
     "backport_wanted_prs": ((), {"since": T0}),
     "builds_after": ((T0,), {}),
@@ -237,3 +297,21 @@ READER_CALLS: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {
     "version_limits": ((), {"version": "26.1"}),
     "window_prs": ((["26.1"],), {}),
 }
+
+# A second call for a reader whose arguments choose another table.
+MORE_CALLS: list[tuple[str, Call]] = [
+    (
+        "similar_frames",
+        (
+            (),
+            {
+                "kind": "incident",
+                "frame_tokens": ["DB::read"],
+                "paths": ["src/a.cpp"],
+                "before": T1,
+            },
+        ),
+    ),
+]
+# Every call: each reader's, then the second ones.
+CALLS: list[tuple[str, Call]] = [*READER_CALLS.items(), *MORE_CALLS]

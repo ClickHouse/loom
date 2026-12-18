@@ -1267,6 +1267,7 @@ function CheckStep({
             </ul>
           )}
           {checked.contract.capabilities && <Capabilities caps={checked.contract.capabilities} />}
+          {(checked.audiences ?? []).length > 0 && <AudienceChecks checks={checked.audiences ?? []} />}
           {checked.contract.ok && !stale && (
             <div className="text-sm text-success flex items-center gap-1.5">
               <Icon name="check-in-circle" size="sm" color={SUCCESS} aria-hidden="true" /> Ready to add. Nothing has
@@ -1340,6 +1341,7 @@ function DoneStep({ added, repo }: { added: TrackerSourceAddResult; repo?: strin
         {repo && <li>{repo} is linked to it: agents in that repository's checkout see its issues and PRs.</li>}
         <li>Issue and PR counts appear on the card within a minute.</li>
       </ul>
+      {(added.audiences ?? []).length > 0 && <AudienceChecks checks={added.audiences ?? []} />}
     </div>
   );
 }
@@ -1760,7 +1762,12 @@ export function EditAudienceDialog({
       {error && <ErrorNote>{error}</ErrorNote>}
       {shown && (
         <div role="status" className="space-y-1">
-          {shown.saved && <p className="text-sm text-success">Saved. Reads follow at once.</p>}
+          {shown.saved && (
+            <p className="text-sm text-success">
+              Saved. This server applies it at once, other servers at their next sources refresh (
+              <code>LOOM_TRACKER_SOURCES_REFRESH_SECONDS</code>).
+            </p>
+          )}
           <AudienceChecks checks={[shown.check]} />
         </div>
       )}

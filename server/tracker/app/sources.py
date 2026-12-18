@@ -60,7 +60,7 @@ from server.tracker.api.models import (
 from server.tracker.app import contract
 from server.tracker.domain import contract as record_contract
 from server.tracker.domain.namespaces import TrackerNamespace
-from server.tracker.domain.scope import RESTRICTED_ONLY, Audience, audience_basis, restricted_repo
+from server.tracker.domain.scope import RESTRICTED_ONLY, Audience, restricted_repo, scope_sql
 from server.tracker.domain.sources import SOURCE_NAME_RE, NamespaceEntry
 from server.tracker.store.source import contract_reports, source_health
 
@@ -923,6 +923,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
             dry_run=True,
             written=False,
             view_templates=record_contract.view_templates(report) if mp is None else {},
+            audiences=await _add_audiences(name, str(input.database), report, specs, stored=False),
         )
     src = sources.DbSource(
         org=input.org,
@@ -984,6 +985,34 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         contract=report.to_dict(),
         roles=list(probe.grants.roles),
         my_role="admin" if subject else "",
+        audiences=await _add_audiences(name, str(input.database), report, specs, stored=True),
+    )
+
+
+async def _add_audiences(
+    name: str, database: str, report: Any, specs: list[dict[str, Any]], *, stored: bool
+) -> list[AudienceCheck]:
+    """The audience check of each restricted namespace an add names, whose caller becomes
+    the admin of them all; the declared containers are read only from a `stored` source."""
+    entries = [
+        NamespaceEntry(
+            namespace=s["namespace"],
+            source=name,
+            repos=tuple(s["repos"]),
+            restricted=bool(s["restricted"]),
+            audience=Audience.model_validate(s["audience"]) if s["audience"] is not None else None,
+        )
+        for s in specs
+    ]
+    deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
+    return await audience_checks(
+        name,
+        database,
+        report,
+        entries,
+        admin={e.namespace for e in entries},
+        deadline=deadline,
+        stored=stored,
     )
 
 
@@ -1176,11 +1205,14 @@ async def audience_check(
     *,
     admin: bool,
     deadline: float,
+    stored: bool = True,
 ) -> AudienceCheck:
     """Whether a restricted namespace of source `name` serves under `audience`, and what
     each restricted table the source provides is admitted by. It fails only without an
     audience; declared containers no row carries are a count, and their names for an
-    `admin` of the namespace. A read that fails or runs past `deadline` leaves a note."""
+    `admin` of the namespace. A read that fails or runs past `deadline` leaves a note, as
+    does a source not `stored` yet (an add's dry run): there is no credential to read the
+    containers with."""
     if audience is None:
         return AudienceCheck(
             namespace=namespace, declared=False, ok=False, problem=_NO_AUDIENCE.format(ns=namespace)
@@ -1207,9 +1239,12 @@ async def audience_check(
     )
     for table in sorted(t for t in RESTRICTED_ONLY if report.provides(t)):
         column = report.has_column(table, "audience")
-        out.tables[table] = audience_basis(cfg, table, audience_column=column)
+        out.tables[table] = scope_sql(cfg, table, audience_column=column).basis
         if audience.values and not column:
             out.notes.append(f"values match nothing in {table}: it has no audience column")
+    if not stored:
+        out.notes.append("containers unchecked: the source is not added yet")
+        return out
     try:
         present = await asyncio.wait_for(
             source_health.containers_present(
@@ -1240,6 +1275,7 @@ async def audience_checks(
     *,
     admin: Collection[str],
     deadline: float,
+    stored: bool = True,
 ) -> list[AudienceCheck]:
     """`audience_check` for every restricted namespace of `entries` that reads source
     `name`, side by side; `admin` names those whose unmatched containers are listed."""
@@ -1258,6 +1294,7 @@ async def audience_checks(
                     e.audience,
                     admin=e.namespace in admin,
                     deadline=deadline,
+                    stored=stored,
                 )
                 for e in restricted
             )

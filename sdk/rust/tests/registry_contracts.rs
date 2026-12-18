@@ -18536,6 +18536,11 @@ fn tracker_source_add() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "tracker.source.add:view_templates"
     );
+    assert_eq!(
+        encoded["audiences"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.source.add:audiences"
+    );
 }
 #[test]
 fn tracker_source_check() {

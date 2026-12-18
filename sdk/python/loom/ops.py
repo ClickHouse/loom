@@ -36017,6 +36017,22 @@ class TrackerSourceAddOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     written: NotRequired[bool]
     view_templates: NotRequired[dict[str, str]]
+    audiences: NotRequired[list["AudienceCheck"]]
+
+
+class AudienceCheck(TypedDict, total=False):
+    "Whether one restricted tracker namespace's audience lets it serve, and what it"
+
+    namespace: Required[str]
+    declared: Required[bool]
+    ok: Required[bool]
+    problem: NotRequired[str]
+    containers: NotRequired[int]
+    values: NotRequired[int]
+    tables: NotRequired[dict[str, str]]
+    unmatched_containers: NotRequired[list[str]]
+    unmatched_count: NotRequired[int]
+    notes: NotRequired[list[str]]
 
 
 class TrackerSourceCheckInput(TypedDict, total=False):
@@ -36040,21 +36056,6 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     contract: NotRequired[dict[str, Any]]
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
-
-
-class AudienceCheck(TypedDict, total=False):
-    "Whether one restricted tracker namespace's audience lets it serve, and what it"
-
-    namespace: Required[str]
-    declared: Required[bool]
-    ok: Required[bool]
-    problem: NotRequired[str]
-    containers: NotRequired[int]
-    values: NotRequired[int]
-    tables: NotRequired[dict[str, str]]
-    unmatched_containers: NotRequired[list[str]]
-    unmatched_count: NotRequired[int]
-    notes: NotRequired[list[str]]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):

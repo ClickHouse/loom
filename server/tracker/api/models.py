@@ -687,6 +687,34 @@ class TrackerSourceAddInput(BaseModel):
     )
 
 
+class AudienceCheck(BaseModel):
+    """Whether one restricted tracker namespace's audience lets it serve, and what it
+    reaches."""
+
+    # The restricted tracker namespace checked.
+    namespace: str
+    # Whether the namespace declares an audience.
+    declared: bool
+    # Whether it serves: an audience is declared. Unmatched containers are notes.
+    ok: bool
+    # Why it does not serve; "" when it does.
+    problem: str = ""
+    # How many containers and audience values it declares.
+    containers: int = 0
+    values: int = 0
+    # Each restricted table the source provides -> what admits its rows: containers,
+    # values, containers+values, configured container, or not covered.
+    tables: dict[str, str] = Field(default_factory=dict)
+    # Declared containers no row of the source carries; listed for an admin of the
+    # namespace only.
+    unmatched_containers: list[str] = Field(default_factory=list)
+    # How many declared containers no row carries.
+    unmatched_count: int = 0
+    # What the check could not decide, or found inert (values on a table with no
+    # audience column).
+    notes: list[str] = Field(default_factory=list)
+
+
 class TrackerSourceAddOutput(BaseModel):
     # The registered source's name, normalised.
     name: str
@@ -694,7 +722,8 @@ class TrackerSourceAddOutput(BaseModel):
     host: str
     # The database the source reads.
     database: str
-    # [{namespace, repos, classification, join_policy}]
+    # [{namespace, repos, classification, join_policy, audience (a restricted namespace's;
+    #   null for none)}]
     namespaces: list[dict[str, Any]] = Field(default_factory=list)
     # The record-contract report (`ok`, missing tables and columns, type mismatches, …).
     contract: dict[str, Any] = Field(default_factory=dict)
@@ -712,6 +741,9 @@ class TrackerSourceAddOutput(BaseModel):
     # On a dry run: table -> a view draft for each required table the schema fails; `{}` when
     # it meets the contract or a `mapping` was given.
     view_templates: dict[str, str] = Field(default_factory=dict)
+    # One audience check per restricted namespace the add names; its declared containers
+    # are read once the source is stored, so a dry run leaves them unchecked.
+    audiences: list[AudienceCheck] = Field(default_factory=list)
 
 
 class TrackerContractInput(BaseModel):
@@ -805,34 +837,6 @@ class TrackerSourceCheckInput(BaseModel):
 
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The source name.")
-
-
-class AudienceCheck(BaseModel):
-    """Whether one restricted tracker namespace's audience lets it serve, and what it
-    reaches."""
-
-    # The restricted tracker namespace checked.
-    namespace: str
-    # Whether the namespace declares an audience.
-    declared: bool
-    # Whether it serves: an audience is declared. Unmatched containers are notes.
-    ok: bool
-    # Why it does not serve; "" when it does.
-    problem: str = ""
-    # How many containers and audience values it declares.
-    containers: int = 0
-    values: int = 0
-    # Each restricted table the source provides -> what admits its rows: containers,
-    # values, containers+values, configured container, or not covered.
-    tables: dict[str, str] = Field(default_factory=dict)
-    # Declared containers no row of the source carries; listed for an admin of the
-    # namespace only.
-    unmatched_containers: list[str] = Field(default_factory=list)
-    # How many declared containers no row carries.
-    unmatched_count: int = 0
-    # What the check could not decide, or found inert (values on a table with no
-    # audience column).
-    notes: list[str] = Field(default_factory=list)
 
 
 class TrackerSourceCheckOutput(BaseModel):

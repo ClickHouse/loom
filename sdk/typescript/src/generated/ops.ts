@@ -20369,26 +20369,6 @@ export interface TrackerSourceAddInput {
   dry_run?: boolean;
 }
 
-export interface TrackerSourceAddOutput {
-  name: string;
-  host: string;
-  database: string;
-  namespaces?: Array<Record<string, unknown>>;
-  contract?: Record<string, unknown>;
-  roles?: string[];
-  my_role?: string;
-  dry_run?: boolean;
-  written?: boolean;
-  view_templates?: Record<string, string>;
-}
-
-export interface TrackerSourceCheckInput {
-  /** The org. */
-  org: string;
-  /** The source name. */
-  name: string;
-}
-
 export interface AudienceCheck {
   namespace: string;
   declared: boolean;
@@ -20400,6 +20380,27 @@ export interface AudienceCheck {
   unmatched_containers?: string[];
   unmatched_count?: number;
   notes?: string[];
+}
+
+export interface TrackerSourceAddOutput {
+  name: string;
+  host: string;
+  database: string;
+  namespaces?: Array<Record<string, unknown>>;
+  contract?: Record<string, unknown>;
+  roles?: string[];
+  my_role?: string;
+  dry_run?: boolean;
+  written?: boolean;
+  view_templates?: Record<string, string>;
+  audiences?: AudienceCheck[];
+}
+
+export interface TrackerSourceCheckInput {
+  /** The org. */
+  org: string;
+  /** The source name. */
+  name: string;
 }
 
 export interface TrackerSourceCheckOutput {

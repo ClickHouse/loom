@@ -79,31 +79,34 @@ def restricted_namespaces() -> frozenset[str]:
     return frozenset(ns for ns, e in _sources.namespace_entries().items() if e.restricted)
 
 
+def _namespace_of(org: str, e: _sources.NamespaceEntry) -> TrackerNamespace:
+    return TrackerNamespace(
+        org=org,
+        namespace=e.namespace,
+        repos=e.repos,
+        restricted=e.restricted,
+        source=e.source,
+        audience_declared=e.audience is not None,
+        aud_containers=tuple(e.audience.containers) if e.audience else (),
+        aud_values=tuple(e.audience.values) if e.audience else (),
+        scope_key=scope_digest(e.repos, e.restricted, e.audience),
+    )
+
+
 def configured_namespaces() -> dict[str, TrackerNamespace]:
     """Namespace → its source, repositories, classification and audience, from the
     merged sources map (the self-service registry under the sources JSON)."""
     org = settings.tracker_org
-    return {
-        ns: TrackerNamespace(
-            org=org,
-            namespace=ns,
-            repos=e.repos,
-            restricted=e.restricted,
-            source=e.source,
-            audience_declared=e.audience is not None,
-            aud_containers=tuple(e.audience.containers) if e.audience else (),
-            aud_values=tuple(e.audience.values) if e.audience else (),
-            scope_key=scope_digest(e.repos, e.restricted, e.audience),
-        )
-        for ns, e in _sources.namespace_entries().items()
-    }
+    return {ns: _namespace_of(org, e) for ns, e in _sources.namespace_entries().items()}
 
 
 def tracker_namespace(org: str, namespace: str) -> TrackerNamespace | None:
-    """The configured tracker namespace, or None when (org, namespace) is not one."""
+    """The configured tracker namespace, or None when (org, namespace) is not one. Only
+    its own entry is parsed: every tracker request builds one."""
     if org != settings.tracker_org:
         return None
-    return configured_namespaces().get(namespace)
+    entry = _sources.namespace_entry(namespace)
+    return _namespace_of(org, entry) if entry is not None else None
 
 
 def split_source_id(source_id: str) -> tuple[str, int]:

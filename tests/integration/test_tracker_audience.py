@@ -105,14 +105,18 @@ async def test_an_edge_to_a_row_out_of_reach_changes_nothing_the_item_says(
 
     db = tracker_contract_db
 
-    async def item(ns: str, number: int) -> str:
+    async def item(ns: str, number: int) -> dict[str, Any]:
         out = await handlers.handle_tracker_item(
             TrackerItemInput(org=db.org, namespace=ns, numbers=[number])
         )
-        return json.dumps(out.model_dump(mode="json"), sort_keys=True)
+        return out.model_dump(mode="json")
 
+    # the edge is there: an audience that reaches the case resolves it as a cause
+    reached = await _source(db, db.billing).edges_from(db.org, db.billing, ["acme/widgets#2"])
+    assert [(e["rel_type"], e["dst_ref"]) for e in reached] == [("caused_by", f"{CASES}#5")]
     with_edge = await item(db.widgets, 2)
-    assert "acme/widgets#2" in with_edge or "Widget private canary" in with_edge
+    (fact,) = [i["tracker"] for i in with_edge["items"]]
+    assert "caused_by" not in fact
     ch_client.command(
         f"ALTER TABLE {db.database}.edges DELETE WHERE to_type = 'support_case' "
         "SETTINGS mutations_sync = 2"
@@ -124,6 +128,33 @@ async def test_an_edge_to_a_row_out_of_reach_changes_nothing_the_item_says(
         TrackerItemInput(org=db.org, namespace=db.public, numbers=[21, 2])
     )
     assert public.items == []
+
+
+async def test_each_audience_reads_its_own_context_and_no_other(
+    tracker_contract_db, monkeypatch
+) -> None:
+    from server.settings import settings
+    from server.tracker.domain.errors import AudienceRequired
+
+    db = tracker_contract_db
+    widgets, billing = _source(db, db.widgets), _source(db, db.billing)
+    incident = await widgets.incident_context(db.org, db.widgets, number=7)
+    assert incident["doc"]["source_id"] == f"{INCIDENTS}#7"
+    escalation = await billing.escalation_context(db.org, db.billing, number=5)
+    assert escalation["doc"]["source_id"] == f"{CASES}#5"
+    # the far end of the case's edge is a widgets issue, outside the billing repositories
+    assert escalation["links"] == []
+    # the other audience's record: no head, so no context
+    assert await billing.incident_context(db.org, db.billing, number=7) == {}
+    assert await widgets.escalation_context(db.org, db.widgets, number=5) == {}
+    # containers only, without the incident repository: the lifecycle table is refused,
+    # so an incident the audience does not reach is not provided, never an empty one
+    raw = json.loads(settings.tracker_sources_json)
+    raw["namespaces"][db.billing]["audience"] = {"containers": ["acme/billing", CASES]}
+    monkeypatch.setattr(settings, "tracker_sources_json", json.dumps(raw))
+    with pytest.raises(AudienceRequired) as refused:
+        await _source(db, db.billing).incident_context(db.org, db.billing, number=7)
+    assert refused.value.lacking == ["audience:slack_incidents"]
 
 
 async def test_an_item_of_another_audience_reads_as_a_missing_one(tracker_contract_db) -> None:

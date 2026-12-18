@@ -5,6 +5,7 @@ audience sends nothing at all."""
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -12,11 +13,13 @@ import pytest
 
 from server.settings import settings
 from server.tracker.domain import contract as rc
+from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.errors import AudienceRequired
 from server.tracker.domain.scope import CONTAINER_TABLES
-from server.tracker.store.source import TrackerSource, base
+from server.tracker.store.source import TrackerSource, base, reset_cache_for_tests
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._tracker_statements import (
+    CALLS,
     INCIDENTS,
     ORG,
     READER_CALLS,
@@ -26,6 +29,8 @@ from tests.unit._tracker_statements import (
     RecordingGate,
     capture,
     configure,
+    no_rows,
+    plausible_rows,
     readers,
 )
 from tests.unit.test_tracker_sources import _full_schema
@@ -56,11 +61,25 @@ def _source(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 async def _all(monkeypatch: pytest.MonkeyPatch, ns: str) -> list[tuple[str, Captured]]:
+    """Every statement of every call, each answered with a row (what the rows lead to)
+    and with none (what a reader reads instead)."""
     out: list[tuple[str, Captured]] = []
-    for reader in sorted(READER_CALLS):
-        statements, _ = await capture(monkeypatch, ns, reader, restricted=RESTRICTED)
-        out.extend((reader, s) for s in statements)
+    for respond in (plausible_rows, no_rows):
+        reset_cache_for_tests()
+        for reader, call in CALLS:
+            statements, _ = await capture(
+                monkeypatch, ns, reader, restricted=RESTRICTED, respond=respond, call=call
+            )
+            out.extend((reader, s) for s in statements)
     return out
+
+
+def _naming(sent: list[tuple[str, Captured]], tables: set[str]) -> list[tuple[str, Captured]]:
+    return [
+        (reader, s)
+        for reader, s in sent
+        if any(re.search(rf"\.{t}\b", s.sql) for t in sorted(tables))
+    ]
 
 
 def test_every_reader_has_a_call() -> None:
@@ -77,16 +96,35 @@ async def test_every_item_statement_binds_the_repositories(monkeypatch, ns) -> N
             assert s.params["scope_repos"] == [REPO], reader
 
 
-async def test_every_restricted_table_statement_binds_the_audience(monkeypatch) -> None:
-    sent = await _all(monkeypatch, PRIV)
-    named = [
-        (reader, s)
-        for reader, s in sent
-        if any(re.search(rf"\.{t}\b", s.sql) for t in sorted(CONTAINER_TABLES))
-    ]
-    assert len(named) >= 6
+@pytest.mark.parametrize(
+    ("ns", "tables", "binds", "minimum"),
+    [
+        # containers and values, the tables holding the audience column
+        (PRIV, set(CONTAINER_TABLES), ("scope_containers", "scope_values"), 16),
+        (PRIV, {INSTANCES}, ("scope_values",), 8),
+        # values only: every restricted table, the lifecycle one included, by value
+        (VALUES, {*CONTAINER_TABLES, "slack_incidents", INSTANCES}, ("scope_values",), 28),
+    ],
+)
+async def test_every_restricted_table_statement_binds_the_audience(
+    monkeypatch, ns, tables, binds, minimum
+) -> None:
+    named = _naming(await _all(monkeypatch, ns), tables)
+    assert len(named) >= minimum
+    expected = {"scope_containers": sorted([CONTAINER, INCIDENTS]), "scope_values": [VALUE]}
     for reader, s in named:
-        assert "{scope_containers:" in s.sql or "{scope_values:" in s.sql, reader
+        for name in binds:
+            assert f"{{{name}:Array(String)}}" in s.sql, (reader, name)
+            assert s.params[name] == expected[name], (reader, name)
+
+
+async def test_the_incident_lifecycle_is_read_whole_through_the_incident_repository(
+    monkeypatch,
+) -> None:
+    named = _naming(await _all(monkeypatch, PRIV), {"slack_incidents"})
+    assert named
+    for reader, s in named:
+        assert "{scope_" not in s.sql.split("slack_incidents", 1)[1].split("FROM", 1)[0], reader
 
 
 async def test_no_repository_container_or_value_is_written_into_a_statement(monkeypatch) -> None:
@@ -94,16 +132,18 @@ async def test_no_repository_container_or_value_is_written_into_a_statement(monk
     for reader, s in sent:
         for secret in (REPO, CONTAINER, VALUE):
             assert secret not in s.sql, (reader, secret)
-    bound = [json for _, s in sent for json in [repr(s.params)]]
+    bound = [repr(s.params) for _, s in sent]
     for secret in (REPO, CONTAINER, VALUE):
         assert any(secret in b for b in bound), secret
 
 
-@pytest.mark.parametrize("reader", sorted(READER_CALLS))
+@pytest.mark.parametrize(
+    ("reader", "call"), CALLS, ids=[f"{name}-{i}" for i, (name, _) in enumerate(CALLS)]
+)
 async def test_a_restricted_namespace_without_an_audience_sends_nothing(
-    monkeypatch, reader
+    monkeypatch, reader, call
 ) -> None:
-    statements, error = await capture(monkeypatch, NONE, reader, restricted=RESTRICTED)
+    statements, error = await capture(monkeypatch, NONE, reader, restricted=RESTRICTED, call=call)
     assert statements == []
     assert isinstance(error, AudienceRequired) and error.lacking == ["audience"]
     assert "tracker.source" not in str(error) and "Edit audience" in str(error)
@@ -132,17 +172,15 @@ async def test_a_restricted_leg_the_audience_does_not_reach_is_not_read(monkeypa
 async def test_a_changed_audience_is_read_again_and_an_unchanged_one_is_cached(
     monkeypatch,
 ) -> None:
-    async def sent(n: int) -> int:
+    async def sent() -> int:
         statements, _ = await capture(
             monkeypatch, PRIV, "escalations_in_area", restricted=RESTRICTED
         )
         return len(statements)
 
-    assert await sent(1) == 1
-    assert await sent(2) == 0  # the same scope: served from the cache
+    assert await sent() == 1
+    assert await sent() == 0  # the same scope: served from the cache
     widened = {**NAMESPACES[PRIV], "audience": {"containers": [CONTAINER, "acme/cases"]}}
-    import json
-
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",

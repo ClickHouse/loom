@@ -10,8 +10,8 @@ through a read-only user by four tracker namespaces of one source:
 
 Each repository has a public and a private issue; `core_incidents` holds an incident in
 `acme/incidents`, `support_cases` (with an `audience` column) a case in `acme/cases`, the
-instances table (with one too) an instance of the `billing` audience, and an edge joins
-the private widgets issue to the billing case."""
+instances table (with one too) an instance of the `billing` audience, and a `caused_by`
+edge runs from the private widgets issue to the billing case."""
 
 from __future__ import annotations
 
@@ -180,7 +180,7 @@ def _fill(ch_client: Any, database: str) -> None:
         f"{database}.edges",
         [
             [
-                "related_to",
+                "caused_by",
                 "github_issue_private",
                 "support_case",
                 doc_id("github_issue_private", "acme/widgets#2"),

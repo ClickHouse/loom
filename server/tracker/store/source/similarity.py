@@ -251,8 +251,6 @@ class SimilarReads(SourceBase):
             return []
         from server.tracker.domain.similar import case_variants
 
-        if kind == "incident":
-            incidents = self._restricted_scope("core_incidents")
         # every spelling the index may hold: as passed, lower, UPPER, Capitalised
         # — the body index answered `alterRefreshParams` only in lower case
         # (verified live) while `tokens(body)` keeps the case
@@ -291,7 +289,7 @@ class SimilarReads(SourceBase):
                        arrayMap(f -> arrayExists(s -> endsWith(s, f), stack_functions),
                                 {{paths:Array(String)}}) AS path_hits
                 FROM {self.db}.core_incidents FINAL
-                WHERE {incidents}
+                WHERE {self._restricted_scope("core_incidents")}
                   AND (hasAnyTokens(body, {{variants:Array(String)}})
                        OR arrayExists(s -> arrayExists(f -> endsWith(s, f),
                                                        {{paths:Array(String)}}), stack_functions))

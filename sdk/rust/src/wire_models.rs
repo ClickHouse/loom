@@ -99633,6 +99633,28 @@ impl TrackerSimilarInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AudienceCheck {
+    pub namespace: String,
+    pub declared: bool,
+    pub ok: bool,
+    #[serde(default = "default_audience_check_problem")]
+    pub problem: String,
+    #[serde(default = "default_audience_check_containers")]
+    pub containers: Integer,
+    #[serde(default = "default_audience_check_values")]
+    pub values: Integer,
+    #[serde(default = "default_audience_check_tables")]
+    pub tables: std::collections::HashMap<String, String>,
+    #[serde(default = "default_audience_check_unmatched_containers")]
+    pub unmatched_containers: Vec<String>,
+    #[serde(default = "default_audience_check_unmatched_count")]
+    pub unmatched_count: Integer,
+    #[serde(default = "default_audience_check_notes")]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TrackerSourceAddOutput {
     pub name: String,
     pub host: String,
@@ -99651,6 +99673,8 @@ pub struct TrackerSourceAddOutput {
     pub written: bool,
     #[serde(default = "default_tracker_source_add_output_view_templates")]
     pub view_templates: std::collections::HashMap<String, String>,
+    #[serde(default = "default_tracker_source_add_output_audiences")]
+    pub audiences: Vec<AudienceCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99859,28 +99883,6 @@ impl TrackerSourceAddInput {
     ) -> Result<crate::CallResult<TrackerSourceAddOutput>, crate::CallFailure> {
         client.call("tracker.source.add", &self, options).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct AudienceCheck {
-    pub namespace: String,
-    pub declared: bool,
-    pub ok: bool,
-    #[serde(default = "default_audience_check_problem")]
-    pub problem: String,
-    #[serde(default = "default_audience_check_containers")]
-    pub containers: Integer,
-    #[serde(default = "default_audience_check_values")]
-    pub values: Integer,
-    #[serde(default = "default_audience_check_tables")]
-    pub tables: std::collections::HashMap<String, String>,
-    #[serde(default = "default_audience_check_unmatched_containers")]
-    pub unmatched_containers: Vec<String>,
-    #[serde(default = "default_audience_check_unmatched_count")]
-    pub unmatched_count: Integer,
-    #[serde(default = "default_audience_check_notes")]
-    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118492,19 +118494,6 @@ fn default_tracker_source_add_output_written() -> bool {
 fn default_tracker_source_add_output_view_templates() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_tracker_source_check_output_database() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_tracker_source_check_output_reachable() -> bool {
-    serde_json::from_str("true").expect("schema default")
-}
-fn default_tracker_source_check_output_contract() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_tracker_source_check_output_view_templates() -> std::collections::HashMap<String, String>
-{
-    serde_json::from_str("{}").expect("schema default")
-}
 fn default_audience_check_problem() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -118525,6 +118514,22 @@ fn default_audience_check_unmatched_count() -> Integer {
 }
 fn default_audience_check_notes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_add_output_audiences() -> Vec<AudienceCheck> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_check_output_database() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_check_output_reachable() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_tracker_source_check_output_contract() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_tracker_source_check_output_view_templates() -> std::collections::HashMap<String, String>
+{
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_tracker_source_check_output_audiences() -> Vec<AudienceCheck> {
     serde_json::from_str("[]").expect("schema default")

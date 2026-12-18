@@ -211,7 +211,9 @@ entries each. Without one it serves nothing: every read answers `not_provided` w
 failing. A table the audience reaches by nothing is refused and named under `lacking` as
 `audience:<table>`, never answered as empty. The repositories, containers and values are
 bound as query parameters, never written into a statement, and a cached read is keyed by
-them, so a changed audience applies on the next read.
+them, so a changed audience applies on a server's next read once that server has refreshed
+its sources: at once on the server that took the change, within
+`LOOM_TRACKER_SOURCES_REFRESH_SECONDS` on the others.
 
 `edges` and `rel_instance_mentions` are read only by the ids of rows already admitted:
 an edge from a row the namespace reads to one it does not changes nothing it answers, not
@@ -350,7 +352,7 @@ read its defaults when it holds only its minimum.
 
 `core_incidents`, `support_cases`, `slack_threads`, `slack_incidents` and the instance
 table are read only through a restricted namespace. `qa_bugs` is one view of
-bugs across classes, read by the similar-bugs leg of `tracker.similar`; its `source`
+bugs across classes, read by the `similar_bugs` section of `tracker.answer`; its `source`
 names each row's class (`github_issue`, `github_issue_private`, `core_incident`,
 `support_case`), which decides who reads it ([public and private](#public-and-private)).
 
@@ -506,8 +508,10 @@ The check also reports each restricted namespace's audience: whether it declares
 (`ok`), what admits each restricted table's rows (`containers`, `values`,
 `containers+values`, `configured container` or `not covered`), and the declared containers
 no row carries, named for an admin of the namespace and counted for anyone else. A read
-the check could not finish is a note. `loom tracker-contract-check` prints one line per
-restricted namespace, exits 1 when one declares no audience, and lists them under
+the check could not finish is a note. `tracker.source.add` answers the same check for
+each restricted namespace it names, under `audiences`; its dry run leaves the containers
+unchecked, since the source is not stored yet. `loom tracker-contract-check` prints one line
+per restricted namespace, exits 1 when one declares no audience, and lists them under
 `audiences` with `--json`.
 
 ## Where to use it

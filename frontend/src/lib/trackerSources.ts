@@ -349,6 +349,8 @@ export interface TrackerSourceAddResult {
   written?: boolean;
   /** table → a CREATE OR REPLACE VIEW draft for each required table the schema fails on. */
   view_templates?: Record<string, string>;
+  /** One per private namespace the add names; a dry run leaves the containers unchecked. */
+  audiences?: TrackerAudienceCheck[];
 }
 
 export interface TrackerSourceCheckResult {

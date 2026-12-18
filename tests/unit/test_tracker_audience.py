@@ -81,8 +81,11 @@ def test_the_registry_keeps_a_valid_audience_and_drops_a_malformed_one(caplog) -
             },
         }
     )
+    qs.reset_warnings_for_tests()
     with caplog.at_level(logging.WARNING):
         out = rs._namespaces_of(raw, org=ORG, name=SOURCE)
+        # the next sources refresh parses it again, and says nothing more
+        assert rs._namespaces_of(raw, org=ORG, name=SOURCE) == out
     assert out["tracker-a"]["audience"] == {"containers": [], "values": ["v"]}
     assert set(out["tracker-b"]) == {"repos", "restricted", "join_policy"}
     warned = [r.getMessage() for r in caplog.records if "audience" in r.getMessage()]
@@ -250,6 +253,63 @@ async def test_an_add_stores_a_private_namespaces_audience_and_refuses_a_public_
     assert planned[PRIVATE]["audience"] == {"containers": ["acme/b"], "values": []}
 
 
+async def test_an_add_answers_the_check_of_each_private_namespace_it_names(_cfg, present) -> None:
+    """A private namespace added without an audience shows its check failing, by name. One
+    with an audience has its containers read once the source is stored; a dry run, before
+    there is a stored source to read them with, leaves them unchecked."""
+    other = f"{PRIVATE}-b"
+    namespaces = [
+        {"namespace": STANDARD, "repos": ["acme/a"]},
+        {"namespace": PRIVATE, "repos": ["acme/b"], "restricted": True},
+        {
+            "namespace": other,
+            "repos": ["acme/b"],
+            "restricted": True,
+            "audience": {"containers": ["acme/a", "acme/gone"]},
+        },
+    ]
+    dry = await handle_tracker_source_add(_add_input(namespaces=namespaces, dry_run=True))
+    none, declared = dry.audiences
+    assert (none.namespace, none.ok) == (PRIVATE, False) and PRIVATE in none.problem
+    assert declared.namespace == other and declared.ok
+    assert declared.notes == ["containers unchecked: the source is not added yet"]
+    assert present == []
+    out = await handle_tracker_source_add(_add_input(namespaces=namespaces))
+    assert [(c.namespace, c.ok) for c in out.audiences] == [(PRIVATE, False), (other, True)]
+    assert out.audiences[1].unmatched_containers == ["acme/gone"]
+    assert present == [["acme/a", "acme/gone"]]
+
+
+def test_a_tracker_namespace_is_built_from_its_own_entry_only(monkeypatch) -> None:
+    from server.tracker.domain import namespaces
+
+    monkeypatch.setattr(qs.settings, "tracker_org", ORG)
+    monkeypatch.setattr(
+        qs.settings,
+        "tracker_sources_json",
+        json.dumps(
+            {
+                "sources": {"qa": {"host": "db.example.com", "database": "loom"}},
+                "namespaces": {
+                    f"tracker-{i}": {"source": "qa", "repos": [f"acme/r{i}"]} for i in range(20)
+                },
+            }
+        ),
+    )
+    parsed: list[str] = []
+    parse = qs._entry_from_json
+
+    def _counted(ns: str, raw: Any, known: set[str]) -> Any:
+        parsed.append(ns)
+        return parse(ns, raw, known)
+
+    monkeypatch.setattr(qs, "_entry_from_json", _counted)
+    built = namespaces.tracker_namespace(ORG, "tracker-7")
+    assert parsed == ["tracker-7"]
+    assert built == namespaces.configured_namespaces()["tracker-7"]
+    assert namespaces.tracker_namespace(ORG, "tracker-missing") is None
+
+
 # ---------------------------------------------------------------- the check
 
 
@@ -310,6 +370,34 @@ async def test_a_failed_read_is_a_note_and_the_verdict_follows_the_declaration(
     assert unreachable.ok and unreachable.notes == [
         "containers unchecked: the source did not answer"
     ]
+
+
+def test_a_customer_part_the_audience_refused_is_named_and_never_counted() -> None:
+    from server.tracker.app import router
+
+    sec = router.Section(
+        template="customer_state",
+        title="Customer: escalations, instances, incidents",
+        access="restricted",
+        params={},
+        why="",
+        status="served",
+        rows={
+            "org_name": "Example Corp",
+            "escalations": [],
+            "not_provided": {
+                "instances": [f"audience:{INSTANCES}"],
+                "incidents": ["audience:slack_incidents"],
+            },
+        },
+    )
+    ans = router.TrackerAnswer(
+        intent="customer_state", anchors={}, namespace=PRIVATE, sections=[sec]
+    )
+    assert router.render_lines(ans)[0] == (
+        "Customer Example Corp: 0 escalation(s) in the window, instances not provided, it "
+        f"needs audience:{INSTANCES}, incidents not provided, it needs audience:slack_incidents."
+    )
 
 
 def test_no_refusal_an_agent_reads_names_the_operation() -> None:

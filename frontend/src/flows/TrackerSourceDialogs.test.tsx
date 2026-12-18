@@ -510,7 +510,7 @@ describe("Add a tracker", () => {
     expect(vi.mocked(addTrackerSource).mock.calls[0][0]).not.toHaveProperty("mapping");
   });
 
-  it("the done step says the admins of a closed namespace add its readers", async () => {
+  it("the done step says the admins of a closed namespace add its readers, and a private namespace without an audience fails", async () => {
     vi.mocked(inspectTrackerSource).mockResolvedValueOnce({
       ...INSPECTED,
       proposal: { mode: "views", roles: {}, fields: {}, mapping: null },
@@ -518,9 +518,24 @@ describe("Add a tracker", () => {
     const namespaces: TrackerSourceAddResult["namespaces"] = [
       { namespace: "tracker-kj", repos: ["Acme/kj"], classification: "restricted", join_policy: "closed" },
     ];
+    const audiences = [
+      {
+        namespace: "tracker-kj",
+        declared: false,
+        ok: false,
+        problem:
+          "private namespace tracker-kj declares no audience; it serves nothing until a namespace admin declares one",
+        containers: 0,
+        values: 0,
+        tables: {},
+        unmatched_containers: [],
+        unmatched_count: 0,
+        notes: [],
+      },
+    ];
     vi.mocked(addTrackerSource)
       .mockResolvedValueOnce(result({ namespaces }))
-      .mockResolvedValueOnce(result({ namespaces, dry_run: false, written: true }));
+      .mockResolvedValueOnce(result({ namespaces, audiences, dry_run: false, written: true }));
     render(
       <RegisterTrackerSourceDialog open org="dev" repo="Acme/kj" onOpenChange={() => {}} onRegistered={() => {}} />,
     );
@@ -532,6 +547,7 @@ describe("Add a tracker", () => {
     expect(await screen.findByText(/^Admins add readers to/)).toHaveTextContent(
       "Admins add readers to tracker-kj (private, closed). You are its admin.",
     );
+    expect(screen.getByText(/private namespace tracker-kj declares no audience/)).toHaveClass("text-danger");
   });
 
   it("check writes nothing and says what loom can do; Add sends the checked mapping; a changed mapping must be checked again", async () => {
@@ -985,6 +1001,7 @@ describe("Edit a private namespace's audience", () => {
       "text-danger",
     );
     expect(setTrackerAudience).toHaveBeenCalledWith("dev", "kj", "tracker-kj-billing", null, false);
+    expect(screen.getByText(/other servers at their next sources refresh/)).toBeInTheDocument();
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(await axeViolations(document.body)).toEqual([]);
   });

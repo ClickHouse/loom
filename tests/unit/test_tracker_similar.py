@@ -25,7 +25,7 @@ from server.tracker.api.models import TrackerSimilarInput, TrackerSimilarOutput
 from server.tracker.app import similar as tsim
 from server.tracker.app import source as tsrc
 from server.tracker.domain import similar as sim
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 from tests.unit.clock_fake import ManualClock
 
@@ -706,6 +706,30 @@ async def test_similar_legs_can_be_armed_one_at_a_time_and_incidents_need_restri
         and vl["exclude"] == ("issue", 117352)
         and vl["before"] == datetime(2026, 8, 31, 14, 38, 18)
     )
+
+
+@pytest.mark.asyncio
+async def test_an_audience_that_does_not_reach_the_incidents_keeps_the_frame_issues(
+    monkeypatch,
+) -> None:
+    """The frames leg reads issues, then incidents: an audience that does not reach the
+    incidents names that part `not_provided` and keeps the issues it scored."""
+
+    class _Narrow(_Src):
+        async def similar_frames(self, org, ns, *, kind, **kw):
+            if kind == "incident":
+                raise AudienceRequired(["audience:core_incidents"], "not reached")
+            return await super().similar_frames(org, ns, kind=kind, **kw)
+
+    s = _Narrow(item=_item(), restricted=True)
+    monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
+    out = await tsim.handle_tracker_similar(
+        TrackerSimilarInput(
+            org=ORG, namespace=NS, issue_number=117352, legs=["frames"], kinds=["issue", "incident"]
+        )
+    )
+    assert out.legs["frames"] == "served" and out.legs["frames_incident"] == "not_provided"
+    assert [i["number"] for i in out.items] == [80550]
 
 
 @pytest.mark.asyncio

@@ -159,6 +159,34 @@ async def test_a_number_names_the_record_in_the_configured_repository(monkeypatc
     assert sids == []
 
 
+@pytest.mark.asyncio
+async def test_an_incident_not_found_beside_a_refused_lifecycle_is_not_provided(
+    monkeypatch,
+) -> None:
+    """An audience of containers only reaches the incidents but not the lifecycle table:
+    a found incident keeps the refused lifecycle as a named part, and a number it finds no
+    incident for answers `not_provided`, never a served section of empty fields."""
+    from server.tracker.domain import catalogue as cat
+
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json({PREPO: PRIV}, restricted=PRIV, audience={"containers": [PREPO]}),
+    )
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        return [_head(rca=False)] if (params or {}).get("sid") == INC else []
+
+    monkeypatch.setattr(qi, "query_rows", _q)
+    s = src.TrackerSource(ORG, PRIV)
+    ctx = await s.incident_context(ORG, PRIV, number=2124)
+    assert ctx["doc"]["source_id"] == INC
+    assert ctx["not_provided"] == {"lifecycle": ["audience:slack_incidents"]}
+    step = cat.Step("incident_context", {"number": 2125}, "#2125 named as an incident")
+    sec = await router._run_step(s, ORG, PRIV, step, True)
+    assert (sec.status, sec.lacking) == ("not_provided", ["audience:slack_incidents"])
+
+
 def test_renderer_puts_the_root_cause_before_the_graph() -> None:
     sec = router.Section(
         template="incident_context",

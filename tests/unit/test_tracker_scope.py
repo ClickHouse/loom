@@ -18,7 +18,6 @@ from server.tracker.domain.scope import (
     CONTAINER_TABLES,
     RESTRICTED_ONLY,
     Audience,
-    audience_basis,
     bugs_scope,
     scope_digest,
     scope_sql,
@@ -112,11 +111,11 @@ def test_no_repository_container_or_value_is_ever_part_of_the_text() -> None:
 
 def test_the_basis_says_what_admits_each_table() -> None:
     ns = _ns(containers=("acme/incidents",), values=("billing",))
-    assert audience_basis(ns, "support_cases") == "containers"
-    assert audience_basis(ns, "support_cases", audience_column=True) == "containers+values"
-    assert audience_basis(_ns(values=("v",)), "support_cases", audience_column=True) == "values"
-    assert audience_basis(ns, "slack_incidents") == "configured container"
-    assert audience_basis(ns, INSTANCES) == "not covered"
+    assert scope_sql(ns, "support_cases").basis == "containers"
+    assert scope_sql(ns, "support_cases", audience_column=True).basis == "containers+values"
+    assert scope_sql(_ns(values=("v",)), "support_cases", audience_column=True).basis == "values"
+    assert scope_sql(ns, "slack_incidents").basis == "configured container"
+    assert scope_sql(ns, INSTANCES).basis == "not covered"
 
 
 def test_the_bug_view_reads_each_class_as_its_own_table_does() -> None:

@@ -414,6 +414,17 @@ def namespace_entries() -> dict[str, NamespaceEntry]:
     return out
 
 
+def namespace_entry(namespace: str) -> NamespaceEntry | None:
+    """`namespace_entries().get(namespace)`, parsing that namespace's entry only."""
+    merged = _merged_sources_json()
+    known = set(merged["sources"]) | {DEFAULT_SOURCE}
+    out: NamespaceEntry | None = None
+    for ns, raw in merged["namespaces"].items():
+        if namespace and str(ns or "").strip() == namespace:
+            out = _entry_from_json(namespace, raw, known) or out
+    return out
+
+
 def credentials_for(source: str) -> tuple[str, str]:
     """(user, password) for a source from the merged credentials; ("", "")
     when none — the client then refuses the read as unconfigured."""
@@ -440,6 +451,7 @@ __all__ = [
     "endpoints",
     "host_of",
     "namespace_entries",
+    "namespace_entry",
     "reset_warnings_for_tests",
     "source_origin",
 ]

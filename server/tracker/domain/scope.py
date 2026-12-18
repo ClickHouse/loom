@@ -104,16 +104,19 @@ class Audience(ClosedModel):
 @dataclass(frozen=True)
 class ScopeClause:
     """One table's predicate for one namespace. `sql` binds only names of `params`;
-    it is "" when the table is refused, and `lacking` then names it."""
+    it is "" when the table is refused, and `lacking` then names it. `basis` says what
+    admits a restricted-only table's rows, in the words the admin check shows:
+    `containers`, `values`, `containers+values`, `configured container` or `not covered`."""
 
     sql: str
     params: dict[str, list[str]] = field(default_factory=dict)
     admits: bool = True
     lacking: tuple[str, ...] = ()
+    basis: str = ""
 
 
 def _refused(table: str) -> ScopeClause:
-    return ScopeClause("", admits=False, lacking=(f"audience:{table}",))
+    return ScopeClause("", admits=False, lacking=(f"audience:{table}",), basis="not covered")
 
 
 def restricted_repo(kind: str) -> str:
@@ -159,25 +162,14 @@ def scope_sql(
         params = {"scope_containers": list(ns.aud_containers)}
         if by_values:
             sql, params = f"{sql} OR {a}audience IN {{scope_values:Array(String)}}", params | values
-        return ScopeClause(f"({sql})", params)
+        named = (("containers", bool(ns.aud_containers)), ("values", by_values))
+        return ScopeClause(f"({sql})", params, basis="+".join(w for w, on in named if on))
     kind = CONTAINERLESS[table]
     if kind is not None and (repo := restricted_repo(kind)) and repo in ns.aud_containers:
-        return ScopeClause("1")
+        return ScopeClause("1", basis="configured container")
     if by_values:
-        return ScopeClause(f"{a}audience IN {{scope_values:Array(String)}}", values)
+        return ScopeClause(f"{a}audience IN {{scope_values:Array(String)}}", values, basis="values")
     return _refused(table)
-
-
-def audience_basis(ns: TrackerNamespace, table: str, *, audience_column: bool = False) -> str:
-    """What admits `table`'s rows for `ns`, in the words the admin check shows:
-    `containers`, `values`, `containers+values`, `configured container`, or `not covered`."""
-    clause = scope_sql(ns, table, audience_column=audience_column)
-    if not clause.admits:
-        return "not covered"
-    if clause.sql == "1":
-        return "configured container"
-    named = (("scope_containers", "containers"), ("scope_values", "values"))
-    return "+".join(word for key, word in named if clause.params.get(key))
 
 
 def bugs_scope(ns: TrackerNamespace, *, audience_column: bool = False) -> ScopeClause:
@@ -222,7 +214,6 @@ __all__ = [
     "RESTRICTED_ONLY",
     "Audience",
     "ScopeClause",
-    "audience_basis",
     "bugs_scope",
     "restricted_repo",
     "scope_digest",

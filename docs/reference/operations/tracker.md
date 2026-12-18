@@ -280,13 +280,14 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | `name` | `str` | The registered source's name, normalised. |
 | `host` | `str` | The stored host (only the host part of a URL). |
 | `database` | `str` | The database the source reads. |
-| `namespaces` | `list[dict[str, Any]]` | [{namespace, repos, classification, join_policy}] |
+| `namespaces` | `list[dict[str, Any]]` | [{namespace, repos, classification, join_policy, audience (a restricted namespace's; null for none)}] |
 | `contract` | `dict[str, Any]` | The record-contract report (`ok`, missing tables and columns, type mismatches, …). |
 | `roles` | `list[str]` | Roles the credential holds; the read-only check reads their grants too. |
 | `my_role` | `str` | `admin` when the caller (a delegated token: the account that created it) becomes the namespaces' first admin; "" with auth off. |
 | `dry_run` | `bool` | A dry run says what it would write and writes nothing; view_templates = table → a CREATE OR REPLACE VIEW draft for each required table the schema fails on ({} when it meets the contract) |
 | `written` | `bool` | True when the source and its namespaces were stored; False on a dry run. |
 | `view_templates` | `dict[str, str]` | On a dry run: table -> a view draft for each required table the schema fails; `{}` when it meets the contract or a `mapping` was given. |
+| `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace the add names; its declared containers are read once the source is stored, so a dry run leaves them unchecked. |
 
 ## `tracker.source.check`
 
