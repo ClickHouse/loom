@@ -14,6 +14,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from server.core import naming
 from server.observability import genai, invocation
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.mcp import _call_outcome
 from tests.unit._mcp_request import handle_request
 from tests.unit.test_http_idempotency_after_auth import BODY
@@ -315,7 +316,7 @@ async def test_http_prompt_binding_resets_after_a_refusal(monkeypatch, spans):
         raise HTTPException(status_code=401, detail="missing token")
 
     monkeypatch.setattr(http, "_extract_auth", refuse)
-    endpoint = http._make_endpoint(SimpleNamespace(name="memory.get"))
+    endpoint = http._make_endpoint(OPERATIONS_BY_NAME["memory.get"])
     request = Request(
         {
             "type": "http",
@@ -408,7 +409,7 @@ async def test_http_early_refusal_has_operation_and_outcome(monkeypatch, spans):
         raise HTTPException(status_code=401, detail="must-not-export-this-secret")
 
     monkeypatch.setattr(http, "_extract_auth", refuse)
-    endpoint = http._make_endpoint(SimpleNamespace(name="memory.get"))
+    endpoint = http._make_endpoint(OPERATIONS_BY_NAME["memory.get"])
     request = Request(
         {
             "type": "http",
