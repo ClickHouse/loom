@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth.directory import directory
-from server.core import cell, instances, leases, org_admins, org_names, org_registry
+from server.core import cell, instances, leases, org_admins, org_names, org_registry, pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
@@ -399,7 +399,11 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
 
 
 async def unregistered(limit: int = _LIST_MAX) -> list[str]:
-    """The orgs in use with no row here (`_UNREGISTERED`), in name order, at most `limit`."""
+    """The orgs in use with no row here (`_UNREGISTERED`), in name order, at most `limit`.
+    None under Postgres, where `loom.namespaces` is the registry head's mirror and no org
+    directory is kept here."""
+    if pg.enabled():
+        return []
     rows = await get_client().query_all(_UNREGISTERED, params={"limit": limit})
     return [str(r["org"]) for r in rows]
 
