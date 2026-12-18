@@ -270,7 +270,7 @@ class _Family(Protocol):
     def add_parser(self, sub: Any, /) -> None: ...
 
     def run(self, args: argparse.Namespace, base_url: str | None, /) -> int:
-        """Run the parsed command against `base_url`; the exit code."""
+        """Run the parsed command against `base_url` (None for `OWN_SERVER`); the exit code."""
         ...
 
 
@@ -312,6 +312,9 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("questions", cli_questions),
     ("parity", cli_parity),
 )
+# Families that read their server from their own flags and are handed none: a parity
+# replay goes only to a server it was named, so no stored session is read for it.
+OWN_SERVER = frozenset({"parity"})
 
 COMMANDS = (
     "login",
@@ -1067,7 +1070,7 @@ def run(args: argparse.Namespace) -> int:
 def _run(args: argparse.Namespace) -> int:
     try:
         if family := dict(FAMILIES).get(args.cmd):
-            return family.run(args, _server(args))
+            return family.run(args, None if args.cmd in OWN_SERVER else _server(args))
         if args.cmd == "login":
             credentials.login(
                 args.server,

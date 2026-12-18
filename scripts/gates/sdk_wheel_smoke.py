@@ -8,8 +8,8 @@ holding only the wheel and its declared deps, on any supported Python: it
 imports every submodule (an adapter whose framework is an absent extra must
 fail with an ImportError naming it), sends a `memory.search` and a failing `memory.get`
 through a mocked transport, runs `loom parity run` over the parity fixture of
-`tests/unit/fixtures/parity/` against a mocked server and compares its report with the
-fixture's, hashes the section corpus of `tests/fixtures/doc_sections/` with the SDK's
+`tests/unit/fixtures/parity/` against the parity tests' fake server and compares its report
+with the fixture's, hashes the section corpus of `tests/fixtures/doc_sections/` with the SDK's
 copy of the section split as its `expected.json` pins, and, given the wheel file, checks
 it ships `py.typed` and the license.
 
@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import dataclasses
 import importlib
+import importlib.util
 import io
 import json
 import os
@@ -32,8 +33,8 @@ import pkgutil
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 from unittest import mock
 
@@ -56,14 +57,10 @@ ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "tests" / "fixtures" / "doc_sections"
 # The parity replay's recording, id map, the server's answers and the report they give.
 PARITY = ROOT / "tests" / "unit" / "fixtures" / "parity"
-# Each principal label of the fixture: the variable holding its token, and the token.
-PARITY_TOKENS = {
-    "bot": ("BOT_TOKEN", "bot-viewer-token"),
-    "person": ("PERSON_TOKEN", "person-viewer-token"),
-    "reference": ("REF_TOKEN", "reference-viewer-token"),
-}
-# The coverage block an answer read at a past time carries.
-PAST_TIME = {"complete": True, "clock": "record"}
+# The parity tests' fake server, which answers from `PARITY`'s answers.
+PARITY_FAKE = ROOT / "tests" / "unit" / "parity_fake.py"
+# Each principal label of the fixture and the variable holding its token.
+PARITY_LABELS = {"bot": "BOT_TOKEN", "person": "PERSON_TOKEN", "reference": "REF_TOKEN"}
 
 
 class SmokeFailure(Exception):
@@ -110,32 +107,15 @@ async def exercise() -> None:
             raise SmokeFailure("a 404 did not raise NotFound")
 
 
-def parity_handler(answers: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
-    """The server the parity fixture's answers describe: `whoami` by token; `get` and
-    `search` by token, namespace and the body's `source_uri` or `query`."""
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        token = req.headers.get("authorization", "").removeprefix("Bearer ")
-        body = json.loads(req.content) if req.content else {}
-        path = req.url.path
-        if path == "/v1/whoami" and token in answers["whoami"]:
-            return httpx.Response(200, json=answers["whoami"][token])
-        if path == "/v1/knowledge.get":
-            held = answers["get"].get(token, {}).get(body["namespace"], {})
-            uri = body["source_uri"]
-            if uri in held.get("found", ()) or uri in held.get("missing", ()):
-                found = uri in held["found"]
-                return httpx.Response(
-                    200, json={"found": found, "source_uri": uri, "history_coverage": PAST_TIME}
-                )
-        if path == "/v1/knowledge.search":
-            searched = answers["search"].get(token, {}).get(body["namespace"], {})
-            if body["query"] in searched:
-                answer = {"reranked_by": "", "coverage": PAST_TIME, **searched[body["query"]]}
-                return httpx.Response(200, json=answer)
-        return httpx.Response(500, json={"detail": {"code": "UNSCRIPTED", "message": path}})
-
-    return handler
+def parity_fake() -> ModuleType:
+    """`tests/unit/parity_fake.py`, loaded by its path: the checkout stays off `sys.path`, so
+    none of its packages stands in for a module the wheel lacks."""
+    spec = importlib.util.spec_from_file_location("parity_fake", PARITY_FAKE)
+    if spec is None or spec.loader is None:
+        raise SmokeFailure(f"{PARITY_FAKE} does not load")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def parity_run(out: Path, expected: int, *extra: str) -> None:
@@ -143,9 +123,6 @@ def parity_run(out: Path, expected: int, *extra: str) -> None:
     run printed goes into the failure's message."""
     from loom.cli import main
 
-    tokens = [
-        ("--principal-token", f"{label}=env:{var}") for label, (var, _) in PARITY_TOKENS.items()
-    ]
     argv = [
         "parity",
         "run",
@@ -155,7 +132,7 @@ def parity_run(out: Path, expected: int, *extra: str) -> None:
         str(PARITY / "idmap.csv"),
         "--server",
         "http://parity.test",
-        *(word for pair in tokens for word in pair),
+        *(f"--principal-token={label}=env:{var}" for label, var in PARITY_LABELS.items()),
         "--k",
         "3",
         "--out",
@@ -169,16 +146,17 @@ def parity_run(out: Path, expected: int, *extra: str) -> None:
 
 
 def exercise_parity() -> None:
-    handler = parity_handler(json.loads((PARITY / "answers.json").read_text(encoding="utf-8")))
+    fake = parity_fake()
+    server = fake.ParityServer()
     real = httpx.AsyncClient
 
     def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        kwargs["transport"] = httpx.MockTransport(handler)
+        kwargs["transport"] = httpx.MockTransport(server.handler)
         return real(*args, **kwargs)
 
     with (
         mock.patch.object(httpx, "AsyncClient", client),
-        mock.patch.dict(os.environ, dict(PARITY_TOKENS.values())),
+        mock.patch.dict(os.environ, fake.TOKENS),
         tempfile.TemporaryDirectory() as tmp,
     ):
         # The whole fixture fails some gates, and its report is the one computed by hand.
