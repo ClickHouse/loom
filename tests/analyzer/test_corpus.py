@@ -22,6 +22,7 @@ shape on purpose, regenerate the file (`python -m tests.analyzer.corpus
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import pytest
 
@@ -83,6 +84,51 @@ async def test_shapes_file_matches_builders() -> None:
         for s in gone[:20]:
             lines.append(f"  - {s}  {committed[s][:120]}")
         pytest.fail("\n".join(lines))
+
+
+async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and_each_grouping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The drive of the admin store passes its readers each value their statements branch
+    on: an operator's read and any other caller's, no hidden pair and a pair list that
+    needs two parameters, and each grouping of `fleet_cost`."""
+    import functools
+    import inspect
+
+    from server.core.ch_params import fits
+    from server.insights.store import admin as admin_repo
+
+    (case,) = [c for c in corpus.all_cases() if c.name == "admin_repo.readers"]
+    driven: dict[str, set[Any]] = {"operator": set(), "hidden": set(), "group_by": set()}
+
+    def recording(reader: Any) -> Any:
+        signature = inspect.signature(reader)
+
+        @functools.wraps(reader)
+        async def called(*args: Any, **kwargs: Any) -> Any:
+            bound = signature.bind(*args, **kwargs)
+            bound.apply_defaults()
+            given = bound.arguments
+            for name in ("operator", "group_by"):
+                if name in given:
+                    driven[name].add(given[name])
+            if "hidden" in given:
+                pairs = list(given["hidden"])
+                driven["hidden"].add("none" if not pairs else "one" if fits(pairs) else "two")
+            return await reader(*args, **kwargs)
+
+        return called
+
+    for name, reader in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
+        if not name.startswith("_"):
+            monkeypatch.setattr(admin_repo, name, recording(reader))
+    for combo in case.combos():
+        await case.drive(corpus.RecordingCH(case.rows), combo)
+    assert driven == {
+        "operator": {False, True},
+        "hidden": {"none", "two"},
+        "group_by": {"namespace", "agent", "org"},
+    }
 
 
 def _require_migrated(ch_client) -> None:

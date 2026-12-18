@@ -525,7 +525,11 @@ async def mark_projection_failures_resolved(
     ch: Any | None = None,
 ) -> int:
     """Mark failures resolved with one ALTER UPDATE, narrow by UUID, in `org` (one, or
-    several for a batch of them), within `scope` as `list_projection_failures` takes it.
+    several for a batch of them). Within `scope`, as `list_projection_failures` takes it,
+    the active failures inside it are read first and the mutation names their ids: a
+    mutation's parameters travel in the request line and its text is kept in
+    `system.mutations`, so the scope's names stay out of both. With no such failure no
+    mutation is sent. The answer counts the ids asked either way.
     Callers batch the ids (`MARK_CHUNK`): every point write that retires rows leaves an
     intent here, so a mutation per id would be one per write. Resolved rows leave by the
     table's TTL. Under the Postgres authority one statement an org; a run under way
@@ -540,26 +544,38 @@ async def mark_projection_failures_resolved(
         for one in orgs if parsed else []:
             await pg_repairs.resolve(one, parsed, scope=scope)
         return len(ids)
-    scope_where = scope.where if scope is not None else ""
-    scope_params = scope.params if scope is not None else {}
     ch = ch or get_client()
-    await ch.execute(
+    marked = ids if scope is None else await _active_in_scope(orgs, ids, scope, ch=ch)
+    if marked:
+        await ch.execute(
+            """
+            ALTER TABLE loom.memory_projection_failures
+            UPDATE status = 'resolved', resolved_at = {at:DateTime}
+            WHERE org IN {orgs:Array(String)}
+              AND toString(failure_id) IN {failure_ids:Array(String)}
+              AND status = 'active'
+            """,
+            # bound: a replicated table refuses now() in a mutation
+            params={"orgs": orgs, "failure_ids": marked, "at": naive_utc_now_seconds()},
+        )
+    return len(ids)
+
+
+async def _active_in_scope(
+    orgs: list[str], ids: list[str], scope: OrgScopeFilter, *, ch: Any
+) -> list[str]:
+    """Those of the failures `ids` of `orgs` that are active and inside `scope`."""
+    rows = await ch.query_all(
         f"""
-        ALTER TABLE loom.memory_projection_failures
-        UPDATE status = 'resolved', resolved_at = {{at:DateTime}}
+        SELECT toString(failure_id) AS failure_id
+        FROM loom.memory_projection_failures
         WHERE org IN {{orgs:Array(String)}}
           AND toString(failure_id) IN {{failure_ids:Array(String)}}
-          AND status = 'active'{scope_where}
+          AND status = 'active'{scope.where}
         """,
-        # bound: a replicated table refuses now() in a mutation
-        params={
-            **scope_params,
-            "orgs": orgs,
-            "failure_ids": ids,
-            "at": naive_utc_now_seconds(),
-        },
+        params={**scope.params, "orgs": orgs, "failure_ids": ids},
     )
-    return len(ids)
+    return [str(row["failure_id"]) for row in rows]
 
 
 async def mark_projection_failures_abandoned(

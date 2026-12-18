@@ -18,6 +18,8 @@ Two inputs, restricted wins:
 fails CLOSED: one statement per org, cached for `_TTL_S`; on a ClickHouse
 error the last good snapshot for that org is served; with no snapshot the
 lookup raises `ClassificationUnavailable`, and the authorization gate denies.
+A read that spans orgs fills the snapshots of all of them from one statement
+(`restricted_sets`), under the same rule.
 A stale snapshot can only delay a *new* restriction by `_TTL_S`; it can never
 widen access on a namespace already restricted, and the config input is
 never stale.
@@ -36,10 +38,13 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from server.auth.directory import ClassificationUnavailable
 from server.core import pg, pg_registry
+from server.core.background import bounded_gather
+from server.core.ch_params import one_of
 from server.core.errors import caller_text
 from server.core.logging_config import log_value
 from server.core.registry_snapshots import OrgSnapshots, Snapshot
@@ -63,6 +68,10 @@ _cache: dict[str, tuple[float, frozenset[str]]] = {}
 # org -> namespaces whose directory row's rule is `closed`, from the read that fills `_cache`
 # and kept as long (`may_be_closed`).
 _closed: dict[str, frozenset[str]] = {}
+
+# The orgs whose head snapshot `restricted_sets` reads at once under Postgres.
+# not a setting: one request's fan-out; the Postgres pool bounds the total
+_HEADS_AT_ONCE = 8
 
 
 # The head's rows of each org's restricted or closed namespaces: (restricted, closed).
@@ -164,11 +173,86 @@ async def restricted_set(org: str) -> frozenset[str]:
         )
         raise ClassificationUnavailable(str(e)) from e
 
+    return _keep(org, rows)
+
+
+def _keep(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:
+    """The restricted names among `rows`, the restricted or closed directory rows of
+    `org`, kept as its snapshot for `_TTL_S` with its closed names."""
     rows = [r for r in rows if r.get("namespace")]
     names = frozenset(str(r["namespace"]) for r in rows if r["restricted"])
     _closed[org] = frozenset(str(r["namespace"]) for r in rows if r["closed"])
     _cache[org] = (time.monotonic() + _TTL_S, names)
     return names
+
+
+async def restricted_sets(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+    """`restricted_set` of each of `orgs`, for a read that spans orgs. The orgs whose
+    snapshot is absent or lapsed are read in one statement, which fills the snapshot of
+    each, one with no restricted or closed row included; an org whose snapshot is fresh
+    is not read. When the statement fails each org it named is answered from its last
+    good snapshot, and `ClassificationUnavailable` is raised if one of them has none.
+    Under Postgres each org's head snapshot answers, `_HEADS_AT_ONCE` read at once."""
+    orgs = list(dict.fromkeys(orgs))
+    if pg.enabled():
+        heads = await bounded_gather(
+            _HEADS_AT_ONCE, (_restricted_in_head(org, None) for org in orgs)
+        )
+        return dict(zip(orgs, heads, strict=True))
+    now = time.monotonic()
+    out: dict[str, frozenset[str]] = {}
+    cold: list[str] = []
+    for org in orgs:
+        hit = _cache.get(org)
+        if hit is not None and hit[0] > now:
+            out[org] = hit[1]
+        else:
+            cold.append(org)
+    if not cold:
+        return out
+
+    from server.core.ch import get_client
+
+    client = get_client()
+    if getattr(client, "_client", "absent") is None:
+        # No directory, so no restricted or closed namespace: see `restricted_set`.
+        for org in cold:
+            _closed[org] = frozenset()
+            out[org] = frozenset()
+        return out
+    named, params = one_of("org", cold, "orgs")
+    try:
+        rows = await client.query_all(
+            f"""
+            SELECT org, namespace, classification = 'restricted' AS restricted,
+                   join_policy = 'closed' AS closed
+            FROM loom.namespaces FINAL
+            WHERE {named} AND (classification = 'restricted' OR join_policy = 'closed')
+            """,
+            params=params,
+        )
+    except Exception as e:  # whatever failed: the last snapshots answer, or the read refuses
+        stale = {org: _cache[org][1] for org in cold if org in _cache}
+        if len(stale) < len(cold):
+            log.error(
+                "namespace classification lookup failed for %d orgs, %d of them with no "
+                "snapshot: %s",
+                len(cold),
+                len(cold) - len(stale),
+                log_value(e),
+            )
+            raise ClassificationUnavailable(caller_text(e)) from e
+        log.warning(
+            "namespace classification lookup failed for %d orgs; serving the last good "
+            "snapshot of each: %s",
+            len(cold),
+            log_value(e),
+        )
+        return out | stale
+    by_org: dict[str, list[Mapping[str, Any]]] = {org: [] for org in cold}
+    for row in rows:
+        by_org[str(row["org"])].append(row)
+    return out | {org: _keep(org, found) for org, found in by_org.items()}
 
 
 async def _restricted_in_head(org: str, namespace: str | None) -> frozenset[str]:
@@ -275,4 +359,5 @@ __all__ = [
     "note_restricted",
     "reset",
     "restricted_set",
+    "restricted_sets",
 ]

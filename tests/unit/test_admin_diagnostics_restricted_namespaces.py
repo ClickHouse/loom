@@ -54,6 +54,8 @@ _HIDDEN = {("acme", "vault"), ("globex", "crypt")}
 _READABLE = sorted(set(_PLACES) - _HIDDEN)
 _TABLES = ("agent_events", "agent_events_private", "audit_log", "events", "code_search_outcome")
 _HOUR = {"since_seconds": 3600}
+# The classification readers, which the `state` fixture stands in for.
+_READERS = {"restricted_set": nc.restricted_set, "restricted_sets": nc.restricted_sets}
 
 
 def _inserts() -> list[str]:
@@ -116,6 +118,9 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
             raise ClassificationUnavailable("the directory cannot be read")
         return state["restricted"].get(org, frozenset())
 
+    async def restricted_sets(orgs: list[str]) -> dict[str, frozenset[str]]:
+        return {org: await restricted_set(org) for org in orgs}
+
     async def read_grant(org: str, namespace: str, spellings: list[str]) -> Role | None:
         if state["grants_unread"]:
             raise RuntimeError("the grant read failed")
@@ -137,6 +142,7 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 
     monkeypatch.setattr(admin_repo, "_default_client", lambda: client)
     monkeypatch.setattr(nc, "restricted_set", restricted_set)
+    monkeypatch.setattr(nc, "restricted_sets", restricted_sets)
     monkeypatch.setattr(nc, "_cache", {})
     monkeypatch.setattr(repos, "config_entries", lambda: list(state["repositories"]))
     monkeypatch.setattr(repos, "config_entry", entry)
@@ -389,6 +395,172 @@ async def test_more_hidden_pairs_than_one_parameter_carries_are_bound_in_paramet
     assert sorted(r["namespace"] for r in violations) == ["triage", "vault", "web"]
     assert {r["namespace"]: r["violations"] for r in violations}["vault"] == 1  # globex's
     assert ch.statements == 2
+
+
+# ---- the restricted rows of several orgs ---------------------------------------------
+
+
+class _Directory:
+    """A directory client that keeps the parameters of each statement it is sent and
+    answers the restricted or closed rows of the orgs they name; `down` fails the read."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, list[tuple[str, bool, bool]]] = {}
+        self.sent: list[dict[str, Any]] = []
+        self.down = False
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.sent.append(dict(params))
+        if self.down:
+            raise RuntimeError("the directory is down")
+        return [
+            {"org": org, "namespace": ns, "restricted": restricted, "closed": closed}
+            for org in _orgs_of(params)
+            for ns, restricted, closed in self.rows.get(org, ())
+        ]
+
+
+def _orgs_of(params: dict[str, Any]) -> list[str]:
+    """The orgs a directory statement binds, in one parameter or in several."""
+    return [org for part in params.values() for org in ([part] if isinstance(part, str) else part)]
+
+
+@pytest.fixture
+def directory(state, monkeypatch: pytest.MonkeyPatch) -> _Directory:
+    """The classification readers themselves behind `state`, with no snapshot, on a
+    directory client that records."""
+    client = _Directory()
+    for name, reader in _READERS.items():
+        monkeypatch.setattr(nc, name, reader)
+    monkeypatch.setattr(nc, "_closed", {})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    return client
+
+
+async def test_a_diagnostic_reads_the_restricted_rows_of_its_orgs_in_one_statement(
+    directory: _Directory,
+) -> None:
+    """One statement names every org that has no snapshot, however many they are. A second
+    diagnostic inside the snapshot's lifetime sends none, and neither does the gate's read
+    of an org, one the statement answered no row for included."""
+    caller = verify_token(_token())
+    for count in (1, 10, 100):
+        nc.reset()
+        orgs = [f"org{i:03d}" for i in range(count)]
+        # Every other org holds a restricted namespace and a closed one; the rest none.
+        directory.rows = {org: [("vault", True, False), ("club", False, True)] for org in orgs[::2]}
+        directory.sent.clear()
+        hidden = await admin_routes.hidden_namespaces(caller, orgs)
+        assert len(directory.sent) == 1
+        assert _orgs_of(directory.sent[0]) == orgs
+        assert hidden == [(org, "vault") for org in orgs[::2]]
+        assert await admin_routes.hidden_namespaces(caller, orgs) == hidden
+        for org in orgs:
+            held = {"vault"} if org in directory.rows else set()
+            assert await nc.restricted_set(org) == held
+            assert nc.may_be_closed(org, "club") is (org in directory.rows)
+        assert len(directory.sent) == 1
+
+
+async def test_a_failed_read_serves_the_last_snapshots_or_answers_503_after_one_statement(
+    directory: _Directory,
+) -> None:
+    """With the directory down, a diagnostic reads its orgs in one statement and answers
+    from their lapsed snapshots; an org that has none answers 503 after that one
+    statement, with no check started."""
+    caller = verify_token(_token())
+    orgs = [f"org{i:02d}" for i in range(10)]
+    for org in orgs:
+        nc._cache[org] = (0.0, frozenset({"vault"}))  # lapsed
+    directory.down = True
+    assert await admin_routes.hidden_namespaces(caller, orgs) == [(org, "vault") for org in orgs]
+    # The diagnostic's statement names every org; each later one is the gate's own read of
+    # the org it is asked about, which a lapsed snapshot sends.
+    assert _orgs_of(directory.sent[0]) == orgs
+    assert all(set(params) == {"org"} for params in directory.sent[1:])
+
+    directory.sent.clear()
+    with pytest.raises(BackendUnavailableError):
+        await admin_routes.hidden_namespaces(caller, [*orgs, "unseen"])
+    assert len(directory.sent) == 1
+
+
+_NAMESPACE_ROWS = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, classification, join_policy,"
+    " updated_at) VALUES"
+    " ('acme', 'vault', '', 'restricted', 'inherit', '2026-01-01 00:00:00'),"
+    " ('acme', 'club', '', 'standard', 'closed', '2026-01-01 00:00:00'),"
+    " ('acme', 'reopened', '', 'restricted', 'closed', '2026-01-01 00:00:00'),"
+    " ('globex', 'crypt', '', 'restricted', 'closed', '2026-01-01 00:00:00'),"
+    " ('globex', 'vault', '', 'standard', 'inherit', '2026-01-01 00:00:00'),"
+    " ('initech', 'web', '', 'standard', 'inherit', '2026-01-01 00:00:00')",
+    # A newer version of the row: neither restricted nor closed any more.
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, classification, join_policy,"
+    " updated_at) VALUES ('acme', 'reopened', '', 'standard', 'inherit', '2026-01-02 00:00:00')",
+)
+
+
+async def test_the_rows_of_several_orgs_fold_as_each_org_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On the directory table: the statement that reads several orgs answers each org the
+    restricted and the closed names its own statement answers, from the newest version of
+    each row, and an org with no such row an empty set."""
+    ch = KeptCH(tmp_path, ddl("namespaces"), *_NAMESPACE_ROWS)
+    monkeypatch.setattr(nc, "_cache", {})
+    monkeypatch.setattr(nc, "_closed", {})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    orgs = ["acme", "globex", "initech"]
+    names = ("vault", "club", "reopened", "crypt", "web")
+
+    def closed() -> set[tuple[str, str]]:
+        return {(org, ns) for org in orgs for ns in names if nc.may_be_closed(org, ns)}
+
+    together = await nc.restricted_sets(orgs)
+    closed_together = closed()
+    nc.reset()
+    alone = {org: await nc.restricted_set(org) for org in orgs}
+    assert together == alone
+    assert together == {"acme": {"vault"}, "globex": {"crypt"}, "initech": set()}
+    assert closed_together == closed() == {("acme", "club"), ("globex", "crypt")}
+
+
+async def test_an_org_list_longer_than_one_parameter_is_bound_in_parameters_that_fit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An org list longer than one parameter may be, on a client that refuses a longer
+    parameter: `events_tail`, which builds its own terms, and `budget_violations`, which
+    takes the shared filter, read the rows of the first org and of the last, and so does
+    the read of the restricted rows. Fails when the list is bound whole, and when a
+    statement reads part of it."""
+    orgs = ["acme", *(f"o{i:015d}" for i in range(3300)), "globex"]
+    assert not fits(orgs)
+    ch = FieldBoundCH(
+        tmp_path, *(ddl(t) for t in _TABLES), ddl("namespaces"), *_inserts(), *_NAMESPACE_ROWS
+    )
+
+    tail = await admin_repo.events_tail(3600, 10, orgs=orgs, ch=ch)
+    assert sorted((r["org"], r["namespace"]) for r in tail) == sorted(_PLACES)
+    violations = await admin_repo.budget_violations(3600, 10, orgs=orgs, ch=ch)
+    assert {r["namespace"]: r["violations"] for r in violations} == {
+        "triage": 1,
+        "web": 1,
+        "vault": 2,  # acme's and globex's
+        "crypt": 1,
+    }
+
+    monkeypatch.setattr(nc, "_cache", {})
+    monkeypatch.setattr(nc, "_closed", {})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    wide = ["acme", *(f"{i:04d}".ljust(64, "o") for i in range(2000)), "globex"]
+    assert not fits(wide)
+    sets = await nc.restricted_sets(wide)
+    assert {org: names for org, names in sets.items() if names} == {
+        "acme": {"vault"},
+        "globex": {"crypt"},
+    }
+    assert sorted(sets) == sorted(wide)
+    assert ch.statements == 3
 
 
 def test_with_auth_off_nothing_is_left_out(state, monkeypatch: pytest.MonkeyPatch) -> None:

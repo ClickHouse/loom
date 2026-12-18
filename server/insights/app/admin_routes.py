@@ -1438,26 +1438,27 @@ async def hidden_namespaces(
     restricted namespace, by its directory row or its repository configuration, that the
     restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose grant
     could not be read included. A repository whose org the cell check refuses a platform
-    read in is hidden too. Empty with auth off and for no org. The orgs are asked
-    `_ORG_CHECKS_AT_ONCE` at a time; a restricted set that cannot be read raises a 503
-    and ends the others, so the read never answers for part of its orgs."""
+    read in is hidden too. Empty with auth off and for no org. The restricted rows of the
+    orgs are read together, before any check: a set that cannot be read raises a 503 with
+    no check started, so the read never answers for part of its orgs. The gate is then
+    asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time."""
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
 
     spanned = sorted(set(orgs or ()))
     if info is None or not spanned:
         return []
+    try:
+        restricted = await directory().restricted_sets(spanned)
+    except ClassificationUnavailable as e:
+        raise BackendUnavailableError(
+            "the restricted namespaces of an org cannot be read yet"
+        ) from e
     at_once = asyncio.Semaphore(_ORG_CHECKS_AT_ONCE)
 
     async def hidden_in(org: str) -> list[tuple[str, str]]:
         async with at_once:
-            try:
-                names = directory().restricted_code_namespaces(org)
-                names |= set(await directory().restricted_set(org))
-            except ClassificationUnavailable as e:
-                raise BackendUnavailableError(
-                    "the restricted namespaces of an org cannot be read yet"
-                ) from e
+            names = directory().restricted_code_namespaces(org) | restricted[org]
             hidden = []
             for name in sorted(names):
                 try:

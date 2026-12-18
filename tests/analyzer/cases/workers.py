@@ -197,12 +197,23 @@ async def _usage_reconcile(ch: RecordingCH, c: dict[str, Any]) -> None:
     await usage.usage_slice_totals(ORG, after, upto, since=at, before=at, ch=ch)
 
 
+def _many(width: int) -> list[str]:
+    """1,100 names of `width` characters: at 64, more than one bound parameter carries
+    (`ch_params.FIELD_BYTES`), so a statement binds them in two."""
+    return [f"m{i:0{width - 1}d}" for i in range(1100)]
+
+
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every reader of the admin store, by its signature: as an operator and as any other
+    caller, with no hidden pair and with a pair list that needs two parameters, and
+    `fleet_cost` in each grouping. The combination holds a flag for the pair list, not
+    the pairs: a drive's error line prints the combination whole."""
     import inspect
 
     from server.insights.store import admin as admin_repo
 
     org = ORG if c["scoped"] else None
+    hidden = [(ORG, name) for name in _many(64)] if c["hidden"] == "two_parameters" else []
     for name, fn in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
         if name.startswith("_") or name in ("list_loom_tables", "budget_violations"):
             continue
@@ -218,10 +229,14 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                     kwargs[pname] = org if pname == "org" else NS
                 elif pname == "orgs" and org is not None:
                     kwargs[pname] = [org]
+                elif pname == "operator":
+                    kwargs[pname] = c["operator"]
+                elif pname == "hidden":
+                    kwargs[pname] = hidden
                 continue
             value: Any
             if pname == "group_by":
-                value = "agent"
+                value = c["group_by"]
             elif pname == "org":
                 value = ORG
             elif pname in ("namespace", "ns"):
@@ -251,6 +266,15 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ADMIN_ROWS = rows_by_substring(
     {"system.columns": [{"name": "consumer", "n": 1}], "count()": [{"n": 1}]}
 )
+
+
+async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The restricted or closed directory rows of the orgs a platform-admin diagnostic
+    reads: of one org, and of an org list that needs two parameters."""
+    from server.identity.app import namespace_classification
+
+    orgs = _many(64) if c["orgs"] == "two_parameters" else [ORG]
+    await namespace_classification.restricted_sets(orgs)
 
 
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1066,7 +1090,18 @@ def cases() -> list[Case]:
             "admin_repo.readers",
             "server.insights.store.admin",
             _admin_readers,
-            {"scoped": (False, True)},
+            {
+                "scoped": (False, True),
+                "operator": (False, True),
+                "hidden": ("none", "two_parameters"),
+                "group_by": ("namespace", "agent", "org"),
+            },
             rows=_ADMIN_ROWS,
+        ),
+        Case(
+            "namespace_classification.restricted_sets",
+            "server.identity.app.namespace_classification",
+            _restricted_sets,
+            {"orgs": ("one", "two_parameters")},
         ),
     ]

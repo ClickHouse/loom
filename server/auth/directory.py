@@ -53,6 +53,11 @@ class NamespaceDirectory(Protocol):
         """Namespaces the directory rows restrict; raises like `is_restricted`."""
         ...
 
+    async def restricted_sets(self, orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+        """`restricted_set` of each of `orgs`, read together; raises like `is_restricted`
+        when the set of one of them cannot be answered."""
+        ...
+
     def is_restricted_cached(self, org: str, namespace: str) -> bool:
         """The repo config plus the org's cached snapshot, stale or not; no
         I/O, False with no snapshot. For writers that run after the gate."""

@@ -6,6 +6,7 @@ whether a name a path would register as new already holds data or grants."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 from server.auth.directory import ClassificationUnavailable, repositories_read
 from server.code.domain.index import repos
@@ -46,6 +47,9 @@ class IdentityDirectory:
 
     async def restricted_set(self, org: str) -> frozenset[str]:
         return await namespace_classification.restricted_set(org)
+
+    async def restricted_sets(self, orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+        return await namespace_classification.restricted_sets(orgs)
 
     def is_restricted_cached(self, org: str, namespace: str) -> bool:
         return namespace_classification.is_restricted_cached(org, namespace)
