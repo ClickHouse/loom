@@ -630,9 +630,9 @@ async def test_a_resume_always_runs_the_census_again(monkeypatch) -> None:
 
 
 async def test_a_resume_always_records_the_held_documents_again(monkeypatch) -> None:
-    """Fails when a run skips a checkpointed `erasure_hold_waits.record`: a hold placed
-    since the last run makes a step that runs again skip a document, and with the record
-    skipped no row waits for it, so no release finishes the erasure for it."""
+    """A run leaves `erasure_hold_waits.record` out of the checkpointed names, so the
+    record runs again: a step that runs again beside a hold placed since the last run
+    skips a document, and the record writes its `waiting` row."""
     done = {"memory.tombstone", "erasure_hold_waits.record"}
     _, seen = await _drive(monkeypatch, previously_completed=done, residue=None)
     assert seen["completed_at_entry"] == {"memory.tombstone"}

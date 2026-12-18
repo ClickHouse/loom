@@ -2650,10 +2650,9 @@ def _recorded_replay(
 def test_a_clickhouse_replay_sends_each_document_statement_under_the_hold_filter(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
 ) -> None:
-    """Fails when a replay after a ClickHouse restore sends a statement of a document
-    step that changes a document table's rows without the filter that leaves out the
-    documents a legal hold covers, which the erasure's own run sends it under: the
-    replay would delete the held document's rows, or rewrite a name on them."""
+    """A replay after a ClickHouse restore sends every statement of a document step that
+    changes a document table's rows under the filter that leaves out the documents a
+    legal hold covers, as the erasure's own run sends it."""
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations
     from tests.unit.erasure_saga_stub import saga_runner
@@ -2700,7 +2699,7 @@ def test_a_clickhouse_replay_sends_each_document_statement_under_the_hold_filter
     assert in_replay == in_saga & replayed
     if scope_type == "user_id":  # the user's name on other writers' documents too
         assert "document_people.scrub" in in_replay
-    # A step outside the document steps runs as it always did.
+    # A step outside the document steps carries no filter.
     assert not any("{f_" in sql for step in set(sent) - wrapped for sql in sent[step])
 
 
@@ -2710,11 +2709,9 @@ def test_a_clickhouse_replay_sends_each_document_statement_under_the_hold_filter
 def test_a_clickhouse_replay_records_the_held_documents_again(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str, done: list[str] | None
 ) -> None:
-    """Fails when a replay after a ClickHouse restore, which restored
-    `loom.erasure_hold_waits` too, completes without one `waiting` row of the erasure
-    for the held document, skips the record because the restored checkpoint names it,
-    or completes a row that does not name the record: the erasure's status would count
-    no held document and no release would finish it."""
+    """A replay after a ClickHouse restore, which restored `loom.erasure_hold_waits`
+    too, writes one `waiting` row of the erasure for the held document, whatever the
+    restored checkpoint names, and its completed row names the record."""
     written = _holds(monkeypatch)
     order: list[str] = []
     _steps(monkeypatch, order)
@@ -2833,10 +2830,9 @@ def test_a_replay_runs_beside_holds_the_steps_its_saga_runs_beside_them(
 def test_a_replay_whose_holds_cannot_be_read_fails_its_first_document_step_before_it_runs(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str, restored: str, first: str
 ) -> None:
-    """Fails when a replay runs a document step without the filter because the holds
-    could not be read, or completes its row: every held document would lose its rows.
-    The step fails before any of its statements, the erasure stays pending, and a run
-    again of the reconcile takes it up."""
+    """A replay whose holds cannot be read fails its first document step before any of
+    its statements and completes no row: the erasure stays pending, and a run again of
+    the reconcile takes it up."""
     from server.core import pg
     from server.erasure.app.saga_steps import ErasureStepError
     from server.knowledge.domain.legal_holds import HoldsUnreadable

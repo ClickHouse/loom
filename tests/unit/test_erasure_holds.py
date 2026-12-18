@@ -868,11 +868,9 @@ def test_a_run_again_records_the_document_a_hold_placed_since_made_its_step_skip
     scope_type: str,
     scope_value: str,
 ) -> None:
-    """Fails when a run of a saga skips the record of held documents because the
-    checkpoint it resumes from names it: the run before checkpointed the record with
-    nothing held and failed its census, a hold was placed, and this run's reopened
-    document step skips the held document. Without its `waiting` row the erasure's
-    status counts no held document and no release finishes the erasure for it."""
+    """A run of a saga records the held documents whatever the checkpoint it resumes
+    from names: a document its reopened document step skips beside a hold gets its
+    `waiting` row, which the erasure's status counts and the release leg finishes."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.store import census as erasure_census
     from server.knowledge.app import legal_holds
