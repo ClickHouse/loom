@@ -1843,9 +1843,10 @@ page, with its query string. There a person can:
   its text, offers no drop target, and **Add document** opens on **Paste text**;
 - preview and download a document and edit its metadata. The preview says how the
   document came in, by where its text is changed: **Uploaded**, **Added as text**,
-  **Synced from** its source or **Mirrored from** its repository. A document with no
-  original file, such as pasted text, opens on its **Text**, which a file's preview calls
-  **Extracted text**. **Rests on**, **Built from** and **Properties** are drawn only when
+  **Synced from** its source or **Mirrored from** its repository, and from a server that
+  names no owner **Uploaded** for a document with a file, else **Added**. A document with
+  no original file, such as pasted text, opens on its **Text**, which a file's preview
+  calls **Extracted text**. **Rests on**, **Built from** and **Properties** are drawn only when
   the document names a decision, a source or a property;
 - move documents with **Move to…** on a row or a selection (`knowledge.move`), to a
   collection the person adds to, My files or the namespace at the top ([moving
@@ -2023,8 +2024,8 @@ dashboard](living-documents.md#documents-page)).
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
 it **Not checked for hidden text**, and **Holds hidden text**, in the toolbar's
-**Filters** menu (on a phone, the **View** menu), lists only those holding it
-(`knowledge.list holds_hidden_text`; a server a release behind lists
+**Filters** menu (which counts the filters in force; on a phone, the **View** menu),
+lists only those holding it (`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the
 passages (`knowledge.get include_hidden`): a banner above the text lists each
 one with where it sits in the original, and, for someone who can write there, **Show to

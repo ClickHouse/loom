@@ -52,10 +52,9 @@ for (const { width, height, touch, top } of [
       await open(page);
       await expect(page.locator(LOADED_ROW).first().getByText("Hidden text", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: touch ? "View" : "Filters", exact: true }).click();
-      const role = "menuitemcheckbox";
       await expect(page.getByText("Holds hidden text", { exact: true })).toHaveCount(1);
-      await expect(page.getByRole(role, { name: "Holds hidden text" })).toHaveCount(1);
-      await inside(page, "Holds hidden text", role);
+      await expect(page.getByRole("menuitemcheckbox", { name: "Holds hidden text" })).toHaveCount(1);
+      await inside(page, "Holds hidden text", "menuitemcheckbox");
       await page.keyboard.press("Escape");
       await inside(page, "Find a passage", "button");
       if (width > 640) {

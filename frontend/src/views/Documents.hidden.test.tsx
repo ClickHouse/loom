@@ -92,6 +92,36 @@ describe("The Library and hidden text", () => {
       expect(await filterChoice(name)).toHaveAttribute("aria-checked", "false");
       await userEvent.keyboard("{Escape}");
     }
+    // The menu is the filters: no group inside it repeats its name.
+    await filterChoice("Protected only");
+    expect(within(screen.getByRole("menu", { name: "Filters" })).queryByRole("group")).toBeNull();
+  });
+
+  // Fails if the menu leaves with the documents: a filter that lists none on an empty
+  // namespace, turned off, would take its own trigger with it.
+  it("keeps the Filters menu, counting what is in force, while a filter in force lists nothing", async () => {
+    api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null });
+    history.replaceState(null, "", "/documents?has_draft=1");
+    render(<Documents />);
+    await settle();
+    expect(screen.getByRole("button", { name: "Filters (1)" })).toBeInTheDocument();
+    await userEvent.click(await filterChoice("Has draft"));
+    await settle();
+    expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
+  });
+
+  it("the empty list's Clear filters turns Has draft off too", async () => {
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { has_open_draft?: boolean }) => ({
+      rows: opts.has_open_draft ? [] : ROWS,
+      next_cursor: null,
+    }));
+    history.replaceState(null, "", "/documents?has_draft=1");
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await settle();
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("has_open_draft");
+    expect(inForce()).toBe(false);
   });
 
   // A phone's toolbar has no room for a row of toggles: the sort, the filters and Recently
