@@ -93,7 +93,7 @@ def _sent_when_set(annotation: Any) -> bool:
 
 
 def _is_coverage(annotation: Any) -> bool:
-    from server.core.past_time import Coverage
+    from server.core.read_envelope import Coverage
 
     return annotation is Coverage or Coverage in get_args(annotation)
 

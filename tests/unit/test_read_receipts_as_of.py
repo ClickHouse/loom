@@ -18,12 +18,12 @@ import pytest
 
 from server.core import instances
 from server.core.past_time import (
-    Coverage,
     Instants,
     build_coverage,
     kind_coverage,
     record_bound_ns,
 )
+from server.core.read_envelope import Coverage
 from server.memory.app import after_write, read_batch
 from server.memory.app import read_receipts as rr
 from server.memory.store import read_receipts as store

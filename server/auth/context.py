@@ -19,6 +19,7 @@ from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
+from server.core.read_envelope import principal_set_digest
 
 if TYPE_CHECKING:
     from server.auth.authz import CachedGate
@@ -67,6 +68,24 @@ def quota_key_for(auth: AuthInfo | None) -> str:
     if auth is None:
         return ""
     return f"{auth.org}:{auth.subject}"
+
+
+def principal_of(auth: AuthInfo | None) -> str:
+    """The digest of the principal set a token asks as (`principal_set_digest`): its
+    org, its subject, the party acting for it (the creator of a delegated token, the
+    bearer acting on behalf of another subject) and its reach claim, the per-namespace
+    roles or else the namespaces. It reads the token alone, with no grant and no query,
+    so a stored continuation binds who asked and the content it serves is checked
+    against the caller's grants when served. Every value is empty with no caller."""
+    if auth is None:
+        return principal_set_digest(org="", subject="", acting_party="", audience="", reach=())
+    return principal_set_digest(
+        org=auth.org,
+        subject=auth.subject,
+        acting_party=",".join(p for p in (auth.creator, auth.impersonated_by) if p),
+        audience="",
+        reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
+    )
 
 
 def org_quota_key(org: str) -> str:

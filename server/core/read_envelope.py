@@ -1,0 +1,604 @@
+"""The fields every read reply shares: what the read covered, the request options it
+served differently, where it was cut and the one call that continues it.
+
+`Coverage` says what a read read and what it left out: each leg's state (a corpus
+searched, cut off, skipped by the request), each source's sync state, the copies it
+withheld and the hits a request option trimmed, and one fixed sentence for a person. An
+answer about another time carries the same block with its past-time fields set
+(`server.core.past_time.build_coverage`), and dumps exactly the keys that block always
+had. Coverage counts only what the caller may read: an unread namespace is never named,
+and an item whose access list excludes the caller is counted nowhere.
+
+`principal_set_digest` names who asks, so a stored continuation is served to that
+principal set only; the caller-side builder is `server.auth.context.principal_of`.
+
+No I/O: every plane's domain and api code may import this module.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Iterable
+from datetime import datetime
+from typing import Any, Final, Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
+
+from server.core.past_time import Clock, Gap, KindCoverage, Precision, ValidBasis
+
+LegState = Literal[
+    "searched",
+    "partial",
+    "cut_off",
+    "rate_limited",
+    "unavailable",
+    "skipped",
+    "refused",
+    "not_found",
+]
+# Why a leg is in the state it is. A leg that failed may carry an error code instead.
+LEG_REASONS: Final[frozenset[str]] = frozenset(
+    {
+        "filtered_out",
+        "identity",
+        "audience",
+        "not_permitted",
+        "deadline",
+        "hits",
+        "bytes",
+        "series",
+        "breaker_open",
+        "no_query",
+        "fanout_limit",
+        "scope_ceiling",
+        "not_at_record_time",
+        "order_recent",
+        "timeout",
+        "not_configured",
+        "sources_unread",
+    }
+)
+# A leg skipped for one of these reasons was narrowed away by the request, so it is not
+# selected and never makes the answer incomplete. A corpus the request did not ask for
+# is not listed at all.
+NARROWING_REASONS: Final[frozenset[str]] = frozenset(
+    {"filtered_out", "no_query", "not_at_record_time", "identity", "order_recent"}
+)
+SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
+WithheldReason = Literal[
+    "unverified_copy",
+    "stale_copy",
+    "acl_stale",
+    "audience",
+    "label",
+    "changed_since_page",
+    "unplaceable",
+]
+TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
+HeldBackReason = Literal[
+    "home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"
+]
+CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+CoverageView = Literal["summary", "full"]
+
+# not a setting: the bound on a coverage block in its summary view
+SUMMARY_VIEW_MAX_CHARS = 1_000
+# not a setting: how many names one clause of the summary sentence lists
+SUMMARY_NAMES_MAX = 5
+
+# The one wording of the absence rule; tool descriptions that state it start with it.
+ABSENCE_SENTENCE: Final = "An empty result is not evidence of absence."
+# A leg as the summary sentence names it. `live:<name>` reads "live source <name>", and
+# a leg with no entry reads as its own name.
+LEG_WORDS: Final = {
+    "memory": "memory",
+    "knowledge": "documents",
+    "profile": "the profile",
+    "conversations": "conversations",
+    "tracker": "issues and releases",
+    "catalog": "the catalogue",
+    "live": "live sources",
+}
+# A leg reason in words. Every value of `LEG_REASONS` has one; an error code has none
+# and adds no words.
+REASON_WORDS: Final = {
+    "filtered_out": "your filters leave it out",
+    "no_query": "needs words to search",
+    "order_recent": "not used when ordering by date",
+    "not_at_record_time": "no past-time view",
+    "identity": "needs a user or session",
+    "audience": "not readable by the audience",
+    "not_permitted": "not permitted",
+    "deadline": "ran out of time",
+    "timeout": "timed out",
+    "hits": "result cap reached",
+    "bytes": "size cap reached",
+    "series": "series cap reached",
+    "breaker_open": "paused after repeated failures",
+    "fanout_limit": "too many namespaces",
+    "scope_ceiling": "past the scope limit",
+    "not_configured": "not configured",
+    "sources_unread": "source states could not be read",
+}
+_STATE_WORDS: Final = {
+    "cut_off": "cut off",
+    "rate_limited": "rate limited",
+    "unavailable": "unavailable",
+    "skipped": "skipped",
+    "refused": "refused",
+    "not_found": "not found",
+}
+_SOURCE_STATE_LEADS: Final = {
+    "behind": "Behind",
+    "not_syncing": "Not syncing",
+    "paused": "Paused",
+    "unknown": "Sync state unknown",
+}
+# Each count's words, for one item and for several.
+_WITHHELD_WORDS: Final[dict[str, tuple[str, str]]] = {
+    "unverified_copy": ("unverified copy", "unverified copies"),
+    "stale_copy": ("stale copy", "stale copies"),
+    "acl_stale": ("with a stale access list",) * 2,
+    "audience": ("not readable by the audience",) * 2,
+    "label": ("labelled for other readers",) * 2,
+    "changed_since_page": ("changed since the page was made",) * 2,
+    "unplaceable": ("outside their source's scope",) * 2,
+}
+_TRIMMED_WORDS: Final[dict[str, tuple[str, str]]] = {
+    "answer_first": ("held back by a leading answer",) * 2,
+    "below_floor": ("below the similarity floor",) * 2,
+    "no_created_at": ("without a creation date",) * 2,
+    "archived": ("archived",) * 2,
+}
+
+
+class NextCall(BaseModel):
+    """The one call that continues or completes a read.
+
+    A transport renders it for the connection that asked (`server.transport.next_render`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The op's MCP tool name, filled per connection when the reply is rendered.
+    tool: str = ""
+    # The op to call.
+    op: str = Field(min_length=1, max_length=64)
+    # The arguments to call it with.
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class Applied(BaseModel):
+    """A request option the read served differently from how it was asked."""
+
+    # The input field.
+    field: str
+    # The value the request sent.
+    requested: Any
+    # The value the read used.
+    served: Any
+    # The setting that bounded it, when one did.
+    setting: str | None = None
+    # Why it was served differently, as a code (`no_query`).
+    reason: str | None = None
+
+
+class Cut(BaseModel):
+    """Where a reply was cut, what it left out and the call that reads the rest."""
+
+    reason: CutReason
+    # Items left out.
+    dropped: int | None = Field(default=None, ge=0)
+    # Items served in part.
+    clipped: int | None = Field(default=None, ge=0)
+    # Items still to read, when known.
+    remaining: int | None = Field(default=None, ge=0)
+    # The call that reads the rest.
+    next: NextCall | None = None
+    # The call that reads the rest of the live results.
+    next_live: NextCall | None = None
+
+
+class _SetFieldsOnly(BaseModel):
+    """A part of the coverage block that dumps only the fields it sets.
+
+    A leg or a source then carries no list of nulls.
+    """
+
+    @model_serializer(mode="wrap")
+    def _set_fields_only(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+
+class VectorLeg(_SetFieldsOnly):
+    """The vector index method one namespace's leg read with."""
+
+    namespace: str
+    method: str
+    # Why the method's index was not used, when it was not.
+    skipped: str | None = None
+
+
+class RerankLeg(_SetFieldsOnly):
+    """The second-stage reranker a leg's head went through, or why it did not."""
+
+    endpoint: str
+    state: Literal["applied", "skipped"]
+    reason: str | None = None
+
+
+class HeldBack(BaseModel):
+    """Hits a leg held back behind a leading answer, and why."""
+
+    count: int = Field(ge=1)
+    reason: HeldBackReason
+
+
+class LegCoverage(_SetFieldsOnly):
+    """One corpus or source a read searched: its state and why."""
+
+    # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
+    leg: str = Field(min_length=1, max_length=80)
+    state: LegState
+    # A `LEG_REASONS` value, or the error code of a leg that failed.
+    reason: str | None = None
+    hits: int = Field(default=0, ge=0)
+    # Milliseconds the leg took.
+    ms: int | None = Field(default=None, ge=0)
+    # Namespaces the reason concerns, readable ones only (a fan-out or scope limit).
+    namespaces: list[str] | None = None
+    # How many more names the summary view left out of `namespaces`.
+    namespaces_more: int | None = Field(default=None, ge=1)
+    held_back: HeldBack | None = None
+    vector: list[VectorLeg] | None = None
+    rerank: RerankLeg | None = None
+    lexical: str | None = None
+    literal: str | None = None
+    tier: str | None = None
+
+
+class SourceCoverage(_SetFieldsOnly):
+    """A source a read drew on, and how current its copy is."""
+
+    name: str
+    kind: str
+    # How the source is read: indexed, a rolling window, cached or live.
+    mode: str | None = None
+    state: SourceState
+    last_synced_at: datetime | None = None
+    # Seconds the source may lag before it reads `behind`.
+    lag_bound_s: int | None = Field(default=None, ge=0)
+
+
+# The keys a past-time block has always dumped, in their order; `as_of`,
+# `retention_days` and `valid_basis` stay when null.
+_PAST_KEYS: Final = (
+    "clock",
+    "known_as_of",
+    "record_defaulted",
+    "as_of",
+    "namespace",
+    "complete",
+    "kinds",
+    "gaps",
+    "todays",
+    "precision",
+    "retention_days",
+    "valid_basis",
+    "summary",
+)
+# The keys of a present-time block, in their order, and those it always dumps.
+_PRESENT_KEYS: Final = (
+    "complete",
+    "legs",
+    "sources",
+    "sources_current",
+    "sources_more",
+    "withheld",
+    "trimmed",
+    "gaps",
+    "facet_counts_scope",
+    "delegation",
+    "summary",
+)
+_ALWAYS_PRESENT: Final = frozenset(
+    {"complete", "legs", "sources", "withheld", "trimmed", "summary"}
+)
+_UNSET: Final[tuple[Any, ...]] = (None, [], {})
+
+
+class Coverage(BaseModel):
+    """What a read covered and what it may leave out.
+
+    A block with `clock` set answers a read of another time and dumps the past-time keys;
+    one without dumps the present-time keys.
+    """
+
+    complete: bool
+    legs: list[LegCoverage] = Field(default_factory=list)
+    sources: list[SourceCoverage] = Field(default_factory=list)
+    # How many sources the summary view left out because they are current.
+    sources_current: int | None = None
+    # How many more sources that are not current the summary view left out.
+    sources_more: int | None = None
+    withheld: dict[WithheldReason, int] = Field(default_factory=dict)
+    trimmed: dict[TrimmedReason, int] = Field(default_factory=dict)
+    gaps: list[Gap] = Field(default_factory=list)
+    facet_counts_scope: str | None = None
+    delegation: str | None = None
+    # The block in words.
+    summary: str
+    # Past-time fields, set exactly when the request named a time.
+    # The clock the read used.
+    clock: Clock | None = None
+    # The record instant the read used.
+    known_as_of: datetime | None = None
+    # True when the request named no record time and the read used now.
+    record_defaulted: bool | None = None
+    # The world instant asked about, or null.
+    as_of: datetime | None = None
+    # The one namespace read.
+    namespace: str | None = None
+    kinds: list[KindCoverage] | None = None
+    # What in the answer is today's state, not the state at the instants asked.
+    todays: list[str] | None = None
+    precision: Precision | None = None
+    # The retention window in force, in days, or null.
+    retention_days: int | None = None
+    # Counts by the source of the world start; world questions only.
+    valid_basis: ValidBasis | None = None
+
+    @model_serializer(mode="wrap")
+    def _one_shape(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.clock is None:
+            keys = [k for k in _PRESENT_KEYS if k in _ALWAYS_PRESENT or data.get(k) not in _UNSET]
+        else:
+            extra = [k for k in _PRESENT_KEYS if k not in _PAST_KEYS and data.get(k) not in _UNSET]
+            keys = [*_PAST_KEYS[:-1], *extra, "summary"]
+        return {k: data[k] for k in keys if k in data}
+
+
+class Envelope(BaseModel):
+    """The reply fields every read op shares.
+
+    An output mixes it in once it fills the fields.
+    """
+
+    coverage: Coverage | None = None
+    # Request options served differently from how they were asked.
+    applied: list[Applied] = Field(default_factory=list)
+    truncated: bool = False
+    cut: Cut | None = None
+    # Request fields this server does not read.
+    ignored_args: list[str] | None = None
+    # How many namespaces the caller may read that the read did not.
+    namespaces_unread_count: int | None = Field(default=None, ge=0)
+    # True when the set a continuation reads changed since its first page.
+    set_changed: bool | None = None
+
+
+def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
+    """Add `leg` to `cov`, in the place of an earlier entry of the same leg."""
+    for i, held in enumerate(cov.legs):
+        if held.leg == leg.leg:
+            cov.legs[i] = leg
+            return
+    cov.legs.append(leg)
+
+
+def coverage_withhold(cov: Coverage, reason: WithheldReason, n: int) -> None:
+    """Count `n` items withheld for `reason`; a count below one changes nothing."""
+    if n > 0:
+        cov.withheld[reason] = cov.withheld.get(reason, 0) + n
+
+
+def coverage_trim(cov: Coverage, reason: TrimmedReason, n: int) -> None:
+    """Count `n` items a request option trimmed for `reason`; a count below one changes
+    nothing."""
+    if n > 0:
+        cov.trimmed[reason] = cov.trimmed.get(reason, 0) + n
+
+
+def _selected(legs: Iterable[LegCoverage]) -> list[LegCoverage]:
+    """The legs the request selected: every leg but those it narrowed away."""
+    return [leg for leg in legs if not _narrowed(leg)]
+
+
+def _narrowed(leg: LegCoverage) -> bool:
+    return leg.state == "skipped" and leg.reason in NARROWING_REASONS
+
+
+def finish_coverage(
+    cov: Coverage,
+    *,
+    empty: bool,
+    view: CoverageView,
+    past_complete: bool | None = None,
+    vector_method: str | None = None,
+) -> Coverage:
+    """A copy of `cov` with `complete` and `summary` set from its parts, zero counts
+    dropped and, under the summary view, cut to `SUMMARY_VIEW_MAX_CHARS`.
+
+    The answer is complete exactly when every selected leg was searched, every source
+    is current, nothing was withheld and `past_complete` is not false; a trim never
+    makes it incomplete. `empty` says the answer holds no item. The summary view lists
+    only the sources that are not current, counting the rest in `sources_current`,
+    drops the vector entries that used `vector_method` (the configured method) and were
+    not skipped, then moves trailing names into the `*_more` counts until the block
+    fits. No cut drops a leg or the summary, so a block with many legs that were not
+    searched can stay above the bound."""
+    out = cov.model_copy(deep=True)
+    out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
+    out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
+    out.complete = (
+        all(leg.state == "searched" for leg in _selected(out.legs))
+        and all(s.state == "current" for s in out.sources)
+        and not out.withheld
+        and past_complete is not False
+    )
+    out.summary = summary_sentence(out, empty=empty)
+    if view == "summary":
+        _summary_view(out, vector_method)
+    return out
+
+
+def _summary_view(cov: Coverage, vector_method: str | None) -> None:
+    if cov.sources:
+        current = sum(s.state == "current" for s in cov.sources)
+        cov.sources_current = (cov.sources_current or 0) + current
+        cov.sources = [s for s in cov.sources if s.state != "current"]
+    if vector_method is not None:
+        for leg in cov.legs:
+            if leg.vector:
+                kept = [v for v in leg.vector if v.method != vector_method or v.skipped]
+                leg.vector = kept or None
+    for cut in _FITTING:
+        if _size(cov) <= SUMMARY_VIEW_MAX_CHARS:
+            return
+        cut(cov)
+
+
+def _size(cov: Coverage) -> int:
+    return len(json.dumps(cov.model_dump(mode="json")))
+
+
+def _keep_namespaces(n: int) -> Callable[[Coverage], None]:
+    def cut(cov: Coverage) -> None:
+        for leg in cov.legs:
+            rest = len(leg.namespaces or ()) - n
+            if rest > 0:
+                leg.namespaces_more = (leg.namespaces_more or 0) + rest
+                leg.namespaces = (leg.namespaces or [])[:n] or None
+
+    return cut
+
+
+def _keep_sources(n: int) -> Callable[[Coverage], None]:
+    def cut(cov: Coverage) -> None:
+        rest = len(cov.sources) - n
+        if rest > 0:
+            cov.sources_more = (cov.sources_more or 0) + rest
+            cov.sources = cov.sources[:n]
+
+    return cut
+
+
+def _bare_sources(cov: Coverage) -> None:
+    cov.sources = [SourceCoverage(name=s.name, kind=s.kind, state=s.state) for s in cov.sources]
+
+
+def _skipped_vectors_only(cov: Coverage) -> None:
+    for leg in cov.legs:
+        if leg.vector:
+            leg.vector = [v for v in leg.vector if v.skipped] or None
+
+
+# The cuts that fit the summary view, in the order they apply while it is too long. The
+# last two leave every name to the counts; no cut drops a leg or the summary.
+_FITTING: Final = (
+    _keep_namespaces(1),
+    _keep_sources(SUMMARY_NAMES_MAX),
+    _keep_sources(1),
+    _bare_sources,
+    _skipped_vectors_only,
+    _keep_namespaces(0),
+    _keep_sources(0),
+)
+
+
+def leg_words(leg: str) -> str:
+    """The leg named `leg` as the summary sentence names it."""
+    if leg.startswith("live:"):
+        return f"live source {leg.removeprefix('live:')}"
+    return LEG_WORDS.get(leg, leg)
+
+
+def _leg_phrase(leg: LegCoverage, state: str | None = None) -> str:
+    """A leg in words, with its state's and reason's words in parentheses."""
+    detail = ": ".join(p for p in (state, REASON_WORDS.get(leg.reason or "")) if p)
+    words = leg_words(leg.leg)
+    return f"{words} ({detail})" if detail else words
+
+
+def _clause(lead: str, items: list[str]) -> str:
+    return f"{lead}: {', '.join(items)}." if items else ""
+
+
+def _names(names: list[str]) -> str:
+    shown = ", ".join(names[:SUMMARY_NAMES_MAX])
+    more = len(names) - SUMMARY_NAMES_MAX
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
+def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
+    selected = _selected(legs)
+    searched = [leg_words(leg.leg) for leg in selected if leg.state == "searched"]
+    partly = [_leg_phrase(leg) for leg in selected if leg.state == "partial"]
+    missed = [
+        _leg_phrase(leg, _STATE_WORDS[leg.state])
+        for leg in selected
+        if leg.state not in ("searched", "partial")
+    ]
+    lead = f"Searched {', '.join(searched)}." if searched else "Searched nothing."
+    return [
+        lead if legs else "",
+        _clause("Partly searched", partly),
+        _clause("Not searched", missed),
+        _clause("Skipped by the request", [_leg_phrase(leg) for leg in legs if _narrowed(leg)]),
+    ]
+
+
+def _sources_clause(sources: list[SourceCoverage]) -> str:
+    parts = []
+    for state, lead in _SOURCE_STATE_LEADS.items():
+        names = [s.name for s in sources if s.state == state]
+        if names:
+            parts.append(f"{lead}: {_names(names)}.")
+    return " ".join(parts)
+
+
+def _counts_clause(lead: str, counts: dict[str, int], words: dict[str, tuple[str, str]]) -> str:
+    items = [f"{n} {words[r][n != 1]}" for r, n in counts.items() if n > 0]
+    return _clause(lead, items)
+
+
+def summary_sentence(cov: Coverage, *, empty: bool) -> str:
+    """The block in fixed words for a person: the legs searched, partly searched, not
+    searched and skipped by the request, the sources that are not current, the
+    withheld and trimmed counts, and `ABSENCE_SENTENCE` when the answer is empty or
+    not complete. It names legs and reasons in words, never as codes, and names only
+    readable things. `empty` says the answer holds no item."""
+    withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
+    trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
+    clauses = [
+        *_legs_clauses(cov.legs),
+        _sources_clause(cov.sources),
+        _counts_clause("Withheld", withheld, _WITHHELD_WORDS),
+        _counts_clause("Trimmed by request options", trimmed, _TRIMMED_WORDS),
+        ABSENCE_SENTENCE if empty or not cov.complete else "",
+    ]
+    return " ".join(c for c in clauses if c)
+
+
+def principal_set_digest(
+    *, org: str, subject: str, acting_party: str, audience: str, reach: Iterable[tuple[str, str]]
+) -> str:
+    """Who asks, as 32 hex characters: the sha256 of the canonical JSON of the caller's
+    org, subject, acting party, audience and `(namespace, role)` reach pairs, the pairs
+    sorted and deduplicated. A stored continuation bound to it is served to the same
+    principal set only. It reads no live grant: what the caller may read is checked
+    again where content is served."""
+    canonical = json.dumps(
+        {
+            "org": org,
+            "subject": subject,
+            "acting_party": acting_party,
+            "audience": audience,
+            "reach": sorted({(ns, role) for ns, role in reach}),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()[:32]

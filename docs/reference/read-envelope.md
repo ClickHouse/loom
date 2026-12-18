@@ -1,0 +1,194 @@
+# Read envelope
+
+A read answer states what it covered, which request options it served differently, where
+it was cut and the one call that reads the rest, in fields that keep one name, type and
+meaning on every answer that carries them. This page lists those fields, the coverage
+block and its vocabularies, the summary sentence, and how a continuation is rendered on
+each transport. The [operations reference](operations.md) lists which answer carries
+which field.
+
+## Envelope fields
+
+| Field                     | Type                    | Meaning                                                                         |
+| ------------------------- | ----------------------- | ------------------------------------------------------------------------------- |
+| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).        |
+| `applied`                 | list of objects         | Request options served differently from how they were asked.                    |
+| `truncated`               | boolean                 | The answer was shortened.                                                       |
+| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.     |
+| `ignored_args`            | list of strings or null | Request fields this server does not read.                                       |
+| `namespaces_unread_count` | integer or null         | How many namespaces the caller may read that the read did not. Never the names. |
+| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                      |
+
+An `applied` entry:
+
+| Field       | Meaning                                                       |
+| ----------- | ------------------------------------------------------------- |
+| `field`     | The input field.                                              |
+| `requested` | The value the request sent.                                   |
+| `served`    | The value the read used.                                      |
+| `setting`   | The setting that bounded it, when one did.                    |
+| `reason`    | Why it was served differently, as a code, such as `no_query`. |
+
+`cut`:
+
+| Field       | Meaning                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------- |
+| `reason`    | `deadline`, `cap`, `limit`, `hub`, `nodes`, `reply_budget` or `transport_ceiling`.                        |
+| `dropped`   | Items left out.                                                                                           |
+| `clipped`   | Items served in part.                                                                                     |
+| `remaining` | Items still to read, when known.                                                                          |
+| `next`      | The call that reads the rest ([continuation](#continuation)). Absent when the connection cannot reach it. |
+| `next_live` | The call that reads the rest of the live results.                                                         |
+
+## Coverage
+
+A block with `clock` set answers a read of another time: it carries the past-time fields
+listed in [past-time reads](../features/memory/past-time-reads.md#coverage), and adds a
+field of this table only when the field is set. A block without `clock` answers a read of
+the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimmed` and
+`summary`; the other fields appear when set.
+
+| Field                | Meaning                                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `complete`           | True exactly when every selected leg was searched, every listed source is current and nothing was withheld. |
+| `legs`               | One entry per corpus or source the read searched ([legs](#legs)).                                           |
+| `sources`            | The sources the read drew on and how current each copy is ([sources](#sources)).                            |
+| `sources_current`    | How many current sources the summary view left out of `sources`.                                            |
+| `sources_more`       | How many more sources that are not current the summary view left out.                                       |
+| `withheld`           | Items held back, counted by reason ([withheld and trimmed](#withheld-and-trimmed)).                         |
+| `trimmed`            | Items a request option left out, counted by reason. A trim never makes the answer incomplete.               |
+| `gaps`               | What a read of another time leaves out.                                                                     |
+| `facet_counts_scope` | Which items the answer's facet counts cover, such as the whole filter set.                                  |
+| `delegation`         | Set on a read a bot makes for a person under that person's delegation.                                      |
+| `summary`            | The block in one fixed sentence ([summary sentence](#summary-sentence)).                                    |
+
+Coverage counts only what the caller may read. A namespace the caller cannot read is
+never named, and an item whose access list excludes the caller is counted nowhere.
+
+### Legs
+
+| Field                        | Meaning                                                                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- |
+| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `live` or `live:<name>`. |
+| `state`                      | The leg state below.                                                                              |
+| `reason`                     | A leg reason below, or the error code of a leg that failed.                                       |
+| `hits`                       | Hits the leg returned.                                                                            |
+| `ms`                         | Milliseconds the leg took.                                                                        |
+| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                        |
+| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                    |
+| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                        |
+| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.    |
+| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                   |
+| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                 |
+
+A leg or a source carries only the fields it sets.
+
+| State          | Meaning                                         |
+| -------------- | ----------------------------------------------- |
+| `searched`     | The leg ran to the end.                         |
+| `partial`      | The leg ran over part of its scope.             |
+| `cut_off`      | The leg stopped at a bound, such as a deadline. |
+| `rate_limited` | An upstream budget or breaker stopped the leg.  |
+| `unavailable`  | The leg failed.                                 |
+| `skipped`      | The leg did not run.                            |
+| `refused`      | The caller may not read the leg.                |
+| `not_found`    | The leg names nothing that exists.              |
+
+| Reason                    | Meaning                                                             | Narrows |
+| ------------------------- | ------------------------------------------------------------------- | ------- |
+| `filtered_out`            | The request's filters leave the leg out.                            | yes     |
+| `no_query`                | The leg needs words to search.                                      | yes     |
+| `not_at_record_time`      | The leg has no past-time view.                                      | yes     |
+| `identity`                | The leg needs a user or session.                                    | yes     |
+| `order_recent`            | The leg is not used when ordering by date.                          | yes     |
+| `audience`                | The leg is not readable by the audience.                            | no      |
+| `not_permitted`           | The caller may not read the leg.                                    | no      |
+| `deadline`                | The leg ran out of time.                                            | no      |
+| `timeout`                 | The leg's call timed out.                                           | no      |
+| `hits`, `bytes`, `series` | A result, size or series cap was reached.                           | no      |
+| `breaker_open`            | Paused after repeated failures.                                     | no      |
+| `fanout_limit`            | Too many namespaces; `namespaces` names the readable ones left out. | no      |
+| `scope_ceiling`           | The scope is past its limit.                                        | no      |
+| `not_configured`          | The leg is not configured.                                          | no      |
+| `sources_unread`          | Source states could not be read.                                    | no      |
+
+A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
+not selected, so it never makes the answer incomplete. A corpus the request did not ask
+for is not listed.
+
+### Sources
+
+| Field            | Meaning                                                    |
+| ---------------- | ---------------------------------------------------------- |
+| `name`, `kind`   | The source and its reader.                                 |
+| `mode`           | How it is read: indexed, a rolling window, cached or live. |
+| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`. |
+| `last_synced_at` | When the source last synced.                               |
+| `lag_bound_s`    | Seconds the source may lag before it reads `behind`.       |
+
+### Withheld and trimmed
+
+| `withheld` reason    | Items held back because they are                                     |
+| -------------------- | -------------------------------------------------------------------- |
+| `unverified_copy`    | copies whose freshness could not be verified                         |
+| `stale_copy`         | copies older than their source allows                                |
+| `acl_stale`          | copies with a stale access list                                      |
+| `audience`           | not readable by every member of the audience                         |
+| `label`              | labelled for other readers                                           |
+| `changed_since_page` | changed, or no longer readable, since a continuation's page was made |
+| `unplaceable`        | outside their source's scope                                         |
+
+| `trimmed` reason | Items a request option left out                  |
+| ---------------- | ------------------------------------------------ |
+| `answer_first`   | held back by a leading answer                    |
+| `below_floor`    | below the similarity floor                       |
+| `no_created_at`  | without a creation date, on a creation-date read |
+| `archived`       | archived                                         |
+
+## Summary sentence
+
+`summary` is written for a person, in fixed words built from counts and readable names. It
+names legs and reasons in words; the codes stay in `legs`. Its clauses, each present only
+when it has content:
+
+```text
+Searched memory, conversations. Partly searched: documents (source states could not be
+read). Not searched: issues and releases (unavailable), live sources (cut off: ran out of
+time). Skipped by the request: the profile (your filters leave it out). Behind: team-wiki.
+Sync state unknown: shared-docs. Withheld: 2 unverified copies. Trimmed by request
+options: 3 held back by a leading answer. An empty result is not evidence of absence.
+```
+
+A clause of sources lists at most five names per state, then "and N more". The last
+sentence ends every answer that is empty or not complete.
+
+## Summary view
+
+The summary view keeps a block within 1,000 characters of JSON. It lists only the sources
+that are not current and counts the rest in `sources_current`, and drops the `vector`
+entries that used the configured method and were not skipped. While the block is too long
+it then cuts, in order: each leg's `namespaces` to one name, `sources` to five and then
+one, each source to `name`, `kind` and `state`, each `vector` list to its skipped entries,
+and finally every remaining name, counting what it cut in `namespaces_more` and
+`sources_more`. No cut drops a leg or the summary. The full view lists everything.
+
+## Continuation
+
+`next` is the one call that continues or completes a read: `{tool, op, arguments}`. Each
+transport renders it for the connection that asked:
+
+| Connection                                               | Rendered as                                                            |
+| -------------------------------------------------------- | ---------------------------------------------------------------------- |
+| HTTP                                                     | `{"op": "<op>", "arguments": {...}}`                                   |
+| MCP, the op's tool listed                                | `{"tool": "<the op's tool>", "arguments": {...}}`                      |
+| MCP, the op routed through `loom_op`                     | `{"tool": "loom_op", "arguments": {"op": "<op>", "arguments": {...}}}` |
+| MCP, the op hidden, or a write on a read-only connection | absent: the cut keeps its counts                                       |
+
+The tool comes from the operation registry, never from the stored call, so a continuation
+names only what the connection can call.
+
+## Related
+
+- [Past-time reads](../features/memory/past-time-reads.md#coverage)
+- [Read envelope architecture](../architecture/read-envelope.md)
+- [MCP](mcp.md)

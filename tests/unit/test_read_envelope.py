@@ -1,0 +1,402 @@
+"""The shared coverage block of a read reply: when an answer is complete, the fixed
+summary sentence, the summary view's size bound, the two dumped shapes, and the digest
+of who asks."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any, get_args
+
+import pytest
+
+from server.core.past_time import (
+    CLOCK_MARGIN_S,
+    Gap,
+    Instants,
+    KindCoverage,
+    build_coverage,
+    kind_coverage,
+    record_bound_ns,
+    settle_seconds,
+)
+from server.core.read_envelope import (
+    ABSENCE_SENTENCE,
+    LEG_REASONS,
+    LEG_WORDS,
+    NARROWING_REASONS,
+    REASON_WORDS,
+    SUMMARY_VIEW_MAX_CHARS,
+    Coverage,
+    LegCoverage,
+    LegState,
+    SourceCoverage,
+    SourceState,
+    VectorLeg,
+    coverage_add_leg,
+    coverage_trim,
+    coverage_withhold,
+    finish_coverage,
+    principal_set_digest,
+    summary_sentence,
+)
+
+K = datetime(2026, 3, 4, 10, 0, 0, tzinfo=UTC)
+PAST_KEYS = {
+    "clock",
+    "known_as_of",
+    "record_defaulted",
+    "as_of",
+    "namespace",
+    "kinds",
+    "todays",
+    "precision",
+    "retention_days",
+    "valid_basis",
+}
+
+
+def _leg(leg: str, state: LegState = "searched", reason: str | None = None) -> LegCoverage:
+    return LegCoverage(leg=leg, state=state, reason=reason)
+
+
+def _source(name: str, state: SourceState = "current") -> SourceCoverage:
+    return SourceCoverage(
+        name=name, kind="web", mode="index", state=state, last_synced_at=K, lag_bound_s=3600
+    )
+
+
+def _finish(cov: Coverage, *, empty: bool = False, **kw: Any) -> Coverage:
+    return finish_coverage(cov, empty=empty, view="full", **kw)
+
+
+def _block(legs: list[LegCoverage] | None = None, **kw: Any) -> Coverage:
+    return Coverage(complete=False, summary="", legs=legs or [], **kw)
+
+
+RULES: list[tuple[str, Coverage, dict[str, Any], bool]] = [
+    ("all legs searched", _block([_leg("memory"), _leg("knowledge")]), {}, True),
+    (
+        "a leg the filters leave out",
+        _block([_leg("memory"), _leg("profile", "skipped", "filtered_out")]),
+        {},
+        True,
+    ),
+    (
+        "a leg that needs a user",
+        _block([_leg("memory"), _leg("profile", "skipped", "identity")]),
+        {},
+        True,
+    ),
+    (
+        "a leg not configured",
+        _block([_leg("memory"), _leg("live", "skipped", "not_configured")]),
+        {},
+        False,
+    ),
+    ("a fan-out limit", _block([_leg("knowledge", "partial", "fanout_limit")]), {}, False),
+    ("a deadline", _block([_leg("conversations", "cut_off", "deadline")]), {}, False),
+    ("a failed leg", _block([_leg("tracker", "unavailable", "INTERNAL_ERROR")]), {}, False),
+    (
+        "a source behind",
+        _block([_leg("knowledge")], sources=[_source("wiki"), _source("docs", "behind")]),
+        {},
+        False,
+    ),
+    ("a withheld copy", _block([_leg("knowledge")], withheld={"unverified_copy": 1}), {}, False),
+    ("a trim alone", _block([_leg("knowledge")], trimmed={"answer_first": 3}), {}, True),
+    ("past time incomplete", _block([_leg("memory")]), {"past_complete": False}, False),
+    ("no legs and no sources", _block(), {}, True),
+]
+
+
+@pytest.mark.parametrize(
+    ("cov", "kw", "complete"), [r[1:] for r in RULES], ids=[r[0] for r in RULES]
+)
+def test_complete_follows_the_rules(cov: Coverage, kw: dict[str, Any], complete: bool) -> None:
+    """Fails when a narrowed leg or a trim makes an answer incomplete, or when a leg
+    not searched, a source not current, a withheld copy or an incomplete past-time read
+    leaves it complete."""
+    assert _finish(cov, **kw).complete is complete
+
+
+def test_finish_returns_a_copy() -> None:
+    """Fails when finishing changes the block it was given."""
+    cov = _block([_leg("knowledge", "cut_off", "deadline")], withheld={"audience": 0})
+    before = cov.model_dump()
+    finished = finish_coverage(cov, empty=True, view="summary")
+    assert cov.model_dump() == before
+    assert finished.withheld == {} and finished.summary
+
+
+def test_the_absence_sentence_follows_empty_and_complete() -> None:
+    """The absence rule ends an empty answer and an incomplete one, and only those."""
+    whole = _block([_leg("memory")])
+    part = _block([_leg("memory"), _leg("knowledge", "cut_off", "deadline")])
+    assert _finish(whole, empty=True).summary.endswith(ABSENCE_SENTENCE)
+    assert _finish(part, empty=False).summary.endswith(ABSENCE_SENTENCE)
+    assert ABSENCE_SENTENCE not in _finish(whole, empty=False).summary
+
+
+def test_summary_example() -> None:
+    """The sentence's clauses in their fixed order and words."""
+    cov = _block(
+        [
+            _leg("memory"),
+            _leg("knowledge", "partial", "sources_unread"),
+            _leg("tracker", "unavailable", "BACKEND_UNAVAILABLE"),
+            _leg("conversations", "cut_off", "deadline"),
+            _leg("profile", "skipped", "filtered_out"),
+        ],
+        sources=[_source(f"src-{i}", "behind") for i in range(7)] + [_source("issues", "paused")],
+        withheld={"unverified_copy": 2, "acl_stale": 1, "stale_copy": 1},
+        trimmed={"below_floor": 2, "answer_first": 3},
+    )
+    finished = _finish(cov)
+    assert summary_sentence(finished, empty=False) == finished.summary
+    assert finished.summary == (
+        "Searched memory."
+        " Partly searched: documents (source states could not be read)."
+        " Not searched: issues and releases (unavailable),"
+        " conversations (cut off: ran out of time)."
+        " Skipped by the request: the profile (your filters leave it out)."
+        " Behind: src-0, src-1, src-2, src-3, src-4 and 2 more. Paused: issues."
+        " Withheld: 2 unverified copies, 1 stale copy, 1 with a stale access list."
+        " Trimmed by request options: 3 held back by a leading answer,"
+        " 2 below the similarity floor."
+        f" {ABSENCE_SENTENCE}"
+    )
+
+
+def test_a_partial_leg_reads_partly_searched() -> None:
+    """A partial leg has its own clause, never "Not searched"."""
+    cov = _block([_leg("knowledge", "partial", "sources_unread"), _leg("tracker", "unavailable")])
+    summary = _finish(cov).summary
+    assert (
+        "Partly searched: documents (source states could not be read)."
+        " Not searched: issues and releases (unavailable)."
+    ) in summary
+    assert "Not searched: documents" not in summary
+    coded = _finish(_block([_leg("knowledge", "partial", "BACKEND_UNAVAILABLE")])).summary
+    assert "Partly searched: documents." in coded
+
+
+def test_searched_nothing_only_when_legs_are_listed() -> None:
+    """A block whose legs were all narrowed away says it searched nothing; a block with
+    no legs says nothing about legs."""
+    narrowed = _block([_leg("profile", "skipped", "filtered_out")])
+    assert _finish(narrowed).summary.startswith("Searched nothing. Skipped by the request:")
+    assert _finish(_block()).summary == ""
+
+
+def test_summary_shows_words_not_codes() -> None:
+    """Every leg reason has words, and the sentence uses them: fails when a reason
+    lacks words or a code (a reason, an error code or a state) reaches the sentence,
+    while the structured leg keeps the code."""
+    assert set(REASON_WORDS) == LEG_REASONS
+    assert NARROWING_REASONS <= LEG_REASONS
+    states = [s for s in get_args(LegState) if s != "searched"]
+    for reason in sorted(LEG_REASONS | {"BACKEND_UNAVAILABLE"}):
+        for state in states:
+            finished = _finish(_block([_leg("knowledge", state, reason)]))
+            summary = finished.summary
+            assert "_" not in summary and "BACKEND" not in summary, (state, reason, summary)
+            assert reason not in summary or reason in REASON_WORDS[reason], (state, reason)
+            assert REASON_WORDS.get(reason, "documents") in summary, (state, reason)
+            assert finished.legs[0].reason == reason
+    every_leg = _finish(_block([_leg(name) for name in LEG_WORDS] + [_leg("live:status-page")]))
+    for words in LEG_WORDS.values():
+        assert words in every_leg.summary
+    assert "live source status-page" in every_leg.summary
+
+
+def test_the_sentence_names_no_namespace_outside_the_legs() -> None:
+    """A namespace the caller cannot read reaches no part of the block."""
+    shown, hidden = "team-docs", ("payroll", "board-minutes")
+    cov = _block(
+        [_leg("knowledge", "partial", "fanout_limit").model_copy(update={"namespaces": [shown]})]
+    )
+    finished = finish_coverage(cov, empty=True, view="summary")
+    dumped = json.dumps(finished.model_dump(mode="json"))
+    assert not any(name in dumped for name in hidden)
+    assert shown not in finished.summary
+
+
+def _fanned_out(name: str) -> LegCoverage:
+    """A leg the fan-out limit cut, naming 200 namespaces of 63 characters."""
+    names = [f"{name}-{i:03d}-".ljust(63, "n") for i in range(200)]
+    vectors = [VectorLeg(namespace=n, method="hnsw") for n in names]
+    return _leg(name, "partial", "fanout_limit").model_copy(
+        update={"namespaces": names, "vector": vectors}
+    )
+
+
+def _sources_three_not_current() -> list[SourceCoverage]:
+    states: list[SourceState] = ["behind", "not_syncing", "unknown"]
+    return [_source(f"source-{i:03d}", states[i] if i < 3 else "current") for i in range(100)]
+
+
+def _search_legs_worst_case() -> Coverage:
+    """Every corpus a search reads, the three read per namespace cut by the fan-out
+    limit over 200 namespaces, and 100 sources of which 3 are not current."""
+    legs = [_fanned_out(name) for name in ("memory", "knowledge", "conversations")]
+    legs += [_leg("profile"), _leg("tracker"), _leg("catalog")]
+    return _block(legs, sources=_sources_three_not_current())
+
+
+def test_the_summary_view_fits_its_bound() -> None:
+    """The summary view of the search legs' worst block holds `SUMMARY_VIEW_MAX_CHARS`
+    while every name it leaves out is counted; the full view keeps every name."""
+    cov = _search_legs_worst_case()
+    short = finish_coverage(cov, empty=False, view="summary", vector_method="hnsw")
+    assert len(json.dumps(short.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
+    assert short.sources_current == 97
+    assert short.sources_current + len(short.sources) + (short.sources_more or 0) == 100
+    for leg in short.legs[:3]:
+        assert len(leg.namespaces or []) + (leg.namespaces_more or 0) == 200
+        assert leg.vector is None
+    full = finish_coverage(cov, empty=False, view="full", vector_method="hnsw")
+    assert len(full.sources) == 100 and full.sources_current is None
+    assert sum(len(leg.namespaces or []) for leg in full.legs) == 600
+    assert sum(len(leg.vector or []) for leg in full.legs) == 600
+    assert full.summary == short.summary
+
+
+def test_the_summary_view_cuts_end_with_every_name_counted() -> None:
+    """With more legs not searched than the bound holds, the cuts still end, keep every
+    leg and the summary, and count every name they leave out."""
+    cov = _search_legs_worst_case()
+    cov.legs += [
+        _leg("live", "skipped", "not_configured"),
+        _leg("live:build-farm", "unavailable", "BACKEND_UNAVAILABLE"),
+        _leg("live:status-page", "rate_limited", "breaker_open"),
+    ]
+    short = finish_coverage(cov, empty=True, view="summary")
+    assert len(short.legs) == 9
+    assert short.summary == finish_coverage(cov, empty=True, view="full").summary
+    assert short.sources == [] and short.sources_current == 97 and short.sources_more == 3
+    assert all(leg.namespaces is None and leg.namespaces_more == 200 for leg in short.legs[:3])
+
+
+def test_the_summary_view_drops_the_configured_vector_method() -> None:
+    """Entries that used the configured method say nothing, and are left out; a skipped
+    or other method stays."""
+    vectors = [
+        VectorLeg(namespace="a", method="hnsw"),
+        VectorLeg(namespace="b", method="exact"),
+        VectorLeg(namespace="c", method="hnsw", skipped="building"),
+    ]
+    cov = _block([_leg("knowledge").model_copy(update={"vector": vectors})])
+    short = finish_coverage(cov, empty=False, view="summary", vector_method="hnsw")
+    assert [v.namespace for v in short.legs[0].vector or []] == ["b", "c"]
+    full = finish_coverage(cov, empty=False, view="full", vector_method="hnsw")
+    assert len(full.legs[0].vector or []) == 3
+
+
+def test_add_leg_replaces_the_same_leg() -> None:
+    cov = _block([_leg("memory"), _leg("knowledge")])
+    coverage_add_leg(cov, _leg("memory", "cut_off", "deadline"))
+    coverage_add_leg(cov, _leg("tracker"))
+    assert [(leg.leg, leg.state) for leg in cov.legs] == [
+        ("memory", "cut_off"),
+        ("knowledge", "searched"),
+        ("tracker", "searched"),
+    ]
+
+
+def test_counts_below_one_change_nothing() -> None:
+    cov = _block()
+    coverage_withhold(cov, "unverified_copy", 0)
+    coverage_withhold(cov, "label", -2)
+    coverage_trim(cov, "archived", 0)
+    assert cov.withheld == {} and cov.trimmed == {}
+    coverage_withhold(cov, "label", 2)
+    coverage_withhold(cov, "label", 1)
+    coverage_trim(cov, "archived", 1)
+    assert cov.withheld == {"label": 3} and cov.trimmed == {"archived": 1}
+
+
+def test_the_past_time_block_dumps_as_it_always_has() -> None:
+    """A block of a read of the past dumps exactly its keys, in their order, nulls
+    kept: fails when a present-time field leaks into it."""
+    block = build_coverage(
+        Instants("record", record_bound_ns(K), settled=True),
+        namespace="team-a",
+        kinds=[kind_coverage("memory")],
+        gaps=[Gap(kind="memory", reason="cut")],
+        todays=["access"],
+        retention_days=None,
+    )
+    assert block.model_dump(mode="json") == {
+        "clock": "record",
+        "known_as_of": "2026-03-04T10:00:00Z",
+        "record_defaulted": False,
+        "as_of": None,
+        "namespace": "team-a",
+        "complete": False,
+        "kinds": [{"kind": "memory", "level": "exact", "retained_from": None, "reason": None}],
+        "gaps": [{"kind": "memory", "reason": "cut", "count": None}],
+        "todays": ["access"],
+        "precision": {
+            "record_clock": "server_stamp_ns",
+            "tolerance_s": CLOCK_MARGIN_S,
+            "settle_s": settle_seconds(),
+            "documents_s": 1,
+            "settled": True,
+        },
+        "retention_days": None,
+        "valid_basis": None,
+        "summary": block.summary,
+    }
+    assert list(block.model_dump()) == [
+        "clock",
+        "known_as_of",
+        "record_defaulted",
+        "as_of",
+        "namespace",
+        "complete",
+        "kinds",
+        "gaps",
+        "todays",
+        "precision",
+        "retention_days",
+        "valid_basis",
+        "summary",
+    ]
+    assert Coverage.model_validate(block.model_dump()) == block
+
+
+def test_the_present_time_block_has_no_past_time_key() -> None:
+    finished = _finish(_block([_leg("memory")], sources=[_source("wiki")]))
+    dumped = finished.model_dump(mode="json")
+    assert not PAST_KEYS & set(dumped)
+    assert list(dumped) == ["complete", "legs", "sources", "withheld", "trimmed", "summary"]
+    assert dumped["legs"] == [{"leg": "memory", "state": "searched", "hits": 0}]
+    finished.facet_counts_scope = "page"
+    assert "facet_counts_scope" in finished.model_dump()
+
+
+def test_kind_coverage_still_validates_inside_the_block() -> None:
+    """The past-time value types keep their closed lists inside the moved block."""
+    with pytest.raises(ValueError, match="kind"):
+        Coverage(complete=True, summary="", kinds=[{"kind": "emails", "level": "exact"}])  # type: ignore[list-item]
+    assert Coverage(complete=True, summary="", kinds=[KindCoverage(kind="memory", level="none")])
+
+
+DIGEST = {"org": "acme", "subject": "sa:reader", "acting_party": "", "audience": ""}
+
+
+def test_the_digest_is_stable_and_binds_every_part() -> None:
+    """Fails when reordering or repeating reach pairs changes the digest, or when a
+    change to any part leaves it unchanged."""
+    reach = [("shop", "viewer"), ("wiki", "writer")]
+    base = principal_set_digest(**DIGEST, reach=reach)
+    assert len(base) == 32 and int(base, 16) >= 0
+    assert principal_set_digest(**DIGEST, reach=[*reversed(reach), reach[0]]) == base
+    changed = [
+        principal_set_digest(**{**DIGEST, part: "other"}, reach=reach)
+        for part in ("org", "subject", "acting_party", "audience")
+    ]
+    changed.append(principal_set_digest(**DIGEST, reach=[("shop", "writer"), ("wiki", "writer")]))
+    changed.append(principal_set_digest(**DIGEST, reach=reach[:1]))
+    assert base not in changed and len(set(changed)) == len(changed)

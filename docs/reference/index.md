@@ -45,6 +45,7 @@ Contributors can read how to update these pages in [Code generation](../developm
 | [Rust SDK](./rust-sdk.md)                     | Install, async and blocking clients, stored login renewal, generated contracts, routes, identity, call options, errors and retries.                                |
 | [Environment variables](./environment.md)     | Variables read outside the settings model: provider keys, the image, compose files, the CLI, the SDKs and the operator scripts.                                    |
 | [SQL surface](./sql-surface.md)               | The read-only `sql_v1_*` views over a tenant's data: columns, compatibility rule, what they withhold, freshness, `loom sql-access`.                                |
+| [Read envelope](./read-envelope.md)           | The fields every read answer shares: coverage and its vocabularies, the summary sentence, the cut and the continuation.                                            |
 | [Extractor contract](./extractor-contract.md) | Version 1 of the HTTP contract an extractor service serves: capabilities, extraction, error codes, the artifact's fields and rules.                                |
 
 ## Which page answers…

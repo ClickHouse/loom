@@ -24,7 +24,7 @@ from typing import Any, get_args
 
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.domain import mark_notes
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
