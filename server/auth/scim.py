@@ -716,10 +716,11 @@ async def _held_by_another_inactive(uid: str, subject: str) -> bool:
     now, by `_subjects`' rules."""
     held = "owner_email = $2 AND active"
     with own_write_reads(), pg_registry.patching(_ACCOUNT_COLUMNS, held, subject) as patch:
-        params: dict[str, Any] = {"id": uid, "s": subject}
+        params: dict[str, Any] = {"s": subject}
         source = await patch.source(params)
         if pg.enabled():
             return await _held_in_postgres(uid, source, params)
+        params["id"] = uid
         row = await get_client().query_one(
             f"""
             SELECT 1 AS x FROM {TABLE} FINAL
@@ -741,8 +742,7 @@ async def _held_by_another_inactive(uid: str, subject: str) -> bool:
 async def _held_in_postgres(uid: str, source: str, params: dict[str, Any]) -> bool:
     """`_held_by_another_inactive` under the Postgres authority: the users are in Postgres,
     so the emails of the accounts that reach the subject are read from `source` first."""
-    reaching = {k: v for k, v in params.items() if k != "id"}
-    rows = await get_client().query_all(_reaching(source), params=reaching)
+    rows = await get_client().query_all(_reaching(source), params=params)
     emails = [str(r["contact_email"]) for r in rows]
     return bool(emails) and await pg_scim.inactive_among(uid, emails)
 

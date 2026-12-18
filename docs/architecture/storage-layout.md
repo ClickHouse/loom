@@ -2408,6 +2408,16 @@ table refuses until the step has passed (`ready` in `server/core/mode_steps.py`)
 on the table is read and written in Postgres alone; ClickHouse-only keeps its table and
 paths.
 
+The step that copies `scim_users` (`copy_step` in `server/auth/scim.py`) pages from `FINAL`
+by id and copies every row under org `''`, deactivated and deleted ones too, since none
+lapses. It leaves out no erasure's scope, since no erasure reaches a SCIM user: the rows
+hold no memory content, and no org's deletion matches org `''`. It empties nothing: no build
+reads the ClickHouse rows under the Postgres authority, and they stay as the step found
+them, with no TTL. A command that reads SCIM users refuses at its entry until the step has
+passed (`require_copied` in `server/auth/scim.py`), in place of `ready` on each statement.
+From then on the table is read and written in Postgres alone; ClickHouse-only keeps its
+table and paths.
+
 ### Restores
 
 The backup and restore work designs both restores, with the restore drill. This layout

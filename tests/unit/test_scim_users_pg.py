@@ -215,6 +215,8 @@ async def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(
     written = no_postgres.params[_MAIN.index("INSERT INTO loom.scim_users")][0]
     assert written["version"] == 7 and written["work_addresses"] == ["alice@x.io"]
     assert set(written) == set(scim.COLUMNS)
+    held = next(i for i, sql in enumerate(_MAIN) if "id != {id:String}" in sql)
+    assert no_postgres.params[held] == {"s": "bob", "id": "uid-1"}
     await scim.require_copied()  # reads no step record
 
 
