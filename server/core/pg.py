@@ -1663,6 +1663,30 @@ async def fetchval(sql: str, *args: Any) -> Any:
     return row[0] if row else None
 
 
+# The skip scan: one probe of an index led by `org` per distinct org, each the next org past
+# the last, so it reads a row per org however many rows each holds.
+_SKIP_SCAN = """
+WITH RECURSIVE o(org) AS (
+    (SELECT org FROM {table} WHERE org IS NOT NULL ORDER BY org LIMIT 1)
+    UNION ALL
+    SELECT n.org FROM o, LATERAL (
+        SELECT t.org FROM {table} t WHERE t.org > o.org ORDER BY t.org LIMIT 1
+    ) n
+)
+SELECT org FROM o
+"""
+
+
+def skip_scan_sql(table: str) -> str:
+    """The statement reading every distinct org of `table` (`schema.name`), in order."""
+    schema, _, name = table.partition(".")
+    return _SKIP_SCAN.format(table=f"{_quote(schema)}.{_quote(name)}")
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 async def table_stats(tables: Sequence[str]) -> list[Any]:
     """Vacuum statistics of these `loom` tables: dead rows counted since the statistics
     last started, the row estimate vacuum and analyse leave (-1 before either ran), the

@@ -424,9 +424,9 @@ Docker provider-change flow.
 
 `scripts/gates/docker_census_drill.py` covers a killed or replaced container:
 a paused container's participants, their heartbeats expired, still
-refuse `loom participant retire` from the host; after `docker kill` and a forced
-recreation, whose container usually gets the old PID namespace number, the same command
-retires them, each row keeps its certificate with the
+refuse `loom participant retire` from the host; after `docker kill` of the still paused
+container and a forced recreation, whose container usually gets the old PID namespace
+number, the same command retires them, each row keeps its certificate with the
 census beside it in `exit_evidence`, and a provider change then completes. The
 retirement runs as root in the host's PID namespace without AppArmor, which on a CI
 runner could read the job's credentials, so CI's census-drill job

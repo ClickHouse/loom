@@ -75,7 +75,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_document_text, sha256_text
 from server.core.pg_lease import PublicationPending
-from server.core.ratelimit import admit_route, org_charged
+from server.core.ratelimit import Slot, admit_route, caller_slot, org_charged
 from server.core.shielded import finish_cleanup, shielded
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
@@ -214,11 +214,11 @@ class _Due(NamedTuple):
         return _Offer(src.namespace, src.name, src.version, self.config, self.state)
 
 
-def _poll_slot(subject: str) -> str:
-    """Where the poll of a subject with no namespace of its own draws its namespace
-    bucket: a slot per subject, a name no namespace can have, so one worker's polls
-    spend no other's."""
-    return f"source-worker:{subject}"
+def _poll_slot() -> Slot:
+    """Where the poll of a subject with no namespace of its own draws in a namespace
+    bucket's place: a slot of the caller's own (its token's org and subject), so one
+    worker's polls spend no other's and no namespace's name reaches it."""
+    return caller_slot("source-worker-poll", current_auth())
 
 
 async def _rows_at_home(org: str, home: str, subject: str) -> dict[tuple[str, str], _Due]:
@@ -313,7 +313,7 @@ async def handle_knowledge_source_worker_claim(
     # the transport's early charge did not draw them.
     admit_route(
         "knowledge.source.worker.claim",
-        home or _poll_slot(subject),
+        home or _poll_slot(),
         org=input.org,
         actor=subject,
         traffic_class=current_traffic_class(),

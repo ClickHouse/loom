@@ -752,8 +752,8 @@ burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of age
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
 names no namespace, so its handler draws the poll's buckets before it reads anything.
 An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
-a subject that is no agent's draws it on a slot per subject, `source-worker:<subject>`,
-a name no namespace can have, so one worker's polls spend no other's. The other three
+a subject that is no agent's draws a slot of the caller's own in its place, keyed on
+the token's org and subject, so one worker's polls spend no other's. The other three
 ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
@@ -1206,8 +1206,8 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   (below). Every read of an
   agent's `claim` names its caller's home namespace; it still reads the whole index
   granule those rows are in, which the org's other sources share. The `claim` of a
-  subject that is no agent's reads the org's registry rows once and draws the
-  namespace tier on a slot of its own per subject.
+  subject that is no agent's reads the org's registry rows once and draws a slot of
+  the caller's own where the namespace tier would be.
 - **Sources that expire together are retired a page of the queue a pass.** The scan
   queues what it reaches in its 15 seconds, each expiry under its namespace's source
   lease, and the queue then retires 40 entries. An entry queued behind the queue's

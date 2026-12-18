@@ -1333,6 +1333,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
+        # (an org admin's erasure of the names it sends: an unread grant or restricted set
+        # answers a marked, retryable 403)
+        ("server/erasure/app/handlers.py", "_refuse_hidden_namespace", cond),
         # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
         # unless the caller named the tracker's item or the namespace, which marks.
         ("server/tracker/app/binding.py", "_gated", cond),

@@ -82,10 +82,6 @@ _sleep = asyncio.sleep  # the seam the retry tests replace
 NOT_ORG_DATA = frozenset({"loom.orgs"})
 
 
-def pg_quote(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
 # -- the table list ----------------------------------------------------------------------
 
 
@@ -429,18 +425,6 @@ def configured_orgs(*values: Mapping[str, Any] | None) -> set[str]:
     return out
 
 
-# The skip scan: one index probe per distinct org, each the next org past the last.
-_PG_SKIP_SCAN = """
-WITH RECURSIVE o(org) AS (
-    (SELECT org FROM {table} WHERE org IS NOT NULL ORDER BY org LIMIT 1)
-    UNION ALL
-    SELECT n.org FROM o, LATERAL (
-        SELECT t.org FROM {table} t WHERE t.org > o.org ORDER BY t.org LIMIT 1
-    ) n
-)
-SELECT org FROM o
-"""
-
 # A plain btree index (not partial, not on an expression) whose first key is `org`, with the
 # column's collation and the default operator class, so `ORDER BY org` and `>` use it.
 _PG_ORG_INDEX = """
@@ -455,11 +439,6 @@ SELECT EXISTS (
       AND i.indcollation[0] = a.attcollation AND opc.opcdefault
 )
 """
-
-
-def pg_skip_scan_sql(table: str) -> str:
-    schema, _, name = table.partition(".")
-    return _PG_SKIP_SCAN.format(table=f"{pg_quote(schema)}.{pg_quote(name)}")
 
 
 async def pg_orgs(table: str, budget: cell_sync.Budget) -> list[str]:
@@ -481,7 +460,7 @@ async def pg_orgs(table: str, budget: cell_sync.Budget) -> list[str]:
                             )
                         ]
                     )
-                return [str(r["org"]) for r in await conn.fetch(pg_skip_scan_sql(table))]
+                return [str(r["org"]) for r in await conn.fetch(pg.skip_scan_sql(table))]
         except Refused:
             raise
         except Exception as e:  # noqa: BLE001 — a failed statement is retried or named

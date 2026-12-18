@@ -637,6 +637,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "namespace.snapshot",
             "ops.projection_failures.resolve",
             "ops.projection_failures.retry",
+            "org.admin.add",
+            "org.admin.remove",
             "org.create",
             "org.delete",
             "org.domain.remove",

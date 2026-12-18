@@ -250,20 +250,24 @@ async def test_memory_get_passes_strong_through_to_the_repo(
     from server.memory.api.models_crud import MemoryGetInput
     from server.memory.app import handlers as h
 
-    seen: dict[str, Any] = {}
+    strong: list[bool] = []
 
     async def _get_by_key(identity, key, **kw):
-        seen.update(kw)
+        strong.append(kw.get("strong", False))
         return None
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
     inp = MemoryGetInput(org="o", namespace="ns", agent="a", memory_key="k")
     out = await h._handle_memory_get(inp)
-    assert out.found is False and seen.get("strong") is False
+    # The exact read, the any-agent read, then the read that names who holds the key.
+    assert out.found is False and strong == [False, False, False]
+    strong.clear()
     inp2 = MemoryGetInput(org="o", namespace="ns", agent="a", memory_key="k")
     inp2._strong_read = True
     await h._handle_memory_get(inp2)
-    assert seen.get("strong") is True
+    # Both point reads are strong. The holder read only words `next`, which no strong
+    # caller reads, and memory.get's own sequential scope already covers it.
+    assert strong == [True, True, False]
 
 
 @pytest.mark.asyncio
