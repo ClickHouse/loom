@@ -516,7 +516,6 @@ class MemorySearchInput(BaseModel):
     # Keep only rows dated at or before this time, by the date `since` compares; one
     # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
     until: AwareDatetime | None = None
-
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0

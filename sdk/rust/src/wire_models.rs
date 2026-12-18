@@ -2947,6 +2947,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("until", ""),
         ],
     ),
+    (
+        "memory.search_trace",
+        &[("exclude_tags", ""), ("tags_every", "")],
+    ),
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
     ("memory.set_from_messages", &[("source_class", "")]),
     ("namespace.worklist", &[("upstream_key", "")]),

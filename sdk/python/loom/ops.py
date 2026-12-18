@@ -7938,6 +7938,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "memory.for_file": {"include_documents": ""},
     "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
+    "memory.search_trace": {"exclude_tags": "", "tags_every": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},

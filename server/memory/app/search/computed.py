@@ -81,15 +81,18 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
     return await expand_verb_synonyms(predicate, on_llm_call=ctx.search_budget.note_llm_call)
 
 
+def _computes(input: MemorySearchInput) -> bool:
+    """False under `reviewed_only` or a date window: a computed row is no memory row, and
+    one placed in the window would hold a checked row's place until the last guard
+    dropped it."""
+    return not getattr(input, "reviewed_only", False) and not date_window.asked(input)
+
+
 def aggregate_refused(input: MemorySearchInput) -> bool:
-    """True when no derived aggregate may answer the search: under `reviewed_only` or a
-    date window, as no computed row may; under a hard tag filter, as the derived records
-    it counts carry no tags."""
-    return (
-        bool(getattr(input, "reviewed_only", False))
-        or date_window.asked(input)
-        or hard_tag_filter(input) is not None
-    )
+    """True when no derived aggregate may answer the search: where no computed row may
+    (`_computes`), and under a hard tag filter, as the derived records it counts carry
+    no tags."""
+    return not _computes(input) or hard_tag_filter(input) is not None
 
 
 async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
@@ -289,12 +292,10 @@ async def _floor_and_computed_evidence(
     #   1. Deterministic date-difference — correct for date-diff shapes;
     #      suppresses the single-predicate span aggregate when it fires.
     #   2. Derived aggregate (count / sum / single-predicate span).
-    # Under `reviewed_only` or a date window neither runs: a computed row is no memory row,
-    # and one placed in the window would hold a checked row's place until the last guard
-    # dropped it. Under a hard tag filter the date difference reads the rows the filter
-    # keeps (`tag_filter`), and the aggregate does not run (`aggregate_refused`).
-    computes = not getattr(input, "reviewed_only", False) and not date_window.asked(input)
-    temporal_diff = await _maybe_temporal_diff(ctx) if computes else None
+    # Neither runs under `reviewed_only` or a date window (`_computes`). Under a hard tag
+    # filter the date difference reads the rows the filter keeps (`tag_filter`), and the
+    # aggregate does not run (`aggregate_refused`).
+    temporal_diff = await _maybe_temporal_diff(ctx) if _computes(input) else None
     derived_aggregate = (
         await _maybe_derived_aggregate(ctx)
         if not temporal_diff and not aggregate_refused(input)

@@ -75,7 +75,7 @@ async def test_hard_tags_gate_both_stages_through_the_parent() -> None:
     (sql1, p1), (sql2, p2) = await _both_stages(_q(tags=["workflow:w"], agent="bot"))
     for sql, params in ((sql1, p1), (sql2, p2)):
         assert _PARENT_IN in sql
-        assert "hasAny(tags, {tags:Array(String)})" in sql  # the fact leg's tag_predicate
+        assert "hasAny(tags, {tags:Array(String)})" in sql  # the fact leg's tag clause
         assert "status IN (" in sql and "tombstoned_at IS NULL" in sql
         assert "agent = {agent:String}" in sql  # a private read stays per-agent
         assert params["tags"] == ["workflow:w"] and params["agent"] == "bot"

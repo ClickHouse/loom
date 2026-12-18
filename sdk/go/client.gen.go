@@ -14220,6 +14220,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.upsert":           {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"memory.for_file":            {{"include_documents", ""}},
 	"memory.search":              {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
+	"memory.search_trace":        {{"exclude_tags", ""}, {"tags_every", ""}},
 	"memory.link":                {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.set_from_messages":   {{"source_class", ""}},
 	"namespace.worklist":         {{"upstream_key", ""}},

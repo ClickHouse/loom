@@ -120,7 +120,8 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     has no FINAL: a superset of identities excludes the same rows.
 
     Under Postgres the statements read no `loom.memory`: the leg reads the parents'
-    heads beside them (`_ParentHeads`), and the predicate holds the hard tags alone.
+    heads beside them (`_ParentHeads`), and the predicate holds the tag filter alone: the
+    required tags' semi-join and the excluded keys' anti-join, over the mirror's tags.
     """
     from server.core.tag_sql import excluded_where, tag_where
     from server.memory.domain.search_sql import hard_tag_filter
