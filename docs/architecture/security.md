@@ -2230,15 +2230,16 @@ owner of a name that held another identity's data; an operator reviews rows tagg
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
 
 On a free name, the first write's row names a person as owner, or nobody
-(`namespace_autoregister.row_owner`). A person's own token names its subject, and so does a
-trusted caller acting for a subject, unless that subject is a bot or one of its agents
-(`sa:`, which `authz.check_acted_for` admits). A service-account token (`loom mint-token`
-without `--user-token`, a bot's token) names nobody, and so does a token pinned to one end
-user's rows. A delegated token names nobody either: the gate admits its write only through
-its creator's live grant on the name (`authz._check_delegated`), and that grant puts the
-name in use. An auto-registered row written before first writes checked the token may name
-a service account's subject; an admin of the namespace re-registers it with the
-`owner_email` it should name (`''` for none).
+(`namespace_autoregister.row_owner`). A person's own token names its subject, and so do a
+trusted caller acting for a subject and an end user's token from its issuer (`user:<id>`). A
+service-account token (`loom mint-token` without `--user-token`, a bot's token), a token
+whose subject is a service account's (`sa:`) whatever its `sa` claim, a trusted caller
+acting for a bot or one of its agents (`sa:`, which `authz.check_acted_for` admits) and a
+minted token pinned to one end user's rows (`--read-user-id`) name nobody. A delegated token
+names nobody either: the gate admits its write only through its creator's live grant on the
+name (`authz._check_delegated`), and that grant puts the name in use. An auto-registered row
+written before first writes checked the token may name a service account's subject; an admin
+of the namespace re-registers it with the `owner_email` it should name (`''` for none).
 
 JIT sign-in and an IdP owner redeem pass over a name in use to the next name through one
 walk (`jit.free_name`, which asks `jit.holds_state` of a name with no account), so both give

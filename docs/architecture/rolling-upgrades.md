@@ -9183,20 +9183,21 @@ before.
      gate does not check this rule.
 
 452. **A first write's namespace row names a person as owner, or nobody** (no migration, no
-     stored form): N's auto-registration names nobody for a service-account token, a
-     trusted caller acting for a bot or one of its agents (`sa:`) or a token pinned to one
-     end user's rows (`namespace_autoregister.row_owner`), where N-1 names the token's
-     subject, or the `sa:` subject acted for. A delegated token's first write names nobody
-     on both builds: its creator's grant on the name, through which the gate admits it,
-     puts the name in use. While both builds serve, a first write that N-1 answers for such
-     a token names it as owner, which may then complete the registration while nobody else
-     holds a live grant there. N reads that row as N-1 does, and nothing rewrites it, nor a
-     row N-1 wrote before the upgrade: such a row is tagged `auto-registered` and names a
-     service account's subject in `owner_email`, and an admin of the namespace re-registers
-     it with the `owner_email` it should name (`''` for none). A row N writes is one N-1
-     also writes (an owner, or none on a name in use), so a rollback needs no step.
-     `tests/unit/test_namespace_autoregister.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     stored form): N's auto-registration (`namespace_autoregister.row_owner`) names nobody
+     for a service-account token, a token whose subject is a service account's (`sa:`)
+     whatever its `sa` claim, a trusted caller acting for a bot or one of its agents (`sa:`)
+     or a minted token pinned to one end user's rows (`--read-user-id`), where N-1 names the
+     token's subject, or the `sa:` subject acted for. A delegated token's first write names
+     nobody on both builds: its creator's grant on the name, through which the gate admits
+     it, puts the name in use. While both builds serve, a first write that N-1 answers for
+     such a token names it as owner, which may then complete the registration while nobody
+     else holds a live grant there. N reads that row as N-1 does, and nothing rewrites it,
+     nor a row N-1 wrote before the upgrade: such a row is tagged `auto-registered` and
+     names a service account's subject in `owner_email`, and an admin of the namespace
+     re-registers it with the `owner_email` it should name (`''` for none). A row N writes
+     is one N-1 also writes (an owner, or none on a name in use), so a rollback needs no
+     step. `tests/unit/test_namespace_autoregister.py` checks N's side; the mixed-version
+     gate does not check this rule.
 
 453. **`decision.chain` is removed** (no migration, no stored form): N serves no
      `decision.chain`; `memory.chain` (rule 427) is the one chain read. N answers a
