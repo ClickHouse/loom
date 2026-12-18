@@ -12,6 +12,7 @@ from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.groups import listed_members
 from server.core.ch import get_client
+from server.core.ch_params import has_one_of
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -191,6 +192,12 @@ async def _document_match(input: AuditListInput, ns: str) -> tuple[list[str], li
     return hashes, []
 
 
+# The namespaces an erasure's audited scope names: a namespace list's, a speaker summary's.
+_ERASURE_NAMESPACES = (
+    "JSONExtract(JSONExtractString(subject, 'scope_value'), 'namespaces', 'Array(String)')"
+)
+
+
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     checked = await _document_check(input)
     ch = get_client()
@@ -218,6 +225,12 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             return AuditListOutput(rows=[], next_cursor=None)
         scope_where = scope.where
         params.update(scope.params)
+        if scope.hidden:
+            # An erasure that spans namespaces files its rows under `-`, its scope in the
+            # subject: one naming a namespace the scope hides would name it.
+            named, bound = has_one_of(_ERASURE_NAMESPACES, list(scope.hidden), "erasure_hidden")
+            scope_where += f" AND NOT (startsWith(event_type, 'erasure.') AND {named})"
+            params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
     document = await _document_match(input, checked) if checked is not None else None
     matched = document[0] if document is not None else None

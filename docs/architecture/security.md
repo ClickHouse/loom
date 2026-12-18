@@ -507,14 +507,16 @@ The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `knowledge.legal_hold.list` across the org, and the hold waits of `erasure.status` and
 `erasure.list`. Each leaves out what the reach does not cover: the restricted namespaces
 the org admin holds no grant and claim for, the collections it cannot read, and every
-repository that its claim, a grant or the repository's org-wide readability does not
-admit (`context.repositories_hidden`). A rollup whose repository registry cannot be read
-answers nothing. `ops.incidents`, and `ops.health` with no namespace, read only the whole
-org, since a caller that reads part of it could subtract the namespaces it reads from the
-org's counts: they answer `not_permitted` where a restricted namespace or a repository is
-left out and `unread` where the registry cannot be read. A request
-reads the org's repositories once (`directory.repositories_read_once`), then makes one gate
-check per repository.
+repository that its claim, a grant or the repository's org-wide readability does not admit
+(`context.repositories_hidden`). `audit.list` also leaves out the rows of an erasure whose
+audited scope names a restricted namespace or a repository it leaves out, which a
+namespace-list or speaker erasure files under `-`. A rollup whose repository registry
+cannot be read answers nothing. `ops.incidents`, and `ops.health` with no namespace, read
+only the whole org, since a caller that reads part of it could subtract the namespaces it
+reads from the org's counts: they answer `not_permitted` where a restricted namespace or a
+repository is left out and `unread` where the registry cannot be read. A request reads the
+org's repositories once (`directory.repositories_read_once`), then makes one gate check per
+repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,

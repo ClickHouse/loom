@@ -8500,15 +8500,18 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      self-service is on, where platform reach counts a registry row only with self-service
      on: an org admin is narrowed, so it fails closed, and a registry Loom could not read
      leaves every one of those reads refused or empty. `ops.incidents` answers
-     `not_permitted` on N where a repository is left out. A request reads the org's
-     repositories once (`directory.repositories_read_once`), then makes one gate check per
-     repository. An erasure of a user still reaches every namespace that holds the user's
-     rows, repositories included, and a speaker erasure admits a repository it names, on
-     both builds: deleting a user's rows is not reading them. The widening needs no opt-in
-     and no new token: every token that carries `org_admin` and qualifies gains it at the
-     upgrade, a token a trusted gateway or issuer signed with `org_admin` included, though
-     no `loom.org_admins` row names its subject. The other way, N refuses a token holding
-     `org_admin` that its principal does not use itself (a scoped, delegated or
+     `not_permitted` on N where a repository is left out. N's `audit.list` with no
+     namespace also leaves out the rows of an erasure whose audited scope names a
+     namespace an org-wide read hides from the caller, which a namespace-list or speaker
+     erasure files under `-`; N-1 lists them. A request reads the org's repositories once
+     (`directory.repositories_read_once`), then makes one gate check per repository. An
+     erasure of a user still reaches every namespace that holds the user's rows,
+     repositories included, and a speaker erasure admits a repository it names, on both
+     builds: deleting a user's rows is not reading them. The widening needs no opt-in and
+     no new token: every token that carries `org_admin` and qualifies gains it at the
+     upgrade, a token a trusted gateway or issuer signed with `org_admin` included,
+     though no `loom.org_admins` row names its subject. The other way, N refuses a token
+     holding `org_admin` that its principal does not use itself (a scoped, delegated or
      impersonated token, or a third-party client's session) what N-1 admits it:
      `org.sso.set`, `org.sso.delete`, `org.issuers.set`, `org.issuers.delete`,
      `org.domain.add`, `org.domain.verify` and `org.domain.remove`; a namespace or session

@@ -5,7 +5,8 @@ while wildcard/operator tokens and grantees still read.
 
 audit.list sets skip_namespace_authz=True (so the org-wide namespace=None
 fan-out works), so the handler is the only thing standing between a caller and
-a foreign namespace's audit trail. CH-free.
+a foreign namespace's audit trail. CH-free, but for one test that runs the handler's
+filter in clickhouse-local.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE
 
 
 def _auth(subject: str, namespaces: tuple[str, ...], roles: tuple[Role, ...]) -> AuthInfo:
@@ -477,3 +479,65 @@ async def test_a_scoped_token_reads_a_restricted_namespace_its_map_names_only_wi
     assert noted == ([("secret-ns", "audit.list", "http")] if granted else [])
     # The other namespace of the map is read either way.
     assert await _named(ch, "own-ns") == "own-ns"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_an_erasure_naming_a_namespace_hidden_from_the_org_admin_is_not_listed(
+    monkeypatch,
+) -> None:
+    """A namespace-list erasure files its rows under `-`, its scope in the subject: with no
+    namespace named, an org admin that cannot read `vault` does not see the rows of an
+    erasure naming it, nor of a speaker erasure naming it, and one that reads `vault`
+    sees them. The handler's own filter runs in clickhouse-local over the rows."""
+    import json
+
+    import server.auth.context as ctx
+    from server.auth import sharing
+    from server.insights.api.models_audit import AuditListInput
+    from server.insights.app import audit as h
+    from tests.unit.clickhouse_local import LocalCH
+
+    def erasure(event: str, scope: dict) -> tuple[str, str, str]:
+        subject = {"erasure_id": f"{event}-1", "scope_value": json.dumps(scope)}
+        return (event, "-", json.dumps(subject))
+
+    rows = [
+        erasure("erasure.started", {"namespaces": ["mine", "vault"], "external": False}),
+        erasure("erasure.completed", {"namespaces": ["mine"], "external": False}),
+        erasure("erasure.failed", {"namespaces": ["vault"], "identifiers": {}}),
+        ("memory.set", "mine", "{}"),
+    ]
+    seen: dict = {}
+
+    async def page(org, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ops", ("*",), (Role.ORG_ADMIN,)))
+    monkeypatch.setattr(sharing, "readable", lambda *a, **k: _async([]))
+    monkeypatch.setattr(h.audit_repo, "list_page", page)
+
+    async def listed(hidden: list[str]) -> list[str]:
+        monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", lambda org: _async(hidden))
+        await h.handle_audit_list(AuditListInput(org="dev"))
+        kept = await LocalCH().query_all(
+            "SELECT event_type FROM (SELECT tupleElement(r, 1) AS event_type,"
+            " tupleElement(r, 2) AS namespace, tupleElement(r, 3) AS subject"
+            " FROM (SELECT arrayJoin({rows:Array(Tuple(String, String, String))}) AS r))"
+            f" WHERE 1 {seen['scope_where']}",
+            {**seen["scope_params"], "rows": rows},
+        )
+        return sorted(r["event_type"] for r in kept)
+
+    assert await listed(["vault"]) == ["erasure.completed", "memory.set"]
+    assert await listed([]) == [
+        "erasure.completed",
+        "erasure.failed",
+        "erasure.started",
+        "memory.set",
+    ]
+
+
+async def _async(value):
+    return value
