@@ -801,6 +801,11 @@ _TRICKY_NUMBERS: list[tuple[str, dict[str, Any]]] = [
     ("unit_float", {"n": 1.0}),
     ("large_integer", {"n": 2**53 + 1}),
     ("small_fraction", {"n": 1e-7}),
+    ("extreme_integral", {"n": 1e308}),
+    ("subnormal", {"n": 5e-324}),
+    ("large_float", {"n": float(2**53 + 2)}),
+    ("negative_zero_integer", {"n": -0}),
+    ("booleans_in_list", {"xs": [True, 1, False, 0, 1.0, 0.0]}),
     (
         "nested",
         {
