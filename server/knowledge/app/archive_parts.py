@@ -3,18 +3,18 @@ the ordered parts that keeps its memory bounded.
 
 The parts are the uploaded file's bytes in order, each a stored original
 (`server/knowledge/store/blobs.py`) read by hash, because the upload rows may have expired
-by the time the archive is read. Every read is scoped by the caller's org and namespace,
-so a part held only in another namespace reads as missing. A part the store cannot read
-whole is `archive_parts_missing`; a store that fails raises its own error, never one that
-reads as a bad file.
+by the time the archive is read; all of them are located in one store read. Every read is
+scoped by the caller's org and namespace, so a part held only in another namespace reads
+as missing. A part the store cannot read whole is `archive_parts_missing`; a store that
+fails raises its own error, never one that reads as a bad file.
 
 `zipfile` reads the parts through `_PartsView`, one seekable file over them that loads
-each covering part whole (an object read is whole-object only) and keeps `PARTS_CACHED`
-of them. The end records are checked by hand first: one disk, and a central directory of
-at most `CD_MAX_BYTES` holding at most `MEMBERS_MAX` entries, because `zipfile` reads the
-whole directory and builds every entry before a caller sees how many there are. The
-record checked is the one `zipfile` reads, and a ZIP64 record is taken over the plain one
-whenever its locator is present.
+each covering part whole (an object read is whole-object only) and holds at most
+`PARTS_CACHED` of them, the one loading included. The end records are checked by hand
+first: one disk, and a central directory of at most `CD_MAX_BYTES` holding at most
+`MEMBERS_MAX` entries, because `zipfile` reads the whole directory and builds every entry
+before a caller sees how many there are. The record checked is the one `zipfile` reads,
+and a ZIP64 record is taken over the plain one whenever its locator is present.
 
 Every `zipfile` call, inflation and parse runs on a worker thread, and the view reaches
 the store on the event loop. A member past `MEMBER_MAX_BYTES` by its directory sizes is
@@ -122,16 +122,13 @@ class _StoreFault(Exception):
 
 
 async def locate_parts(org: str, namespace: str, shas: Sequence[str]) -> list[ArchivePart]:
-    """The parts in the given order; `archive_parts_missing` when one is not stored in
-    the namespace."""
-    parts = []
-    for sha in shas:
-        stored = await blobs.locate(org, namespace, sha)
-        if stored is None:
-            log.warning("archive %s unreadable: %s", _label(shas), "part_not_found")
-            raise ArchiveUnreadable("archive_parts_missing", "part_not_found")
-        parts.append(ArchivePart(sha256=sha, size=stored.size, stored=stored))
-    return parts
+    """The parts in the given order, located in one store read whatever their number;
+    `archive_parts_missing` when one is not stored in the namespace."""
+    found = await blobs.locate_many(org, namespace, shas)
+    if not found.keys() >= set(shas):
+        log.warning("archive %s unreadable: %s", _label(shas), "part_not_found")
+        raise ArchiveUnreadable("archive_parts_missing", "part_not_found")
+    return [ArchivePart(sha256=sha, size=found[sha].size, stored=found[sha]) for sha in shas]
 
 
 async def open_archive(org: str, namespace: str, parts: Sequence[ArchivePart]) -> ArchiveReader:
@@ -290,8 +287,8 @@ def _entries_at(view: _PartsView, at: int, n: int) -> int:
 
 class _PartsView(io.RawIOBase):
     """The ordered parts as one read-only, seekable file for zipfile. Used only on a
-    worker thread: a part it does not hold is read on the event loop, and it keeps
-    `PARTS_CACHED` of them."""
+    worker thread: a part it does not hold is read on the event loop, and it holds at
+    most `PARTS_CACHED` of them, the one loading included."""
 
     def __init__(
         self,
@@ -354,6 +351,10 @@ class _PartsView(io.RawIOBase):
             return data
         if _running_loop() is self._loop:
             raise RuntimeError("the parts view waits on the event loop: read it on a worker thread")
+        # Room is made before the read, so the part loading counts among those held. The
+        # part a read crosses from is the most recent one, which stays.
+        while len(self._cache) >= PARTS_CACHED:
+            self._cache.popitem(last=False)
         part = self._parts[i]
         pending = blobs.read(self._org, self._namespace, part.sha256, stored=part.stored)
         try:
@@ -364,8 +365,6 @@ class _PartsView(io.RawIOBase):
         # blobs.read answers None for bytes it cannot read whole, a size mismatch included.
         if data is None:
             raise ArchiveUnreadable("archive_parts_missing", "part_unreadable")
-        while len(self._cache) >= PARTS_CACHED:
-            self._cache.popitem(last=False)
         self._cache[i] = data
         return data
 

@@ -26,7 +26,13 @@ from datetime import date, datetime
 from typing import Any, Final, Literal
 
 from server.core.datetimes import iso_utc_ms
-from server.knowledge.domain.slack import parse_ts, utc_day
+from server.knowledge.domain.slack import (
+    CONVERSATION_RE,
+    MEMBER_RE,
+    SLACKBOT,
+    parse_ts,
+    utc_day,
+)
 
 ARCHIVE_KINDS: Final = ("slack",)  # the source kinds whose export format this reads
 MAX_ARCHIVE_PARTS: Final = 1024  # not a setting: the wire bound on an import's upload parts
@@ -93,9 +99,7 @@ _FILE_KEYS = ("name", "title")
 _BOT_KEYS = ("name", "app_id", "id")
 _EDITED_KEYS = ("user", "ts")
 _REACTION_KEYS = ("name", "users", "count")
-ID = re.compile(r"[A-Z0-9]{2,32}")  # channel and user ids as the platform writes them
 _NAME_MAX = 80  # not a setting: the platform's channel name bound
-_PLATFORM_BOT = "USLACKBOT"  # the platform's own bot, which users.json lists as a person
 
 
 class ArchiveFormatError(ValueError):
@@ -152,13 +156,17 @@ class ThreadSpan:
 ThreadIndex = Mapping[str, ThreadSpan]  # thread ts (the root's ts) -> its span
 
 
+# The fields `ChannelCount.from_dict` reads as ints.
+_CHANNEL_INTS = frozenset({"messages", "documents", "days"})
+
+
 @dataclass(slots=True)
 class ChannelCount:
     name: str
     reason: str = ""
     messages: int = 0
     documents: int = 0
-    days: int = 0  # day files of a channel skipped whole, never read
+    days: int = 0  # day files of this channel never read
     live_status: str = ""  # for not_read_live: not_held, or the source's follow status
     extra: dict[str, Any] = field(default_factory=dict)  # keys a later build wrote, kept as read
 
@@ -179,7 +187,19 @@ class ChannelCount:
         return count
 
 
-_CHANNEL_INTS = frozenset({"messages", "documents", "days"})
+# The fields `ArchiveCounts.from_json` reads as ints.
+_COUNT_INTS = frozenset(
+    {
+        "channels_found",
+        "channels_importable",
+        "messages",
+        "threads",
+        "documents",
+        "documents_held_live",
+        "days_total",
+        "days_read",
+    }
+)
 
 
 @dataclass(slots=True)
@@ -280,20 +300,6 @@ class ArchiveCounts:
         return count
 
 
-_COUNT_INTS = frozenset(
-    {
-        "channels_found",
-        "channels_importable",
-        "messages",
-        "threads",
-        "documents",
-        "documents_held_live",
-        "days_total",
-        "days_read",
-    }
-)
-
-
 def _reason_of(counts: ArchiveCounts, channel_id: str) -> str:
     found = counts.by_channel.get(channel_id)
     return found.reason if found else ""
@@ -361,8 +367,9 @@ def _text(value: Any) -> str:
 
 
 def parse_channels(raw: bytes) -> list[ArchiveChannel]:
-    """`channels.json`'s channels in file order. An entry with no valid id or name is left
-    out, and a repeated id or name keeps its first entry, so each folder is one channel's."""
+    """`channels.json`'s channels in file order. An entry whose id is no conversation id
+    (`CONVERSATION_RE`, as live sync reads one) or whose name is not valid is left out, and
+    a repeated id or name keeps its first entry, so each folder is one channel's."""
     entries = _json_list(raw)
     if entries is None:
         raise ArchiveFormatError("channels_not_a_list")
@@ -373,7 +380,7 @@ def parse_channels(raw: bytes) -> list[ArchiveChannel]:
         if not isinstance(entry, dict):
             continue
         cid, name = _text(entry.get("id")), _text(entry.get("name"))
-        if not ID.fullmatch(cid) or not 0 < len(name) <= _NAME_MAX or "/" in name:
+        if not CONVERSATION_RE.fullmatch(cid) or not 0 < len(name) <= _NAME_MAX or "/" in name:
             continue
         if cid in ids or name in folders:
             continue
@@ -384,8 +391,9 @@ def parse_channels(raw: bytes) -> list[ArchiveChannel]:
 
 
 def parse_users(raw: bytes) -> dict[str, ArchiveUser]:
-    """`users.json`'s members by id. Only the names, the workspace and the bot flag are
-    read: the profile, and the email in it, never leave this function."""
+    """`users.json`'s members by id, each id a member id (`MEMBER_RE`). Only the names, the
+    workspace and the bot flag are read: the profile, and the email in it, never leave
+    this function."""
     entries = _json_list(raw)
     if entries is None:
         raise ArchiveFormatError("users_not_a_list")
@@ -394,7 +402,7 @@ def parse_users(raw: bytes) -> dict[str, ArchiveUser]:
         if not isinstance(entry, dict):
             continue
         uid = _text(entry.get("id"))
-        if not ID.fullmatch(uid) or uid in out:
+        if not MEMBER_RE.fullmatch(uid) or uid in out:
             continue
         profile = entry.get("profile")
         profile = profile if isinstance(profile, dict) else {}
@@ -410,7 +418,8 @@ def parse_users(raw: bytes) -> dict[str, ArchiveUser]:
             name=name,
             display_name=display,
             team_id=_text(entry.get("team_id")) or _text(profile.get("team")),
-            is_bot=entry.get("is_bot") is True or uid == _PLATFORM_BOT,
+            # users.json lists Slackbot as a person.
+            is_bot=entry.get("is_bot") is True or uid == SLACKBOT,
         )
     return out
 

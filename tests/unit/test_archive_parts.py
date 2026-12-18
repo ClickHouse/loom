@@ -162,21 +162,28 @@ async def test_a_stored_export_reads(uploads: FakeUploads) -> None:
         assert await reader.read(m) == whole.read(m.name)
 
 
-class _Held(OrderedDict[int, bytes]):
-    most = 0
-
-    def __setitem__(self, key: int, value: bytes) -> None:
-        super().__setitem__(key, value)
-        _Held.most = max(_Held.most, len(self))
-
-
 async def test_a_member_across_many_parts_reads_holding_two_parts_at_most(
     uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     body = b"".join(hashlib.sha256(bytes([i % 256, i // 256])).digest() for i in range(8000))
     data = _zip({"design/2026-03-01.json": body}, zipfile.ZIP_STORED)
-    monkeypatch.setattr(_Held, "most", 0)
-    monkeypatch.setattr(archive_parts, "OrderedDict", _Held)
+    caches: list[OrderedDict[int, bytes]] = []
+
+    class Cache(OrderedDict[int, bytes]):
+        def __init__(self) -> None:
+            super().__init__()
+            caches.append(self)
+
+    held: list[int] = []
+    read_part = blobs.read
+
+    async def counted(*args: Any, **kwargs: Any) -> bytes | None:
+        held.append(len(caches[-1]) + 1)  # the parts cached, and the one this read loads
+        part: bytes | None = await read_part(*args, **kwargs)
+        return part
+
+    monkeypatch.setattr(archive_parts, "OrderedDict", Cache)
+    monkeypatch.setattr(blobs, "read", counted)
     shas = uploads.put_parts(ORG, NS, split(data, 64 * 1024))
     assert len(shas) == 4
 
@@ -185,8 +192,20 @@ async def test_a_member_across_many_parts_reads_holding_two_parts_at_most(
     read = await reader.read(reader.members[0])
 
     assert read == body
-    assert _Held.most == 2
+    assert max(held) == archive_parts.PARTS_CACHED == 2
     assert uploads.reads[before:][:4] == shas[:4]
+
+
+async def test_the_parts_are_located_in_one_lookup_in_their_order(uploads: FakeUploads) -> None:
+    shas = uploads.put_parts(ORG, NS, split(build_export(_fake()), 4096))
+    assert len(shas) > 20
+    order = [*shas[1:], shas[0], shas[1]]  # a part may repeat: two equal cuts share a hash
+
+    parts = await locate_parts(ORG, NS, order)
+
+    assert uploads.locates == [order]
+    assert [p.sha256 for p in parts] == order
+    assert [p.size for p in parts] == [len(uploads.originals[(ORG, NS, s)]) for s in order]
 
 
 async def test_a_missing_part_is_parts_missing(uploads: FakeUploads) -> None:

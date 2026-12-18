@@ -10,8 +10,9 @@ state builds the same bytes.
 
 `split(data, n)` cuts the file into upload parts, and `FakeUploads` holds them as
 `knowledge.upload` would have stored them: `install(monkeypatch)` answers the upload
-lookups (`ingestions.get_upload`, `pg_uploads.get`) and the originals' `blobs.locate` and
-`blobs.read` from memory, recording each read's hash and thread.
+lookups (`ingestions.get_upload`, `pg_uploads.get`) and the originals' `blobs.locate`,
+`blobs.locate_many` and `blobs.read` from memory, recording each lookup's hashes and each
+read's hash and thread.
 """
 
 from __future__ import annotations
@@ -162,6 +163,7 @@ class FakeUploads:
     # (org, namespace, upload id) -> the upload's row as the lookups answer it
     uploads: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
     unreadable: set[str] = field(default_factory=set)  # hashes `blobs.read` answers None for
+    locates: list[list[str]] = field(default_factory=list)  # the hashes of each `locate_many`
     reads: list[str] = field(default_factory=list)  # the hash of each `blobs.read`
     read_threads: list[int] = field(default_factory=list)  # the thread of each `blobs.read`
 
@@ -202,6 +204,7 @@ class FakeUploads:
         monkeypatch.setattr(ingestions, "get_upload", self._get_upload)
         monkeypatch.setattr(pg_uploads, "get", self._get)
         monkeypatch.setattr(blobs, "locate", self._locate)
+        monkeypatch.setattr(blobs, "locate_many", self._locate_many)
         monkeypatch.setattr(blobs, "read", self._read)
         return self
 
@@ -219,6 +222,13 @@ class FakeUploads:
     ) -> blobs.Stored | None:
         data = self.originals.get((org, namespace, sha))
         return blobs.Stored(len(data), "") if data is not None else None
+
+    async def _locate_many(
+        self, org: str, namespace: str, shas: Sequence[str], *, ch: Any = None
+    ) -> dict[str, blobs.Stored]:
+        self.locates.append(list(shas))
+        found = {sha: await self._locate(org, namespace, sha) for sha in shas}
+        return {sha: stored for sha, stored in found.items() if stored is not None}
 
     async def _read(
         self, org: str, namespace: str, sha: str, *, stored: blobs.Stored, ch: Any = None
