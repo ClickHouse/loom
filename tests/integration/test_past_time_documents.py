@@ -69,6 +69,7 @@ _GET_NOW = (
     "change_note",
     "published_by",
     "drafts",
+    "rests_on",
 )
 
 GIRAFFES = "Teal giraffes graze on the north ridge."
@@ -217,7 +218,12 @@ async def test_head_row_exact_when_unchanged(control_plane_url: str) -> None:
     today = await s.space.get(s.b)
     got = await s.space.get(s.b, known_as_of=_iso(s.k2))
     assert (got["as_recorded"], got["since"], got["superseded_at"]) == ("exact", "current", None)
-    assert (today["change_note"], today["published_by"], today["drafts"]) == ("", "", [])
+    assert (today["change_note"], today["published_by"], today["drafts"], today["rests_on"]) == (
+        "",
+        "",
+        [],
+        [],
+    )
     assert today.pop("on_hold") is False
     assert today.pop("hold_ids") == []
     assert {k: v for k, v in got.items() if k not in (*_GET_PAST, *_GET_NOW)} == {
