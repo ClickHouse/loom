@@ -58,10 +58,6 @@ _system: contextvars.ContextVar[bool] = contextvars.ContextVar(
 # Inside a `loom` command (server/cli/dispatch.py), which names its namespace or none.
 _cli: contextvars.ContextVar[bool] = contextvars.ContextVar("loom_model_call_cli", default=False)
 
-# Not an org: a value that names no one (the identity tuple's "none", a cell's blanked org
-# and an org-wide token's wildcard).
-NOT_AN_ORG = NAMES_NONE
-
 log = logging.getLogger(__name__)
 # A missed call path is logged once a minute per feature, not on every call.
 _LOG_EVERY_S = 60.0  # not a setting: how often a log line repeats, not what Loom does
@@ -167,7 +163,7 @@ def attributed(a: Attribution) -> Iterator[None]:
 
     token = _attribution.set(a)
     key = None
-    if a.org not in NOT_AN_ORG and not quota_key_var.get() and pg.enabled():
+    if a.org not in NAMES_NONE and not quota_key_var.get() and pg.enabled():
         key = quota_key_var.set(org_quota_key(a.org))
     try:
         yield
@@ -210,7 +206,7 @@ def attribution() -> Attribution:
     """Whom the current model call is for: what `for_org` names, else the
     request's identity and its token's subject; empty when neither names an org."""
     named = _attribution.get()
-    if named is not None and named.org not in NOT_AN_ORG:
+    if named is not None and named.org not in NAMES_NONE:
         return named
     org = genai.request_org()
     if not org:
@@ -230,7 +226,7 @@ def named_org() -> str:
     """The org `for_org` or `attributed` names for the current model call; "" when none
     does (a request's org is its admission's, not read here)."""
     named = _attribution.get()
-    return named.org if named is not None and named.org not in NOT_AN_ORG else ""
+    return named.org if named is not None and named.org not in NAMES_NONE else ""
 
 
 def is_system() -> bool:

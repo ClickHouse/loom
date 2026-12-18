@@ -729,9 +729,10 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
     monkeypatch.setattr(tools.Tools, "_request", no_rows)
     monkeypatch.setattr(model, "model_for", lambda *_: _WireModel())
 
-    async def answer(question: str, *, mirrored: bool = False) -> None:
+    async def answer(question: str, *, reads_mirrors: bool = False) -> None:
         asked = [{"role": "user", "content": question}]
-        frames = agent.run(ORG, "open", "t", "viewer", asked, agent.State(), mirrored=mirrored)
+        state = agent.State()
+        frames = agent.run(ORG, "open", "t", "viewer", asked, state, reads_mirrors=reads_mirrors)
         with customer.for_org(ORG, namespace="open"):
             async for _ in frames:
                 pass
@@ -742,8 +743,9 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
 async def test_an_assistant_turn_is_judged_by_the_code_and_the_mirrors_it_carries(
     assistant, sent, monkeypatch
 ) -> None:
-    """A code read's result is the code namespace's text; a namespace with mirrored
-    sources serves a mirror's documents under it, whichever mirror holds them."""
+    """A code read's result is the code namespace's text; the tools of an answer whose
+    token reads mirrors serve a mirror's documents under its namespace, whichever mirror
+    holds them."""
     from server.code.domain.index import repos
 
     symbol = "Who calls `authorize_request`?"  # the host reads it with code.symbol
@@ -751,7 +753,7 @@ async def test_an_assistant_turn_is_judged_by_the_code_and_the_mirrors_it_carrie
     with pytest.raises(ModelEndpointInsecure):
         await assistant(symbol)
     with pytest.raises(ModelEndpointInsecure):
-        await assistant("our deployment policy", mirrored=True)
+        await assistant("our deployment policy", reads_mirrors=True)
     monkeypatch.setattr(settings, "code_namespace", "open")
     monkeypatch.setattr(repos, "_registry_loaded", False)  # the default not known yet
     with pytest.raises(ModelEndpointInsecure):

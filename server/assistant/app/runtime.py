@@ -89,6 +89,9 @@ class Ticket:
     # before the supplied history.
     asker: str
     mirrored: bool = False
+    # Whether its token reads the namespace's mirrors: a `mirrored` answer under the
+    # caller's session protection (`answer_token`).
+    reads_mirrors: bool = False
 
     def release(self) -> None:
         """Give the answer's slot back; a second call does nothing."""
@@ -406,16 +409,19 @@ async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
     mirrored = await _mirror_admission(org, namespace)
+    # Whether the answer's token reads the mirrors: minted from this, the token never
+    # reads more than the ticket says.
+    reads_mirrors = mirrored and protected_for(auth)
     with private_work() if mirrored else contextlib.nullcontext():
         await _afford(org, namespace)
         slot = _take_slot(org, namespace)
         try:
-            token = await answer_token(auth, org, namespace, mirrored=mirrored)
+            token = await answer_token(auth, org, namespace, mirrored=reads_mirrors)
             asker = await asker_line(auth, org, namespace)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
-    return Ticket(org, namespace, token, slot, asker, mirrored)
+    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors)
 
 
 async def _mirror_admission(org: str, namespace: str) -> bool:
@@ -513,7 +519,7 @@ async def _stream(
         ticket.asker,
         messages,
         state,
-        mirrored=ticket.mirrored,
+        reads_mirrors=ticket.reads_mirrors,
     )
     try:
         async with asyncio.timeout(float(settings.assistant_answer_ttl_s)):

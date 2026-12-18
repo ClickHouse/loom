@@ -5706,12 +5706,13 @@ _GATEWAY_CHECKED = (
 )
 
 
-def _model_roots(v: Mapping[str, Any]) -> list[tuple[str, str]]:
+def _model_roots(v: Mapping[str, Any], *, local: bool) -> list[tuple[str, str]]:
     """(setting, URL) of each model API root `v` sets. Both hosted roots count, a provider
     unused included: a model named per request may be either provider's. The local root
-    counts only while it is the provider, since no model name reaches it otherwise."""
+    counts only with `local`, where a provider sends to it, since no model name reaches it
+    otherwise."""
     fields = ["openai_base_url", "anthropic_base_url", "embedding_base_url"]
-    if v["llm_provider"] == "local":
+    if local:
         fields.append("local_llm_base_url")
     return [(f, v[f]) for f in fields if v[f]]
 
@@ -6346,9 +6347,12 @@ class ProviderSettings(ModelSettings):
     def model_endpoints(self) -> list[tuple[str, str]]:
         """(setting, URL) of every model endpoint these settings configure that carries
         tenant content: the API roots (`_model_roots`) and each rerank endpoint as
-        `rerank_endpoints_json[<name>]`; the token exchange carries none. Name an endpoint
-        by its setting, never its URL, which can carry a credential."""
-        out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)))
+        `rerank_endpoints_json[<name>]`; the token exchange carries none. The local root
+        counts while it is the provider of model calls or of the assistant, which sends
+        every turn there. Name an endpoint by its setting, never its URL, which can carry a
+        credential."""
+        local = "local" in (self.llm_provider, self.assistant_provider)
+        out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)), local=local)
         for name, url in self.rerank_endpoint_map().items():
             out.append((f"rerank_endpoints_json[{name}]", url))
         return out
@@ -6383,7 +6387,9 @@ class ProviderSettings(ModelSettings):
             return f"{why} refuses native Bedrock: use the inference gateway"
         if v["llm_provider"] == "vertex":
             return f"{why} refuses native Vertex AI: use the inference gateway"
-        for field, url in _model_roots(v):
+        # The assistant's local root is refused by its own readiness check
+        # (`local_requires_gateway_host`).
+        for field, url in _model_roots(v, local=v["llm_provider"] == "local"):
             host = self.off_gateway(url)
             if host:
                 what = "the saved embedding base URL" if field in saved else f"LOOM_{field.upper()}"

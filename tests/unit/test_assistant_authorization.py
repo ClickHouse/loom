@@ -1140,6 +1140,28 @@ def test_a_source_activated_after_an_ordinary_answer_cannot_add_a_mirror_leg(wor
     assert runtime._running == {}
 
 
+@pytest.mark.parametrize("protected", [False, True])
+def test_a_mirrored_answer_reads_its_mirrors_only_under_session_protection(world, protected):
+    """The ticket says what its token reads, so the answer's model turns count a mirror's
+    text only where its tools can return it."""
+    from server.auth.session_protection import request_declaration
+    from server.core import request_work
+
+    world.mirror_sources = [{"namespace": NS, "source_id": "source"}]
+    headers = [(b"x-loom-session-protection", b"v1")] if protected else []
+
+    async def run():
+        request_work.begin()
+        with request_declaration({"headers": headers}):
+            ticket = await runtime.open_answer(_caller(), ORG, NS)
+        ticket.release()
+        return ticket
+
+    ticket = asyncio.run(run())
+    assert ticket.mirrored
+    assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_marked_stream_commits_real_ledger_delivery_before_done(
     world, native_model, monkeypatch, failure

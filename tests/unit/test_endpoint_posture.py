@@ -146,6 +146,19 @@ async def test_the_refusal_says_how_the_endpoint_was_called(names) -> None:
         await ep.check(INSECURE, keyed=True, org=ORG, namespace="secret")
 
 
+async def test_the_refusal_names_the_local_root_the_assistant_answers_through(
+    names, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The assistant sends every turn there while it is the assistant's provider, whatever
+    the provider of model calls."""
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://models.example:11434/v1")
+    turn = "http://models.example:11434/v1/chat/completions"
+    with pytest.raises(ModelEndpointInsecure, match="^The model endpoint in local_llm_base_url "):
+        await ep.check(turn, keyed=False, org=ORG, namespace="secret")
+
+
 @pytest.mark.parametrize("org", ["", "-", "*"])
 async def test_a_call_naming_no_org_carries_no_tenant_content(names, org: str) -> None:
     names.broken = True

@@ -234,6 +234,8 @@ def _stored_in(hit: Any) -> str:
     across several names ('' for the request's own)."""
     if isinstance(hit, dict):
         return str(hit.get("namespace") or "")
+    # `server.knowledge.app.hit_documents.stored_at` reads the same attribute, but a
+    # platform package imports no domain's (tests/unit/test_package_contracts.py).
     stored = getattr(hit, "_stored_at", None)
     return str(stored[0] if stored else getattr(hit, "namespace", "") or "")
 

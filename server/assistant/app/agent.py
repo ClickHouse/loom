@@ -255,19 +255,19 @@ async def run(
     history: list[dict[str, str]],
     state: State,
     *,
-    mirrored: bool = False,
+    reads_mirrors: bool = False,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The answer's host context, then its model turns and the tools they ask for. A
-    `mirrored` answer's tools serve the namespace's mirrored documents under it, from
-    whichever mirror holds them when they read, so its turns carry text no namespace
-    names (`endpoint_posture.UNNAMED`)."""
+    """The answer's host context, then its model turns and the tools they ask for. The
+    tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
+    documents under it, from whichever mirror holds them when they read, so its turns
+    carry text no namespace names (`endpoint_posture.UNNAMED`)."""
     # Imported here: the registry imports this module through the assistant's ops.
     from server.operations.registry import OPERATIONS_BY_NAME
 
     set_query_tag("assistant.native")
     tools = Tools(org, namespace, token, state.run_id)
     state.receipts = tools.receipts
-    if mirrored:
+    if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
     definition = service.current_definition()
     messages: list[dict[str, Any]] = [

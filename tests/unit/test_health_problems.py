@@ -1117,15 +1117,25 @@ def test_an_allowed_model_endpoint_is_info_with_its_reason(
     assert "lab model server" not in anyone.message
 
 
-def test_the_local_model_root_counts_only_while_it_is_the_provider(
+def test_the_local_model_root_counts_only_while_it_is_a_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Model calls or the assistant, which sends every turn to it."""
     url = "http://models.internal:11434/v1"
     assert _endpoint_problems(_settings(monkeypatch, LOOM_LOCAL_LLM_BASE_URL=url)) == []
     local = _settings(
         monkeypatch, LOOM_LOCAL_LLM_BASE_URL=url, LOOM_LLM_PROVIDER="local", LOOM_LLM_MODEL="m"
     )
     (p,) = _endpoint_problems(local)
+    assert p.message.startswith("`local_llm_base_url` is plain HTTP")
+    assistant = _settings(
+        monkeypatch,
+        LOOM_LOCAL_LLM_BASE_URL=url,
+        LOOM_ASSISTANT_PROVIDER="local",
+        LOOM_ASSISTANT_MODEL="m",
+    )
+    assert assistant.llm_provider != "local"
+    (p,) = _endpoint_problems(assistant)
     assert p.message.startswith("`local_llm_base_url` is plain HTTP")
     # The default local root is loopback, which needs no allowance.
     monkeypatch.delenv("LOOM_LOCAL_LLM_BASE_URL")

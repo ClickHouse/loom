@@ -3245,16 +3245,16 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   namespace storing each chunk it reads, and a code answer each unit's namespace and the
   bound memory namespace its excerpts come from. The retrieval judge names the namespace
   storing each excerpt it grades. An assistant answer's turns name the code namespace
-  once a code read's result is among their messages, and an answer whose namespace has
-  mirrored sources counts as carrying a mirror's text from its first turn: its tools
-  serve those documents under the namespace. A mirrored hit or chunk is named by the
-  mirror that stores it. The scope is restricted when one of those is a mirror, a namespace
-  classified [restricted](#restricted-namespaces), or no single namespace: a call for
-  the whole org may carry any of its namespaces' text, a mirror's included. A directory
-  that cannot be read counts as restricted. A search's query embedding is the caller's
-  own text, judged by the request's namespace. A call that names no org is the
-  deployment's own (the startup probe, the recalibration pairs) and carries no tenant
-  text.
+  once a code read's result is among their messages, and an answer whose token reads
+  mirrored sources (a namespace with them, asked under session protection) counts as
+  carrying a mirror's text from its first turn: its tools serve those documents under the
+  namespace. A mirrored hit or chunk is named by the mirror that stores it. The scope is
+  restricted when one of those is a mirror, a namespace classified
+  [restricted](#restricted-namespaces), or no single namespace: a call for the whole org
+  may carry any of its namespaces' text, a mirror's included. A directory that cannot be
+  read counts as restricted. A search's query embedding is the caller's own text, judged
+  by the request's namespace. A call that names no org is the deployment's own (the
+  startup probe, the recalibration pairs) and carries no tenant text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
   (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
   names a plain-HTTP URL, or a host this process called plain HTTP or keyless in the
