@@ -205,15 +205,24 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = (
     "subject",
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
-# One UPDATE: the identity column, the memory_key column (kept '' when it was
-# '' so "no key" stays distinguishable from "a scrubbed key"), and the
-# identifier entries of the args map rewritten in place — the map keeps its
-# keys so `args['_sha256']` and the op-mix classifier (`kind`, `scope`, …)
-# still read; only the values that named the subject's rows are gone.
-EVENTS_SCRUB_MUTATION = (
-    f"UPDATE user_id = '{ERASED}', "
+# What a row pointed at: the memory_key column (kept '' when it was '' so "no key"
+# stays distinguishable from "a scrubbed key"), and the identifier entries of the
+# args map rewritten in place — the map keeps its keys so `args['_sha256']` and the
+# op-mix classifier (`kind`, `scope`, …) still read; only the values that named the
+# subject's rows are gone.
+_EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}), '{ERASED}', v)), args)"
+)
+# One UPDATE: the identity column and what the row pointed at.
+EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
+# The user erasure's: a call answered to the user keeps its caller's `user_id` and
+# `subject`, so erasing one user never rewrites another's identity.
+_USER_EVENTS_SCRUB = (
+    f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
+    f"'{ERASED}', user_id), {_EVENT_REFS_SCRUB}, "
+    f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
+    f"audience = if(audience = {{p:String}}, '{ERASED}', audience)"
 )
 
 
@@ -226,12 +235,12 @@ async def scrub_events_by_user(
     """Replace user_id with '<erased>' on both physical event streams, and the
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
-    names them (`user:<user_id>`) too, and on a call answered to them, the `audience`
-    that names them. A row that names them as its subject or its audience is scrubbed
-    whole, as one under their user_id: what it read was read for them. Preserves
-    aggregate cost rollups; removes the identity and what it pointed at. Then the user's
-    rows of the hourly spend rollup (`_delete_user_spend`), which hold the user_id in
-    their sort key."""
+    names them (`user:<user_id>`) too. A call another caller made and answered to them
+    loses the `audience` that names them and what it pointed at, since what it read was
+    read for them, and keeps its caller's `user_id` and `subject`. Preserves aggregate
+    cost rollups; removes the identity and what it pointed at. Then the user's rows of
+    the hourly spend rollup (`_delete_user_spend`), which hold the user_id in their sort
+    key."""
     ch = ch or _default_client()
     where = (
         "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
@@ -242,9 +251,7 @@ async def scrub_events_by_user(
         total += await count_then_mutate(
             table,
             count_where=where,
-            mutation=EVENTS_SCRUB_MUTATION
-            + f", subject = if(subject = {{p:String}}, '{ERASED}', subject)"
-            + f", audience = if(audience = {{p:String}}, '{ERASED}', audience)",
+            mutation=_USER_EVENTS_SCRUB,
             mutation_where=where,
             params={"org": org, "uid": user_id, "p": "user:" + user_id},
             final=False,

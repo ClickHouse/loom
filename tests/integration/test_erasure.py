@@ -185,18 +185,24 @@ async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
     admin_agent, ch_client
 ) -> None:
     """A ledger row whose answer reached the user (`audience = user:<id>`) reads
-    `<erased>` there after the user's erasure; a row answered to another user keeps its
-    audience and its user_id."""
+    `<erased>` there after the user's erasure and keeps its caller's user_id; a row
+    answered to another user keeps its audience."""
     ns = admin_agent.namespace
+    caller = f"cal-{uuid.uuid4().hex[:6]}"
     target, other = f"dana-{uuid.uuid4().hex[:6]}", f"eli-{uuid.uuid4().hex[:6]}"
     requests = {who: uuid.uuid4().hex for who in (target, other)}
     for who, request_id in requests.items():
         ch_client.command(
             "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
             "operation, request_id, latency_ms, success, kind, audience) VALUES "
-            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', '-', '-', 'memory.ask', "
-            "{request:String}, 10, true, 'request', {audience:String})",
-            parameters={"ns": ns, "request": request_id, "audience": f"user:{who}"},
+            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', {caller:String}, '-', "
+            "'memory.ask', {request:String}, 10, true, 'request', {audience:String})",
+            parameters={
+                "ns": ns,
+                "caller": caller,
+                "request": request_id,
+                "audience": f"user:{who}",
+            },
         )
 
     await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
@@ -208,8 +214,8 @@ async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
             parameters={"ids": list(requests.values())},
         ).result_rows
     )
-    assert rows[requests[target]] == ("<erased>", "<erased>")
-    assert rows[requests[other]] == ("-", f"user:{other}")
+    assert rows[requests[target]] == (caller, "<erased>")
+    assert rows[requests[other]] == (caller, f"user:{other}")
 
 
 @pytest.mark.slow

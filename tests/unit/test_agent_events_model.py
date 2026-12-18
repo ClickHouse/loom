@@ -148,14 +148,15 @@ def test_models_past_the_limit_fold_into_one_entry() -> None:
     acc = _Accumulator()
     for i in range(10):
         # Each model costs more than the one before it.
-        acc.add_llm("gpt-4o", 1000 * (i + 1), 0)
-        acc.by_model[f"model-{i}"] = acc.by_model.pop("gpt-4o")
+        acc.add_charge(f"model-{i}", 0.001 * (i + 1))
+        acc.add_llm(f"model-{i}", 1000 * (i + 1), 0)  # no price: tokens at $0
     entries = acc.breakdown()
     assert len(entries) == MAX_MODEL_ENTRIES
     assert [e.model for e in entries[:-1]] == [f"model-{i}" for i in range(9, 2, -1)]
     other = entries[-1]
-    assert (other.model, other.kind, other.calls) == (OTHER_MODEL, "llm", 3)
+    assert (other.model, other.kind, other.calls) == (OTHER_MODEL, "llm", 6)
     assert other.input == 1000 + 2000 + 3000
+    assert round(other.cost_usd, 9) == 0.006
     assert round(sum(e.cost_usd for e in entries), 9) == round(acc.cost_usd, 9)
 
 

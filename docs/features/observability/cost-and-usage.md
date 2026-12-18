@@ -91,8 +91,8 @@ stronger one books each model's share under that model, and its embedding calls 
 the embedding model, whose `embed_tokens` they fill. An op of two models counts in both
 rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
 model, which also carries its `cache_hits`. An op that called no model reads under `''`.
-A row written before the ledger kept `cost_by_model` books its whole spend, embedding
-included, under the row's `model`, the LLM model it spent most on.
+A row without `cost_by_model` (written by a build that does not fill it) books its whole
+spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
 `traffic_class` is a token claim (`production`, `interactive`, `bench`); `instance_label`
 is the process that wrote the row. A bench run with a service-account token is

@@ -128,14 +128,21 @@ def test_a_worker_pass_inside_a_request_books_to_its_turn(
         "server.observability.events.get_emitter", lambda: SimpleNamespace(emit=rows.append)
     )
     from server.workers.cost_event import emit_worker_cost_event_for
+    from server.workers.status import record_pass
 
     declared = {"x-loom-prompt-id": "prompt-4", "x-loom-tool-call-id": "call-4"}
-    with invocation.http_call(declared, "code.refresh"):
+    # As `code.refresh wait=true` runs it: the ingest pass, and the worker identity it
+    # binds, inside the request.
+    with invocation.http_call(declared, "code.refresh"), record_pass("code_ingest"):
+        assert invocation.declared("origin") == "worker"
         acc = cost_accumulator.begin_op()
         acc.add_llm("gpt-4o-mini", 1000, 100)
         acc.add_embed("text-embedding-3-small", 500)
         emit_worker_cost_event_for(
-            org="acme", namespace="team-a", operation="code.refresh", started=time.monotonic()
+            org="acme",
+            namespace="team-a",
+            operation="worker.code_ingest",
+            started=time.monotonic(),
         )
     (row,) = rows
     assert (row.kind, row.prompt_id, row.tool_call_id) == ("worker", "prompt-4", "call-4")

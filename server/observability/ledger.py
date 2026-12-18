@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any
 
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import redact_args
@@ -67,10 +67,6 @@ def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
     if raw is None or isinstance(raw, bool) or not isinstance(raw, (str, int)):
         return current_ledger_run()
     return clean_run_id(str(raw)) or current_ledger_run()
-
-
-# What a reader shows for a turn column a caller left '' (the wire keeps '').
-UNDECLARED: Final = "undeclared"
 
 
 @dataclass(frozen=True, slots=True)

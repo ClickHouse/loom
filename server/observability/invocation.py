@@ -48,6 +48,8 @@ _ATTRIBUTES = {
     "benchmark_variant": "loom.benchmark.variant",
 }
 _DECLARED = tuple(key for key in _ATTRIBUTES if key not in ("origin", "transport", "caller_type"))
+# What a nested bind keeps from the call it runs in.
+_INHERITED = ("transport", "prompt_id", "tool_call_id")
 # A caller cannot claim to be a worker: the server binds that origin itself.
 _ORIGINS = {"tool", "hook", "unknown"}
 _CALLERS = {"plugin", "sdk", "cli", "agent"}
@@ -83,10 +85,12 @@ def from_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 @contextlib.contextmanager
 def bind(values: Mapping[str, str]) -> Iterator[None]:
-    """Declare `values` for the block. A nested bind that names no `transport` keeps the
-    enclosing call's: a worker pass run inside a request still runs under its transport."""
-    outer = (_declared.get() or {}).get("transport")
-    token = _declared.set({"transport": outer, **values} if outer else dict(values))
+    """Declare `values` for the block. A nested bind keeps each `_INHERITED` value of the
+    enclosing call that it does not name: a worker pass run inside a request still runs
+    under its transport and books to its turn."""
+    outer = _declared.get() or {}
+    kept = {key: outer[key] for key in _INHERITED if outer.get(key)}
+    token = _declared.set({**kept, **values})
     try:
         yield
     finally:

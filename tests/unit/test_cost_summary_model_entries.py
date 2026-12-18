@@ -22,7 +22,10 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-TODAY = datetime.now(UTC).date()
+# One instant for every row and window of the module, so a run across midnight UTC reads
+# the day its rows were written on.
+NOW = datetime.now(UTC)
+TODAY = NOW.date()
 
 
 def _escalated() -> _Accumulator:
@@ -35,7 +38,9 @@ def _escalated() -> _Accumulator:
 
 
 def _spent(acc: _Accumulator, **fields: Any) -> dict[str, Any]:
-    """The row the ledger writes for an op that ran up `acc`."""
+    """The row the ledger writes for an op that ran up `acc`, at `NOW` unless `fields`
+    name its `ts`."""
+    fields.setdefault("ts", NOW)
     return event_row(
         upstream_cost_usd=acc.cost_usd,
         input_tokens=acc.llm_input_tokens,
@@ -109,6 +114,7 @@ def test_a_row_without_entries_keeps_its_booking_under_its_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     older = n1_event_row(
+        ts=NOW,
         model="gpt-4.1",
         llm_calls=1,
         input_tokens=1000,
@@ -116,7 +122,7 @@ def test_a_row_without_entries_keeps_its_booking_under_its_model(
         embedding_tokens=300,
         upstream_cost_usd=0.01,
     )
-    no_model = event_row(operation="memory.get")
+    no_model = event_row(ts=NOW, operation="memory.get")
     out = _summary(monkeypatch, _client(_spent(_escalated()), older, no_model), group_by=["model"])
     rows = _by_model(out)
     assert round(rows["gpt-4.1"].cost_usd, 6) == round(0.0244 + 0.01, 6)
@@ -140,7 +146,7 @@ def test_by_day_and_model_each_day_splits_alike(monkeypatch: pytest.MonkeyPatch)
 
 def test_another_org_namespace_or_day_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     acc = _escalated()
-    long_ago = datetime.now(UTC) - timedelta(days=40)
+    long_ago = NOW - timedelta(days=40)
     ch = _client(
         _spent(acc, org="rival"),
         _spent(acc, namespace="team-b"),

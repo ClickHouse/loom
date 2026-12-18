@@ -470,8 +470,9 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     for table, (sql, params) in zip(
         ("loom.agent_events", "loom.agent_events_private"), scrubs, strict=True
     ):
+        # The user's own calls lose their user_id; a call answered to them keeps its caller's.
         assert sql.startswith(
-            f"ALTER TABLE {table} UPDATE user_id = '<erased>', memory_key = if(memory_key = '', '', '<erased>'), args = mapApply((k, v) -> (k, if(k IN ("
+            f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, '<erased>', user_id), memory_key = if(memory_key = '', '', '<erased>'), args = mapApply((k, v) -> (k, if(k IN ("
         )
         for key in (
             "memory_key",

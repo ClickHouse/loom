@@ -179,7 +179,7 @@ _EVENT_COLUMNS = (
     _c("input_tokens", "UInt32", "model input tokens the call spent"),
     _c("output_tokens", "UInt32", "model output tokens the call spent"),
     _c("upstream_cost_usd", "Decimal(18, 6)", "model spend in USD"),
-    _c("model", "LowCardinality(String)", "the model with the largest cost share"),
+    _c("model", "LowCardinality(String)", "the LLM model with the largest cost share"),
     _c("consumer", "LowCardinality(String)", "the client the call came from"),
     _c("subject", "LowCardinality(String)", "the token subject that called"),
     _c("transport", "LowCardinality(String)", "http or mcp"),
