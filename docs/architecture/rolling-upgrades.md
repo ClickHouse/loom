@@ -10414,9 +10414,11 @@ in ClickHouse as before.
      and keeps the keys it found, N's `loaded_by` among them: N's checks drop that
      figure and count the parts again, and N's status reports a row's figure only when
      the row names how it was counted and is not such a row, and the block model of the
-     namespace's own parts otherwise. N-1 records a graph's serialized bytes, which are
-     smaller than its loaded ones: N's first pass verifies every ready index
-     before any build checks the room, and writes each one's loaded bytes. N-1's cache
+     namespace's own parts otherwise; `cost.summary`'s index memory counts no figure
+     of such a row, nor of a ready row N has not verified yet. N-1 records a graph's
+     serialized bytes, which are smaller than its loaded ones: N's first pass verifies
+     every ready index before any build checks the room, and writes each one's loaded
+     bytes. N-1's cache
      check reads N's larger figure, so it only holds back sooner. An override of a
      removed setting is logged and ignored by N, and N-1 keeps reading it; N-1 refuses
      a change of a setting it does not know, so the new settings are set on an N
@@ -10433,8 +10435,9 @@ in ClickHouse as before.
      is 0 or once N serves alone, since N-1 writes them while its cap is above 0
      ([upgrades](../operations/upgrades.md#upgrade-procedure), step 26). A rollback
      needs no step for a deployment that keeps its indexes: N-1 begins every queued or
-     held build again. `tests/unit/test_vector_index_worker.py` checks N's reading of
-     the N-1 row, and the mixed-version gate does not check this rule.
+     held build again. `tests/unit/test_vector_index_worker.py` and
+     `tests/unit/test_usage_measures.py` check N's reading of the N-1 row, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

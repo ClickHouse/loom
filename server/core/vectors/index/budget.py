@@ -167,15 +167,20 @@ async def limit_bytes(*, ch: _CHClient | None = None) -> int:
     return int(DEFAULT_CACHE_SHARE * cache)
 
 
+def loads_graph(state: IndexState) -> bool:
+    """Whether a search may load the state's graph: its index is ready, or has been and
+    is catching up. An index that has been ready keeps its graph while it catches up; a
+    build begun again drops the time it was first ready."""
+    return state.method == vi.HNSW and (state.build == vi.READY or vi.READY_AT in state.ages_ms)
+
+
 def ready_graphs(spec: IndexSpec, states: Iterable[IndexState]) -> dict[GraphKey, int]:
-    """The loaded bytes of the spec's graphs that a search may load: of each index that
-    is ready, or has been and is catching up, as its build last recorded them. An index
-    that has been ready keeps its graph while it catches up; a build begun again drops
-    the time it was first ready."""
+    """The loaded bytes of the spec's graphs that a search may load (`loads_graph`), as
+    each build last recorded them."""
     return {
         (spec.index_table, s.org, s.namespace): vi.graph_bytes(s.detail.get(vi.GRAPH_BYTES))
         for s in states
-        if s.method == vi.HNSW and (s.build == vi.READY or vi.READY_AT in s.ages_ms)
+        if loads_graph(s)
     }
 
 
