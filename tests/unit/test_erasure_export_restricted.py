@@ -240,6 +240,32 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
 
 
 @pytest.mark.asyncio
+async def test_an_export_names_a_forks_original_only_to_a_reader_of_it(
+    exports, monkeypatch
+) -> None:
+    """A fork's ledger row is filed under the fork's namespace and keeps the original's in
+    `from_namespace`. Fails when an admin of the fork's namespace who does not read
+    `vault` exports that name, or when the name of an original it reads is withheld."""
+
+    def forked(original):
+        args = {"from_namespace": original, "name": "deploy"}
+        return {"operation": "skill.fork", "namespace": STD, "args": args}
+
+    async def _events(org, scope_type, scope_value, *, limit, shown):
+        return [forked("vault"), forked("handbook")], 2, False
+
+    monkeypatch.setattr(h, "_export_agent_events", _events)
+    set_current_auth(_admin(STD, "handbook"))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    assert [r["args"] for r in out.agent_events.rows] == [
+        {"from_namespace": "", "name": "deploy"},
+        {"from_namespace": "handbook", "name": "deploy"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> None:
     """erasure.request refuses a user_id erasure to a namespace ADMIN; exporting everything
     held about that user across the org is refused to the same caller."""
