@@ -510,7 +510,7 @@ async def test_a_listing_with_refusals_is_never_scanned() -> None:
 
 
 def test_the_postgres_skip_scan_quotes_its_table() -> None:
-    sql = cell_scan.pg_skip_scan_sql('loom.odd"name')
+    sql = pg.skip_scan_sql('loom.odd"name')
     assert 'FROM "loom"."odd""name" WHERE org IS NOT NULL ORDER BY org LIMIT 1' in sql
     assert "t.org > o.org ORDER BY t.org LIMIT 1" in sql
 

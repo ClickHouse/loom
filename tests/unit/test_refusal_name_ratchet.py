@@ -104,7 +104,6 @@ BASELINE = {
     "server/core/tenant_slots.py": 1,
     "server/embedding/local_models.py": 1,
     "server/erasure/app/backends.py": 3,
-    "server/erasure/app/handlers.py": 2,
     "server/erasure/app/org_delete.py": 1,
     "server/erasure/app/speaker_preview.py": 1,
     "server/erasure/app/speaker_saga.py": 2,

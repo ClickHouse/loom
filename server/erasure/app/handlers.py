@@ -17,7 +17,8 @@ from typing import Any, cast
 
 from server.auth import authz, machines, sharing
 from server.auth import context as auth_context
-from server.auth.directory import repositories_read_once
+from server.auth.directory import ClassificationUnavailable, directory, repositories_read_once
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
 from server.core import ch, pg
@@ -29,6 +30,7 @@ from server.core.errors import (
     NamespaceNotFoundError,
     OverloadedError,
     ValidationError,
+    unverified_class,
 )
 from server.core.hashing import valid_unicode
 from server.core.listed_names import quoted_name
@@ -125,34 +127,57 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     """An org admin's org-wide view erases a namespace, a session or a namespace list only
     where an org-wide read shows every namespace it names. One the read hides (a
     restricted namespace it holds no grant and claim for, a repository its reach does not
-    cover: `auth_context.org_wide_read_hidden`) refuses the whole request, before any saga,
-    with the 404 `namespace.adopt` answers an unknown name with. That 404 names no reason,
-    though an unknown name's erasure is admitted, so it tells a hidden name from a missing
-    one. No namespace saga is left that its requester cannot read; a session saga's
-    status still asks admin of the namespace of anyone but the session's owner. A grant
-    that could not be read answers a retryable 503, and a restricted set or registry that
-    could not be read a 403. A user erasure reaches every namespace, and a collection is
-    erased though not read."""
+    cover, as `auth_context.org_wide_read_hidden` decides for the whole org) refuses the
+    whole request, before any saga, with the 404 `namespace.adopt` answers an unknown name
+    with. That 404 names no reason, though an unknown name's erasure is admitted, so it
+    tells a hidden name from a missing one. No namespace saga is left that its requester
+    cannot read; a session saga's status still asks admin of the namespace of anyone but
+    the session's owner. Only the names sent are read, and a name refused for sure is
+    refused whatever else could not be read. Otherwise a grant or a restricted set that
+    could not be read answers a retryable 403 that names no classification, as the gate's
+    own refusal does, and an unread repository registry the gate's 503. A user erasure
+    reaches every namespace, and a collection is erased though not read."""
     names = _named_namespaces(input)
-    if not names:
-        return
-    hidden, unverified = await auth_context.restricted_hidden(input.org)
-    if hidden != ["*"]:
-        hidden = [*hidden, *await auth_context.repositories_hidden(auth, input.org)]
-    if "*" in hidden:
+    gate = authz.CachedGate(auth, input.org)
+    unverified = False
+    registry_unread: ClassificationUnavailable | None = None
+    with repositories_read_once(names):
+        for ns in names:
+            try:
+                restricted = await directory().is_restricted(input.org, ns)
+                shown = (
+                    await authz.restricted_verdict(auth, Role.VIEWER, input.org, ns)
+                    if restricted
+                    else True
+                )
+            except ClassificationUnavailable:
+                shown = None
+            if shown:
+                try:
+                    repository = await directory().is_repository(
+                        input.org, ns, self_service_off_too=True
+                    )
+                except ClassificationUnavailable as e:
+                    registry_unread = e
+                    continue
+                shown = not repository or await gate.admits_without_reach(ns, Role.VIEWER)
+            if shown is None:
+                unverified = True
+            elif not shown:
+                raise NamespaceNotFoundError(
+                    f"{quoted_name(ns)} is not a namespace of org {quoted_name(input.org)}"
+                )
+    if unverified:
+        note_answered_unverified()
         raise AuthInsufficientError(
             f"cannot erase in {quoted_name(input.org)}: Loom could not tell which namespaces "
-            "this caller may read"
+            "this caller may read; retry",
+            **unverified_class("AUTH_INSUFFICIENT", True),
         )
-    refused = [ns for ns in names if ns in hidden]
-    if refused and unverified:
+    if registry_unread is not None:
         raise BackendUnavailableError(
-            "a grant on a restricted namespace could not be read; retry", retry_after_s=5
-        )
-    if refused:
-        raise NamespaceNotFoundError(
-            f"{quoted_name(refused[0])} is not a namespace of org {quoted_name(input.org)}"
-        )
+            "the repository registry could not be read", operation="code_repos"
+        ) from registry_unread
 
 
 async def require_session_rollout() -> None:
@@ -240,14 +265,14 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             allowed = True
         if not allowed:
             target = (
-                f"admin on the target {input.scope_value!r}, "
+                f"admin on the target {quoted_name(_named_namespaces(input)[0])}, "
                 if input.scope_type in ("namespace", "session")
                 else ""
             )
             raise AuthInsufficientError(
                 authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
-                    f"signed in itself, or a platform admin; principal {auth.subject!r} "
+                    f"signed in itself, or a platform admin; principal {quoted_name(auth.subject)} "
                     "doesn't have it",
                     authz.wielding_admits(auth),
                     auth,
@@ -547,10 +572,11 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                     )
                 )
             hidden = set(await auth_context.org_wide_read_hidden(input.org))
-            if "*" in hidden:
+            if "*" in hidden:  # the restricted set or the registry is unread: an outage
                 raise AuthInsufficientError(
-                    f"cannot export {input.org}: Loom could not tell which namespaces this "
-                    "caller may read"
+                    f"cannot export {quoted_name(input.org)}: Loom could not tell which "
+                    "namespaces this caller may read; retry",
+                    **unverified_class("AUTH_INSUFFICIENT", True),
                 )
             if not authz.is_platform_admin(auth):
                 readable_collections = set(await sharing.readable(auth, input.org))
@@ -681,23 +707,22 @@ def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool 
 async def _authorize_status_read(row: RequestStatusRow) -> bool:
     """Whether the current principal may read this saga's status.
 
-    The op is addressed by erasure_id alone — no org in the body for the
-    transport authz to scope — so the saga row itself is the authority.
-    Namespace-scoped sagas require the token to cover (org, scope_value),
-    grant fallback included. A user_id saga's status names the erased user,
-    and its id reaches every memory webhook of the org that takes
-    `memory.erased`, so it needs the org-wide view that requesting one needs,
-    held by a token of the saga's org. A session saga names a namespace, a
-    session and who deleted it: its requester reads it while they may read the
-    namespace, and so does an admin of the namespace. Other scopes need flat
-    membership of the saga's org. False on refusal, so the caller answers found=False
-    exactly as for an unknown id — a 403 would confirm the id exists and name
-    its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a namespace or a session
-    saga goes through the same row check, which admits a call with no principal and
-    notes the saga's namespace, so that namespace's history rules judge the read; any
-    other saga is True, but one whose scope names mirrors and code stores only, which
-    only a platform admin's token reads. A namespace or a session saga of a namespace
-    past the bound a call may send is read by who may request it (`_reads_unnamed`).
+    The op is addressed by erasure_id alone — no org in the body for the transport authz to
+    scope — so the saga row itself is the authority. Namespace-scoped sagas require the
+    token to cover (org, scope_value), grant fallback included. A user_id saga's status
+    names the erased user, and its id reaches every memory webhook of the org that takes
+    `memory.erased`, so it needs the org-wide view that requesting one needs, held by a
+    token of the saga's org. A session saga names a namespace, a session and who deleted
+    it: its requester reads it while they may read the namespace, and so does an admin of
+    the namespace. A namespace list needs flat membership of the saga's org and no
+    namespace it names hidden from an org-wide read by the caller. False on refusal, so the
+    caller answers found=False exactly as for an unknown id — a 403 would confirm the id
+    exists and name its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a namespace or a
+    session saga goes through the same row check, which admits a call with no principal and
+    notes the saga's namespace, so that namespace's history rules judge the read; any other
+    saga is True, but one whose scope names mirrors and code stores only, which only a
+    platform admin's token reads. A namespace or a session saga of a namespace past the
+    bound a call may send is read by who may request it (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
@@ -737,8 +762,17 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
-    # namespaces — org membership is a flat token's gate, never a scoped one's.
-    return auth.org in ("*", row_org) and not auth.has_ns_roles()
+    # namespaces — org membership is a flat token's gate, never a scoped one's. One that
+    # names a namespace an org-wide read hides from the caller is not its to read, as the
+    # list leaves it out: its scope would name the namespace.
+    if auth.org not in ("*", row_org) or auth.has_ns_roles():
+        return False
+    try:
+        named = set(parse_namespace_list(str(row["scope_value"])))
+    except ValueError:  # a value no ledger row holds: `begin_erasure` stores the parsed list
+        return False
+    hidden = await auth_context.org_wide_read_hidden(row_org)
+    return "*" not in hidden and not named & set(hidden)
 
 
 async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
@@ -877,7 +911,8 @@ def _parse_counts(raw: str | None) -> dict[str, int] | None:
     return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else None
 
 
-_SPEAKER_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
+# The namespaces a speaker or a namespace-list scope names, as the ledger holds both.
+_SCOPE_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # The most namespaces a caller's speaker-saga admin test reads, 16 grants at a time.
 _ADMIN_NAMESPACES_MAX = 2000  # not a setting: bounds the grant checks of one read
 
@@ -898,14 +933,14 @@ async def _speaker_view(
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
     namespace `hidden` from the caller, or a collection it may not read."""
-    named, bound = has_one_of(_SPEAKER_NS, hidden, "sp_hidden")
+    named, bound = has_one_of(_SCOPE_NS, hidden, "sp_hidden")
     where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if not authz.is_platform_admin(auth):
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
             f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
-            f"{_SPEAKER_NS}))"
+            f"{_SCOPE_NS}))"
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
         params["sp_col_readable"] = await sharing.readable(auth, org)
@@ -915,13 +950,13 @@ async def _speaker_view(
 async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     """The erasure.list rows the caller may see, as (WHERE fragment, params); None = none.
 
-    The org-wide view (every scope type, user_id sagas included) is erasure.request's.
-    Even that view leaves out the restricted namespaces the caller holds no grant +
-    claim for and the repositories an org admin's reach does not cover
-    (`auth_context.org_wide_read_hidden`), session sagas in them included. A
-    namespace-wildcard flat token sees every namespace's sagas under the same restricted
-    rule; everyone else sees the namespace sagas of the namespaces it may read
-    (restricted ones only with the grant).
+    The org-wide view (every scope type, user_id sagas included) is erasure.request's. Even
+    that view leaves out the restricted namespaces the caller holds no grant + claim for
+    and the repositories an org admin's reach does not cover
+    (`auth_context.org_wide_read_hidden`), session sagas in them and namespace-list sagas
+    naming one included. A namespace-wildcard flat token sees every namespace's sagas under
+    the same restricted rule; everyone else sees the namespace sagas of the namespaces it
+    may read (restricted ones only with the grant).
     Outside the org-wide view a caller sees only its own session sagas
     (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
     whose scope names mirrors and code stores only. A speaker saga is listed exactly when
@@ -945,7 +980,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             # collection's erasures show only to whom the collection shows, and to an org
             # admin, who may request them.
             speaker = (
-                f" OR (scope_type = 'speaker' AND notEmpty({_SPEAKER_NS}))"
+                f" OR (scope_type = 'speaker' AND notEmpty({_SCOPE_NS}))"
                 if auth.has_role(Role.ADMIN)
                 else ""
             )
@@ -960,12 +995,14 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             params["col_prefix"] = COLLECTION_PREFIX
             params["col_readable"] = await sharing.readable(auth, org)
         if hidden:
-            # Both terms read the one set of parameters.
+            # The three terms read the one set of parameters.
             named, bound = one_of("scope_value", hidden, "hidden")
             in_session, _ = one_of("JSONExtractString(scope_value, 'namespace')", hidden, "hidden")
+            in_list, _ = has_one_of(_SCOPE_NS, hidden, "hidden")
             where += (
                 f" AND NOT ((scope_type = 'namespace' AND {named})"
-                f" OR (scope_type = 'session' AND {in_session}))"
+                f" OR (scope_type = 'session' AND {in_session})"
+                f" OR (scope_type = 'namespace_list' AND {in_list}))"
             )
             params.update(bound)
         where += await _speaker_view(auth, org, hidden, params)
@@ -978,7 +1015,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     speaker = ""
     if hidden != ["*"]:
         speaker = (
-            f" OR (scope_type = 'speaker' AND hasAny({_SPEAKER_NS}, {{admin_ns:Array(String)}}))"
+            f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
         )
         params["admin_ns"] = await _admin_namespaces(org)
     where = (
