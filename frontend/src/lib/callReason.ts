@@ -394,7 +394,7 @@ export function needsMaintainer(repository: string, whoami: WhoAmI | null = null
  * decides: a `*` claim whose flat role reaches it over a lower grant row (a grant row never
  * caps a `*` claim), or a token scoped per namespace with no direct grant row there.
  * `repository`, a repository's label, names it in the lines, whose "Needs" and join approver
- * are then its maintainer.
+ * are then its maintainer. `name` names any other place by its title (a collection's).
  */
 export function callReason(
   op: GatedNamespaceOp,
@@ -402,8 +402,9 @@ export function callReason(
   whoami: WhoAmI | null,
   namespace: string,
   repository?: string,
+  name?: string,
 ): string | null {
-  return roleReason(minOf(op), read, whoami, namespace, repository);
+  return roleReason(minOf(op), read, whoami, namespace, repository, name);
 }
 
 /**
@@ -417,12 +418,12 @@ export function roleReason(
   whoami: WhoAmI | null,
   namespace: string,
   repository?: string,
+  name: string = repository ?? namespace,
 ): string | null {
   if (allows(min, read.role, whoami)) return null;
-  const name = repository ?? namespace;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
-  return needsRoleLine(min, read, whoami, namespace, repository) ?? serverDecides(name);
+  return needsRoleLine(min, read, whoami, namespace, repository, name) ?? serverDecides(name);
 }
 
 /**
@@ -445,11 +446,12 @@ function needsRoleLine(
   whoami: WhoAmI | null,
   namespace: string,
   repository?: string,
+  name: string = repository ?? namespace,
 ): string | null {
   if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
   if (whoami && !rolePerRow(whoami) && starReaches(whoami, namespace, min)) return null;
   if (scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))) return null;
-  return needsRole(min, repository ?? namespace, whoami, read.role, !!repository);
+  return needsRole(min, name, whoami, read.role, !!repository);
 }
 
 /** A member of a repository's namespace (a live grant on a `code` row): the server admits its
