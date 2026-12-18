@@ -1540,10 +1540,10 @@ def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     from server.core.ch_errors import error_line
     from server.core.schema import preflight
 
-    floor = readiness.CheckResult(True)
+    verdict = readiness.CheckResult(True)
 
     async def check() -> readiness.CheckResult:
-        nonlocal floor
+        nonlocal verdict
         try:
             async with asyncio.timeout(settings.readiness_check_timeout_s / 2):
                 version = await preflight.oldest_replica_version(ch)
@@ -1551,10 +1551,10 @@ def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
             logging.getLogger(__name__).info(
                 "clickhouse floor check: version unread (%s)", error_line(e, 120)
             )
-            return floor
+            return verdict
         refusal = preflight.floor_refusal(version)
-        floor = readiness.result(not refusal, refusal)
-        return floor
+        verdict = readiness.result(not refusal, refusal)
+        return verdict
 
     return check
 

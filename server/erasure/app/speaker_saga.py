@@ -29,6 +29,7 @@ from server.auth import authz
 from server.auth.jwt import AuthInfo
 from server.core import leases, pg
 from server.core.background import bounded_gather
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -1192,7 +1193,12 @@ async def speaker_residue(run: SpeakerRun) -> dict[str, int]:
     """What the saga left, per census key, held documents skipped: turns, participants
     and titles still in a head, versions below a rewritten head, restorable deleted
     documents, late or recorded decisions still stored, rule notes still naming the
-    person."""
+    person. Decision statements: a short count passes an erasure with rows live."""
+    with decision_reads():
+        return await _speaker_residue(run)
+
+
+async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     out: dict[str, int] = {}
     live = await candidates_all(run)
     gone = await candidates_all(run, deleted=True)

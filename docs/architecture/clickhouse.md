@@ -839,7 +839,7 @@ flush never fails a request; a crash loses the queue.
   ([a search through the index](#a-search-through-the-index)). Every other search scans.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
   has its layout and the measurements.
-- **Quantized codes.** On ClickHouse 26.8+, a fresh install creates the vector columns of
+- **Quantized codes.** A fresh install creates the vector columns of
   `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`) with `CODEC(Quantized('rabitq', <dim>, 0))`
   where `enable_quantized_codec` is on, or Loom's ClickHouse user may turn it on. The runner
   rewrites the `CREATE` at apply time ([Gated ClickHouse settings](#gated-clickhouse-settings)).
@@ -877,7 +877,7 @@ flush never fails a request; a crash loses the queue.
   codes-first reads off for the whole table until it merges.
 - **One model per row.** `embedding_model` is in the sort key, so a search compares only
   its own model's vectors. `loom reembed` regenerates vectors after a model change
-  (`--in-database` uses `aiEmbed` on 26.7+).
+  (`--in-database` uses `aiEmbed`).
 
 **Query shape.** ClickHouse pushes a top-k into the codes-first scan only for the plan
 `Limit → Sorting → Expression → [Filter] → ReadFromMergeTree` with one ascending sort key
@@ -3042,10 +3042,11 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the revocation snapshot and keyed
-revocation reads, the grant load, a mirror's per-row permission check, the source
-retirement listing and the idempotency replay read
-(`tests/unit/test_ch_decision_settings.py`). Other reads keep the cache: a sequential read
+funnels that do are the erasure residue census, the speaker erasure's census, the org
+deletion's residue count, the revocation snapshot and the keyed and outright revocation
+reads, the grant load, a mirror's per-row permission check, the source retirement listing
+and the idempotency replay read (`tests/unit/test_ch_decision_settings.py`, where a new
+decision statement adds its own). Other reads keep the cache: a sequential read
 is not a decision read, so the mirror candidate stream, whose every candidate still passes
 the permission check, keeps what the cache skips. No statement under `server/` turns the
 query cache or the condition cache on (`tests/unit/test_clickhouse_statement_lint.py`).

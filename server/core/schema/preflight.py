@@ -328,7 +328,7 @@ async def oldest_replica_version(ch: _CHClient) -> str:
     Raises when the replicas cannot be asked."""
     try:
         rows = await ch.query_all(replica_versions_sql())
-    except Exception as e:
+    except Exception as e:  # a missing cluster is one node; any other error is raised
         if error_code(e) != CLUSTER_DOESNT_EXIST:
             raise
         rows = await ch.query_all("SELECT version()")

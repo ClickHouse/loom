@@ -5,20 +5,28 @@ A statement whose answer decides access, erasure or existence sends
 `ch.decision_reads()` block. A defect these fail on: a decision funnel that sends a
 statement outside the block, a caller's own value that turns the cache back on inside it,
 a task spawned in the block that loses it, and the block tied to sequential reads, which
-would take the cache from the mirror candidate stream too.
+would take the cache from the mirror candidate stream too. A new decision statement adds
+its funnel to `FUNNELS`.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import revocation
 from server.core import ch, grant_cache, idempotency
+from server.erasure.app import org_delete, speaker_saga
 from server.erasure.store import census
+from server.erasure.store.org_deletions import Deletion
+from server.knowledge.app import source_search
+from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.store import source_retirements
 
@@ -45,15 +53,6 @@ def test_outside_the_block_nothing_is_added() -> None:
     with ch.decision_reads():
         pass
     assert not ch.decision_reads_var.get()
-
-
-def test_a_sequential_read_is_no_decision_read() -> None:
-    """The mirror candidate stream reads under `sequential_reads()` and keeps the cache:
-    every candidate it yields still passes the mirror's permission check."""
-    with ch.sequential_reads():
-        sent = ch.statement_settings("SELECT 1")
-    assert sent["select_sequential_consistency"] == 1
-    assert "use_query_condition_cache" not in sent
 
 
 async def test_a_task_spawned_inside_the_block_inherits_it() -> None:
@@ -101,6 +100,18 @@ class _SettingsRecorder:
     ) -> None:
         self._record(sql, settings)
 
+    @asynccontextmanager
+    async def raw_stream(
+        self, sql: str, params: Any = None, *, settings: dict[str, Any] | None = None
+    ) -> AsyncIterator[AsyncIterator[bytes]]:
+        self._record(sql, settings)
+
+        async def body() -> AsyncIterator[bytes]:
+            for chunk in ():
+                yield chunk
+
+        yield body()
+
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
     """The plan's permission check: the statements of one checked batch."""
@@ -116,6 +127,30 @@ async def _mirror_check(client: _SettingsRecorder) -> None:
     assert not plan.failed
 
 
+async def _speaker_census(client: _SettingsRecorder) -> None:
+    """The speaker erasure's census of one decision the saga recorded."""
+    run = SimpleNamespace(
+        org="acme",
+        scope=SimpleNamespace(namespaces=()),
+        items=SimpleNamespace(decisions={("docs", "notes", "-", "-", "decision-1"): None}),
+    )
+    await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+
+
+async def _org_deletion_count(client: _SettingsRecorder) -> None:
+    """The count that closes an org's deletion once it reads zero."""
+    record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
+
+    async def saved(_record: Deletion) -> None:
+        return None
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(org_delete.org_admins, "local", lambda: True)
+        patch.setattr(org_delete.store, "save", saved)
+        await org_delete._count(org_delete._Pass([record], 60, record.stop_from))
+    assert record.step == org_delete.CLOSE
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 
 # Each decision funnel, driven against the recording client.
@@ -127,8 +162,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
         spellings=["ada"],
     ),
+    "speaker erasure census": _speaker_census,
+    "org deletion count": _org_deletion_count,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
+    "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
     "mirror permission check": _mirror_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
@@ -150,3 +188,26 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     on = [sql for sql, sent in client.sent if sent.get("use_query_condition_cache") != 0]
     assert on == [], on
     assert not ch.decision_reads_var.get()
+
+
+async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stream reads under `sequential_reads()` and keeps the cache: a short stream loses
+    hits but admits none, since every candidate it yields still passes the mirror's
+    permission check."""
+    client = _SettingsRecorder()
+    monkeypatch.setattr(source_search.store, "get_client", lambda: client)
+    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+    plan = SimpleNamespace(
+        discovery_sources={("acl-mirror", "s1"): "docs"},
+        discovery_reader=None,
+        failed=False,
+        unread=False,
+    )
+    query = HybridSearchQuery("acme", ("docs",), "notes", [1.0], 2, tokens=["notes"])
+    assert await source_search.collect_leg(plan, query, "semantic", limit=2) == []  # type: ignore[arg-type]
+    assert not plan.failed
+    [(_sql, sent)] = client.sent
+    assert sent["select_sequential_consistency"] == 1
+    assert "use_query_condition_cache" not in sent

@@ -214,7 +214,7 @@ def is_revoked(jti: str, *, issued_at: int | None = None) -> bool:
 async def revoked_outright(jti: str) -> bool:
     """`is_revoked` read from loom.revoked_tokens itself, for a check that
     cannot wait for this process's copy to catch up with another's write."""
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import decision_reads, get_client, own_write_reads
 
     if is_revoked(jti):
         return True
@@ -222,7 +222,8 @@ async def revoked_outright(jti: str) -> bool:
         from server.auth import pg_revocation
 
         return await pg_revocation.revoked_outright([jti, SCIM_PREFIX + jti], jti)
-    with own_write_reads():  # written a moment ago, maybe through another replica
+    # Written a moment ago, maybe through another replica; a short read admits a revoked token.
+    with own_write_reads(), decision_reads():
         row = await get_client().query_one(
             """
             SELECT 1 FROM loom.revoked_tokens FINAL

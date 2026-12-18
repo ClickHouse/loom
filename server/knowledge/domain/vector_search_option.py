@@ -104,12 +104,11 @@ class Facts(NamedTuple):
     min_chunks: int
     # Every live process reports the state table's migration.
     fleet_ready: bool
-    # The oldest version among ClickHouse's replicas; whether Loom's floor admits it,
-    # and the floor that applies to it. A replica below the floor may have joined since
-    # the server started.
+    # The oldest version among ClickHouse's replicas, and the refusal Loom's floor gives
+    # it ('' when admitted): a replica below the floor may have joined since the server
+    # started.
     clickhouse_version: str | None
-    clickhouse_admitted: bool
-    clickhouse_floor: str
+    clickhouse_refusal: str
     chunks_live: int
     # A chunk retention applies to the namespace: the deployment's or its own.
     retention: bool
@@ -143,11 +142,8 @@ def refusal(facts: Facts) -> str:
         return FLEET
     if facts.clickhouse_version is None:
         return VERSION_UNREAD
-    if not facts.clickhouse_admitted:
-        return (
-            f"ClickHouse {facts.clickhouse_version} is older than {facts.clickhouse_floor}, "
-            "the oldest release Loom runs on."
-        )
+    if facts.clickhouse_refusal:
+        return facts.clickhouse_refusal
     if facts.namespace_is_reserved:
         return RESERVED
     if facts.chunks_live < facts.min_chunks:

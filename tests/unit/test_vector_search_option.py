@@ -229,12 +229,14 @@ async def test_a_live_process_below_the_migration_refuses_hnsw(world: _World) ->
 async def test_a_clickhouse_replica_below_looms_floor_refuses_hnsw(
     world: _World, version: str
 ) -> None:
-    """The floor is the one a server refuses to start below: a replica below it joined
-    after the start. A patch below its line's floor is refused as a line below the floor
-    is."""
+    """The floor is the one a server refuses to start below, in the sentence every
+    refusal of it uses: a replica below it joined after the start. A patch below its
+    line's floor is refused as a line below the floor is."""
     world.version = version
     await _refused(
-        world, f"ClickHouse {version} is older than 26.8.66.20, the oldest release Loom runs on."
+        world,
+        f"ClickHouse {version} is older than 26.8.66.20, the oldest release Loom runs on: "
+        "upgrade ClickHouse",
     )
 
 

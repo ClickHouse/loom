@@ -1,7 +1,12 @@
 """The ClickHouse floor and the decision statements against a live store: the
-deployment's settings and its readiness report the running ClickHouse as admitted,
-and a statement run inside `ch.decision_reads()` reaches ClickHouse with the query
-condition cache off."""
+deployment's settings and its readiness report the running ClickHouse as admitted, and
+the erasure residue census, the revocation refresh and a statement run inside
+`ch.decision_reads()` reach ClickHouse with the query condition cache off.
+
+The funnels run in this process: each opens its own `decision_reads()` scope, so a
+server's call sends what this one does. On a server, the census runs under the tag an
+earlier erasure step set and repeats the text of the steps' own counts, so
+`system.query_log` cannot tell its statements apart there."""
 
 from __future__ import annotations
 
@@ -12,9 +17,11 @@ from typing import Any
 import httpx
 import pytest
 
+from server.auth import revocation
 from server.core import ch
 from server.core.schema import preflight
 from server.erasure.store import census
+from server.settings import settings
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -59,8 +66,9 @@ async def test_decision_statements_reach_clickhouse_with_the_condition_cache_off
     tag = f"it.decision-reads.{secrets.token_hex(4)}"
     ch.set_query_tag(tag)
     try:
-        # A funnel that wraps itself, and a statement the caller wraps.
+        # Funnels that wrap themselves, and a statement the caller wraps.
         await census.residue_census(unique_org("floor"), "user_id", "ada", spellings=["ada"])
+        await revocation.refresh()  # under the Postgres authority, it reads Postgres
         with ch.decision_reads():
             await connected.query_all("SELECT 1", settings={"use_query_condition_cache": 1})
     finally:
@@ -73,4 +81,6 @@ async def test_decision_statements_reach_clickhouse_with_the_condition_cache_off
         parameters={"tag": tag},
     ).result_rows
     assert len(rows) > 1, rows
+    if settings.storage_authority != "postgres":
+        assert any("loom.revoked_tokens" in query for query, _ in rows), rows
     assert [query for query, cache in rows if cache != "0"] == []

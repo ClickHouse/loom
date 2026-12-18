@@ -472,14 +472,9 @@ def own_write_reads() -> Iterator[None]:
         yield
 
 
-# Decision statements: a statement whose answer decides access, erasure or existence (a
-# revocation or grant load, a mirror's permission check, a retirement listing, the
-# erasure residue census). The query condition cache can record granules as matching no
-# row after a JOIN or a filter above LIMIT, so a later statement with the same condition
-# skips them: a short answer there admits a revoked token or passes an erasure with rows
-# live. Other reads keep the cache. `query_settings` reads the variable as each statement
-# is built, so a task that sets it marks its later statements, and tasks spawned inside a
-# `decision_reads()` block inherit it. A sequential read is a decision read only inside one.
+# Whether this task's statements are decision statements (docs/architecture/clickhouse.md,
+# "Decision statements"). `query_settings` reads it as each statement is built, so tasks
+# spawned inside a `decision_reads()` block inherit it; a sequential read is no decision read.
 decision_reads_var: ContextVar[bool] = ContextVar("ch_decision_reads", default=False)
 
 
