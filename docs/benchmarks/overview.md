@@ -52,6 +52,11 @@ A time bar of the `fifth` size is one fifth of the full bar plus 150 ms, and a b
 rows or bytes follows the size's own counts. The `hit-read` leg's 15 ms holds at both
 sizes: reading the hits' documents does not grow with the corpus.
 
+Its `permissioned` leg measures permission-filtered search on a mirror at four reader
+shares on two access models, measures each remedy for it, and picks one remedy per reader
+class by a fixed rule ([permission-filtered search](./results.md#permission-filtered-search)).
+It needs a server with auth on, and real vectors from a listed corpus to be evidence.
+
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)
 (a testbed that runs Loom beside other methods) are external harnesses with Loom plugged
