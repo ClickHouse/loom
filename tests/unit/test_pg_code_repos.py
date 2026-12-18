@@ -675,7 +675,7 @@ async def test_the_name_in_use_check_reads_live_entries_from_the_head(
     assert heads == {pg_code_repos.TABLE}
     assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch, heads=heads)
     (statement,) = ch.sent
-    assert "loom.code_repos" not in statement and "loom.knowledge_sources" in statement
+    assert "loom.code_repos" not in statement and "loom.namespace_grants" in statement
 
 
 async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(
