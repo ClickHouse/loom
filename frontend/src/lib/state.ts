@@ -180,8 +180,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the draft reviewed over
   // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
-  // it shows (`?collection=`, or `?place=all`), whether its Sources section is open
-  // (`?sources=open`), whether its document check is open (`?checks=1`), how a connection
+  // it shows (`?collection=`, or `?place=all`), whether its Sources panel is open
+  // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
+  // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
   // once and drops), the list's date range (`from`, `to`) and the filter row of its
   // passage search (the `passage_` keys).
@@ -193,6 +194,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "collection",
     "place",
     "sources",
+    "sources_tab",
     "checks",
     "worker_account",
     "from",
@@ -284,13 +286,16 @@ export function collectionLinkView(view: View | null): View | null {
 }
 
 /** How a navigation goes. `query`: the keys the destination opens on (`{ seed }` for a
- *  walk), in place of the ones the current URL carries.
+ *  walk), in place of the ones the current URL carries. `changes`: changes to the keys the
+ *  destination owns, over the current URL's (a null value drops its key); the rest stay,
+ *  and on the page in view a read of the past too. A `doc` it keeps opens nothing again.
  *  `back`: what the person left, when the jump offers a way back to it ("memory
  *  api/rate-limit") — the destination shows "Back to <back>". `focusKey`: the element Back
  *  focuses when it is not the focused one. `note`: what the arrival says, in place of the
  *  page's title. */
 export interface NavOptions {
   query?: Record<string, string>;
+  changes?: Record<string, string | null>;
   back?: string;
   focusKey?: string;
   note?: string;
@@ -302,17 +307,19 @@ export interface NavOptions {
 }
 
 /** The two times of a read of the past (`PastTimeControl`). The address a page boots on
- *  keeps them, so a reload and a copied link show the same read; a navigation to another
- *  page starts on today. */
+ *  keeps them, and so does a change of the page's own keys (`NavOptions.changes`), so a
+ *  reload, a copied link and a toggle on the page show the same read; a navigation to
+ *  another page starts on today. */
 const PAST_TIME_KEYS: readonly string[] = ["known_as_of", "as_of"];
 
 /** The URL for `v`: the page's namespace, then with `query` exactly those keys, else only
- *  the current query keys `v` owns and those in `also`. */
+ *  the current query keys `v` owns and those in `also`, with `changes` applied. */
 export function navigationHref(
   v: View,
   query?: Record<string, string>,
   namespace?: string,
   also: readonly string[] = [],
+  changes: Record<string, string | null> = {},
 ): string {
   const want = viewHref(v);
   if (typeof window === "undefined") return want;
@@ -323,6 +330,10 @@ export function navigationHref(
       const value = current.get(key);
       if (value != null) kept.set(key, value);
     }
+  }
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === null) kept.delete(key);
+    else kept.set(key, value);
   }
   if (v === "setup" && kept.get("tab") === DEFAULT_SETTINGS_TAB) kept.delete("tab");
   const qs = withNamespace(kept, namespace);
@@ -344,7 +355,8 @@ export function loadHref(v: View, query?: Record<string, string>, namespace?: st
  *  focus, the open memory) so Back can restore it; skipped for a no-op. */
 function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   if (typeof window === "undefined") return;
-  const want = navigationHref(v, opts.query, opts.namespace, remember ? [] : PAST_TIME_KEYS);
+  const also = !remember || (opts.changes && useStore.getState().view === v) ? PAST_TIME_KEYS : [];
+  const want = navigationHref(v, opts.query, opts.namespace, also, opts.changes);
   if (window.location.pathname + window.location.search === want) return;
   // Boot (`remember` off) only rewrites the address it arrived at, and the entry keeps
   // its state.
@@ -430,10 +442,9 @@ export const SWITCH_CLEARS = [
   "candidate",
   // A disputed name is one namespace's.
   "term",
-  // The Library's open Sources section lists one namespace's sources, its open Checks one
-  // namespace's findings, and how a connection of a worker account ended is about one
-  // namespace's collection.
-  "sources",
+  // The Library's open Checks list one namespace's findings, and how a connection of a
+  // worker account ended is about one namespace's collection. Its Sources panel stays open
+  // across a switch and lists the new namespace's sources.
   "checks",
   "worker_account",
   ...HANDOFF_QUERY_KEYS,

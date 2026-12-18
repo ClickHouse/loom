@@ -1265,12 +1265,6 @@ export interface ReviewCounts {
   backlog?: ConflictBacklog | null;
 }
 
-/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
- *  from a replica a release behind, which answers no `open_conflicts`; null when it says
- *  neither. */
-export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
-  r.open_conflicts ?? r.total ?? null;
-
 export interface ConflictSourceCounts {
   plugin_captured: number;
   caller_written: number;

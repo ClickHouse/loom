@@ -32,6 +32,17 @@ const base: NamespaceInfo = {
   daily_cost_cap_usd: 5,
   visibility: "public",
   requires_approval: false,
+  // The rest of what a current server returns, so a test that leaves out the mode reads a
+  // server that serves every field but that one.
+  captured_conflict_policy: "manual_review",
+  daily_user_cost_cap_usd: 0,
+  budget_alert_inbox: "",
+  join_policy: "inherit",
+  capture_generation_io: null,
+  proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
+  coverage_sweep: null,
+  user_corrections: null,
+  review_policy: "off",
   created_at: "",
   updated_at: "",
 };
@@ -129,7 +140,6 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("NamespaceSettingsDialog curator mode", () => {
   it.each([
-    [{}, OFF],
     [{ curator_mode: null }, OFF],
     [{ curator_mode: "off" }, OFF],
     [{ curator_mode: "findings" }, FINDINGS],
@@ -140,6 +150,15 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect(control).toBeEnabled();
     expect(control).toHaveAccessibleDescription(/It calls no model and changes no fact\./);
     expect(control).toHaveAccessibleDescription(/only where the operator of this deployment has turned the curator on/);
+  });
+
+  // Fails when a server that does not serve the mode gets a control that sends it.
+  it("shows Off, read-only, from a server that does not return the mode", async () => {
+    await open({});
+    const control = screen.getByLabelText("Curator");
+    expect(control).toHaveTextContent(OFF);
+    expect(control).toBeDisabled();
+    expect(screen.getByText("This server does not serve this setting yet.")).toBeInTheDocument();
   });
 
   it("saves the mode with the other fields intact", async () => {

@@ -383,11 +383,12 @@ A source added from a person's **My files** is always reported with **Open**.
 
 The dashboard words who reads a source's copies from the server's `access_rule`
 ([who reads a source's copies](#who-reads-a-sources-copies)) and states no rule of its
-own. A source's details show the policy, one line per limit, how a token that is no
-person reads where the provider's permissions decide, and whether Loom keeps a copy and
-imports later matches, each only when the answer carries it; the verified owner of a
-connected source that is served also reads there that their own searches get live results from the
-provider. In Add a source, the Account choice says that everyone who can see the place
+own. The **Access** section of a source's details shows the place's administrator the
+policy, one line per limit and how a token that is no person reads where the provider's
+permissions decide; **Overview** shows every reader whether Loom keeps a copy and imports
+later matches, each only when the answer carries it, and the verified owner of a connected
+source that is served also reads there that their own searches get live results from the
+provider. The source list's **Who reads** column gives the policy in a few words. In Add a source, the Account choice says that everyone who can see the place
 reads a shared credential's copies, and that a connected account's rule depends on the
 provider and the account. Check's answer states the rule, shown under the check's
 result, and Add also stays off until that answer carries a policy the dashboard words
