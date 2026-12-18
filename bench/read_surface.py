@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import math
@@ -46,8 +47,8 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from functools import cached_property
@@ -86,6 +87,7 @@ from bench.agent_loop import (
     ToolOutcome,
     observed_cost_usd,
     run_loop,
+    spend_cap,
 )
 from bench.goal_records import (
     RUN_FILES,
@@ -120,6 +122,7 @@ from bench.trace_decompose import (
     _est,
     decompose_call,
 )
+from server.core.ch_names import SCHEMA, physical, qualify
 from server.core.naming import DECLARED_ID
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
 
@@ -148,7 +151,7 @@ A5_MAIN_TOOLS_MAX: Final = 5
 DEFAULT_HOLD_OUT: Final = 0.3
 AA_SHARE: Final = 0.2  # the A/A sample: B again on this share of the items
 ITEM_ID_MAX: Final = 64  # so `<run>:<item>:<arm>:<trial>` stays a declared id
-PLAN_VERSION: Final = 1
+PLAN_VERSION: Final = 2
 # Planning bounds per request, not measurements: an agent request's prompt, a judge call's
 # prompt, and the calibration probes the label step judges (known-correct and as many
 # known-wrong).
@@ -1160,15 +1163,16 @@ FAILURES_PRINTED: Final = 5
 JUDGE_QUESTION_TYPE: Final = "multi-session"
 NO_ANSWER_EXPLANATION: Final = "The sources this agent reads do not hold the answer."
 LEDGER_COLUMNS_SQL: Final = (
-    "SELECT count() FROM system.columns WHERE database = 'loom' AND table = 'agent_events' "
+    "SELECT count() FROM system.columns WHERE database = {db:String} AND table = 'agent_events' "
     "AND name IN ('prompt_id', 'tool_call_id')"
 )
+# Every namespace of the org: a row outside the corpus namespace fails its call's proof
+# with its namespace, rather than reading as missing.
 LEDGER_SQL: Final = """
 SELECT toString(ts, 'UTC') AS ts_text, request_id, prompt_id, tool_call_id, operation, namespace,
        success, error_code, toFloat64(upstream_cost_usd) AS upstream_cost_usd, args
 FROM loom.agent_events
 WHERE org = {org:String}
-  AND namespace IN {namespaces:Array(String)}
   AND ts >= {since:DateTime64(3, 'UTC')}
   AND startsWith(prompt_id, {run_prefix:String})
   AND kind = 'request'
@@ -1197,33 +1201,33 @@ def open_clickhouse() -> Any:
 
 
 def ledger_check(connect: Callable[[], Any]) -> tuple[Any, list[str]]:
-    """(the ClickHouse client, refusal lines): the Loom proofs need a ledger that records
-    each call's prompt and tool-call ids, so a run without one refuses before it spends."""
+    """(the ClickHouse client, []), or (None, refusal lines) with the client closed: the
+    Loom proofs need a ledger that records each call's prompt and tool-call ids, so a run
+    without one refuses before it spends."""
+    ch = None
     try:
         ch = connect()
-        found = ch.query(LEDGER_COLUMNS_SQL).result_rows[0][0]
-    except Exception as e:  # noqa: BLE001 — any client or network failure refuses the run
-        return None, [
-            "run: ledger proofs read the bench server's ClickHouse; set LOOM_CH_* to it: "
-            + _error_text(e)
-        ]
-    if found != 2:
-        return ch, [
+        found = ch.query(LEDGER_COLUMNS_SQL, parameters={"db": physical(SCHEMA)}).result_rows
+        if found[0][0] == 2:
+            return ch, []
+        line = (
             "run: the bench server's ledger has no prompt_id and tool_call_id columns; run "
             "against a build that records them"
-        ]
-    return ch, []
+        )
+    except Exception as e:  # noqa: BLE001 — any client or network failure refuses the run
+        line = "run: ledger proofs read the bench server's ClickHouse; set LOOM_CH_* to it: "
+        line += _error_text(e)
+    if ch is not None:
+        ch.close()
+    return None, [line]
 
 
-def ledger_rows(
-    ch: Any, *, org: str, namespaces: Collection[str], since: datetime, run_id: str, cap: int
-) -> list[LedgerRow]:
+def ledger_rows(ch: Any, *, org: str, since: datetime, run_id: str, cap: int) -> list[LedgerRow]:
     """The run's ledger rows: every request row under the run's prompt ids, at most `cap`."""
     result = ch.query(
-        LEDGER_SQL,
+        qualify(LEDGER_SQL),
         parameters={
             "org": org,
-            "namespaces": sorted(namespaces),
             "since": since.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
             "run_prefix": f"{run_id}:",
             "cap": cap,
@@ -1394,6 +1398,7 @@ async def run_trials(
     """(the trials that ran, how many the spend cap withheld). Each trial reserves its
     high estimate before it starts and settles its observed cost when it ends; the first
     reservation the cap refuses stops the scheduling."""
+    cap = spend_cap(spend.cap, None, ())
     slots = asyncio.Semaphore(concurrency)
     trials: list[Trial] = []
 
@@ -1411,17 +1416,10 @@ async def run_trials(
             key = f"{run.run_id}:{item.id}:{arm}:{trial}"
             if not spend.reserve(key, trial_high_usd):
                 slots.release()
-                print(_withheld_line(key, trial_high_usd, spend), file=sys.stderr)
+                print(cap.withheld_line(key, trial_high_usd, spend.left), file=sys.stderr)
                 return trials, len(units) - n
             group.create_task(one(item, arm, trial, key))
     return trials, 0
-
-
-def _withheld_line(key: str, needed_usd: float, spend: SpendLedger) -> str:
-    return (
-        f"withheld: spend_cap ({key}): ${needed_usd:,.2f} needed, ${spend.left:,.2f} left of "
-        f"${spend.cap:,.2f}"
-    )
 
 
 # ---------------------------------------------------------------- the proofs
@@ -1524,13 +1522,14 @@ def _treatment_failures(t: TrialRecord, cohort: CohortPlan, arm: str) -> list[_F
 
 
 def _b_failures(t: TrialRecord, cohort: CohortPlan, apart: dict[str, int]) -> list[_Failure]:
-    """Arm B sends exactly the planned tools and calls no per-system read tool; its
-    residual write and lookup calls, and the writes Loom's dispatcher refused, are counted
-    apart in `apart`."""
+    """Arm B calls no per-system read tool, and the tool definitions the runner built for
+    it hash to the plan's: a check that the arm's setup and the plan agree, beside the
+    request heads that show which of them each request offered. Its residual write and
+    lookup calls, and the writes Loom's dispatcher refused, are counted apart in `apart`."""
     found: list[_Failure] = []
     if t.tools_sha256 != cohort.b_tools_sha256:
-        sent, planned = t.tools_sha256[:12], cohort.b_tools_sha256[:12]
-        found.append((None, f"its tools hash {sent}, not the plan's {planned}"))
+        built, planned = t.tools_sha256[:12], cohort.b_tools_sha256[:12]
+        found.append((None, f"its tool definitions hash {built}, not the plan's {planned}"))
     for c in t.calls:
         spec = cohort.per_system.get(c.tool)
         if spec is not None and spec["kind"] == "read":
@@ -1614,7 +1613,7 @@ def gold_text(gold: Mapping[str, Any]) -> str:
 def calibration_probes(items: Sequence[Item], seed: int) -> list[dict[str, Any]]:
     """Answers of known truth for the label judge: up to CALIBRATION_PROBES items' own
     gold answers (known correct) and, for each, another item's gold answer of the same
-    stratum that shares neither text (known wrong)."""
+    stratum, where neither normalised text contains the other (known wrong)."""
     from bench.judge_calibration import _unrelated
 
     golds = {
@@ -1810,18 +1809,22 @@ def tool_classes(cohort: CohortPlan) -> tuple[tuple[str, ToolClass], ...]:
 
 def token_parts(
     trial: Trial, model: str, counts: DefinitionCounts, spec: CohortFile
-) -> dict[str, int]:
-    """The trial's tokens by decomposition component, summed over its requests: each
-    request rebuilt from what it sent (its tools, the system prompt, the messages so far)
-    and split against its usage, whose input is the uncached share."""
+) -> tuple[dict[str, int], bool]:
+    """The trial's tokens by decomposition component, summed over its requests, and
+    whether every request's definitions were counted exactly. Each request is rebuilt
+    from what it sent (its tools, the system prompt, the messages so far) and split
+    against its usage, whose input is the uncached share."""
     parts = dict.fromkeys(COMPONENTS, 0)
     definitions = trial.setup.definitions
+    messages, ends = _messages(trial.result.messages)
+    exact = bool(trial.result.heads)
     for head, usage in zip(trial.result.heads, trial.result.requests, strict=True):
         sent = [definitions.get(n) or {"name": n} for n in head.offered]
         text = canonical_json(sent)
         digest = sha256_text(text)
         counts.count("definitions", digest, model, text)
         counts.count("system", head.system_sha256, model, trial.setup.system)
+        exact = exact and counts.exact("definitions", digest, model) is not None
         call = Call(
             question=trial.record.prompt_id,
             trace_id=trial.record.prompt_id,
@@ -1837,18 +1840,21 @@ def token_parts(
             definitions_hash=digest,
             definitions=tuple((str(d["name"]), _est(canonical_json(d))) for d in sent),
             system_tokens=_est(trial.setup.system),
-            messages=tuple(_messages(trial.result.messages[: head.messages])),
+            messages=tuple(messages[: ends[head.messages]]),
             system_hash=head.system_sha256,
         )
         for name, part in decompose_call(call, counts, spec).items():
             parts[name] += part.tokens
-    return parts
+    return parts, exact
 
 
-def _messages(messages: Sequence[Mapping[str, Any]]) -> Iterator[Message]:
-    """The decomposition's messages: a tool result is a tool message of its own, and the
-    rest of each message one message of its role."""
+def _messages(messages: Sequence[Mapping[str, Any]]) -> tuple[list[Message], list[int]]:
+    """The decomposition's messages, and how many of them the loop's first n messages
+    make (`ends[n]`), so each request takes a prefix of one list: a tool result is a tool
+    message of its own, and the rest of each message one message of its role."""
     names: dict[str, str] = {}
+    out: list[Message] = []
+    ends = [0]
     for m in messages:
         content = m["content"]
         blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
@@ -1859,14 +1865,16 @@ def _messages(messages: Sequence[Mapping[str, Any]]) -> Iterator[Message]:
             if b.get("type") == "tool_result":
                 text = canonical_json(b.get("content"))
                 call_id = str(b["tool_use_id"])
-                yield Message(
-                    "tool", _est(text), call_id, names.get(call_id, ""), sha256_text(text)
+                out.append(
+                    Message("tool", _est(text), call_id, names.get(call_id, ""), sha256_text(text))
                 )
             else:
                 rest.append(b)
         if rest:
             text = canonical_json(rest)
-            yield Message(str(m["role"]), _est(text), "", "", sha256_text(text))
+            out.append(Message(str(m["role"]), _est(text), "", "", sha256_text(text)))
+        ends.append(len(out))
+    return out, ends
 
 
 def build_row(
@@ -1939,8 +1947,8 @@ async def run_replay(
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """The replay, refused before any model request unless the plan passes its check
-    against the bench server's listings, the server's ledger records turn ids and the
-    recordings load. Without `--paid` it prints the estimate and stops. Exit codes: 0
+    against the bench server's listings, the recordings load and the server's ledger
+    records turn ids. Without `--paid` it prints the estimate and stops. Exit codes: 0
     every proof passed, 1 one failed, 2 refused, 3 the spend cap withheld work."""
     plan = _read_json(args.plan, "plan")
     if not isinstance(plan, dict):
@@ -1961,9 +1969,6 @@ async def run_replay(
         )
     if lines:
         return _refused(lines)
-    ch, lines = ledger_check(connect)
-    if lines:
-        return _refused(lines)
     tools = {name: {t.name: t for t in cohorts[name].per_system} for name in plan["cohorts"]}
     try:
         recordings = {
@@ -1972,52 +1977,58 @@ async def run_replay(
     except RecordingError as e:
         return _refused([str(e)])
     by_id = {it.id: it for it in items}
-    planned = [by_id[i] for i in plan["items"]]
     aa_items = set(plan["aa_items"])
     units = [
         (item, arm, trial)
         for trial in range(1, plan["trials"] + 1)
-        for item in planned
+        for item in (by_id[i] for i in plan["items"])
         for arm in plan["arms"]
         if arm != "aa" or item.id in aa_items
     ]
-    if not args.paid:
-        low, high = plan["estimate_usd"]
-        per_arm = Counter(arm for _, arm, _ in units)
-        print(f"run: plan {plan_sha256(plan)[:12]} checked; estimate ${low:,.2f} to ${high:,.2f}")
-        print("run: trials per arm: " + ", ".join(f"{a} {per_arm[a]}" for a in plan["arms"]))
-        print(
-            f"run: dry; add --paid to spend up to ${plan['budget_usd']:,.2f} (the owner's approval)"
-        )
-        return 0
-    if lines := _key_lines(plan["model"], plan["judge"]["model"]):
+    ch, lines = ledger_check(connect)
+    if lines:
         return _refused(lines)
-    out: Path = args.out
-    if (out / RUN_FILES["trials"]).exists():
-        return _refused([f"run: {out} holds a run already; pick another --out"])
-    (out / RUN_FILES["transcripts"]).mkdir(parents=True, exist_ok=True)
-    (out / RUN_FILES["plan"]).write_bytes(args.plan.read_bytes())
-    started = datetime.now(UTC)
-    run_id = f"rs-{plan_sha256(plan)[:12]}-{started:%Y%m%d%H%M%S}"
-    with (out / RUN_FILES["spend"]).open("a", encoding="utf-8") as journal:
-        spend = SpendLedger(plan["budget_usd"], journal=journal)
-        return await _paid(
-            args,
-            plan,
-            load_plan(args.plan),
-            cohorts,
-            recordings,
-            units,
-            spend,
-            run_id,
-            started,
-            org,
-            token,
-            ch,
-            transport=transport,
-            sleep=sleep,
-            clock=clock,
-        )
+    with contextlib.closing(ch):
+        if not args.paid:
+            low, high = plan["estimate_usd"]
+            per_arm = Counter(arm for _, arm, _ in units)
+            print(
+                f"run: plan {plan_sha256(plan)[:12]} checked; estimate ${low:,.2f} to ${high:,.2f}"
+            )
+            print("run: trials per arm: " + ", ".join(f"{a} {per_arm[a]}" for a in plan["arms"]))
+            print(
+                f"run: dry; add --paid to spend up to ${plan['budget_usd']:,.2f} "
+                "(the owner's approval)"
+            )
+            return 0
+        if lines := _key_lines(plan["model"], plan["judge"]["model"]):
+            return _refused(lines)
+        out: Path = args.out
+        # A run that stopped partway leaves its spend journal: a second run into the folder
+        # would start its spend from zero and mix the two runs' records.
+        if any((out / name).exists() for name in RUN_FILES.values()):
+            return _refused([f"run: {out} holds a run already; pick another --out"])
+        (out / RUN_FILES["transcripts"]).mkdir(parents=True, exist_ok=True)
+        (out / RUN_FILES["plan"]).write_bytes(args.plan.read_bytes())
+        started = datetime.now(UTC)
+        with (out / RUN_FILES["spend"]).open("a", encoding="utf-8") as journal:
+            paid = _Paid(
+                args=args,
+                raw_plan=plan,
+                plan=load_plan(args.plan),
+                cohorts=cohorts,
+                recordings=recordings,
+                units=units,
+                spend=SpendLedger(plan["budget_usd"], journal=journal),
+                run_id=f"rs-{plan_sha256(plan)[:12]}-{started:%Y%m%d%H%M%S}",
+                started=started,
+                org=org,
+                token=token,
+                ch=ch,
+                sleep=sleep,
+                clock=clock,
+            )
+            return await _paid(paid, transport)
 
 
 def _refused(lines: Sequence[str]) -> int:
@@ -2040,31 +2051,37 @@ def _judge_key() -> str:
     return os.environ.get("BENCH_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
 
 
-async def _paid(
-    args: argparse.Namespace,
-    raw_plan: Mapping[str, Any],
-    plan: Plan,
-    cohorts: Mapping[str, Cohort],
-    recordings: Mapping[str, Mapping[str, Recording]],
-    units: Sequence[tuple[Item, str, int]],
-    spend: SpendLedger,
-    run_id: str,
-    started: datetime,
-    org: str,
-    token: str,
-    ch: Any,
-    *,
-    transport: httpx.AsyncBaseTransport | None,
-    sleep: Callable[[float], Awaitable[None]],
-    clock: Callable[[], float],
-) -> int:
-    """The paid run: trials, the ledger wait, the proofs, then labels and rows."""
-    out: Path = args.out
-    limits = LoopLimits()
+@dataclass
+class _Paid:
+    """What the phases of a paid run share: its plan and inputs, its units of work, its
+    spend ledger, its ids and the bench server's ClickHouse."""
+
+    args: argparse.Namespace
+    raw_plan: Mapping[str, Any]
+    plan: Plan
+    cohorts: Mapping[str, Cohort]
+    recordings: Mapping[str, Mapping[str, Recording]]
+    units: Sequence[tuple[Item, str, int]]
+    spend: SpendLedger
+    run_id: str
+    started: datetime
+    org: str
+    token: str
+    ch: Any
+    sleep: Callable[[float], Awaitable[None]]
+    clock: Callable[[], float]
+    limits: LoopLimits = field(default_factory=LoopLimits)
+
+    @property
+    def out(self) -> Path:
+        return Path(self.args.out)
+
+
+async def _paid(p: _Paid, transport: httpx.AsyncBaseTransport | None) -> int:
+    """The paid run: the trials, the ledger wait, every proof, the labels, then the rows."""
     key = os.environ.get("ANTHROPIC_API_KEY", "")
     plain_headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
     technique_headers = {**plain_headers, **claude_code()["request"]["headers"]}
-    loom_cohorts = {item.cohort for item, arm, _ in units if arm in LOOM_ARMS}
     async with (
         httpx.AsyncClient(transport=transport, timeout=120.0) as loom,
         httpx.AsyncClient(transport=transport, timeout=300.0, headers=plain_headers) as plain,
@@ -2074,154 +2091,206 @@ async def _paid(
         # The judge's own client: its request carries only its provider's key.
         httpx.AsyncClient(transport=transport, timeout=300.0) as judging,
     ):
-        sessions = {}
-        for name in sorted(loom_cohorts):
-            client = raw_plan["cohorts"][name]["client"]
-            sessions[name] = McpSession(
-                loom,
-                args.base_url,
-                token,
-                name="read-surface",
-                endpoint_query=client["endpoint_query"],
-                headers=client["headers"],
-            )
-        run = _Run(
-            run_id=run_id,
-            model=plan.model,
-            cohorts=cohorts,
-            recorded={
-                name: RecordedDispatcher(
-                    recordings[name],
-                    tools={t.name: t for t in cohorts[name].per_system},
-                    sleep=sleep,
-                )
-                for name in recordings
-            },
-            sessions=sessions,
-            plain=plain,
-            techniques=techniques,
-            model_sem=asyncio.Semaphore(args.concurrency),
-            limits=limits,
-            transcripts=out / RUN_FILES["transcripts"],
-        )
-        trial_high = limits.model_turns * turn_cost_usd(
-            plan.model, input_tokens=PROMPT_TOKENS_HIGH, output_tokens=limits.max_tokens
-        )
         try:
-            for session in sessions.values():
-                await session.open()
-            trials, withheld = await run_trials(run, units, spend, trial_high, args.concurrency)
+            trials, withheld = await _trials(p, _run_state(p, loom, plain, techniques))
         except ExceptionGroup as group:
-            refused = group.subgroup(httpx.HTTPStatusError)
-            if refused is None:
-                raise
-            e = refused.exceptions[0]
-            assert isinstance(e, httpx.HTTPStatusError)
-            return _refused(
-                [
-                    f"run: the model API refused a request ({e.response.status_code}): "
-                    f"{e.response.text[:400]}"
-                ]
-            )
-        finally:
-            for session in sessions.values():
-                await session.close()
-        trials.sort(key=lambda t: (t.record.trial, t.record.case_id, ARMS.index(t.record.arm)))
-        write_jsonl(out / RUN_FILES["trials"], (t.record for t in trials))
-        # Then the ledger: every Loom call that reached the server owns one row.
-        expected = sum(c.forwarded for t in trials for c in t.record.calls)
-        cap = len(trials) * limits.tool_calls + 1
-        namespaces = {c.corpus_namespace for c in plan.cohorts}
-        since = started - timedelta(seconds=LEDGER_LOOKBACK_S)
-        ledger = await await_ledger(
-            lambda: ledger_rows(
-                ch, org=org, namespaces=namespaces, since=since, run_id=run_id, cap=cap
-            ),
-            expected,
-            sleep=sleep,
-            clock=clock,
-        )
-        write_jsonl(out / RUN_FILES["ledger"], ledger)
+            return _refused([_model_refusal(group)])
+        ledger, capped = await _ledger(p, trials)
         by_prompt: dict[str, list[LedgerRow]] = {}
         for row in ledger:
             by_prompt.setdefault(row.prompt_id, []).append(row)
-        scheduled = dict.fromkeys((item.cohort, arm) for item, arm, _ in units)
-        proofs = {
-            (name, arm): prove_arm(
-                plan.cohort(name),
-                arm,
-                [t.record for t in trials if (t.record.cohort, t.record.arm) == (name, arm)],
-                by_prompt,
-                capped=len(ledger) >= cap,
-            )
-            for name, arm in scheduled
-        }
-        # Every proof prints before any score: no number of an arm whose proof failed.
-        for (name, arm), proof in proofs.items():
-            arm_trials = [
-                t.record for t in trials if (t.record.cohort, t.record.arm) == (name, arm)
-            ]
-            print("\n".join(proof_lines(proof, arm_trials)))
-        proved = {k for k, p in proofs.items() if p.proved}
+        proofs = _proofs(p, trials, by_prompt, capped)
         judge = _Judge(
-            judging, plan.judge_model, _judge_key(), spend, asyncio.Semaphore(args.concurrency)
+            judging,
+            p.plan.judge_model,
+            _judge_key(),
+            p.spend,
+            asyncio.Semaphore(p.args.concurrency),
         )
-        labels = await label_trials(judge, trials, proved)
-        if labels:
-            planned = list({item.id: item for item, _, _ in units}.values())
-            calibration = await calibrate(judge, planned, int(raw_plan["seed"]))
-            (out / RUN_FILES["calibration"]).write_text(json.dumps(calibration, indent=2) + "\n")
-    failed = {pid for pid, label in labels.items() if label is None}
-    if failed:
-        trials = [
-            replace(t, record=replace(t.record, broken="judge_failure"))
-            if t.record.prompt_id in failed
-            else t
-            for t in trials
-        ]
-        write_jsonl(out / RUN_FILES["trials"], (t.record for t in trials))
-        for t in trials:
-            if t.record.prompt_id in failed:
-                p = proofs[(t.record.cohort, t.record.arm)]
-                proofs[(t.record.cohort, t.record.arm)] = replace(
-                    p,
-                    broken={
-                        **p.broken,
-                        t.record.case_id: p.broken.get(t.record.case_id, "judge_failure"),
-                    },
-                )
-    write_proofs(out / RUN_FILES["proofs"], proofs.values())
-    rows: dict[bool, list[Row]] = {True: [], False: []}
-    with httpx.Client(timeout=COUNT_TIMEOUT_S) as count_client:
-        counts = DefinitionCounts(args.count_endpoint, count_client)
-        for t in trials:
-            cohort = plan.cohort(t.record.cohort)
-            spec = CohortFile(
-                version=1,
-                cohorts=(),
-                tool_classes=tool_classes(cohort),
-                input_includes_cache="false",
-            )
-            rows[t.record.arm == "aa"].append(
-                build_row(
-                    t,
-                    cohort,
-                    by_prompt.get(t.record.prompt_id, ()),
-                    parts=token_parts(t, plan.model, counts, spec),
-                    exact_definitions=counts.asks and not counts.failures,
-                    label=labels.get(t.record.prompt_id) or "",
-                )
-            )
-    write_jsonl(out / RUN_FILES["rows"], rows[False])
-    write_jsonl(out / RUN_FILES["aa_rows"], rows[True])
-    print(f"run: {out} written; spent ${spend.spent:,.2f} of ${spend.cap:,.2f}")
+        labels = await _labels(p, judge, trials, proofs)
+    if any(label is None for label in labels.values()):
+        trials = _judge_failures(trials, proofs, labels)
+        write_jsonl(p.out / RUN_FILES["trials"], (t.record for t in trials))
+    write_proofs(p.out / RUN_FILES["proofs"], proofs.values())
+    await asyncio.to_thread(_write_rows, p, trials, by_prompt, labels)
+    print(f"run: {p.out} written; spent ${p.spend.spent:,.2f} of ${p.spend.cap:,.2f}")
     if withheld or judge.withheld:
         print(
             f"run: the spend cap withheld {withheld} trials and {judge.withheld} judge calls",
             file=sys.stderr,
         )
         return 3
-    return 0 if len(proved) == len(proofs) else 1
+    return 0 if all(proof.proved for proof in proofs.values()) else 1
+
+
+def _run_state(
+    p: _Paid, loom: httpx.AsyncClient, plain: httpx.AsyncClient, techniques: httpx.AsyncClient
+) -> _Run:
+    """What the trials share: a recorded dispatcher per cohort, an MCP session per cohort
+    with a Loom arm, and the model clients."""
+    sessions = {}
+    for name in sorted({item.cohort for item, arm, _ in p.units if arm in LOOM_ARMS}):
+        client = p.raw_plan["cohorts"][name]["client"]
+        sessions[name] = McpSession(
+            loom,
+            p.args.base_url,
+            p.token,
+            name="read-surface",
+            endpoint_query=client["endpoint_query"],
+            headers=client["headers"],
+        )
+    return _Run(
+        run_id=p.run_id,
+        model=p.plan.model,
+        cohorts=p.cohorts,
+        recorded={
+            name: RecordedDispatcher(
+                recorded, tools={t.name: t for t in p.cohorts[name].per_system}, sleep=p.sleep
+            )
+            for name, recorded in p.recordings.items()
+        },
+        sessions=sessions,
+        plain=plain,
+        techniques=techniques,
+        model_sem=asyncio.Semaphore(p.args.concurrency),
+        limits=p.limits,
+        transcripts=p.out / RUN_FILES["transcripts"],
+    )
+
+
+async def _trials(p: _Paid, run: _Run) -> tuple[list[Trial], int]:
+    """Every trial the spend cap lets run, in plan order and written to the run folder,
+    and how many the cap withheld."""
+    trial_high = p.limits.model_turns * turn_cost_usd(
+        p.plan.model, input_tokens=PROMPT_TOKENS_HIGH, output_tokens=p.limits.max_tokens
+    )
+    try:
+        for session in run.sessions.values():
+            await session.open()
+        trials, withheld = await run_trials(run, p.units, p.spend, trial_high, p.args.concurrency)
+    finally:
+        for session in run.sessions.values():
+            await session.close()
+    trials.sort(key=lambda t: (t.record.trial, t.record.case_id, ARMS.index(t.record.arm)))
+    write_jsonl(p.out / RUN_FILES["trials"], (t.record for t in trials))
+    return trials, withheld
+
+
+def _model_refusal(group: ExceptionGroup) -> str:
+    """The line for a request the model API refused, which every trial would meet alike;
+    any other failure raises again."""
+    refused = group.subgroup(httpx.HTTPStatusError)
+    if refused is None:
+        raise group
+    e = refused.exceptions[0]
+    assert isinstance(e, httpx.HTTPStatusError)
+    return (
+        f"run: the model API refused a request ({e.response.status_code}): {e.response.text[:400]}"
+    )
+
+
+async def _ledger(p: _Paid, trials: Sequence[Trial]) -> tuple[list[LedgerRow], bool]:
+    """The run's ledger rows once every forwarded call's row landed or the wait ended,
+    written to the run folder, and whether the read hit its cap."""
+    expected = sum(c.forwarded for t in trials for c in t.record.calls)
+    cap = len(trials) * p.limits.tool_calls + 1
+    since = p.started - timedelta(seconds=LEDGER_LOOKBACK_S)
+    rows = await await_ledger(
+        lambda: ledger_rows(p.ch, org=p.org, since=since, run_id=p.run_id, cap=cap),
+        expected,
+        sleep=p.sleep,
+        clock=p.clock,
+    )
+    write_jsonl(p.out / RUN_FILES["ledger"], rows)
+    return rows, len(rows) >= cap
+
+
+def _proofs(
+    p: _Paid,
+    trials: Sequence[Trial],
+    by_prompt: Mapping[str, Sequence[LedgerRow]],
+    capped: bool,
+) -> dict[tuple[str, str], Proof]:
+    """One proof per scheduled (cohort, arm), each printed, with a proved arm's figures,
+    before any label or score."""
+    by_arm: dict[tuple[str, str], list[TrialRecord]] = {}
+    for t in trials:
+        by_arm.setdefault((t.record.cohort, t.record.arm), []).append(t.record)
+    proofs = {}
+    for name, arm in dict.fromkeys((item.cohort, arm) for item, arm, _ in p.units):
+        records = by_arm.get((name, arm), [])
+        proof = prove_arm(p.plan.cohort(name), arm, records, by_prompt, capped=capped)
+        print("\n".join(proof_lines(proof, records)))
+        proofs[name, arm] = proof
+    return proofs
+
+
+async def _labels(
+    p: _Paid, judge: _Judge, trials: Sequence[Trial], proofs: Mapping[tuple[str, str], Proof]
+) -> dict[str, str | None]:
+    """The labels of the proved arms' trials and, when any was graded, the judge's
+    calibration, written to the run folder."""
+    labels = await label_trials(judge, trials, {k for k, proof in proofs.items() if proof.proved})
+    if labels:
+        planned = list({item.id: item for item, _, _ in p.units}.values())
+        calibration = await calibrate(judge, planned, int(p.raw_plan["seed"]))
+        (p.out / RUN_FILES["calibration"]).write_text(json.dumps(calibration, indent=2) + "\n")
+    return labels
+
+
+def _judge_failures(
+    trials: Sequence[Trial],
+    proofs: dict[tuple[str, str], Proof],
+    labels: Mapping[str, str | None],
+) -> list[Trial]:
+    """The trials, with each one the judge could not grade a broken run in its record and
+    in its arm's proof, where an earlier reason for its case stands."""
+    marked = []
+    for t in trials:
+        r = t.record
+        if labels.get(r.prompt_id, "") is not None:
+            marked.append(t)
+            continue
+        marked.append(replace(t, record=replace(r, broken="judge_failure")))
+        proof = proofs[r.cohort, r.arm]
+        proofs[r.cohort, r.arm] = replace(
+            proof, broken={r.case_id: "judge_failure", **proof.broken}
+        )
+    return marked
+
+
+def _write_rows(
+    p: _Paid,
+    trials: Sequence[Trial],
+    by_prompt: Mapping[str, Sequence[LedgerRow]],
+    labels: Mapping[str, str | None],
+) -> None:
+    """rows.jsonl, and the A/A arm's aa_rows.jsonl: one row per trial. Counting the
+    definitions asks `--count-endpoint` synchronously, so the run calls this in a thread."""
+    specs = {
+        c.cohort: CohortFile(
+            version=1, cohorts=(), tool_classes=tool_classes(c), input_includes_cache="false"
+        )
+        for c in p.plan.cohorts
+    }
+    rows: list[Row] = []
+    aa_rows: list[Row] = []
+    with httpx.Client(timeout=COUNT_TIMEOUT_S) as count_client:
+        counts = DefinitionCounts(p.args.count_endpoint, count_client)
+        for t in trials:
+            r = t.record
+            parts, exact = token_parts(t, p.plan.model, counts, specs[r.cohort])
+            row = build_row(
+                t,
+                p.plan.cohort(r.cohort),
+                by_prompt.get(r.prompt_id, ()),
+                parts=parts,
+                exact_definitions=exact,
+                label=labels.get(r.prompt_id) or "",
+            )
+            (aa_rows if r.arm == "aa" else rows).append(row)
+    write_jsonl(p.out / RUN_FILES["rows"], rows)
+    write_jsonl(p.out / RUN_FILES["aa_rows"], aa_rows)
 
 
 def run_run(args: argparse.Namespace) -> int:

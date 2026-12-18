@@ -1311,7 +1311,8 @@ tool definitions and system prompts exactly. The run prints each arm's proof lin
 for a proved arm its figures, before it writes the run folder
 ([method](./methodology.md#read-surface-against-per-system-tools)). It exits 0 when every
 proof passed, 1 when one failed, 2 on a refusal and 3 when the spend cap withheld
-trials or judge calls. An `--out` folder that holds a run already is refused.
+trials or judge calls. An `--out` folder that holds a run already, finished or stopped
+partway, is refused.
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic

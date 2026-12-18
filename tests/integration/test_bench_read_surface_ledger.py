@@ -44,9 +44,7 @@ async def test_declared_prompt_and_tool_call_ids_reach_the_ledger(
             await session.close()
 
     def read() -> list[LedgerRow]:
-        return rs.ledger_rows(
-            ch_client, org=ORG, namespaces={ns}, since=since, run_id=run_id, cap=10
-        )
+        return rs.ledger_rows(ch_client, org=ORG, since=since, run_id=run_id, cap=10)
 
     async def both() -> list[LedgerRow] | None:
         rows = read()
@@ -60,7 +58,4 @@ async def test_declared_prompt_and_tool_call_ids_reach_the_ledger(
     assert {(r.operation, r.namespace, r.success) for r in rows} == {("search.query", ns, True)}
     assert all(r.ts.endswith("Z") for r in rows)
     # Another run's prefix reads none of them.
-    assert (
-        rs.ledger_rows(ch_client, org=ORG, namespaces={ns}, since=since, run_id=run_id[:-1], cap=10)
-        == []
-    )
+    assert rs.ledger_rows(ch_client, org=ORG, since=since, run_id=run_id[:-1], cap=10) == []

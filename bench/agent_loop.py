@@ -60,8 +60,10 @@ BUDGET_MESSAGE = "Tool budget used up. Answer now from what you have found."
 TOOL_SEARCH = "ToolSearch"
 # The name the code-execution tool of a reduce path goes by; its type comes from the caller.
 CODE_EXECUTION = "code_execution"
-# Why a loop ended whose code kept calling tools past the turn cap: a broken run.
+# Why a loop ended whose code kept calling tools, or whose turn the provider kept
+# pausing, past the turn cap: a broken run.
 PENDING_AT_CAP = "programmatic calls still pending at the turn cap"
+PAUSED_AT_CAP = "the provider still paused the turn at the turn cap"
 
 # How one model request is retried: 5xx and 529 up to 6 sends and 429 up to 12 waits
 # (bench._http), a transport error up to 6 sends (`_post`); a turn with long thinking can
@@ -104,7 +106,7 @@ CALIBRATION_HIGH_USD = 2.0
 
 @dataclass(frozen=True)
 class LoopLimits:
-    tool_calls: int = 10  # Loom calls only
+    tool_calls: int = 10  # every call but a tool search
     tool_search_calls: int = 3  # shipped arms: ToolSearch, counted apart from Loom calls
     model_turns: int = 12  # the last request is the forced answer
     result_chars: int = 12_000  # a tool result's cap, about 4,000 tokens
@@ -189,8 +191,8 @@ class LoopResult:
     tool_search_calls: int
     messages: list[dict[str, Any]]  # the whole conversation, for transcripts only
     # Why the loop stopped without an answer: a model request that failed after its
-    # retries (429, 5xx, transport), or code that kept calling tools past the turn cap.
-    # The row is an error, not a wrong answer.
+    # retries (429, 5xx, transport), or code that kept calling tools, or a turn the
+    # provider kept pausing, past the turn cap. The row is an error, not a wrong answer.
     error: str = ""
     heads: list[RequestHead] = field(default_factory=list)  # one per paid request
 
@@ -226,7 +228,10 @@ async def run_loop(
     is answered with tool results alone, as the provider requires: the tool search notes
     wait for the next reply with no such call, and no request is forced while code waits
     on its calls. Code still waiting after `model_turns + 2` requests ends the loop with
-    `PENDING_AT_CAP`.
+    `PENDING_AT_CAP`. A reply the provider paused (`pause_turn`: a long code-execution
+    turn) goes back as it is, with no user message after it, and the next request
+    resumes the turn; one still paused after `model_turns + 2` requests ends the loop
+    with `PAUSED_AT_CAP`.
 
     A model request that still fails after its retries (429, 5xx, a transport error)
     ends the loop with `error` set and every request paid so far; any other HTTP error
@@ -243,14 +248,15 @@ async def run_loop(
     container = ""
     held_notes: dict[str, None] = {}
     pending = False  # the last reply's calls came from code that waits on their results
+    paused = False  # the provider paused the last reply's turn
     started = time.perf_counter()
     turn = 0
     while True:
         turn += 1
-        if pending and turn > limits.model_turns + 2:
-            error = PENDING_AT_CAP
+        if (pending or paused) and turn > limits.model_turns + 2:
+            error = PAUSED_AT_CAP if paused else PENDING_AT_CAP
             break
-        forced = not pending and (calls_left == 0 or turn >= limits.model_turns)
+        forced = not (pending or paused) and (calls_left == 0 or turn >= limits.model_turns)
         try:
             data = await _send(
                 client,
@@ -272,6 +278,9 @@ async def run_loop(
         container = str((data.get("container") or {}).get("id") or container)
         content = data.get("content") or []
         messages.append({"role": "assistant", "content": content})  # thinking blocks unchanged
+        paused = data.get("stop_reason") == "pause_turn"
+        if paused:
+            continue
         uses = [b for b in content if b.get("type") == "tool_use"]
         if forced or not uses:
             answer, limit_hit = _text_of(content), forced

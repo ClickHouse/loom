@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import hashlib
 import json
 import types
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 
+from bench.agent_arms import canonical_json
 from bench.agent_loop import RequestHead, RequestUsage
+from bench.raw_sessions import plan_sha256
 
 RUN_FILES: Final = {
     "plan": "plan.json",  # the run's plan, copied into the folder
@@ -126,7 +127,7 @@ class TrialRecord:
     model_cost_usd: float
     answer_ms: int  # the loop's wall time on the runner's monotonic clock
     listing_sha256: str  # definition_sha256 of the Loom listing offered; "" for a0 and a5
-    tools_sha256: str  # definition_sha256 of every tool the arm offers or loads, unprefixed
+    tools_sha256: str  # definition_sha256 of the tools the runner built for the arm, unprefixed
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -213,7 +214,7 @@ def load_plan(path: Path) -> Plan:
     at = _Keys(path.name)
     gate, judge = at.obj(raw, "gate"), at.obj(raw, "judge")
     return Plan(
-        plan_sha256=hashlib.sha256(_canonical(raw).encode()).hexdigest(),
+        plan_sha256=plan_sha256(raw),
         model=at.get(raw, "model"),
         prompt_sha256=at.get(raw, "system_prompt_sha256"),
         margin_pp=at.get(gate, "margin_pp", "gate"),
@@ -283,7 +284,7 @@ def read_jsonl[T](path: Path, cls: type[T]) -> list[T]:
 def write_jsonl(path: Path, records: Iterable[Any]) -> None:
     """Dataclasses as sorted-key JSON, one a line."""
     path.write_text(
-        "".join(_canonical(dataclasses.asdict(r)) + "\n" for r in records), encoding="utf-8"
+        "".join(canonical_json(dataclasses.asdict(r)) + "\n" for r in records), encoding="utf-8"
     )
 
 
@@ -301,10 +302,6 @@ def write_proofs(path: Path, proofs: Iterable[Proof]) -> None:
         json.dumps([dataclasses.asdict(p) for p in proofs], sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
     )
-
-
-def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _read_json(path: Path) -> Any:

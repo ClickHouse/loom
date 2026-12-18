@@ -415,6 +415,41 @@ async def test_code_waiting_on_calls_is_never_forced_and_ends_past_the_cap() -> 
     assert len(result.calls) == 4 and len(result.requests) == 4
 
 
+def _paused() -> httpx.Response:
+    """A reply whose long code-execution turn the provider paused."""
+    return httpx.Response(
+        200,
+        json={
+            "content": [
+                {"type": "server_tool_use", "id": "srv1", "name": "code_execution", "input": {}}
+            ],
+            "stop_reason": "pause_turn",
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+            "container": {"id": "cnt-1"},
+        },
+    )
+
+
+async def test_a_paused_turn_goes_back_as_it_is_and_the_next_request_resumes_it() -> None:
+    api = _Api(_paused(), _reply(_text("Paris.")))
+    result = await _run(api, reduce_tool_type=CODE_TYPE)
+    resumed = api.bodies[1]
+    # The paused reply is the last message sent: no user message follows it.
+    last = resumed["messages"][-1]
+    assert last["role"] == "assistant" and [b["type"] for b in last["content"]] == [
+        "server_tool_use"
+    ]
+    assert resumed["container"] == "cnt-1" and resumed["tool_choice"] == {"type": "auto"}
+    assert (result.answer, result.error, result.calls) == ("Paris.", "", [])
+
+
+async def test_a_turn_still_paused_past_the_cap_ends_the_loop() -> None:
+    api = _Api(*(_paused() for _ in range(4)))
+    result = await _run(api, limits=LoopLimits(model_turns=2), reduce_tool_type=CODE_TYPE)
+    assert [b["tool_choice"]["type"] for b in api.bodies] == ["auto"] * 4
+    assert result.error == agent_loop.PAUSED_AT_CAP and result.answer == ""
+
+
 def test_fit_result_trims_json_lists() -> None:
     hits = [{"key": f"k{i}", "text": "x" * 80} for i in range(200)]
     text = json.dumps({"query": "where", "results": hits}, indent=2)

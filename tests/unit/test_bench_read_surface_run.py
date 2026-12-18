@@ -3,7 +3,8 @@
 A run goes against one httpx.MockTransport: the model API answers each agent request
 from a per-arm script (and each judge request with a verdict), the bench server's MCP
 endpoint serves the fixture listing and keeps every call, and a fake ClickHouse answers
-the ledger read with one row per call the endpoint received. Nothing waits on a clock.
+the ledger read with one row per call the endpoint received. Nothing waits on a clock:
+only the run's own sleeps move it.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ import pytest
 
 from bench import read_surface as rs
 from bench._gate import parse_calibration
-from bench.agent_loop import LoopResult, RequestHead, SpendLedger, ToolCall
+from bench.agent_arms import canonical_json
+from bench.agent_loop import LoopResult, RequestHead, RequestUsage, SpendLedger, ToolCall
 from bench.goal_records import (
     RUN_FILES,
     CallTrace,
@@ -37,8 +39,9 @@ from bench.goal_records import (
     write_jsonl,
 )
 from bench.judge_calibration import summarize
-from bench.raw_sessions import plan_sha256
-from bench.trace_decompose import COMPONENTS
+from bench.raw_sessions import plan_sha256, sha256_text
+from bench.trace_decompose import COMPONENTS, CohortFile, DefinitionCounts
+from server.core.ch_names import SCHEMA, physical, qualify
 from tests.unit.raw_sessions_fakes import jwt
 
 FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "read_surface"
@@ -179,11 +182,13 @@ class Ledger:
         self.columns = columns
         self.reads: list[dict[str, Any]] = []
         self.edit: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] = lambda rows: rows
+        self.closed = False
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
         if sql == rs.LEDGER_COLUMNS_SQL:
+            assert parameters == {"db": physical(SCHEMA)}
             return _Result(rows=[[self.columns]])
-        assert sql == rs.LEDGER_SQL and parameters is not None
+        assert sql == qualify(rs.LEDGER_SQL) and parameters is not None
         self.reads.append(parameters)
         rows = []
         for n, params in enumerate(self.world.mcp_calls):
@@ -207,6 +212,9 @@ class Ledger:
                 }
             )
         return _Result(named=self.edit(rows)[: parameters["cap"]])
+
+    def close(self) -> None:
+        self.closed = True
 
 
 # ---------------------------------------------------------------- running it
@@ -271,20 +279,32 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOOM_API_KEY", jwt({"sub": "read-surface", "org": "acme"}))
 
 
-async def _no_sleep(_s: float) -> None:
-    return None
+class _Clock:
+    """A monotonic clock that only the run's sleeps move."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
 
 
 def _run(
     inputs: Path, out: Path, world: World, ledger: Ledger, *extra: str, connect: Any = None
 ) -> int:
+    clock = _Clock()
     return asyncio.run(
         rs.run_replay(
             _args(inputs, out, *extra),
             transport=httpx.MockTransport(world.handle),
             connect=connect or (lambda: ledger),
-            sleep=_no_sleep,
-            clock=lambda: 0.0,
+            sleep=clock.sleep,
+            clock=clock,
         )
     )
 
@@ -339,7 +359,8 @@ def test_a_run_without_paid_checks_estimates_and_spends_nothing(
     capsys.readouterr()
     world = World()
     out = tmp_path / "run"
-    assert _run(inputs, out, world, Ledger(world)) == 0
+    ledger = Ledger(world)
+    assert _run(inputs, out, world, ledger) == 0
     plan = json.loads((inputs / "plan.json").read_text())
     low, high = plan["estimate_usd"]
     assert capsys.readouterr().out.splitlines() == [
@@ -348,7 +369,7 @@ def test_a_run_without_paid_checks_estimates_and_spends_nothing(
         "run: dry; add --paid to spend up to $400.00 (the owner's approval)",
     ]
     assert world.agent_bodies == world.judge_bodies == world.mcp_calls == []
-    assert not out.exists()
+    assert not out.exists() and ledger.closed
 
 
 def test_a_plan_this_checkout_no_longer_matches_refuses_before_any_request(
@@ -398,11 +419,28 @@ def test_a_ledger_that_cannot_prove_calls_refuses_the_run(
 ) -> None:
     inputs = _plan(tmp_path)
     world = World()
-    code = _run(
-        inputs, tmp_path / "run", world, Ledger(world, columns=columns), "--paid", connect=connect
-    )
+    ledger = Ledger(world, columns=columns)
+    code = _run(inputs, tmp_path / "run", world, ledger, "--paid", connect=connect)
     assert code == 2 and capsys.readouterr().err.splitlines() == [line]
-    assert world.agent_bodies == []
+    assert world.agent_bodies == [] and ledger.closed == (connect is None)
+
+
+@pytest.mark.parametrize("left", ["spend", "transcripts", "trials"])
+def test_a_folder_a_run_left_finished_or_stopped_partway_is_refused(
+    tmp_path: Path, env: None, capsys: pytest.CaptureFixture[str], left: str
+) -> None:
+    inputs = _plan(tmp_path)
+    capsys.readouterr()
+    out = tmp_path / "run"
+    (out / RUN_FILES["transcripts"]).mkdir(parents=True)
+    if left != "transcripts":
+        (out / RUN_FILES[left]).write_text("{}\n")
+    world = World()
+    assert _run(inputs, out, world, Ledger(world), "--paid") == 2
+    assert capsys.readouterr().err.splitlines() == [
+        f"run: {out} holds a run already; pick another --out"
+    ]
+    assert world.agent_bodies == [] and not (out / RUN_FILES["plan"]).exists()
 
 
 def test_a_token_without_an_org_refuses(
@@ -477,7 +515,7 @@ def test_a_paid_run_proves_every_arm_then_labels_and_writes_the_run_folder(
     meta = done.world.mcp_calls[0]["_meta"]["loom"]
     assert meta["tool_call_id"] == "toolu_b_1" and meta["benchmark_variant"] == "b"
     read = done.ledger.reads[-1]
-    assert (read["org"], read["namespaces"], read["run_prefix"]) == ("acme", [CORPUS], f"{run_id}:")
+    assert (read["org"], read["run_prefix"]) == ("acme", f"{run_id}:") and done.ledger.closed
     ledger = read_jsonl(done.out / RUN_FILES["ledger"], LedgerRow)
     assert [r.tool_call_id for r in ledger] == ["toolu_b_1", "toolu_b_1"]
     assert ledger[0].ts == "2026-12-18T10:00:00.000Z"
@@ -744,16 +782,18 @@ def test_a_request_without_the_planned_instruction_fails(records: Done, arm: str
     )
 
 
+@pytest.mark.parametrize("arm", ["a5", "b"])
 def test_a_reduce_path_needs_a_programmatic_call_where_the_plan_records_one(
-    records: Done,
+    records: Done, arm: str
 ) -> None:
-    coding = records.trial("coding_agent", "a5")
+    coding = records.trial("coding_agent", arm)
+    assert _prove(records, coding).programmatic_trials == 1
     direct = tuple(dataclasses.replace(c, caller="direct") for c in coding.calls)
     assert _prove(records, dataclasses.replace(coding, calls=direct)).failures == (
         "reduce path recorded but no programmatic call ran",
     )
-    # The framework cohort's reduce path is omitted: direct calls prove its A5.
-    framework = records.trial("framework_agent", "a5")
+    # The framework cohort's reduce path is omitted: direct calls prove its arm.
+    framework = records.trial("framework_agent", arm)
     assert all(c.caller == "direct" for c in framework.calls)
     assert _prove(records, framework).proved
 
@@ -763,7 +803,7 @@ def test_arm_b_with_other_tools_than_planned_fails(records: Done) -> None:
     proof = _prove(records, dataclasses.replace(t, tools_sha256="f" * 64))
     planned = load_plan(records.out / RUN_FILES["plan"]).cohort("framework_agent").b_tools_sha256
     assert proof.failures == (
-        f"{t.prompt_id}: its tools hash ffffffffffff, not the plan's {planned[:12]}",
+        f"{t.prompt_id}: its tool definitions hash ffffffffffff, not the plan's {planned[:12]}",
     )
 
 
@@ -796,23 +836,32 @@ def test_the_spend_cap_withholds_trials_and_exits_3(
 
 
 def test_await_ledger_polls_until_the_rows_land_or_the_wait_ends() -> None:
-    now = [0.0]
-    slept: list[float] = []
-
-    async def sleep(seconds: float) -> None:
-        slept.append(seconds)
-        now[0] += seconds
-
+    clock = _Clock()
     landed: list[list[str]] = [[], ["r1"], ["r1", "r2"]]
 
     def read() -> list[str]:
         return landed.pop(0) if len(landed) > 1 else landed[0]
 
-    rows = asyncio.run(rs.await_ledger(read, 2, sleep=sleep, clock=lambda: now[0]))  # type: ignore[arg-type]
-    assert rows == ["r1", "r2"] and slept == [rs.LEDGER_POLL_S] * 2
-    now[0], slept[:] = 0.0, []
-    rows = asyncio.run(rs.await_ledger(lambda: [], 1, sleep=sleep, clock=lambda: now[0]))
-    assert rows == [] and sum(slept) == rs.LEDGER_SETTLE_S
+    rows = asyncio.run(rs.await_ledger(read, 2, sleep=clock.sleep, clock=clock))  # type: ignore[arg-type]
+    assert rows == ["r1", "r2"] and clock.slept == [rs.LEDGER_POLL_S] * 2
+    clock = _Clock()
+    rows = asyncio.run(rs.await_ledger(lambda: [], 1, sleep=clock.sleep, clock=clock))
+    assert rows == [] and sum(clock.slept) == rs.LEDGER_SETTLE_S
+
+
+def test_a_ledger_row_that_never_lands_fails_its_call_after_the_wait(
+    paid: Callable[..., Done],
+) -> None:
+    world = World()
+    ledger = Ledger(world)
+    ledger.edit = lambda rows: [r for r in rows if not r["prompt_id"].endswith(":rs-f01:b:1")]
+    done = paid(world, ledger)
+    assert done.code == 1
+    prompt_id = done.trial("framework_agent", "b").prompt_id
+    assert done.proofs()[("framework_agent", "b")].failures == (
+        f"{prompt_id}/toolu_b_1: no ledger row",
+    )
+    assert len(ledger.reads) == rs.LEDGER_SETTLE_S / rs.LEDGER_POLL_S + 1
 
 
 def test_ledger_rows_read_the_runs_prompt_ids_with_bound_parameters() -> None:
@@ -826,13 +875,10 @@ def test_ledger_rows_read_the_runs_prompt_ids_with_bound_parameters() -> None:
     )
     ledger = Ledger(world)
     since = datetime(2026, 12, 18, 9, 59, tzinfo=UTC)
-    rows = rs.ledger_rows(
-        ledger, org="acme", namespaces={CORPUS}, since=since, run_id="rs-1", cap=5
-    )
+    rows = rs.ledger_rows(ledger, org="acme", since=since, run_id="rs-1", cap=5)
     assert ledger.reads == [
         {
             "org": "acme",
-            "namespaces": [CORPUS],
             "since": "2026-12-18 09:59:00.000",
             "run_prefix": "rs-1:",
             "cap": 5,
@@ -932,6 +978,49 @@ def test_a_loom_search_whose_sources_miss_the_evidence_is_a_selection_error(
     trial = rs.Trial(items["rs-f01"], record, result, setup)
     cohort = load_plan(records.out / RUN_FILES["plan"]).cohort("framework_agent")
     assert rs.in_reach(trial, cohort) == (True, selection_error)
+
+
+def test_a_rows_definitions_basis_comes_from_its_own_counts(records: Done) -> None:
+    cohort = rs.load_cohorts(records.inputs / "cohorts.json")["framework_agent"]
+    item = next(it for it in rs.load_items(records.inputs / "items.jsonl") if it.id == "rs-f01")
+    plan_cohort = load_plan(records.out / RUN_FILES["plan"]).cohort("framework_agent")
+    spec = CohortFile(
+        version=1,
+        cohorts=(),
+        tool_classes=rs.tool_classes(plan_cohort),
+        input_includes_cache="false",
+    )
+
+    def trial(arm: str) -> rs.Trial:
+        setup = rs.arm_setup(cohort, arm)
+        offered = tuple(str(t["name"]) for t in setup.tools)
+        head = RequestHead(sha256_text(setup.system), offered, "", False, 1)
+        result = LoopResult(
+            answer=ANSWER,
+            requests=[RequestUsage(100, 0, 0, 0, 10)],
+            calls=[],
+            turns=1,
+            limit_hit=False,
+            tool_search_calls=0,
+            messages=[{"role": "user", "content": [{"type": "text", "text": item.question}]}],
+            heads=[head],
+        )
+        return rs.Trial(item, records.trial("framework_agent", arm), result, setup)
+
+    a0, a5 = trial("a0"), trial("a5")
+    a0_definitions = canonical_json([a0.setup.definitions[n] for n in a0.result.heads[0].offered])
+
+    def count(request: httpx.Request) -> httpx.Response:
+        asked = json.loads(request.content)
+        if asked["content"] == a0_definitions:
+            return httpx.Response(500)
+        return httpx.Response(200, json={"tokens": 40})
+
+    with httpx.Client(transport=httpx.MockTransport(count)) as client:
+        counts = DefinitionCounts("http://count.test", client)
+        # A failed count leaves its own row estimated, not the rows counted after it.
+        assert [rs.token_parts(t, MODEL, counts, spec)[1] for t in (a0, a5)] == [False, True]
+    assert rs.token_parts(a5, MODEL, DefinitionCounts(), spec)[1] is False
 
 
 # ---------------------------------------------------------------- the records

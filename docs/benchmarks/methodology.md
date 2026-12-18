@@ -741,13 +741,14 @@ under the plan's loop limits:
 - Each Loom call declares the trial's prompt id `<run>:<item>:<arm>:<trial>` and its
   tool_use id in `params._meta.loom`, so the server's ledger row carries both.
 - A reduce path offers the provider's code-execution tool. A call made by the model's
-  code is answered with tool results alone, in the container the reply named.
+  code is answered with tool results alone, in the container the reply named. A turn the
+  provider paused is sent back as it is, and the next request resumes it.
 - Each trial reserves its high estimate on the spend ledger before it starts and settles
   its observed cost when it ends. A reservation the cap refuses stops the scheduling.
 
 **Broken runs.** A trial is a broken run when the recordings lack one of its calls, a
 Loom call never reached the server, a model request failed after its retries, or its code
-kept calling tools past the turn cap. So is a trial the label judge could not grade after
+kept calling tools, or the provider kept pausing its turn, past the turn cap. So is a trial the label judge could not grade after
 its retries. A broken run stays out of its arm's checks and scores; its proof names it
 with the reason.
 
@@ -761,10 +762,10 @@ no number, when:
   or a tool no tool search loaded is offered or called;
 - the cohort records a reduce path and no trial's code called a tool;
 - in `a0` or `a5`, a Loom tool is called, or a ledger row carries the trial's prompt id;
-- in `b` or `aa`: the tools differ from the plan's arm B tools, a per-system read tool is
-  called, a Loom call that reached the server owns no ledger row, several, or one outside
-  the corpus namespace, a ledger row has no call in the transcript, or the ledger read hit
-  its cap.
+- in `b` or `aa`: the tool definitions the runner built differ from the plan's arm B
+  tools, a per-system read tool is called, a Loom call that reached the server owns no
+  ledger row, several, or one outside the corpus namespace, a ledger row has no call in
+  the transcript, or the ledger read hit its cap.
 
 Residual write and lookup calls, Loom writes the dispatcher refused before sending, and
 tool searches are counted apart beside the proof; none of them fails it.
@@ -772,8 +773,8 @@ tool searches are counted apart beside the proof; none of them fails it.
 **Labels and rows.** The label judge is the `longmemeval` judge under the plan's judge
 model. It grades only trials of proved arms that are not broken and whose item has a
 gold record. It also grades up to 100 known-correct answers (each item's own gold) and,
-for each, a known-wrong one: another item's gold in the same stratum that shares no text
-with it. Its TPR and FPR on them go to `calibration.json`, which `--judge-calibration`
+for each, a known-wrong one: another item's gold in the same stratum, where neither
+normalised text contains the other. Its TPR and FPR on them go to `calibration.json`, which `--judge-calibration`
 reads. Each trial's row holds:
 
 - its measured tokens, split by decomposition component, and its cost;
