@@ -6561,7 +6561,7 @@ before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-one steps:
+     the start runs them first. N names these thirty-three steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6597,13 +6597,16 @@ before.
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
      watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
-     the ClickHouse tables (rule 446), and `heads_copied:knowledge_sources`,
+     the ClickHouse tables (rule 446), `heads_copied:knowledge_sources`,
      `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
-     document-source registry's copies (rule 454). A step may be added only by a release
-     whose upgrade is a full stop: a process of the build before it would run sagas while
-     the step copies. N is the first release after 1.4, whose upgrade is a full stop, so no
-     N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no step
-     and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
+     document-source registry's copies (rule 454), and `shared_copy` and
+     `shared_unpartition`, which copy each shared copy's newest `loom.shared` row into its
+     Postgres head, then rebuild `loom.shared` without its partition key. A step may be
+     added only by a release whose upgrade is a full stop: a process of the build before it
+     would run sagas while the step copies. N is the first release after 1.4, whose upgrade
+     is a full stop, so no N-1 process runs beside N's first boot. Under the ClickHouse
+     authority N runs no step and reads no record. A rollback is the full stop's restore;
+     N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8251,8 +8254,9 @@ before.
 420. **A platform-admin route names no org that refuses its caller** (no migration):
      N's `workers.status` serves the text of a worker's pass (`last_error`, `namespace`
      and the strings of `last_outcome` and `detail`) where every org of the namespace
-     directory admits the caller, and with auth off, and each worker's state, failure
-     class, counts and outcome numbers to every caller. N's `revocations` leaves out the
+     directory, and on a cell every org the cell holds, admits the caller, and with auth
+     off, and each worker's state, failure class, counts and outcome numbers to every
+     caller. N's `revocations` leaves out the
      rows of a bot, and of its agents, registered in an org that refuses the caller, and
      the rows such a bot or agent revoked. N's `bots.disable`, `bots.provision_agent`,
      `sso.unlink`, `sso.password_link` and `sso.adopt` answer a row found by name in such
@@ -8541,10 +8545,12 @@ before.
      `erasure.status` and `erasure.list`. For such a token they read the org whole on N and
      the token's own namespaces on N-1. N reads them for a delegated token as for a member,
      whatever its claim, where N-1 reads the org whole for one whose claim is `*` and that
-     carries `org_admin`, which Loom's delegation never mints. On N an org admin's org-wide
-     reads leave out every repository the token's claim, a grant or org-wide readability
-     does not admit (`context.repositories_hidden`): those rollups, an export of a user or
-     of a namespace list, `erasure.speaker_preview` across namespaces and the sagas
+     carries `org_admin`, which Loom's delegation never mints. N reads them as for a member
+     too for a token of `*` that carries `org_admin`, the org admin of no org, where N-1
+     reads every org whole for one whose claim is `*`. On N an org admin's org-wide reads
+     leave out every repository the token's claim, a grant or org-wide readability does not
+     admit (`context.repositories_hidden`): those rollups, an export of a user or of a
+     namespace list, `erasure.speaker_preview` across namespaces and the sagas
      `erasure.list` shows (`context.org_wide_read_hidden`), the speaker sagas
      `erasure.status` serves (`speaker_authz.org_wide_view`) and the namespace-list sagas it
      serves, decided by the names each holds (`context.org_wide_read_shows`), where N-1's
@@ -8584,24 +8590,33 @@ before.
      namespace and needs `org_admin` (`authz.org_admin_of`), such as the org's settings and
      policies (`org.set_retention`, `org.set_model_calls`, `extraction_policy.set`),
      `namespace.list`, `admin.users`, `ops.health` and `ops.projection_failures.list`, an
-     org-scoped `blacklist.add` and a source's registration, which N-1 admits in every org;
-     an op that needs a lower role admits it as any token of `*` on both builds. On an org
-     host a platform admin's token of `*` counts as `org_admin` (`AuthInfo.wielded_roles`),
-     so N refuses it all of these there too, and the gate's refusal of an op that names no
-     namespace sends it to the deployment's own host. `ops.health` with a `namespace` reads
-     it on N only where the gate admits the caller at viewer, so N refuses a restricted
-     namespace or a repository that N-1 reads for any org admin; with none, N counts the org
-     only for a caller that reads it whole, as `ops.incidents` does, and answers each count
-     as a `warn` check with `data.read` otherwise, where N-1 counts it for any org admin. N
-     refuses an org admin's namespace, session or namespace-list erasure that names a
-     restricted namespace it holds no grant and claim for, or a repository its reach does
-     not cover, with 404 `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends,
-     refuses a name it refuses for sure whatever else could not be read, and otherwise
-     refuses with a retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a
-     restricted namespace's direct grant cannot be read, and with a 503 while the repository
-     registry or a repository's cached grant map cannot be read; N-1 admits each. On N a `*`
-     claim covers every repository except one it names where its subject's grant row is not
-     live (`authz.claim_cap`). A platform admin and the namespace's admins erase it on both
+     org-scoped `blacklist.add` and a source's registration, which N-1 admits in every org.
+     N also refuses it the ops below `org_admin` whose handlers ask for an org admin of the
+     org, `extraction_policy.get` of the org's rules, `blacklist.sweep` of an org or global
+     pattern and `blacklist.remove` of an org-scoped one, and withholds from it the
+     extraction policy `memory.inspect` and `namespace.tune` report for a namespace outside
+     its claim and grants (`extraction_policy.for_caller`), each of which N-1 gives it in
+     every org; any other op that needs a lower role admits it as any token of `*` on both
+     builds. A source such a token registered on N-1 stays stored, but N refuses its stored
+     approval (`source_registration.Approval.validate`), which every crawl turn and every
+     read of its indexed copy checks: the crawl stops and the indexed copy reads as refused
+     until an org admin of the org registers the source again. On an org host a platform
+     admin's token of `*` counts as `org_admin` (`AuthInfo.wielded_roles`), so N refuses it
+     all of these there too, and the gate's refusal of an op that names no namespace sends
+     it to the deployment's own host. `ops.health` with a `namespace` reads it on N only
+     where the gate admits the caller at viewer, so N refuses a restricted namespace or a
+     repository that N-1 reads for any org admin; with none, N counts the org only for a
+     caller that reads it whole, as `ops.incidents` does, and answers each count as a `warn`
+     check with `data.read` otherwise, where N-1 counts it for any org admin. N refuses an
+     org admin's namespace, session or namespace-list erasure that names a restricted
+     namespace it holds no grant and claim for, or a repository its reach does not cover,
+     with 404 `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends, refuses a
+     name it refuses for sure whatever else could not be read, and otherwise refuses with a
+     retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a restricted namespace's
+     direct grant cannot be read, and with a 503 while the repository registry or a
+     repository's cached grant map cannot be read; N-1 admits each. On N a `*` claim covers
+     every repository except one it names where its subject's grant row is not live
+     (`authz.claim_cap`). A platform admin and the namespace's admins erase it on both
      builds. A delegated token's `*` claim covers no repository: on N `erasure.status`
      serves it a namespace-list or speaker saga naming a repository only where its creator
      holds a live grant there or the repository is readable org-wide, and `erasure.list`
@@ -8614,13 +8629,13 @@ before.
      namespace an org-wide read hides from the caller, which N-1 lists to an org admin and
      serves by id to any flat token of the org, and N's `erasure.status` serves a flat token
      with neither the org-wide view nor a `*` claim, or a delegated one, a namespace-list
-     saga only where the gate admits it to every name, where N-1 serves it one that names no
-     hidden namespace; a platform admin that the restricted gate does not admit to a
-     restricted namespace other than a repository no longer sees its own namespace-list saga
-     naming it, as for a namespace saga. N's `erasure.export` of a user or a namespace list
-     that cannot tell what to leave out refuses with a retryable 403, N-1's with one that is
-     not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s `add_org_admin`
-     and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown, names
+     saga only where the gate admits it to every name, where N-1 serves it every one; a
+     platform admin that the restricted gate does not admit to a restricted namespace other
+     than a repository no longer sees its own namespace-list saga naming it, as for a
+     namespace saga. N's `erasure.export` of a user or a namespace list that cannot tell
+     what to leave out refuses with a retryable 403, N-1's with one that is not. N also
+     serves `org.admin.add`, `org.admin.remove`, `org.update`'s `add_org_admin` and
+     `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown, names
      `add_org_admin` in `ignored_args` and refuses that update as one that makes no change,
      and lists no `is_org_admin`, so the dashboard offers no org admin change on an answer
      from N-1. Both builds read and write the same `loom.org_admins` rows, so an org admin N
@@ -8640,8 +8655,10 @@ before.
      `tests/unit/test_audit_namespace_authz.py`, `tests/unit/test_speaker_authz.py`,
      `tests/unit/test_speaker_preview.py`, `tests/unit/test_ops_incidents.py`,
      `tests/unit/test_legal_hold_ops.py`, `tests/unit/test_blacklist_authority.py`,
-     `tests/unit/test_crawl_registration.py` and `tests/unit/test_org_owner_claims.py` check
-     N's side, and the mixed-version gate does not check this rule.
+     `tests/unit/test_crawl_registration.py`,
+     `tests/unit/test_extraction_policy_for_caller.py` and
+     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 431. **A run takes one close from its client, and `run.get` answers a run's writes in
      its row** (no migration): N's `run.get` answers the live list of what a run wrote
@@ -9263,7 +9280,78 @@ before.
      `tests/integration/test_knowledge_sources_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
-455. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+455. **An HTTP call that leaves out a required `org` runs in the org a `"-"` names** (no
+     migration, no stored form): N fills an `org` the body leaves out, on an op that
+     requires one, as it fills a blank or `"-"` one: the token's own org, a tracker op's
+     plane org, or an org host's. A body with another key holding `org` in any case
+     (`Org`, `organization`) is not filled. MCP fills a missing org from the caller's
+     defaults on both builds: for a tracker op called with a token that is the caller's
+     own org, where HTTP takes the tracker org, as both builds already do for `"-"`. N-1 answers such a
+     call 422 `VALIDATION_FAILED`
+     naming `org` and runs nothing. While both builds serve, a client that leaves out
+     `org` gets that refusal from an N-1 replica, so a client sends `org`, or `"-"`, which
+     both builds fill, until every replica runs N. The Python SDK, the generated SDKs, the
+     CLI and the dashboard send `org` on every call, so they are not affected. A token of
+     every org (`*`) names its org on both builds, except on an org host. N's refusal of a
+     token in another org names the token's org, or an org host's, after the words
+     `token is for another org`, which N-1's refusal holds alone; a client that
+     matches the refusal reads those words. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_absent_org_runs_under_target.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
+456. **An MCP call that names no agent is recorded under its connection's agent on N**
+     (`POST /mcp`; no migration, no stored form): on a connection that has identity
+     defaults, N records a tool call that names no agent, or names its connection's, under
+     the connection's agent for every operation. Its row in the trace, its budget row and
+     its `policy.decisions` rows carry that agent, and a history rule judges the call
+     under it. The span of an op whose input has no agent field carries it too, and so
+     does its read receipt; for an op whose input declares `agent` they keep the agent its
+     handler receives (`*` for a read across agents, `-` for a `code.*` call and for
+     `memory.update`), and so does the `loom.code_search_trace` row of a served `code.*`
+     call. A named consumer is the receipt's agent in place of the connection's agent
+     where the input has no agent field, and in place of a `*` or `-` the handler
+     receives. N-1 records a call that names no agent under the label its operation gives:
+     the connection's agent for an operation whose input declares `agent` (on the
+     assistant toolset the op's own default: `*` for `memory.ask`, an empty agent for
+     `mentor.brief`), `*` for a read across agents, `-` for an operation whose input
+     declares none and for a `code.*` call, and an empty agent for `memory.update`.
+
+     The connection's agent is the name the client declares (`clientInfo.name`), so on N
+     the calls of two client names are two histories for a rule keyed by agent, where N-1
+     files a read across agents under `*` and `memory.update` under an empty agent
+     whatever that name. A `formerly`, `count_within` or `not_since` leaf pins the agent
+     whatever its `key`, so each of its keys follows the name the client declares: a rule
+     that must hold whatever agent a caller declares is a `breadth_within` leaf keyed by
+     `actor`, or by `user` on a token pinned to a user.
+
+     A call is recorded and judged by the build of the replica it reaches, and a row keeps
+     the label it was filed under. So while two builds serve, and for one leaf window (at
+     most `LOOM_POLICY_MAX_WINDOW_SECONDS`) after the last N-1 replica stops, a history
+     rule keyed by agent can relate fewer of the MCP calls recorded under one agent than
+     it does once every replica runs N. A `formerly`, `count_within` or `not_since` leaf
+     on N reads the connection's agent alone, so it reads no row N-1 filed under `*`, `-`
+     or an empty agent, two calls of one operation family included, which N-1 related. A
+     `breadth_within` leaf on N, for a call judged before its handler, reads the marked
+     calls under the connection's agent and under the label the exposure rows carry, which
+     is the label N-1 filed the calls of that operation family under, except the empty one
+     of `memory.update`. For a call judged in its handler (`memory.get_by_id` and the
+     other ops whose handler asks the rules) it counts and reads the marked calls under
+     the connection's agent alone, so it reads none N-1 filed under `-`.
+
+     A reader of the trace or of `policy.decisions` that selects an MCP caller's rows by
+     `*`, `-` or an empty agent selects the rows N files by the connection's agent, and so
+     does a reader of the read receipts of an op whose input has no agent field. The usage
+     ladder of `mentor.brief` counts for an agent the rows N files under it and none N-1
+     filed under another label. A rollback needs no step: the rows N filed keep the
+     connection's agent, so for one leaf window after it a leaf keyed by agent on N-1,
+     which pins the label its operation gives (`*`, `-` or an empty agent), reads no row N
+     filed under the connection's agent. `tests/unit/test_transport_ledger_identity.py`,
+     `tests/unit/test_policy_row_namespace.py`,
+     `tests/unit/test_ledger_row_admitted_tenant.py` and
+     `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+457. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
      `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
      replaces a document under another address; no migration, no stored form): N's write

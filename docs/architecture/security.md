@@ -123,11 +123,12 @@ the address a redirect names: a transcript's download link that
 answers a redirect to another of the store's hosts is read there once, without the token.
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
-configure the address it redirects to. The rule does not
+configure the address it redirects to. The cloud credential refresh follows no redirect:
+one fails the refresh as a credential service that cannot be reached does. The rule does not
 cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver, the cloud credential
-refresh and the object store. `tests/unit/test_server_senders_follow_no_redirect.py` reads
-the server, the extractor and the source worker for a sender that asks otherwise.
+hash, or the senders inside libraries, such as the database driver and the object store.
+`tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
+commands, the extractor and the source worker for a sender that asks otherwise.
 
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the
@@ -317,10 +318,11 @@ Each op declares `required_role`.
   `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
   holding the role cannot mint itself a lasting successor, and a third-party client's
   session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
-  Over the API the person is one every org of the namespace directory admits, since the
-  bot's tokens act in every org: any other caller answers 403 `AUTH_INSUFFICIENT`, the
-  same for every body whose org admits the caller, and 503 while the orgs or a decision
-  cannot be read. `loom bot create --platform-admin` on the host asks no org.
+  Over the API the person is one every org of the namespace directory, and on a cell every
+  org the cell holds, admits, since the bot's tokens act in every org: any other caller
+  answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
+  and 503 while the orgs or a decision cannot be read.
+  `loom bot create --platform-admin` on the host asks no org.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -485,11 +487,17 @@ one across namespaces (`erasure.request`), lists the org's legal holds, adopts a
 namespace (`/v1/admin/namespace.adopt`), nor pushes the org's SCIM groups
 (`/scim/v2/Groups`, where the deployment's SCIM token still does), and `erasure.status` and
 `erasure.list` show it the sagas of the namespaces its claim and grants reach, not the
-org's. Such a token of the org keeps the role for the org's other ops that name no
-namespace, such as its accounts, settings and policies (`authz.org_admin_of`); a token of
-`*` is the org admin of no org and passes none of them, nor, on an org host, does a platform
+org's. An impersonated token or a third-party client's session of the org keeps the role for
+the org's other ops that name no namespace, such as its accounts, settings and policies
+(`authz.org_admin_of`); a scoped token passes none of them, its authority being its
+namespaces, and Loom's delegation never gives a token `org_admin`. A token of `*` is the org
+admin of no org: it passes none of them, nor a handler's own check for an org admin of the
+org (the org's extraction rules, an org-scoped blacklist pattern's sweep or removal, a
+source's registration and its stored approval); on an org host, neither does a platform
 admin's token of `*`, which counts as `org_admin` there. The org-wide rollups show such a
-token what its claim and grants reach. The reach never covers:
+token what its claim and grants reach, and a token of `*` what they show a member, whatever
+its claim: the namespaces its claim names and its grants reach
+(`context.reads_every_namespace`). The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
   restricted gate runs first and asks for a token that names the namespace and a direct
@@ -522,9 +530,11 @@ rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
 `erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the one name the export read, or a list sent
-as an array or an object); a speaker saga's, request's or preview's row also needs every
-collection it names to be one the caller reads, as `erasure.list` decides a speaker saga.
+subject names none (an export's record keeps the names the export read, as a saga's
+`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
+stored value that is no list is read as one name); a speaker saga's, request's or
+preview's row also needs every collection it names to be one the caller reads, as
+`erasure.list` decides a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,
@@ -1366,7 +1376,10 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 `not_since` leaves, and files the decision row, under the agent, user and session the
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
-field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
+field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call
+that names no agent, or names its connection's, is filed under the connection's agent,
+whatever the op (`request_work.connection_agent`, noted where the transport binds the
+caller). For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
@@ -1646,7 +1659,9 @@ cannot read in an org it reads; `workers.status` leaves its repositories out ins
 answers the rest.
 
 What names no org and holds for every org is served or set only where every org of the
-namespace directory admits the person (and with auth off). A worker's pass runs for every
+namespace directory, and on a cell every org the cell holds
+([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
+(and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with

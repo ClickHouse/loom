@@ -170,6 +170,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
+    "NAMESPACE_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
     "LOCKED": Locked,
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.

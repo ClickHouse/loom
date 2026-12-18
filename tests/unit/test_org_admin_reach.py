@@ -197,6 +197,17 @@ def test_an_org_admin_with_reach_reads_its_org_whole_and_no_other():
     assert not context.reads_every_namespace(_org_admin(roles=(Role.ADMIN,)), ORG)
 
 
+def test_an_org_admin_token_of_every_org_reads_no_org_whole():
+    """An org-wide rollup is an org-wide view: a token of `*` that holds org_admin is the
+    org admin of no org, so it reads an org as a member does whatever its claim, where a
+    token of the org with a `*` claim reads it whole though its principal does not use it
+    itself."""
+    for namespaces in (("personal",), ("*",)):
+        assert not context.reads_every_namespace(_org_admin(org="*", namespaces=namespaces), ORG)
+    session = _org_admin(namespaces=("*",), session_id="family-1")
+    assert context.reads_every_namespace(session, ORG)
+
+
 def test_an_org_admin_with_reach_decides_requests_on_every_namespace_with_no_admin():
     assert _claim_names(_org_admin(), ORG) is None
     assert _claim_names(_org_admin(session_id="family-1"), ORG) == ["personal"]

@@ -134,7 +134,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         "export_memory",
         "export_knowledge",
         "export_agent_events",
-        "export_audit_namespace",
+        "export_audit_namespaces",
         "export_audit_by_subject_substring",
     ):
         monkeypatch.setattr(erasure_exports, name, _rows)
@@ -548,13 +548,18 @@ async def test_only_a_platform_admin_names_a_mirror_in_an_erasure(
     assert await _request_as(PRINCIPALS["platform_admin"]) == "ok"
 
 
-@pytest.mark.parametrize("scope_type", ["namespace", "namespace_list"])
+@pytest.mark.parametrize(
+    "scope", [("namespace", MIRROR), ("namespace_list", f'["team", "{MIRROR}"]')]
+)
 @pytest.mark.parametrize("principal", [None, "org_admin", "platform_admin"])
-async def test_no_export_names_a_mirror(world: Any, principal: str | None, scope_type: str) -> None:
-    # The export reads every scope but a user id as one namespace's name.
+async def test_no_export_names_a_mirror(
+    world: Any, principal: str | None, scope: tuple[str, str]
+) -> None:
+    # A namespace export, or a list one of whose names is a mirror, is refused for anyone.
     set_current_auth(PRINCIPALS[principal] if principal else None)
+    scope_type, scope_value = scope
     export = handlers.handle_erasure_export(
-        ErasureExportInput(org="o", scope_type=scope_type, scope_value=MIRROR, requester="r")
+        ErasureExportInput(org="o", scope_type=scope_type, scope_value=scope_value, requester="r")
     )
     assert await _outcome(export) == "403"
 

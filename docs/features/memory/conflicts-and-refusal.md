@@ -559,8 +559,8 @@ to that namespace's queue.
 A row flagged for restating a replaced value says so: "This memory restates the replaced
 value of `<key>`", with the row that replaced it as side B, and two decisions. **Both
 still hold** (`allow`) returns the row to `active` and allows the pair at the two texts;
-**Remove this restatement** (`contract`) tombstones it. Neither writes the row that
-replaced the value. A restater that also awaits another decision keeps the usual three
+**Remove this restatement** (`contract`) tombstones it, after a confirm. Neither writes
+the row that replaced the value. A restater that also awaits another decision keeps the usual three
 decisions against that peer, with the restatement as a note: deciding the row clears
 both flags. A restater whose `conflict_with` the reader's scope cut
 (`conflict_with_hidden`), and that no listed row names back, shows the note with no

@@ -75,6 +75,9 @@ def _authorize(url: str, deadline: float) -> dict[str, str]:
     from requests import Session
 
     with Session() as session:
+        # A redirect ends the refresh as a transport failure: the request, its body and
+        # its headers reach only the address the credential library asked.
+        session.max_redirects = 0
         request = _BoundedRequest(Request(session), deadline)
         try:
             if _credentials is None:

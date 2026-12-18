@@ -656,6 +656,22 @@ leaves its unconfirmed markers, as every direct write does. A shared commit is n
 revision, and its erasure keeps today's rules: a user's copies are the heads its sources
 name, and the copies of the summaries the user's memories fed.
 
+A promotion, a definition and a demote commit the head and its job in one transaction, with
+no ClickHouse statement while it is open, and send the job's rows after the commit, and for
+a definition after its claim, as its first run (`jobs.enqueue_held`: the job is enqueued
+already held, under a lease of `LOOM_PG_PUBLISH_LEASE_SECONDS`). A send that fails or
+outruns the lease releases the job to `pg_delivery` and answers 503 `PUBLICATION_PENDING`
+with `committed: true`. A promotion locks the key's head, or inserts a placeholder that its
+commit fills, so two first promotions of a key make one head and keep its memory id. The
+definition checks read the heads, and a definition's version is drawn above the newest
+shared vector of its key, which ClickHouse is asked before the transaction opens. A demote's
+tombstone keeps the row's value and sources while those name provable users and no erasure
+refuses their value; otherwise the demote scrubs the key's pending versions from their jobs
+and leaves a version-only head, whose job deletes the key's rows below it once no scrubbed
+run can still land a send. A shared vector's repair commits a job that carries no row, so a
+later erasure, redaction or demote scrubs it and waits its lease out, and sends the vector
+after the commit.
+
 A `conversation_threads` head publishes only once it is `projected`: a commit that leaves it
 showing the titler's work (a title, or the titler's refusal mark) enqueues its job. A fresh
 untitled create, the SDK's once per session, publishes nothing, since the projection's
@@ -894,7 +910,8 @@ facts are heads in Postgres `conversation_states`, one per
 `(org, namespace, thread_id, agent, msg_id)`
 (`server/knowledge/store/pg_conversation_states.py`), published to ClickHouse's
 `conversation_states` projection. Compaction and `conversation.undo_import` write
-tombstone heads; save and unsave still mark the rows until wave 3 moves them.
+tombstone heads; save and unsave still mark the `conversations` rows until wave 3 moves
+them, and write version rows of the `conversation_embeddings` rows.
 
 - **A head.** It holds a saved message and its saver, the claim a flag-clearing unsave
   keeps, the release a removing unsave leaves (`released_by`, and `released_ts`, the head's
@@ -1008,12 +1025,20 @@ tombstone heads; save and unsave still mark the rows until wave 3 moves them.
   a head, and a send retries until it lands, so the summaries read are those of the
   namespaces marked since the point, whenever their compaction ran.
 - **Embeddings.** `conversation_embeddings` has no TTL and outlives its messages, so its
-  saved state and saver stay on its own rows. Wave 3 replaces today's mutations
-  (`mark_message_saved`, and `unsave_message`'s flag clear and removing tombstone) by
-  version-row inserts carrying `is_saved`, `saved_at`, `tombstoned_at` and the saver as
-  `user_id` (`ReplacingMergeTree(ts)`, the later insert winning a `ts` tie, with today's
-  agent-less hand-off rule). The saver's erasure, the census and `conversation_search`
-  keep matching the row's own `user_id`.
+  saved state and saver stay on its own rows. Under the Postgres authority
+  `mark_message_saved`, and `unsave_message`'s flag clear and removing tombstone, insert a
+  version row of each row they match instead of a mutation: the row's latest version, read
+  with `FINAL` and sequentially, with `is_saved`, `saved_at`, `tombstoned_at` and the saver
+  as `user_id` set, at the row's own `ts`, which the later insert wins
+  (`ReplacingMergeTree(ts)`). The match reads the latest version, so a row handed to another
+  agent's copy of the turn is that copy's, as the agent-less hand-off has it.
+  ClickHouse-only keeps the mutations. The census and `conversation_search` keep matching
+  the row's own `user_id`. A version row leaves the older versions as they were, naming '-'
+  for a turn saved from unowned, so the saver's erasure first deletes every version of each
+  key whose latest version names the saver while an older one names another user, and only
+  then the saver's rows. After a ClickHouse restore `loom reconcile` writes each head from
+  the point onto its turn's live embedding rows as a version row of the head's saver, flag
+  and `saved_at`, with no owner check: the head decides.
 - **Threads.** Postgres `conversation_threads` holds one head per
   `(org, namespace, thread_id)`, changed in place (`server/knowledge/store/pg_threads.py`):
   a write sets only its own fields and finds no row once the thread is erased, and the
@@ -1043,16 +1068,17 @@ tombstone heads; save and unsave still mark the rows until wave 3 moves them.
     knowledge retention sweep (`server/knowledge/app/thread_retention.py`), with a removal
     version for a projected one, as messages leave by their own retention.
 - **No mutations.** Under the Postgres authority compaction and undo send no
-  `ALTER … UPDATE` of `conversations`. Wave 3 leaves no statement there that changes
-  a `conversations` row's state columns (`tombstoned_at`, `is_saved`, `saved_at`,
-  `user_id`) or a `conversation_embeddings` row by `ALTER … UPDATE`: tombstones and saved
-  state are heads, and the embeddings take version rows. The retention stamps are no
-  state: the retention backfill and the restamp worker rewrite the stamp columns of
-  `conversations` by range, as of every stamped table. The `conversations` `UPDATE`
-  entries of `_EXPECTED_MUTATIONS` (`tests/unit/test_clickhouse_mutation_inventory.py`)
-  stay for ClickHouse-only; `tombstone_scoped` (whose `conversation_threads` statement
-  stays), `mark_message_saved` and `unsave_message` name their table through a variable
-  the inventory does not match, so the wave finds them by grep.
+  `ALTER … UPDATE` of `conversations`, and save and unsave none of
+  `conversation_embeddings`, whose rows take version rows. Wave 3 leaves no statement
+  there that changes a `conversations` row's state columns (`tombstoned_at`, `is_saved`,
+  `saved_at`, `user_id`) by `ALTER … UPDATE`: tombstones and saved state are heads. The
+  retention stamps are no state: the retention backfill and the restamp worker rewrite
+  the stamp columns of `conversations` by range, as of every stamped table. The
+  `conversations` `UPDATE` entries of `_EXPECTED_MUTATIONS`
+  (`tests/unit/test_clickhouse_mutation_inventory.py`) stay for ClickHouse-only;
+  `tombstone_scoped` (whose `conversation_threads` statement stays), `mark_message_saved`
+  and `unsave_message` name their table through a variable the inventory does not match,
+  so the wave finds them by grep.
 
 ### Write marks
 
@@ -2263,6 +2289,19 @@ cleared a row of that org. A session scope they cannot read reaches no block or 
 `table_copied:namespace_calibration_result` and `table_copied:embedder_calibration` leave
 `loom.namespace_calibration_result` and `loom.embedder_calibration` frozen and copy every
 row whose key Postgres can store, since no erasure deletes them in either store.
+`shared_copy` makes a head of each key's newest `loom.shared` row
+(`server/memory/app/shared_boot.py`), with a new memory id, actor `process:boot-copy` and
+class `imported`, and a source per `promoted_from` entry with the memory id of the memory
+head it names; a tombstone's head keeps its sources and version but no value. It leaves a
+row out by its namespace, and, since a shared row has no user, by its sources: an entry
+naming the user of an unfinished user erasure, or one of a summary built from that user's
+memories, and like `heads_copied:working_memory` it refuses to run while the ledger holds a
+scope it cannot read. It writes no job and keeps `loom.shared`, the heads' projection.
+`shared_unpartition` then rebuilds `loom.shared` without the `PARTITION BY (org, namespace)`
+an older cell created it with: a hundred partitions a page into a twin, every stored row as
+it is, the twin exchanged in once the last page is copied and the old table dropped once the
+history's view reads the new one. A cell whose table has no partition key only drops a twin
+a stopped rebuild left.
 
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no
@@ -2394,7 +2433,8 @@ committed after it:
   projection is the only copy of a landed tombstone nobody claimed or released, so
   `loom reconcile` writes the newer projection versions back into the heads after a Postgres
   restore and, after a ClickHouse restore, takes back the compactions whose summary the
-  restore lost, tombstones again the turns of the summaries it kept and sends every head
+  restore lost, tombstones again the turns of the summaries it kept, sends every head again
+  and writes the saved state of each head from the point onto its turn's embedding rows
   again (`server/knowledge/app/state_restore.py`). `conversation_threads` is rebuilt from
   its projected heads (`server/knowledge/app/thread_rebuild.py`) once the copy of its rows
   has ended; before then it holds threads no head has, so `loom reconcile` leaves it and

@@ -549,7 +549,7 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     return (
         auth.has_role(Role.PLATFORM_ADMIN)
         or org_reach(auth, org)
-        or (flat_star_claim(auth) and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org))
+        or (flat_star_claim(auth) and auth.has_role(Role.ORG_ADMIN) and auth.org == org)
     )
 
 

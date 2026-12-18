@@ -1557,8 +1557,10 @@ def test_the_placeholder_address_sends_no_request(wire, capsys, monkeypatch) -> 
     assert "this is the installed SDK's table" in capsys.readouterr().err
     for more in ([], ["--profile", "work"]):
         assert cli.main(["login", *given, *more]) == 1
-        out, err = capsys.readouterr()
-        assert out == "" and err.startswith("loom login: cannot reach <server-url>: ")
+        assert capsys.readouterr() == (
+            "",
+            "loom login: server must be an http(s) URL with a host\n",
+        )
     assert wire.seen == []
 
 

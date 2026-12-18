@@ -187,10 +187,10 @@ async def _success_response(
         # else the plane default a code.* / tracker.* op was admitted under.
         org=rl_org or "-",
         namespace=rl_ns or "-",
-        # The agent of the call's op ledger row, as HTTP records it: the one the
-        # arguments name, whether or not the op's input has an agent field (without
-        # the field, only a string within the row's bound). A call that names none,
-        # or an empty one (a `memory.update` on a connection with an agent default),
+        # The agent of the call's op ledger row: the one the arguments name, whether or
+        # not the op's input has an agent field (without the field, only a string
+        # within the row's bound). A call that names none, or its connection's, writes
+        # the connection's agent, whatever the op; on a connection with no defaults it
         # writes "-".
         agent=ledger_identity(op.name, arguments)["agent"] or "-",
         actor=op_audit_actor(auth),
@@ -431,7 +431,8 @@ def _span_identity(
     input lacks (`knowledge.get`'s has none of the three), and a user the input
     leaves empty or "-", is the one the call's op ledger row names
     (`ledger_identity`): what `arguments` name (a field the op's input does not
-    declare only as a string within the row's bound), and for the bound token
+    declare only as a string within the row's bound), the connection's agent for
+    a call that names none, and for the bound token
     (`current_auth()`, one object with `auth` in a call) pinned to a user that
     user, whatever they name.
     A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as

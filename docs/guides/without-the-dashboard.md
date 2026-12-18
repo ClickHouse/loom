@@ -891,9 +891,9 @@ loom call namespace.findings_history namespace=<ns> days:=30
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, as
 [`namespace.worklist`](../features/namespaces-and-sharing.md#the-worklist) answers it:
 each kind with something waiting, its total, the role and the operation that settle it,
-and why its rows wait. The kinds with nothing waiting are named on one line after them, and `-v`
-prints them as the others. `--namespace` defaults to the token's first namespace. It
-lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
+and why its rows wait. One line after them counts the kinds with nothing waiting, and
+`-v` prints those as the others. `--namespace` defaults to the token's first namespace.
+It lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
 `--limit` up to 100). A row prints its key, its writer and how often its key was served
 to agents, never its value.
 
@@ -953,7 +953,7 @@ question: 2 waiting, settled by writer (question.answer)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
   The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
   read one with `loom corrections show REF --namespace support` (REF: a row's first cell, listed with `--kind correction`)
-nothing waiting: stale_verification (-v prints each)
+nothing waiting in the other kind (-v prints it)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

@@ -615,13 +615,15 @@ async def test_the_user_list_marks_a_platform_admin_by_a_verified_email_only(
 ) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
+    from server.core import org_admins
     from server.identity.api.models_admin_users import AdminUsersInput
     from server.identity.app import admin_users
     from server.operations.base import Role
     from server.settings import settings
 
-    client = _CH(*SETUP, ddl("audit_log"))
+    client = _CH(*SETUP, ddl("audit_log"), ddl("org_admins"))
     monkeypatch.setattr(admin_users, "get_client", lambda: client)
+    monkeypatch.setattr(org_admins, "get_client", lambda: client)
     listed = {f"{who}@corp.example" for who in ("bob", "carol", "dave", "erin")}
     monkeypatch.setattr(type(settings), "platform_admins_set", property(lambda _s: listed))
     set_current_auth(

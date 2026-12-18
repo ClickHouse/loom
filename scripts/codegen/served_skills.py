@@ -105,8 +105,8 @@ SERVED: dict[str, dict[str, Served]] = {
                     " by pinning it.",
                     "The user decides it\n  by pinning it.",
                 ),
-                (  # capture review holds what the plugin's session capture writes
-                    '- Memories waiting for review (capture review): "Review" in reference.md.\n',
+                (  # capture review and suggestions are reviewed through the plugin's script
+                    '- Memories and suggestions waiting for review: "Review" in reference.md.\n',
                     "",
                 ),
                 (
