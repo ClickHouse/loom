@@ -11382,6 +11382,11 @@ fn org_list() {
         serde_json::from_str("{\"orgs\":[],\"next_cursor\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["unregistered"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "org.list:unregistered"
+    );
 }
 #[test]
 fn org_update() {

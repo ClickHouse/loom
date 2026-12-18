@@ -31650,6 +31650,7 @@ class OrgListBody(TypedDict, total=False):
 class OrgListOutput(TypedDict, total=False):
     orgs: Required[list["Org"]]
     next_cursor: Required[str]
+    unregistered: NotRequired[list[str]]
 
 
 class OrgModelCallsInput(TypedDict, total=False):

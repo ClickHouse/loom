@@ -17050,12 +17050,13 @@ type OrgListInput struct {
 
 // OrgListOutput is the response from org.list.
 type OrgListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Orgs        []Org              `json:"orgs"`
-	NextCursor  string             `json:"next_cursor"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Orgs         []Org              `json:"orgs"`
+	NextCursor   string             `json:"next_cursor"`
+	Unregistered *[]string          `json:"unregistered,omitempty"`
 }
 
 // OrgModelCallsInput is the request to org.model_calls.

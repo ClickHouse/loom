@@ -9919,6 +9919,16 @@ in ClickHouse as before.
      `tests/integration/test_memory_link_authors.py` N's link; the mixed-version gate does
      not check this rule.
 
+482. **The orgs in use with no directory row** (`unregistered` on `org.list`; no migration,
+     no stored form): with no router, N's first `org.list` page with no filter names the
+     orgs that hold a `loom.namespaces` row and have no `loom.org_directory` row. N-1
+     answers without the field, so N's dashboard against an N-1 replica lists no such org
+     and warns on no create of one, as N-1's dashboard does, until a reload reaches an N
+     replica. `org.create` is unchanged in both builds. N-1's SDKs and dashboard ignore
+     the field. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_org_list_unregistered.py` and `frontend/src/views/admin/Orgs.test.tsx`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -83878,6 +83878,8 @@ pub struct OrgListOutputOrg {
 pub struct OrgListOutput {
     pub orgs: Vec<OrgListOutputOrg>,
     pub next_cursor: String,
+    #[serde(default = "default_org_list_output_unregistered")]
+    pub unregistered: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115435,6 +115437,9 @@ fn default_org_list_output_org_deleting_at() -> Option<String> {
 }
 fn default_org_list_output_org_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_output_unregistered() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_org_model_calls_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
