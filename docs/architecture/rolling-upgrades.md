@@ -10324,7 +10324,7 @@ in ClickHouse as before.
      the table with and without the indexes, `tests/unit/test_conflict_peer_two_stage.py`
      checks the bounded read, and the mixed-version gate does not check this rule.
 
-501. **Principal groups and the collection tree in Postgres** (`loom.principal_groups`,
+504. **Principal groups and the collection tree in Postgres** (`loom.principal_groups`,
      `loom.principal_group_members` and `loom.collections`, Postgres migration
      `116_principal_groups_collections.sql`): under the Postgres authority N reads and
      writes every group, with one member row a member, and every tree row in their Postgres
