@@ -6167,7 +6167,7 @@ before.
      such capture, so its saga would miss a row N's send lands after its refusal step. N is
      the first release after 1.4, whose upgrade is a full stop, so no N-1 process serves
      beside it, and a saga a 1.4 process started and N resumes runs the capture after
-     `pg_memory.delete`, whichever build ran that step. Rule 467 drops the drain: no other
+     `pg_memory.delete`, whichever build ran that step. Rule 468 drops the drain: no other
      sender takes a refusal fence under this authority either. The decision purge (rule 311)
      waits out the leases of the deliveries it removes in Postgres before its ClickHouse
      deletes, so their sends have ended by then. A delivery it did not remove, of a key
@@ -6725,7 +6725,7 @@ before.
      step reads `loom.session_summaries` before any wait, so its saga would miss a digest N
      sends after that read. N is the first release after 1.4, whose upgrade is a full stop,
      so no N-1 process serves beside it. Shared promotion and retirement send under the
-     shared heads' held jobs, and `memory.refusals` drains no fence (rule 467). Under the
+     shared heads' held jobs, and `memory.refusals` drains no fence (rule 468). Under the
      ClickHouse authority a digest keeps its fence and the first capture reads
      `loom.session_summaries`. A rollback is the full stop's restore: N-1 never reads the
      new table. `tests/unit/test_summary_deliveries.py` checks the digest's send, the

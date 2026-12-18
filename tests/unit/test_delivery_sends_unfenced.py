@@ -4,7 +4,7 @@ lease, takes the refusal locks and checks the refusals in its Postgres transacti
 sends its insert inside it. A content send, a search document no delivery owes among them,
 commits a content delivery row instead (`content_deliveries`). Any other send raises there;
 under ClickHouse alone every sender keeps its fence.
-docs/architecture/rolling-upgrades.md, rules 317 and 467."""
+docs/architecture/rolling-upgrades.md, rules 317 and 468."""
 
 from __future__ import annotations
 
