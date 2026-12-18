@@ -4032,6 +4032,11 @@ settings:
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10
 
+  # Phrases a source or item description on a source card may not contain,
+  # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
+  # operation name or a `loom_` word. At most 100, each 1-80 characters. [live]
+  # catalog_lint_agent_phrases: "you must,agents must,ignore previous,call <op>,run <tool>"
+
   # --- links and relations ---
 
   # The most `derived_from` sources one document write names (knowledge.add, upsert, a

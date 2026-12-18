@@ -7856,7 +7856,14 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": ""},
     "code.review_brief": {"order": ""},
-    "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "code.repo.set_documents": {
+        "auto_anchor_exclude": "",
+        "auto_anchors": "",
+        "body_marks": "",
+        "description": "card",
+        "item_descriptions": "card",
+        "tags": "card",
+    },
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "cost.summary": {"measures": ""},
     "decision.precedents": {"namespaces": ""},
@@ -7875,6 +7882,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "members_notified": "",
         "backfill_days": "",
         "recording_links": "",
+        "authority": "card",
+        "description": "card",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "tags": "card",
     },
     "knowledge.source.update": {
         "repo": "",
@@ -7883,6 +7895,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
+        "authority": "card",
+        "description": "card",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "tags": "card",
     },
     "knowledge.add": {
         "change_note": "",
@@ -11373,6 +11390,9 @@ class CodeRepoSetDocumentsInput(TypedDict, total=False):
     auto_anchors: NotRequired[Optional[bool]]
     auto_anchor_exclude: NotRequired[Optional[list[str]]]
     body_marks: NotRequired[Optional[Literal["demote", "label"]]]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
 
 
 class CodeRepoSetDocumentsBody(TypedDict, total=False):
@@ -11386,6 +11406,9 @@ class CodeRepoSetDocumentsBody(TypedDict, total=False):
     auto_anchors: NotRequired[Optional[bool]]
     auto_anchor_exclude: NotRequired[Optional[list[str]]]
     body_marks: NotRequired[Optional[Literal["demote", "label"]]]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
 
 
 class CodeRepoSetDocumentsOutput(TypedDict, total=False):
@@ -11403,6 +11426,23 @@ class CodeRepoSetDocumentsOutput(TypedDict, total=False):
     previous_auto_anchor_exclude: NotRequired[list[str]]
     body_marks: NotRequired[Literal["demote", "label"]]
     previous_body_marks: NotRequired[Literal["demote", "label"]]
+    card: NotRequired[Optional["SourceCardSummary"]]
+
+
+class SourceCardSummary(TypedDict, total=False):
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[list[str]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    card_lint: NotRequired[Optional[list["CardLintFinding"]]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+
+
+class CardLintFinding(TypedDict, total=False):
+    rule: Required[str]
+    action: Required[Literal["refuse", "advise"]]
+    field: Required[str]
+    detail: Required[str]
 
 
 class CodeRepoSetPrDecisionsInput(TypedDict, total=False):
@@ -20908,6 +20948,13 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     retention: NotRequired[Optional["SourceRetentionInput"]]
     rules: NotRequired[Optional[list["RuleInput"]]]
     recording_links: NotRequired[bool]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
     dry_run: NotRequired[bool]
 
 
@@ -20964,6 +21011,13 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     retention: NotRequired[Optional["SourceRetentionInput"]]
     rules: NotRequired[Optional[list["RuleInput"]]]
     recording_links: NotRequired[bool]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
     dry_run: NotRequired[bool]
 
 
@@ -20983,6 +21037,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     recording_links: NotRequired[bool]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -21153,6 +21208,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -21385,6 +21441,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     excluded_items: NotRequired[dict[str, int]]
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -21778,6 +21835,13 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -21800,6 +21864,13 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -21819,6 +21890,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     notice: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

@@ -1407,7 +1407,7 @@ async def handle_code_repo_set_documents(
     from server.code.store.index import CodeRepo
 
     # the knowledge plane imports server.code.app modules
-    from server.knowledge.app import anchor_reconcile
+    from server.knowledge.app import anchor_reconcile, catalog_admin
 
     _require_same_org(input.org)
     await reg.refresh_db_repos(force=True)
@@ -1433,6 +1433,14 @@ async def handle_code_repo_set_documents(
     if template and not template.startswith("https://"):
         raise ValidationError("link_template is an https URL: a document stores no other link")
     exclude = _exclusions(input.auto_anchor_exclude)
+    # Before the option: a refused card writes nothing.
+    card = await catalog_admin.repository_card(
+        input.org,
+        input.namespace,
+        repo_id,
+        catalog_admin.card_fields_sent(input, catalog_admin.REPO_CARD_FIELDS),
+        origins=catalog_admin.origins_for_repository(cfg.git_remote, template),
+    )
     repo = CodeRepo()
     with own_write_reads():  # the option set a moment ago on another replica is the previous one
         state = await repo.all_state(input.org, input.namespace)
@@ -1468,6 +1476,7 @@ async def handle_code_repo_set_documents(
         previous_auto_anchor_exclude=list(previous.auto_anchor_exclude),
         body_marks=wanted.body_marks,
         previous_body_marks=previous.body_marks,
+        card=card,
     )
 
 

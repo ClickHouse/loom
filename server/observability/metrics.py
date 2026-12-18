@@ -86,6 +86,7 @@ _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
+_catalog_lint_findings: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -176,6 +177,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
+        _init_catalog_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
@@ -449,6 +451,17 @@ def _init_governance_instruments(meter: Any) -> None:
     _store_check_checked = meter.create_counter(
         name="loom.knowledge.store_check.checked",
         description="Stored transcripts the store check asked the store about, by mode and verdict",
+        unit="1",
+    )
+
+
+def _init_catalog_instruments(meter: Any) -> None:
+    """The instrument of the source card lint."""
+    global _catalog_lint_findings
+    _catalog_lint_findings = meter.create_counter(
+        name="loom.catalog.lint.findings",
+        description="Findings the source card lint made of a card write, by rule and action "
+        "(refuse or advise)",
         unit="1",
     )
 
@@ -1538,6 +1551,17 @@ def record_governance_removals(*, kind: str, cause: str, removed: int, deferred:
             _governance_removed.add(removed, attributes=attributes)
         if _governance_deferred is not None and deferred > 0:
             _governance_deferred.add(deferred, attributes=attributes)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_catalog_lint(rule: str, action: str) -> None:
+    """Add one finding of the source card lint on a card write. `rule`: the lint rule;
+    `action`: refuse or advise. No org, source or text. Never raises."""
+    try:
+        if _catalog_lint_findings is not None:
+            _catalog_lint_findings.add(1, attributes={"rule": rule, "action": action})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

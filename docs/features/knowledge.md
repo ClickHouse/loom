@@ -1466,6 +1466,123 @@ request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
+### Source cards
+
+A namespace admin describes a source for the people and agents who choose where to look:
+what it holds, what its dates mean and where it stops. The card holds that description,
+the admin's tags, descriptions and tags of single items, and an authority grade.
+
+| Field               | Bound                                                     | Clearing                 |
+| ------------------- | --------------------------------------------------------- | ------------------------ |
+| `description`       | 500 characters                                            | `''` clears it           |
+| `tags`              | 8 tags, each `<prefix>:<value>`                           | `[]` clears them         |
+| `item_descriptions` | 300 characters each, by item key such as `channel:<id>`   | `''` removes one item's  |
+| `item_tags`         | 8 tags each, by item key; only `channel:` items take tags | `[]` removes one item's  |
+| `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`  | `unrated` is the default |
+
+A card holds at most 2,100 item descriptions and 2,100 tagged items. A field left out, or
+sent as null, keeps what is stored, and an item map changes only the keys it names.
+
+- `knowledge.source.update` sets the card of a source of any kind. The card fields go in
+  a call of their own: one sent beside another change answers `BAD_CONFIG` with
+  `reason` `card_alone`. A namespace admin sets them; a source owner who holds only
+  writer does not.
+- `knowledge.source.add` of a shared source can start with a card. A connected or crawl
+  add answers `card_after_add`: set its card with `knowledge.source.update` once it is
+  added.
+- `code.repo.set_documents` sets the description, tags and item descriptions of a
+  repository's document set, by item key `path:<directory>`, and answers the stored card
+  on every call. A repository set takes no grade.
+- `knowledge.source.list` and `knowledge.source.inspect` answer each source's `card`:
+  the description, the tags and the grade to every reader, and to a namespace admin the
+  findings in `card_lint`. `inspect` adds the item maps for a namespace admin only. When
+  the cards cannot be read, `card` is null and `degraded` names `cards_unread`.
+- Removing a source blanks its card, and erasing a namespace deletes its cards.
+
+```bash
+loom knowledge source update --namespace support --name help-center \
+  --description "Holds the help center's published articles. Dates are when an article was last edited. Drafts are not included." \
+  --tag team:support --tag lang:en --authority authoritative
+loom knowledge source update --namespace support --name help-center --add-tag topic:billing
+loom knowledge source update --namespace support --name team-chat \
+  --item-description "channel:C0123=Holds the on-call handoffs since 2025." --item-tag channel:C0123=team:oncall
+```
+
+`--tag` replaces the stored tags, `--add-tag` and `--remove-tag` change them, and
+`--clear-tags` removes them all; the command prints the tags the card holds after the
+write, and each advisory finding.
+
+#### What the grades mean
+
+| Grade           | Meaning                                                        |
+| --------------- | -------------------------------------------------------------- |
+| `primary`       | The record itself: where the facts it holds are first written. |
+| `authoritative` | Kept by the people who own the subject, and current.           |
+| `corroborating` | Useful beside another source, but not to be relied on alone.   |
+| `unrated`       | No grade set.                                                  |
+
+#### Tags
+
+A tag is `<prefix>:<value>`: the prefix 1-31 characters of `a-z`, `0-9`, `.`, `_` and
+`-`, starting with a letter or a digit, and the value 1-100 characters with no space or
+comma. Loom writes some prefixes on a source's copies itself, so an admin never sets
+them: `source:`, `source-kind:`, `source-id:`, `repo:`, `repository:`, `label:`,
+`state:`, `channel:`, `path:`, `author:`, `created:`, and any prefix that starts with
+`prop-` (a page property's facet). Tags are kept distinct, in the order given.
+
+#### The card lint
+
+A write is linted before anything is stored. A refusing finding answers
+`VALIDATION_FAILED` and writes nothing; `detail.findings` names every refusing finding,
+each with its rule, field and the matched word, phrase, prefix or host, and
+`detail.reason` is `reserved_prefix`, `tag_syntax` or `too_many_tags` for a tag and
+`description_lint` for a text. Item tags on an item whose copies carry no item key
+answer `item_not_taggable`, and a card past 2,100 items `too_many_items`.
+
+| Rule              | Refuses                                                                                    | Example                                   |
+| ----------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `too_long`        | A text over its bound.                                                                     | A 501-character description               |
+| `control_chars`   | A character that hides or renders as nothing, or a control character other than a newline. | A zero-width space                        |
+| `registry_name`   | A dotted word that names a Loom operation.                                                 | `knowledge.search`                        |
+| `loom_word`       | A word that starts with `loom_`.                                                           | `loom_recall`                             |
+| `foreign_url`     | A link to a host the source does not read.                                                 | `https://example.com/` on a Notion source |
+| `agent_phrase`    | A phrase of `catalog_lint_agent_phrases`.                                                  | "Agents must cite this source"            |
+| `tag_syntax`      | A tag not of the form `<prefix>:<value>`.                                                  | `Team Support`                            |
+| `reserved_prefix` | A tag of a prefix Loom writes itself.                                                      | `source:help-center`                      |
+| `too_many_tags`   | More than 8 tags on the card or on one item.                                               | A ninth tag                               |
+
+The hosts a card may link to are the kind's own for a native source (Google Drive and
+Docs for `gdrive`, `notion.so` and `notion.site` for `notion`, `linear.app` for
+`linear`, `slack.com` for `slack`), the hosts of the links a worker source's copies in
+the namespace carry, and none for a worker source whose copies are mirrored. A
+repository set's card may link to its remote's host and its link template's host.
+
+`catalog_lint_agent_phrases` is a live setting: comma-separated phrases matched without
+regard to case, at most 100, each 1-80 characters. In a phrase, `<op>` and `<tool>`
+stand for an operation name or a `loom_` word, so `call <op>` refuses "call
+knowledge.search" and leaves "call the support desk". The default is `you must`,
+`agents must`, `ignore previous`, `call <op>` and `run <tool>`.
+
+The lint also advises, and an advisory finding stores the text as it is and comes back in
+`card_lint`:
+
+| Rule                   | Advises when                                                                |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `imperative`           | The text opens by telling its reader what to do ("Use", "Never", "Always"). |
+| `missing_holds`        | It does not say what the source holds ("holds", "contains", "covers").      |
+| `missing_date_meaning` | It does not say what its dates mean ("updated", "created", "sent").         |
+| `missing_limits`       | It does not say where the source stops ("only", "not", "since", "until").   |
+
+The last three are English heuristics: they run on a text of at least 8 words that holds
+a common English word such as "the" or "and", so a card in another language gets no such
+advice.
+
+A stored text is linted again at every read, with the phrases and the operation names in
+force then, and without the link check: a description that a phrase added later, or a new
+operation's name, now catches is left out of the card (`description` is null, and an item
+description is left out of its map) and named to a namespace admin in `card_lint` until
+the admin rewrites it.
+
 ### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep

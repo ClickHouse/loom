@@ -833,6 +833,14 @@ type CalibrationGetOutput struct {
 	RuleDistractorP90         *float64           `json:"rule_distractor_p90,omitempty"`
 }
 
+// CardLintFinding is a model used by Loom operations.
+type CardLintFinding struct {
+	Rule   string `json:"rule"`
+	Action string `json:"action"`
+	Field  string `json:"field"`
+	Detail string `json:"detail"`
+}
+
 // CarriedEdge is a model used by Loom operations.
 type CarriedEdge struct {
 	FromKey        string `json:"from_key"`
@@ -3236,36 +3244,40 @@ type CodeRepoSetAccessOutput struct {
 
 // CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
 type CodeRepoSetDocumentsInput struct {
-	Org               string             `json:"org"`
-	Namespace         string             `json:"namespace"`
-	Enabled           bool               `json:"enabled"`
-	Paths             *[]string          `json:"paths,omitempty"`
-	LinkTemplate      *string            `json:"link_template,omitempty"`
-	AutoAnchors       Optional[bool]     `json:"auto_anchors,omitempty"`
-	AutoAnchorExclude Optional[[]string] `json:"auto_anchor_exclude,omitempty"`
-	BodyMarks         Optional[string]   `json:"body_marks,omitempty"`
+	Org               string                      `json:"org"`
+	Namespace         string                      `json:"namespace"`
+	Enabled           bool                        `json:"enabled"`
+	Paths             *[]string                   `json:"paths,omitempty"`
+	LinkTemplate      *string                     `json:"link_template,omitempty"`
+	AutoAnchors       Optional[bool]              `json:"auto_anchors,omitempty"`
+	AutoAnchorExclude Optional[[]string]          `json:"auto_anchor_exclude,omitempty"`
+	BodyMarks         Optional[string]            `json:"body_marks,omitempty"`
+	Description       Optional[string]            `json:"description,omitempty"`
+	Tags              Optional[[]string]          `json:"tags,omitempty"`
+	ItemDescriptions  Optional[map[string]string] `json:"item_descriptions,omitempty"`
 }
 
 // CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
 type CodeRepoSetDocumentsOutput struct {
-	IgnoredArgs               *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean                *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored                  *bool              `json:"mirrored,omitempty"`
-	Degraded                  *[]string          `json:"degraded,omitempty"`
-	Org                       string             `json:"org"`
-	Namespace                 string             `json:"namespace"`
-	Enabled                   bool               `json:"enabled"`
-	Paths                     *[]string          `json:"paths,omitempty"`
-	LinkTemplate              *string            `json:"link_template,omitempty"`
-	PreviousEnabled           *bool              `json:"previous_enabled,omitempty"`
-	PreviousPaths             *[]string          `json:"previous_paths,omitempty"`
-	PreviousLinkTemplate      *string            `json:"previous_link_template,omitempty"`
-	AutoAnchors               *bool              `json:"auto_anchors,omitempty"`
-	PreviousAutoAnchors       *bool              `json:"previous_auto_anchors,omitempty"`
-	AutoAnchorExclude         *[]string          `json:"auto_anchor_exclude,omitempty"`
-	PreviousAutoAnchorExclude *[]string          `json:"previous_auto_anchor_exclude,omitempty"`
-	BodyMarks                 *string            `json:"body_marks,omitempty"`
-	PreviousBodyMarks         *string            `json:"previous_body_marks,omitempty"`
+	IgnoredArgs               *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean                *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored                  *bool                       `json:"mirrored,omitempty"`
+	Degraded                  *[]string                   `json:"degraded,omitempty"`
+	Org                       string                      `json:"org"`
+	Namespace                 string                      `json:"namespace"`
+	Enabled                   bool                        `json:"enabled"`
+	Paths                     *[]string                   `json:"paths,omitempty"`
+	LinkTemplate              *string                     `json:"link_template,omitempty"`
+	PreviousEnabled           *bool                       `json:"previous_enabled,omitempty"`
+	PreviousPaths             *[]string                   `json:"previous_paths,omitempty"`
+	PreviousLinkTemplate      *string                     `json:"previous_link_template,omitempty"`
+	AutoAnchors               *bool                       `json:"auto_anchors,omitempty"`
+	PreviousAutoAnchors       *bool                       `json:"previous_auto_anchors,omitempty"`
+	AutoAnchorExclude         *[]string                   `json:"auto_anchor_exclude,omitempty"`
+	PreviousAutoAnchorExclude *[]string                   `json:"previous_auto_anchor_exclude,omitempty"`
+	BodyMarks                 *string                     `json:"body_marks,omitempty"`
+	PreviousBodyMarks         *string                     `json:"previous_body_marks,omitempty"`
+	Card                      Optional[SourceCardSummary] `json:"card,omitempty"`
 }
 
 // CodeRepoSetPrDecisionsInput is the request to code.repo.set_pr_decisions.
@@ -10324,25 +10336,30 @@ type KnowledgeSourceAccessRule struct {
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
 type KnowledgeSourceAddInput struct {
-	Org             string                                 `json:"org"`
-	Namespace       string                                 `json:"namespace"`
-	Name            string                                 `json:"name"`
-	Kind            string                                 `json:"kind"`
-	Items           Optional[[]map[string]json.RawMessage] `json:"items,omitempty"`
-	Links           Optional[[]string]                     `json:"links,omitempty"`
-	Config          Optional[map[string]json.RawMessage]   `json:"config,omitempty"`
-	Include         Optional[[]string]                     `json:"include,omitempty"`
-	CredentialMode  *string                                `json:"credential_mode,omitempty"`
-	CrawlOptions    Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
-	Credential      *string                                `json:"credential,omitempty"`
-	MineDecisions   *bool                                  `json:"mine_decisions,omitempty"`
-	Repo            *string                                `json:"repo,omitempty"`
-	MembersNotified *bool                                  `json:"members_notified,omitempty"`
-	BackfillDays    Optional[int64]                        `json:"backfill_days,omitempty"`
-	Retention       Optional[SourceRetentionInput]         `json:"retention,omitempty"`
-	Rules           Optional[[]RuleInput]                  `json:"rules,omitempty"`
-	RecordingLinks  *bool                                  `json:"recording_links,omitempty"`
-	DryRun          *bool                                  `json:"dry_run,omitempty"`
+	Org              string                                 `json:"org"`
+	Namespace        string                                 `json:"namespace"`
+	Name             string                                 `json:"name"`
+	Kind             string                                 `json:"kind"`
+	Items            Optional[[]map[string]json.RawMessage] `json:"items,omitempty"`
+	Links            Optional[[]string]                     `json:"links,omitempty"`
+	Config           Optional[map[string]json.RawMessage]   `json:"config,omitempty"`
+	Include          Optional[[]string]                     `json:"include,omitempty"`
+	CredentialMode   *string                                `json:"credential_mode,omitempty"`
+	CrawlOptions     Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
+	Credential       *string                                `json:"credential,omitempty"`
+	MineDecisions    *bool                                  `json:"mine_decisions,omitempty"`
+	Repo             *string                                `json:"repo,omitempty"`
+	MembersNotified  *bool                                  `json:"members_notified,omitempty"`
+	BackfillDays     Optional[int64]                        `json:"backfill_days,omitempty"`
+	Retention        Optional[SourceRetentionInput]         `json:"retention,omitempty"`
+	Rules            Optional[[]RuleInput]                  `json:"rules,omitempty"`
+	RecordingLinks   *bool                                  `json:"recording_links,omitempty"`
+	Description      Optional[string]                       `json:"description,omitempty"`
+	Tags             Optional[[]string]                     `json:"tags,omitempty"`
+	ItemDescriptions Optional[map[string]string]            `json:"item_descriptions,omitempty"`
+	ItemTags         Optional[map[string][]string]          `json:"item_tags,omitempty"`
+	Authority        Optional[string]                       `json:"authority,omitempty"`
+	DryRun           *bool                                  `json:"dry_run,omitempty"`
 }
 
 // KnowledgeSourceAddOutput is the response from knowledge.source.add.
@@ -10366,6 +10383,7 @@ type KnowledgeSourceAddOutput struct {
 	BackfillDays   Optional[int64]                     `json:"backfill_days,omitempty"`
 	Notice         *string                             `json:"notice,omitempty"`
 	RecordingLinks *bool                               `json:"recording_links,omitempty"`
+	Card           Optional[SourceCardSummary]         `json:"card,omitempty"`
 }
 
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
@@ -10507,6 +10525,7 @@ type KnowledgeSourceEntry struct {
 	ExcludedItems        *map[string]int64                   `json:"excluded_items,omitempty"`
 	Rules                Optional[[]RuleOut]                 `json:"rules,omitempty"`
 	Cascade              Optional[CascadeCounts]             `json:"cascade,omitempty"`
+	Card                 Optional[SourceCardSummary]         `json:"card,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
@@ -10602,6 +10621,7 @@ type KnowledgeSourceInspectOutput struct {
 	Rules                Optional[[]RuleOut]                 `json:"rules,omitempty"`
 	Cascade              *CascadeCounts                      `json:"cascade,omitempty"`
 	Decisions            *SourceDecisions                    `json:"decisions,omitempty"`
+	Card                 Optional[SourceCardSummary]         `json:"card,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -10878,23 +10898,28 @@ type KnowledgeSourceSyncNowOutput struct {
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput struct {
-	Org             string                                `json:"org"`
-	Namespace       string                                `json:"namespace"`
-	Name            string                                `json:"name"`
-	AddItems        *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
-	AddLinks        *[]string                             `json:"add_links,omitempty"`
-	RemoveItems     *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
-	RemoveLinks     *[]string                             `json:"remove_links,omitempty"`
-	CrawlOptions    Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
-	Include         Optional[[]string]                    `json:"include,omitempty"`
-	MineDecisions   Optional[bool]                        `json:"mine_decisions,omitempty"`
-	Paused          Optional[bool]                        `json:"paused,omitempty"`
-	Repo            Optional[string]                      `json:"repo,omitempty"`
-	MembersNotified Optional[bool]                        `json:"members_notified,omitempty"`
-	ReadAgain       *[]string                             `json:"read_again,omitempty"`
-	OptoutReaction  Optional[string]                      `json:"optout_reaction,omitempty"`
-	RecordingLinks  Optional[bool]                        `json:"recording_links,omitempty"`
-	Confirm         *string                               `json:"confirm,omitempty"`
+	Org              string                                `json:"org"`
+	Namespace        string                                `json:"namespace"`
+	Name             string                                `json:"name"`
+	AddItems         *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
+	AddLinks         *[]string                             `json:"add_links,omitempty"`
+	RemoveItems      *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
+	RemoveLinks      *[]string                             `json:"remove_links,omitempty"`
+	CrawlOptions     Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
+	Include          Optional[[]string]                    `json:"include,omitempty"`
+	MineDecisions    Optional[bool]                        `json:"mine_decisions,omitempty"`
+	Paused           Optional[bool]                        `json:"paused,omitempty"`
+	Repo             Optional[string]                      `json:"repo,omitempty"`
+	MembersNotified  Optional[bool]                        `json:"members_notified,omitempty"`
+	ReadAgain        *[]string                             `json:"read_again,omitempty"`
+	OptoutReaction   Optional[string]                      `json:"optout_reaction,omitempty"`
+	RecordingLinks   Optional[bool]                        `json:"recording_links,omitempty"`
+	Confirm          *string                               `json:"confirm,omitempty"`
+	Description      Optional[string]                      `json:"description,omitempty"`
+	Tags             Optional[[]string]                    `json:"tags,omitempty"`
+	ItemDescriptions Optional[map[string]string]           `json:"item_descriptions,omitempty"`
+	ItemTags         Optional[map[string][]string]         `json:"item_tags,omitempty"`
+	Authority        Optional[string]                      `json:"authority,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
@@ -10919,6 +10944,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Notice           *string                             `json:"notice,omitempty"`
 	OptoutReaction   Optional[string]                    `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                               `json:"recording_links,omitempty"`
+	Card             Optional[SourceCardSummary]         `json:"card,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -21038,6 +21064,16 @@ type SnapshotTypeRow struct {
 	DedupThreshold Optional[float64] `json:"dedup_threshold,omitempty"`
 	HotQuota       *int64            `json:"hot_quota,omitempty"`
 	ConflictPolicy *string           `json:"conflict_policy,omitempty"`
+}
+
+// SourceCardSummary is a model used by Loom operations.
+type SourceCardSummary struct {
+	Description      Optional[string]              `json:"description,omitempty"`
+	Tags             *[]string                     `json:"tags,omitempty"`
+	ItemDescriptions Optional[map[string]string]   `json:"item_descriptions,omitempty"`
+	ItemTags         Optional[map[string][]string] `json:"item_tags,omitempty"`
+	CardLint         Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
+	Authority        *string                       `json:"authority,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.

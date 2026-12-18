@@ -405,6 +405,11 @@
           "type": "integer",
           "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
         },
+        "catalog_lint_agent_phrases": {
+          "default": "you must,agents must,ignore previous,call <op>,run <tool>",
+          "type": "string",
+          "description": "Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters."
+        },
         "cell": {
           "default": "",
           "type": "string",

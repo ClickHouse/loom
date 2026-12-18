@@ -98,6 +98,7 @@ from server.knowledge.api.models_sources import (
     SourceDecisions,
 )
 from server.knowledge.app import (
+    catalog_admin,
     copy_bounds,
     copy_freshness,
     document_rules,
@@ -139,6 +140,7 @@ from server.knowledge.domain.source_links import (
 from server.knowledge.domain.source_rules import Rule, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.transcripts import parse_time
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
@@ -170,6 +172,10 @@ _ITEMS_MIGRATION = 96
 _LINKS_NAMED = 10  # not a setting: a bound on one message
 SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
 _MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
+_CARD_AFTER_ADD = (
+    "description, tags, item_descriptions, item_tags and authority are set with "
+    "knowledge.source.update once the source is added"
+)
 
 
 def _iso(value: Any) -> str:
@@ -971,6 +977,9 @@ async def handle_knowledge_source_list(
     titles: dict[str, str | None] = {}
     # Before the entries: a Slack source's notice names its retention and reaction.
     views = await _governance(input.org, input.namespace, found, states)
+    cards = await catalog_admin.cards_of(
+        found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
+    )
     for s in found:
         owned, details = await _source_access(s, caller)
         assigned, assignment = _assignment(s)
@@ -1006,6 +1015,7 @@ async def handle_knowledge_source_list(
                 repo=s.repo,
                 worker=registration.worker,
                 excluded=len(excluded or ()),
+                card=cards.get(s.name),
                 **_participants(states.get(s.name)),
                 **slack,
             )
@@ -1160,6 +1170,9 @@ async def handle_knowledge_source_inspect(
             if details
             else {}
         )
+        cards = await catalog_admin.cards_of(
+            [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
+        )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=_wire_kind(src),
@@ -1187,6 +1200,7 @@ async def handle_knowledge_source_inspect(
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
+            card=cards.get(src.name),
             **_participants(states.get(src.name)),
             **slack,
         )
@@ -1322,6 +1336,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     config, items = _registration(input, kind, sent)
     if input.repo.strip() and input.credential_mode != "shared":
         raise BadConfigError(_MIRRORED_REPO)
+    if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
+        raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -1390,6 +1406,12 @@ async def _add_shared(
         # id-list form holds; a dry run stores nothing.
         await _require_fleet_for(kind, items)
         await _require_governance_fleet(controls, rules)
+    card_sent = catalog_admin.card_fields_sent(input)
+    card = (
+        await catalog_admin.check_add_card(kind, card_sent, dry_run=input.dry_run)
+        if card_sent
+        else None
+    )
     probe, items, config, initial = await _probe_new(input, kind, items, config, backfill)
     src = KnowledgeSource(
         org=input.org,
@@ -1420,6 +1442,7 @@ async def _add_shared(
         access_rule=_access_rule(src, items_shown=True),
         repo=src.repo,
         recording_links=input.recording_links,
+        card=card,
         **shown,
     )
     if input.dry_run:
@@ -1446,6 +1469,8 @@ async def _add_shared(
         )
         await _insert_add_controls(src, controls)
         await _insert_add_rules(src, rules)  # both before the row goes active
+        if card_sent:
+            await catalog_admin.insert_add_card(src, card_sent)
         await store.insert_source(src)
     return out
 
@@ -1887,6 +1912,10 @@ async def handle_knowledge_source_update(
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
+    # First: a source of any kind takes its card, and `paused` beside a card field is
+    # refused as any other change is.
+    if catalog_admin.card_fields_sent(input):
+        return await catalog_admin.update_card(src, input)
     if input.paused is not None:
         # Before the mining check: `paused` beside any other change of a worker source,
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
@@ -2446,6 +2475,7 @@ async def handle_knowledge_source_remove(
             await retire(src)
             await _write_removed(retired, queued)
             await _drop_exclusions(src)
+            await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
     # After the lease: candidates are paged, and a failure leaves them to governance.
     from server.knowledge.app import document_removals  # it builds on the write path
@@ -3088,11 +3118,12 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
             deadline,
             f"a sync turn of {name!r} in {namespace!r} is running; retry",
         )
-    # The retention controls, changes, kept items and exclusion rules of every source of
-    # the namespaces, once no turn or governance visit (both under the turn lease) can
-    # write them again.
+    # The retention controls, changes, kept items, exclusion rules and cards of every
+    # source of the namespaces, once no turn or governance visit (both under the turn
+    # lease) can write them again.
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
+    await catalog_store.delete_namespaces(org, namespaces)
     return retired
 
 
@@ -3100,11 +3131,12 @@ async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
     """Under the Postgres authority, the namespace erasure's ClickHouse leg, once
     `retire_sources_of` has retired the Postgres rows: the registry rows the first boot
     copied and left in ClickHouse retired (`store.retire_frozen`), then the retention
-    controls, changes, kept items and exclusion rules of the namespaces' sources, which a
-    ClickHouse restore would bring back. How many rows were retired."""
+    controls, changes, kept items, exclusion rules and cards of the namespaces' sources,
+    which a ClickHouse restore would bring back. How many rows were retired."""
     retired = await store.retire_frozen(org, namespaces)
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
+    await catalog_store.delete_namespaces(org, namespaces)
     return retired
 
 
@@ -3181,6 +3213,13 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             "items_added": len(response.get("added") or []),
             "items_removed": len(response.get("removed") or []),
         }
+    card = catalog_admin.card_fields_sent(input)
+    if card:
+        # Which card fields changed and the grade; the texts are on the card.
+        changed: dict[str, Any] = {"card": sorted(card)}
+        if "authority" in card:
+            changed["authority"] = card["authority"]
+        return {"org": input.org, "namespace": input.namespace, "name": response["name"], **changed}
     # `paused` is a flag, not content: a marked request's row names it too.
     paused = {} if input.paused is None else {"paused": input.paused}
     if request_work.mirror_marked():

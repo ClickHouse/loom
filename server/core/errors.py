@@ -68,7 +68,16 @@ class ValidationError(LoomServerError):
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
     `relation_unreadable`, with the `field` at fault for a relation field, and nothing was
     written. The assistant answers it with `reason` `question_too_long` for a question
-    over 20,000 characters."""
+    over 20,000 characters.
+    A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
+    answers it with `reason` `description_lint` for a description that instructs agents,
+    names an operation or a `loom_` word, links to another origin or holds a hidden or
+    control character, `reserved_prefix` for a tag of a prefix Loom sets itself,
+    `tag_syntax` for a tag not of the form `<prefix>:<value>` and `too_many_tags`, these
+    with `findings` naming every refusing finding, `item_not_taggable` for item tags on an
+    item whose copies carry no item key, and `too_many_items`; nothing was written. A card
+    field sent beside another change answers `BAD_CONFIG` with `reason` `card_alone`, and
+    one sent to a connected or crawl add `card_after_add`."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1218,8 +1227,8 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
-    source rule or control, a legal hold on a mirrored source or a repository's
-    documents, and a `namespace.register_ontology` that sends a relation field.
+    source rule or control, a source card, a legal hold on a mirrored source or a
+    repository's documents, and a `namespace.register_ontology` that sends a relation field.
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
