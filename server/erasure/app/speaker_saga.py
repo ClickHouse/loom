@@ -29,6 +29,7 @@ from server.auth import authz
 from server.auth.jwt import AuthInfo
 from server.core import leases, pg
 from server.core.background import bounded_gather
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -1192,7 +1193,12 @@ async def speaker_residue(run: SpeakerRun) -> dict[str, int]:
     """What the saga left, per census key, held documents skipped: turns, participants
     and titles still in a head, versions below a rewritten head, restorable deleted
     documents, late or recorded decisions still stored, rule notes still naming the
-    person."""
+    person. Decision statements: a short count passes an erasure with rows live."""
+    with decision_reads():
+        return await _speaker_residue(run)
+
+
+async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     out: dict[str, int] = {}
     live = await candidates_all(run)
     gone = await candidates_all(run, deleted=True)
@@ -1454,7 +1460,20 @@ async def erase_released(
     """The speaker erasure of documents a released hold kept: their decisions that quote
     the person purged, the live heads rewritten, the deleted ones removed for good, the
     versions below purged. ReleaseLeft for those still held, conflicted twice, leaky,
-    still holding the person, or with a decision not confirmed purged."""
+    still holding the person, or with a decision not confirmed purged. Decision
+    statements: a short read reports a document erased with the person still stored."""
+    with decision_reads():
+        await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
+
+
+async def _erase_released(
+    org: str,
+    namespace: str,
+    docs: Sequence[str],
+    *,
+    erasure_id: str,
+    rows: Sequence[dict[str, Any]],
+) -> None:
     entry_id = str(rows[0].get("suppression_entry") or "") if rows else ""
     if not entry_id:
         return

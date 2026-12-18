@@ -137,7 +137,7 @@ import {
   STILL_TRUE_TITLE,
   stillTrueMessage,
 } from "../lib/outOfDate";
-import { hasWriterClaim } from "../lib/role";
+import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
 import { historyChange, previousVersion } from "../lib/historyChange";
@@ -204,7 +204,8 @@ import {
 import { RestsOnPicker } from "./RestsOnPicker";
 import { SectionEmpty } from "./SectionEmpty";
 import { WhyPanel } from "./WhyPanel";
-import { kindLabel, pursuit, setAsideWords } from "../lib/kinds";
+import { restoreRow } from "../api/kinds";
+import { kindLabel, pursuit, restoreConfirm, setAsideWords } from "../lib/kinds";
 import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
@@ -411,6 +412,10 @@ export function MemoryInspector({
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
+  // A set-aside or its restore takes away the button that held focus: the row's Status
+  // value, and whether it takes focus once the row is read again.
+  const statusValue = useRef<HTMLElement>(null);
+  const focusStatus = useRef(false);
   const [editing, setEditing] = useState(false);
   // The upstream whose group on the Upstream changes tab opened the editor, or null.
   const [editFrom, setEditFrom] = useState<string | null>(null);
@@ -627,6 +632,7 @@ export function MemoryInspector({
     setBringingBack(null);
     setStewardOf(null);
     setRestoring(false);
+    focusStatus.current = false;
     setRestoreHold(null);
     setDetail(null);
     setHistory(null);
@@ -883,6 +889,8 @@ export function MemoryInspector({
   // A trunk's review changes no link: an edit there re-points nothing.
   const repoints = useRepoints(detail?.memory_id, repository ? [] : upstreamNow);
   const linkReason = why("memory.link");
+  // Set this aside too in the Upstream changes section, and Restore of a set-aside row.
+  const asideReason = why("memory.set_aside");
   // How many memories rest on this key, said before an edit, a delete or a restore.
   const resting = useRestingOn(identity, detail?.found ? [memoryKey] : []);
   const openRow: OpenRow = (r, versions) =>
@@ -1600,6 +1608,35 @@ export function MemoryInspector({
     }
   };
 
+  // Once the row is read again after a set-aside or its restore, focus goes to its Status value.
+  useEffect(() => {
+    if (!focusStatus.current || !statusValue.current) return;
+    focusStatus.current = false;
+    statusValue.current.focus();
+  });
+  const onStateChanged = async () => {
+    focusStatus.current = true;
+    // A row gone, or not read, shows no Status value to take focus.
+    const row = await reread();
+    if (!row?.found) focusStatus.current = false;
+  };
+  // Restore a set-aside row: its status stays; the notes its set-aside settled show again.
+  const onRestoreAside = async () => {
+    if (!detail?.memory_id || !hitRow || restoring || asideReason) return;
+    if (!(await confirmAction(restoreConfirm(memoryKey)))) return;
+    const mine = inspection.current;
+    setRestoring(true);
+    try {
+      await restoreRow(identity, { ...hitRow, memory_id: detail.memory_id });
+      toast(`Restored ${memoryKey}`, "ok");
+      await onStateChanged();
+    } catch (e) {
+      toastError(`Restore of ${memoryKey} failed`, e);
+    } finally {
+      if (inspection.current === mine) setRestoring(false);
+    }
+  };
+
   // A write that moved an edge: the Links section reads again, once it has been read (an
   // unread one reads when it opens).
   const rereadLinks = () => {
@@ -1913,9 +1950,12 @@ export function MemoryInspector({
                     scope={identity}
                     memoryKey={memoryKey}
                     row={{ ...hitRow, memory_id: detail.memory_id }}
+                    memoryType={detail.memory_type}
+                    kindState={kindState}
                     changes={upstreamNow}
                     unknown={upstreamUnknown(detail)}
                     linkReason={linkReason}
+                    asideReason={asideReason}
                     repointBoxes={repoints.boxes}
                     readOnly={!!repository}
                     stillTrue={
@@ -1929,6 +1969,7 @@ export function MemoryInspector({
                     }
                     onOpen={openRow}
                     onSettled={reloadLinks}
+                    onStateChanged={() => void onStateChanged()}
                   />
                 )}
                 {renaming && (
@@ -2075,7 +2116,7 @@ export function MemoryInspector({
                     {detail.status === "superseded" ? (
                       <>
                         <dt className="text-text-muted">Status</dt>
-                        <dd className="text-text flex items-center gap-2 flex-wrap">
+                        <dd ref={statusValue} tabIndex={-1} className="text-text flex items-center gap-2 flex-wrap">
                           {detail.superseded_by ? (
                             <SupersededBy
                               org={identity.org}
@@ -2108,10 +2149,25 @@ export function MemoryInspector({
                         )}
                       </>
                     ) : (
-                      <Row
-                        label="Status"
-                        value={[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
-                      />
+                      <>
+                        <dt className="text-text-muted">Status</dt>
+                        <dd ref={statusValue} tabIndex={-1} className="text-text flex items-center gap-2 flex-wrap">
+                          {[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
+                          {kindState?.set_aside && !repository && (
+                            <Unavailable reason={asideReason}>
+                              <Button
+                                type="secondary"
+                                htmlType="button"
+                                iconLeft="refresh"
+                                onClick={onRestoreAside}
+                                disabled={restoring}
+                              >
+                                Restore
+                              </Button>
+                            </Unavailable>
+                          )}
+                        </dd>
+                      </>
                     )}
                     <Row label="Created" value={detail.created_at ? relativeTime(detail.created_at) : "—"} />
                     {detail.updated_at && detail.updated_at !== detail.created_at && (

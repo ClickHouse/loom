@@ -86,10 +86,7 @@ async def require_rules_fleet() -> None:
     """A rule write is refused until every live replica runs the rules migration: a build
     before it would fetch an item a rule refuses."""
     if not await machines.fleet_at(ch.get_client(), SOURCE_RULES_MIGRATION):
-        raise OverloadedError(
-            "not every Loom server runs this version yet; try again in a minute",
-            retry_after_s=30,
-        )
+        raise OverloadedError(machines.ROLLOUT_INCOMPLETE, retry_after_s=30)
 
 
 async def require_participants_readable(credential: str) -> None:

@@ -32,7 +32,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import eventually
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import past_rate_limit, seed_namespaces, unique_org
 from tests.integration.test_pg_authority import pg_authority as pg_authority
 from tests.integration.test_pg_authority import pg_conn as pg_conn
 
@@ -447,10 +447,9 @@ async def assigned(stores: None, ch_client: Any, worker_source_org: Any) -> _Ass
     from server.operations.base import Role
 
     org = worker_source_org(unique_org("wbr-assigned"))
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, SUBJECT, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": SUBJECT, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",

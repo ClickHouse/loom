@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field
 # every isolated bench server — which `traffic_class` (a claim on the token)
 # does not: a bench replaying product-shaped questions with a service-account
 # token is `production` by class and a bench by label. Events-scan only.
+# `model` books each model an op called, an embedder included, its own spend: an op of
+# two models counts in both rows. Events-scan only.
 GroupDim = Literal[
     "namespace",
     "agent",
@@ -79,7 +81,8 @@ class CostSummaryRow(BaseModel):
     operation: str | None = None
     memory_key: str | None = None
     user_id: str | None = None
-    # LLM model that carried the op ('' = no LLM call). Events-scan only.
+    # A model the ops called, LLM or embedder, with its own cost and tokens ('' = ops that
+    # called no model). Events-scan only.
     model: str | None = None
     # Production | interactive | bench ('' when unrecorded). Events-scan only.
     traffic_class: str | None = None
@@ -106,9 +109,11 @@ class CostSummaryOutput(BaseModel):
     # One row per distinct value of the `group_by` dimensions, most ops first, at most 5,000;
     # empty when the caller can read no namespace in the org.
     rows: list[CostSummaryRow]
-    # Sum of `ops` over the returned rows.
+    # Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under
+    # its costliest model.
     total_ops: int
-    # Sum of `errors` (ops that failed) over the returned rows.
+    # Sum of `errors` (ops that failed) over the returned rows; grouped by `model`, each
+    # failed op counts once, as in `total_ops`.
     total_errors: int
     # Sum of the upstream provider spend (`upstream_cost_usd`) over the returned rows, in USD.
     total_cost_usd: float

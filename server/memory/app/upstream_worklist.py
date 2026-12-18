@@ -7,7 +7,9 @@ and the counted edges of live memories into one key, which `memory.backlinks` co
 key order from the namespace's first key: where a window ends, then its counted edges. Of
 the upstream keys a window's edges point at, it keeps those whose rows changed state after
 the first edge into them (`changed_upstreams`, at most `SCAN_UPSTREAMS` a window, newest
-first), and judges the rows resting on them `BATCH` keys at a time with the reads every
+first), and, in a namespace that holds kind rows (`holds_state_rows`, read once a walk),
+those whose refuted or set-aside state began after it or before an edge into them was
+declared; it judges the rows resting on them `BATCH` keys at a time with the reads every
 upstream note makes (`upstream.edge_notes`), inside the reader's scope on both sides. Given
 an upstream key it reads only the edges into that key. The walk stops at the namespace's
 end, at its slice or, counting, at `COUNT_STOP` notes; one that stopped early, or whose
@@ -45,7 +47,8 @@ from server.core.errors import BackendTimeoutError
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.app import upstream
-from server.memory.domain.upstream import Change, Edge, Note, counted, keep_args
+from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.upstream import Change, Edge, Note, counted, first_declared, keep_args
 from server.memory.domain.worklist import UPSTREAM_CHANGED, Caller, Entry
 from server.memory.store import operator_edges, upstream_reads
 from server.observability import degradations
@@ -159,50 +162,73 @@ async def _walk(
 ) -> bool:
     """Add the notes of each window to `flagged`, one window after another; whether a
     prefilter filled or the count stopped, so the walk saw less than every note."""
-    capped = False
-    after: str | None = ""
-    while after is not None:
-        if upstream_key is None:
+    # A namespace without kind rows has no refuted or set-aside upstream to look for: read
+    # beside the first window's edges, so the walk's slice does not wait for it.
+    with statement_timeout(left()):
+        gate = asyncio.ensure_future(upstream_reads.holds_state_rows(org, namespace, scope=scope))
+    try:
+        capped = False
+        after: str | None = ""
+        while after is not None:
+            if upstream_key is None:
+                with statement_timeout(left()):
+                    end = await operator_edges.window_end(
+                        org, namespace, after=after, rows=SCAN_ROWS
+                    )
+                with statement_timeout(left()):
+                    edges = await operator_edges.counted_edge_window(
+                        org, namespace, after=after, end=end
+                    )
+            else:
+                end = None
+                with statement_timeout(left()):
+                    edges = [
+                        e
+                        for e in await operator_edges.edges_into(org, namespace, [upstream_key])
+                        if counted(e)
+                    ]
+            into: dict[str, list[Edge]] = {}
+            for e in edges:
+                into.setdefault(e.to_key, []).append(e)
+            since = {key: min(e.written_at for e in es) for key, es in into.items()}
+            # The latest declaration no later write re-affirmed: an edge before which a state
+            # run began raises its note whatever its write time.
+            declared = {
+                key: max(times)
+                for key, es in into.items()
+                if (times := [d for e in es if (d := first_declared(e)) is not None])
+            }
             with statement_timeout(left()):
-                end = await operator_edges.window_end(org, namespace, after=after, rows=SCAN_ROWS)
-            with statement_timeout(left()):
-                edges = await operator_edges.counted_edge_window(
-                    org, namespace, after=after, end=end
+                changed = await upstream_reads.changed_upstreams(
+                    org,
+                    namespace,
+                    since,
+                    scope=scope,
+                    limit=SCAN_UPSTREAMS,
+                    states=bool(since) and await gate,
+                    declared=declared,
                 )
-        else:
-            end = None
-            with statement_timeout(left()):
-                edges = [
-                    e
-                    for e in await operator_edges.edges_into(org, namespace, [upstream_key])
-                    if counted(e)
+            capped |= len(changed) >= SCAN_UPSTREAMS
+            keys = [key for key, _ in changed]
+            for start in range(0, len(keys), BATCH):
+                batch = [e for key in keys[start : start + BATCH] for e in into[key]]
+                with statement_timeout(left()):
+                    # A count prints no entry, so it does not count other writers' rows.
+                    found = await upstream.edge_notes(
+                        org, namespace, batch, scope, progress, with_others=mode == "list"
+                    )
+                flagged += [
+                    Flagged(ref, note, dict(notes.others))
+                    for ref, notes in found.items()
+                    for note in notes.notes
                 ]
-        into: dict[str, list[Edge]] = {}
-        for e in edges:
-            into.setdefault(e.to_key, []).append(e)
-        since = {key: min(e.written_at for e in es) for key, es in into.items()}
-        with statement_timeout(left()):
-            changed = await upstream_reads.changed_upstreams(
-                org, namespace, since, scope=scope, limit=SCAN_UPSTREAMS
-            )
-        capped |= len(changed) >= SCAN_UPSTREAMS
-        keys = [key for key, _ in changed]
-        for start in range(0, len(keys), BATCH):
-            batch = [e for key in keys[start : start + BATCH] for e in into[key]]
-            with statement_timeout(left()):
-                # A count prints no entry, so it does not count other writers' rows.
-                found = await upstream.edge_notes(
-                    org, namespace, batch, scope, progress, with_others=mode == "list"
-                )
-            flagged += [
-                Flagged(ref, note, dict(notes.others))
-                for ref, notes in found.items()
-                for note in notes.notes
-            ]
-            if mode == "count" and len(flagged) >= COUNT_STOP:
-                return True
-        after = end
-    return capped
+                if mode == "count" and len(flagged) >= COUNT_STOP:
+                    return True
+            after = end
+        return capped
+    finally:
+        gate.cancel()
+        await asyncio.gather(gate, return_exceptions=True)
 
 
 def _newest(f: Flagged) -> Change:
@@ -234,9 +260,11 @@ def _spread(flagged: Sequence[Flagged], limit: int) -> list[Entry]:
 
 def _entry(f: Flagged, flagged_in_group: int) -> Entry:
     """The entry of one note: the dependent row as its target, the edge's newest change
-    as its `upstream`, with the call that keeps the row resting on the edge."""
+    as its `upstream`, with the call that keeps the row resting on the edge, and the row's
+    kind and its own refuted or set-aside state."""
     change = _newest(f)
     call = upstream.keep_call(keep_args(f.row.namespace, f.note))
+    dependent = f.note.dependent
     return Entry(
         kind=UPSTREAM_CHANGED,
         target_kind="memory",
@@ -250,8 +278,11 @@ def _entry(f: Flagged, flagged_in_group: int) -> Entry:
         user_id=f.row.user_id,
         session_id=f.row.session_id,
         upstream=upstream.change_entry(f.note, change, f.others, call).model_dump(),
-        upstream_changed_rows=len(f.note.changes),
+        # A row revised and refuted holds two changes on the note.
+        upstream_changed_rows=len({c.row.memory_id for c in f.note.changes}),
         upstream_dependents_flagged=flagged_in_group,
+        dependent_kind=dependent.memory_type if dependent.memory_type in KIND_TYPES else None,
+        dependent_state=dependent.state or None,
     )
 
 

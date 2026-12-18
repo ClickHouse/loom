@@ -44,6 +44,7 @@ import {
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
+import { TipTarget } from "../components/ui/TipTarget";
 import { ReportMissingButton, ReportProblemButton } from "../flows/ReportProblemButton";
 import { citedLink } from "../lib/discussion";
 import { displayLink } from "../lib/displayLink";
@@ -57,6 +58,7 @@ import {
   refusedSearchControl,
 } from "../lib/errorWords";
 import { citation } from "../lib/locator";
+import { isCollectionName } from "../lib/namespace";
 import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
@@ -139,9 +141,8 @@ const LEXICAL_LABELS = [
 
 /** What ranked the vector leg of the search on screen, and why any indexed namespace was
  *  scanned (in a search of several places, with the place), then what ranked its lexical
- *  leg, then that the lexical leg's last score was a tie cut by meaning; "" for a search
- *  with neither leg and for a server that does not say. A leg a later server names as tied
- *  adds no sentence. */
+ *  leg; "" for a search with neither leg and for a server that does not say. Engine detail:
+ *  the count holds it behind a tip, for whoever asks. */
 function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
   const ranked = found.vector_methods ?? [];
   const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);
@@ -155,7 +156,6 @@ function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: strin
   return [
     methods.length ? `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.` : "",
     lexical.length ? `Lexical search method: ${andList(lexical)}.` : "",
-    found.tie_shortlisted_legs?.includes("lexical") ? TIE_LINE : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -538,6 +538,9 @@ export function LibraryPassages({
   const noMatchFiltered = hits?.length === 0 && asked.filtered && !partial;
   // Beside the count of the hits it ranked; a search that found none says only that.
   const method = shown && answer ? methodText(answer, placeOf) : "";
+  // That the lexical leg's last score was a tie cut by meaning, which says why these hits:
+  // in the count's words. A leg a later server names as tied adds nothing.
+  const tie = shown && answer?.tie_shortlisted_legs?.includes("lexical") ? `. ${TIE_LINE}` : "";
 
   // Built once per answer, not per keystroke in the field above it.
   const list = useMemo(
@@ -647,6 +650,10 @@ export function LibraryPassages({
                     <span className="list-row-control">
                       <ReportProblemButton
                         place={{ org, namespace: h.namespace || home }}
+                        // A collection by its title in the role's reason; a namespace by its address.
+                        placeName={
+                          isCollectionName(h.namespace || home) ? placeLabel?.(h.namespace || home) : undefined
+                        }
                         target={{ kind: "document", uri: h.source_uri }}
                         name={name}
                         read={{ write: { kind: "document", docId: "", revision: h.revision ?? 0 } }}
@@ -659,7 +666,7 @@ export function LibraryPassages({
           })}
         </ol>
       ),
-    [hits, busy, nav, onOpen, placeOf, org, home],
+    [hits, busy, nav, onOpen, placeOf, placeLabel, org, home],
   );
 
   return (
@@ -732,7 +739,20 @@ export function LibraryPassages({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {/* In the page from the start, so a screen reader announces each new count. */}
           <p role="status" className="text-xs text-text-muted">
-            {busy && liveBusy ? "Searching live sources" : method ? `${count}. ${method}` : count}
+            {busy && liveBusy ? (
+              "Searching live sources"
+            ) : (
+              <>
+                {method ? (
+                  <TipTarget tip={method} underline>
+                    {count}
+                  </TipTarget>
+                ) : (
+                  count
+                )}
+                {tie}
+              </>
+            )}
           </p>
           {noMatchFiltered && (
             <Button

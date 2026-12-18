@@ -340,7 +340,7 @@ describe("the add-source dialog's destination", () => {
     const review = screen.getByText(/Access checked for 1 item/).closest('[role="status"]') as HTMLElement;
     expect([...review.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
       "Destination: Research",
-      "Who can see it: You and bob · 2 people here",
+      "Who can see it: You and bob · 2 people granted here",
       "Account: reader@example.com",
       "Access checked for 1 item. This check does not import documents.",
       "Of the people who can see Research:",
@@ -350,7 +350,7 @@ describe("the add-source dialog's destination", () => {
     expect(await axeViolations(document.body)).toEqual([]);
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-research", title: "Research" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-research", title: "Research" }, true, true),
     );
     expect(sentTo()).toEqual([
       ["col-research", true],
@@ -447,7 +447,7 @@ describe("the add-source dialog's destination", () => {
     await check();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true, true),
     );
   });
 
@@ -812,7 +812,9 @@ describe("the add-source dialog's destination", () => {
     await fill();
     await check();
     await userEvent.click(addButton());
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }, true));
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "docs", title: "docs" }, true, true),
+    );
     expect(sentTo()).toEqual([
       ["docs", true],
       ["docs", false],
@@ -899,7 +901,7 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(addButton()).toBeEnabled();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }, true, true),
     );
     expect(toast).not.toHaveBeenCalled();
   });
@@ -960,7 +962,7 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(screen.getByRole("radio", { name: "Shared credential" })).toBeEnabled();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true),
     );
     expect(sentTo()).toEqual([
       ["col-plans", true],
@@ -1085,7 +1087,7 @@ describe("the add-source dialog from a person's own My files", () => {
     await check();
     await userEvent.click(addButton());
     await waitFor(() =>
-      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true),
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }, true, true),
     );
     expect(screen.queryByText(/changed since the check/)).toBeNull();
   });
@@ -1207,7 +1209,7 @@ describe("the add-source dialog from a person's own My files", () => {
     // The server answers with the collection the title names there: found, not made.
     await create("research", { namespace: "col-research", parent: "", created: false, title: "Research" });
     expect(select()).toHaveTextContent("Research");
-    await waitFor(() => expect(described()).toHaveTextContent("You and bob · 2 people here"));
+    await waitFor(() => expect(described()).toHaveTextContent("You and bob · 2 people granted here"));
     expect(described()).not.toHaveTextContent("Only you");
     // The list's row decides the role: a writer there, the person is offered no shared credential.
     expect(screen.getByRole("radio", { name: "Shared credential" })).toBeDisabled();

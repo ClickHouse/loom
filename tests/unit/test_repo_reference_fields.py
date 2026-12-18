@@ -433,7 +433,7 @@ def test_a_request_ledger_row_keeps_the_refusal_whole() -> None:
     with pytest.raises(ValidationError) as refused:
         KnowledgeInspectInput.model_validate(body)
     kept = bounded_error(validation_error_text(validation_errors(refused.value)))[1]
-    assert kept == f"check_texts.{CHECK_TEXTS_MAX - 1}.repo: Value error, {REFUSAL}"
+    assert kept == f"check_texts.{CHECK_TEXTS_MAX - 1}.repo: {REFUSAL}"
 
 
 @pytest.mark.parametrize("head", ["", "https://h/"], ids=["no-scheme", "past-the-scheme"])
@@ -495,7 +495,7 @@ def test_a_refused_reference_over_http_and_mcp_holds_no_part_of_the_value(
         {
             "type": "value_error",
             "loc": ["repo"],
-            "msg": f"Value error, {REFUSAL}",
+            "msg": REFUSAL,
             "ctx": {"error": REFUSAL},
         }
     ]

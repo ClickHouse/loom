@@ -22,6 +22,7 @@ from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
+from server.embedding.documents import fit_inputs
 from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
@@ -54,6 +55,7 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain import mark_notes, search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
@@ -668,6 +670,13 @@ def _narrows(input: KnowledgeSearchInput, name: str) -> bool:
     return gaps_app.filtered(input, (name,))
 
 
+def docset_of(input: KnowledgeSearchInput) -> DocSetFilter:
+    """The document-set filter the request names, which every leg applies. The
+    whole-identifier flag without a literal has no effect, so it is dropped."""
+    whole = input.contains_whole and input.contains is not None
+    return DocSetFilter(contains=input.contains, contains_whole=whole)
+
+
 def _missed(
     input: KnowledgeSearchInput, top: list[_SearchHit], *, skipped: bool, dropped: bool
 ) -> bool:
@@ -816,6 +825,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # In the digest only when the request sets one, so a cursor of a request that sets
     # neither reads the same on a build without these fields.
     exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
+    exact += ("contains_whole",) if docset_of(input).contains_whole else ()
     exact += ("include_hidden",) if input.include_hidden else ()
     return filters_digest(
         {
@@ -943,7 +953,7 @@ def _namespaces_search(
             formats=list(input.formats),
             block_types=list(input.block_types),
             every_token=words if input.match == "all" else [],
-            contains=input.contains or "",
+            docset=docset_of(input),
             tokens=tokens,
             keys=keys,
             recent=recent,
@@ -1140,25 +1150,16 @@ async def _narrow_spans(
     try:
         from server.memory.app.spans import best_spans
 
-        many = getattr(embedder, "embed_many", None)
-
-        async def _embed_one(text: str) -> list[float]:
-            if proofs is not None:
-                await proofs.check()
-            vector = await embedder.embed(text)
-            if proofs is not None:
-                await proofs.check()
-            return vector
-
         async def _embed_many(texts: list[str]) -> list[list[float]]:
-            if many is not None:
-                if proofs is not None:
-                    await proofs.check()
-                vectors = list(await many(texts))
-                if proofs is not None:
-                    await proofs.check()
-                return vectors
-            return [await _embed_one(text) for text in texts]
+            if proofs is not None:
+                await proofs.check()
+            # A window of a chunk sized in characters can pass the embedder's limit.
+            vectors = list(
+                await embedder.embed_many(await fit_inputs(embedder, texts, path="knowledge"))
+            )
+            if proofs is not None:
+                await proofs.check()
+            return vectors
 
         with traced("embed.compute.spans", n=len(top)):
             spans = await best_spans(query_vec, [h.content for h in top], _embed_many)

@@ -209,6 +209,9 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
         {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
     ]
     assert status["holds_partial"] is False
+    # The request's answer says the same as the status read after it.
+    for field in ("held_skipped", "waiting_on_holds", "holds_partial"):
+        assert out[field] == status[field], field
     # The held document stays whole, chunk terms and posting rows included; the other is
     # gone, and the census passed without counting what the hold keeps.
     assert api.live(held) and not api.live(free)

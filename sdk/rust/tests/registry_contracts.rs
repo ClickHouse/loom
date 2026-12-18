@@ -2989,7 +2989,7 @@ fn memory_changes() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::MemoryChangesOutput = serde_json::from_str("{\"since\":\"sample\",\"until\":\"sample\",\"changes\":[],\"counts\":{},\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let value: clickhouse_loom::MemoryChangesOutput = serde_json::from_str("{\"since\":\"sample\",\"until\":\"sample\",\"changes\":[],\"counts\":{},\"coverage\":{\"complete\":false,\"summary\":\"sample\"}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
@@ -8618,6 +8618,21 @@ fn erasure_request() {
         "erasure.request:census"
     );
     assert_eq!(
+        encoded["held_skipped"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:held_skipped"
+    );
+    assert_eq!(
+        encoded["waiting_on_holds"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:waiting_on_holds"
+    );
+    assert_eq!(
+        encoded["holds_partial"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:holds_partial"
+    );
+    assert_eq!(
         encoded["purge"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "erasure.request:purge"
@@ -9901,6 +9916,11 @@ fn namespace_get() {
         "namespace.get:own_with_personal_token"
     );
     assert_eq!(
+        encoded["completes_registration"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:completes_registration"
+    );
+    assert_eq!(
         encoded["capture_generation_io"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:capture_generation_io"
@@ -10180,6 +10200,16 @@ fn namespace_list_mine() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["token_roles_read"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.list_mine:token_roles_read"
+    );
+    assert_eq!(
+        encoded["completes_registration"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.list_mine:completes_registration"
+    );
 }
 #[test]
 fn namespace_mark_seen() {
@@ -10271,7 +10301,8 @@ fn namespace_history_coverage() {
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::NamespaceHistoryCoverageOutput = serde_json::from_str("{\"coverage\":{\"clock\":\"record\",\"known_as_of\":\"sample\",\"record_defaulted\":false,\"as_of\":\"sample\",\"namespace\":\"sample\",\"complete\":false,\"kinds\":[],\"gaps\":[],\"todays\":[],\"precision\":{\"settle_s\":1.0,\"settled\":false},\"retention_days\":1,\"summary\":\"sample\"}}").unwrap();
+    let value: clickhouse_loom::NamespaceHistoryCoverageOutput =
+        serde_json::from_str("{\"coverage\":{\"complete\":false,\"summary\":\"sample\"}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(

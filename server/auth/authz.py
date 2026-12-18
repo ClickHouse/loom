@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from server.auth import org_host, sharing
 from server.auth.directory import ClassificationUnavailable, directory
@@ -296,7 +296,9 @@ _ACTED_FOR_NO_BOT = "an sa: subject is acted for only while it names an active b
 class ActedForRefused(PermissionError):
     """The subject a trusted caller acts for is refused (revoked, deprovisioned, or an
     `sa:` subject naming no active bot): a refusal of the subject, not of the caller's
-    access to an index, so a transport adds no index reason to it."""
+    access to an index, so a transport adds no index reason to it, only `reason`."""
+
+    reason: ClassVar[str] = "subject_refused"
 
 
 async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None) -> None:

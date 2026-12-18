@@ -15,7 +15,7 @@ from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity, reader_subject, resolve_reader
 from server.core import pg, request_work
-from server.core.ch import sequential_reads, set_query_tag
+from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.knowledge.domain.access_list import UNREAD, AccessList, allows, from_json
@@ -147,7 +147,8 @@ class ReadPlan:
                 return []
             set_query_tag("knowledge.mirror.check")
             try:
-                with sequential_reads(), private_work():
+                # Decision statements: a wrong read admits a row to a reader.
+                with sequential_reads(), private_work(), decision_reads():
                     return await self._check(candidates, chunks=chunks)
             except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial leg
                 self.failed = True

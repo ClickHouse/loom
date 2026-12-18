@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import seed_namespaces, unique_org
 
 WORKER = "sa:fleet:scout"
 HOME = "fleet-scout"
@@ -39,10 +39,9 @@ def _assigned(
     org and the worker subject's token. The org is named to `worker_source_org`, which
     removes the assignment's registry row when the test ends."""
     org = worker_source_org(unique_org(label))
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",
@@ -575,10 +574,12 @@ def test_a_reader_of_the_shared_namespace_finds_a_service_workers_copy(
     org = worker_source_org(unique_org("worker-service"))
     # A registered shared namespace with a tag of its own, one with no directory row,
     # and an agent's home as its trust leaves it.
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, docs, "lead@example.com", ["team"]], [org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [
+            {"org": org, "namespace": docs, "owner_email": "lead@example.com", "tags": ["team"]},
+            {"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]},
+        ],
     )
     host = mint_test_token(org=org, namespaces=[docs, ops, HOME], roles=["admin"], subject=HOST)
     op = "knowledge.source.worker_assign"

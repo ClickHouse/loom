@@ -87,7 +87,7 @@ from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
-from server.memory.app.copy_rule_audit import readable_sources
+from server.memory.app.copy_rule_audit import readable_sources, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit, degradations
@@ -251,12 +251,10 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             await _refuse_hidden_namespace(input, auth)
             allowed = True
         if not allowed:
-            named = scope_namespaces(input.scope_type, input.scope_value)
-            target = (
-                f"admin on the target {quoted_name(named[0])}, "
-                if input.scope_type in ("namespace", "session")
-                else ""
-            )
+            target = ""
+            if input.scope_type in ("namespace", "session"):
+                named = scope_namespaces(input.scope_type, input.scope_value)[0]
+                target = f"admin on the target {quoted_name(named)}, "
             raise AuthInsufficientError(
                 authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
@@ -287,11 +285,16 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
         out.memories_written_left, out.memories_written_left_truncated = await _written_left(
             "erasure.request", input.org, input.scope_value
         )
-    return (
-        ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
-        if row.get("mirror_marked")
-        else out
-    )
+    if row.get("mirror_marked"):
+        return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
+    with ch.sequential_reads():
+        held = await _hold_fields(
+            "erasure.request", input.org, [(erasure_id, input.scope_type, input.scope_value)]
+        )
+    if (fields := held.get(erasure_id)) is not None:
+        _set_hold_fields(out, fields)
+    return out
 
 
 async def _request_speaker(
@@ -525,22 +528,30 @@ async def _export_audit_log(
         rows = await erasure_exports.export_audit_by_subject_substring(
             org, scope_value, limit=limit + 1, shown=shown
         )
-    # An erasure failure an older build wrote with the driver's text is cut here too, a
-    # copy rule run's source counts go only to a caller who reads that source, and a
-    # repository group's members only to one `code.repos` lists them to.
-    events = [(str(r.get("event_type")), str(r.get("subject"))) for r in rows]
-    readable = await readable_sources(org, events, op="erasure.export")
+    return _page(rows, limit)
+
+
+async def _as_the_caller_reads(
+    org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """The ledger and audit sections as the caller reads them: an erasure failure an
+    older build wrote with the driver's text is cut, a copy's source is named only to a
+    caller who reads it, with one check per source of both sections, and a repository
+    group's members only to one `code.repos` lists them to."""
+    events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
+    readable = await readable_sources(org, events, op="erasure.export", ledger_rows=evt_rows)
     listed = await listed_members(org, events)
-    rows = [
+    ledger = [scoped_ledger_row(r, readable) for r in evt_rows]
+    audited = [
         {
             **r,
             "subject": caller_audit_subject(
                 event, subject, readable_sources=readable, listed_members=listed
             ),
         }
-        for r, (event, subject) in zip(rows, events, strict=True)
+        for r, (event, subject) in zip(aud_rows, events, strict=True)
     ]
-    return _page(rows, limit)
+    return ledger, audited
 
 
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
@@ -662,6 +673,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         limit=input.section_limit,
         shown=shown,
     )
+    evt_rows, aud_rows = await _as_the_caller_reads(input.org, evt_rows, aud_rows)
     await _audit_high_rows(input.org, mem_rows)
     await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
     await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)
@@ -850,7 +862,9 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     fields = (
         await _hold_fields(
-            str(row["org"]), [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))]
+            "erasure.status",
+            str(row["org"]),
+            [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))],
         )
     ).get(out.erasure_id)
     if fields is not None:
@@ -859,10 +873,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
 
 
 async def _hold_fields(
-    org: str, erasures: list[tuple[str, str, str]]
+    op: str, org: str, erasures: list[tuple[str, str, str]]
 ) -> dict[str, hold_waits.HoldFields]:
     """The legal-hold fields of the erasures for the caller; none, noted in `degraded`,
-    when they cannot be read: a status read never fails on holds."""
+    when they cannot be read: an answer never fails on holds."""
     erasures = [
         e for e in erasures if e[1] in ("user_id", "namespace", "namespace_list", "speaker")
     ]
@@ -870,14 +884,15 @@ async def _hold_fields(
         return {}
     try:
         return await hold_waits.hold_fields(org, erasures)
-    except Exception as e:  # noqa: BLE001 — a status read never fails on holds
-        log.warning("erasure hold fields unread: %s", type(e).__name__)
-        degradations.partial("erasure.status", "hold_fields_unread", e)
+    except Exception as e:  # noqa: BLE001 — an answer never fails on holds
+        log.warning("%s: erasure hold fields unread: %s", op, type(e).__name__)
+        degradations.partial(op, "hold_fields_unread", e)
         return {}
 
 
 def _set_hold_fields(
-    out: ErasureStatusOutput | ErasureListRow, fields: hold_waits.HoldFields
+    out: ErasureRequestOutput | ErasureStatusOutput | ErasureListRow,
+    fields: hold_waits.HoldFields,
 ) -> None:
     out.held_skipped = fields.held_skipped
     out.waiting_on_holds = (
@@ -1189,6 +1204,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
+        "erasure.list",
         input.org,
         [
             (str(r["id"]), str(r["scope_type"]), str(r["scope_value"]))

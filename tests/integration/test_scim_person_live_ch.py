@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, oauth, pg_service_accounts, scim, service_accounts
+from server.auth import authz, oauth, pg_scim, pg_service_accounts, scim, service_accounts
 from server.core import cell, ch, pg
 from server.settings import settings
 from tests.integration._resources import register_rows, unique_org
@@ -56,25 +56,24 @@ class People:
         self, email: str, *, active: bool = True, deleted: bool = False, work: tuple[str, ...] = ()
     ) -> None:
         now = datetime.now(UTC)
-        await self.client.insert(
-            "loom.scim_users",
-            [
-                {
-                    "id": scim.user_id(email),
-                    "user_name": email,
-                    "email": email,
-                    "emails": "[]",
-                    "addresses": [email, *work],
-                    "work_addresses": list(work),
-                    "active": active,
-                    "deleted": deleted,
-                    "subjects": [],
-                    "created_at": now,
-                    "updated_at": now,
-                    "version": time.time_ns(),
-                }
-            ],
-        )
+        row = {
+            "id": scim.user_id(email),
+            "user_name": email,
+            "email": email,
+            "emails": "[]",
+            "addresses": [email, *work],
+            "work_addresses": list(work),
+            "active": active,
+            "deleted": deleted,
+            "subjects": [],
+            "created_at": now,
+            "updated_at": now,
+            "version": time.time_ns(),
+        }
+        if pg.enabled():  # the authority's table, which every SCIM read under Postgres serves
+            await pg_scim.upsert(row)
+        else:
+            await self.client.insert("loom.scim_users", [row])
 
     async def personal(
         self,

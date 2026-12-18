@@ -253,12 +253,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ("hypothesis.record", "requirement.record", "experiment.record"),
         "recorded by agents through loom_op",
     ),
-    {
-        "memory.set_aside": (
-            "an agent sets a row aside through loom_op; no dashboard page calls it until the "
-            "Upstream changes tab offers it"
-        ),
-    },
     # ---- a pull request's description, edited on the forge
     {
         "decision.pr_block": (
@@ -297,9 +291,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "memory.update": (
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
-        ),
-        "namespace.list": (
-            "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
         ),
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "

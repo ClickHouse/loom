@@ -408,6 +408,9 @@ def test_list_prints_the_last_run_and_the_next_due(
         # No live schedule: the last run is printed and no due time.
         {**RULE, "rule_id": "c-refused", "last_run": refused, "next_due": None},
         {**RULE, "rule_id": "d-never", "last_run": None, "next_due": None},
+        # The owner's own run says so.
+        {**RULE, "rule_id": "e-by-hand", "last_run": {**LAST_RUN, "trigger": "manual"}}
+        | {"next_due": None},
     ]
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
@@ -423,6 +426,9 @@ def test_list_prints_the_last_run_and_the_next_due(
         "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
         _SELECTS,
         f"d-never {_HEAD}schedule: none; never run",
+        _SELECTS,
+        f"e-by-hand {_HEAD}schedule: none; "
+        "last run by hand 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided",
         _SELECTS,
         "",
     ]
@@ -807,6 +813,35 @@ def test_pause_and_resume_send_the_stored_rule_with_the_state_alone(
         "save, and this save stored the conditions it read as revision 4, with no schedule; "
         "list the rule, and save or delete it if that is not what you meant\n"
     )
+
+
+def test_a_withheld_source_prints_withheld_and_the_rule_is_not_changed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server names a rule's source only to a reader of it. Fails when the list
+    prints a blank source, when pause, resume or schedule send the blank source back:
+    the save would be refused as malformed instead of the command saying why, or when a
+    save's dry run gives another reason than they do."""
+    unnamed = "the source of copy rule runbooks is not named to you, so you cannot change it"
+    withheld = {**RULE, "from_namespace": ""}
+    wire = _wired(monkeypatch, tmp_path, _Rules([withheld]))
+    code, out, err = _copy_rule(capsys, "list")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[0] == (
+        "runbooks revision 3, from withheld, enabled, owner alice; schedule: none; never run"
+    )
+    for action in (("pause",), ("resume",), ("schedule", "--off")):
+        wire.sent.clear()
+        code, out, err = _copy_rule(capsys, action[0], "runbooks", *action[1:])
+        assert (code, out) == (1, "")
+        assert unnamed in err
+        assert wire.ops == ["memory.copy_rule.list"]
+    wire.now([withheld])
+    code, out, _ = _copy_rule(capsys, "save", "--from", _file(tmp_path, FILE))
+    assert code == 0 and out.split("\n")[1:3] == [
+        "  from: alice-notes",
+        f"    stored: withheld; {unnamed}",
+    ]
 
 
 def test_delete_is_a_dry_run_until_apply(

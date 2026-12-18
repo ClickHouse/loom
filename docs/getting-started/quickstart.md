@@ -86,7 +86,7 @@ Ctrl-C stops the run at any step; a clone an agent CLI started for its plugin ma
 finish in the background.
 
 The stack runs its own ClickHouse container. To use a ClickHouse you already run, a
-self-managed server or a ClickHouse Cloud service (26.4 or later, with a Keeper), pass its
+self-managed server or a ClickHouse Cloud service (26.8.66.20 or later, with a Keeper), pass its
 URL; the installer asks for the password when the URL has none, creates the `loom`
 database and a read-only reader user, or prints the SQL an admin has to run
 ([choosing the ClickHouse](../operations/deployment.md#choosing-the-clickhouse)):

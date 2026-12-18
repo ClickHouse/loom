@@ -7630,22 +7630,22 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
     name, source_id, confirmer = f"s{nonce[-12:]}", str(uuid.uuid4()), f"{nonce}@acme.com"
     config = {"provider": "zoom", "ids": ["84512345678"]}
-    source = [org, home, name, source_id, "recording", json.dumps(config), "not-sealed", "ana"]
-    ch_client.insert(
-        "loom.knowledge_sources",
-        [[*source, True, "shared"]],
-        column_names=[
-            "org",
-            "namespace",
-            "name",
-            "source_id",
-            "kind",
-            "config_json",
-            "credential_enc",
-            "created_by",
-            "active",
-            "credential_mode",
-        ],
+    from tests.integration._sources import put_source
+
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": home,
+            "name": name,
+            "source_id": source_id,
+            "kind": "recording",
+            "config_json": json.dumps(config),
+            "credential_enc": "not-sealed",
+            "created_by": "ana",
+            "active": True,
+            "credential_mode": "shared",
+        },
     )
     now = datetime.now(UTC).replace(tzinfo=None)
     values = {"previous": 0, "next": 30}
@@ -7748,22 +7748,22 @@ def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
     home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
     name, source_id = f"s{nonce[-12:]}", str(uuid.uuid4())
     config = {"provider": "zoom", "ids": ["84512345678"]}
-    source = [org, home, name, source_id, "recording", json.dumps(config), "not-sealed", "ana"]
-    ch_client.insert(
-        "loom.knowledge_sources",
-        [[*source, True, "shared"]],
-        column_names=[
-            "org",
-            "namespace",
-            "name",
-            "source_id",
-            "kind",
-            "config_json",
-            "credential_enc",
-            "created_by",
-            "active",
-            "credential_mode",
-        ],
+    from tests.integration._sources import put_source
+
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": home,
+            "name": name,
+            "source_id": source_id,
+            "kind": "recording",
+            "config_json": json.dumps(config),
+            "credential_enc": "not-sealed",
+            "created_by": "ana",
+            "active": True,
+            "credential_mode": "shared",
+        },
     )
     human = {"is_service_account": False}
     admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
@@ -12316,11 +12316,15 @@ def test_an_import_undo_by_another_writer_removes_nothing(
         )
         assert (stored["stored"], stored["reason"]) == (True, ""), stored
 
+    from server.core import pg
+    from server.knowledge.domain import turn_liveness
+
     def live() -> int:
+        bound = "org = {org:String} AND namespace = {ns:String}"
+        alive = turn_liveness.live_sql(bound, heads=pg.enabled())
         return int(
             ch_client.query(
-                "SELECT count() FROM loom.conversations WHERE org = {org:String} "
-                "AND namespace = {ns:String} AND tombstoned_at IS NULL",
+                f"SELECT count() FROM loom.conversations WHERE {bound} AND {alive}",
                 parameters={"org": org, "ns": ns},
             ).result_rows[0][0]
         )
@@ -13427,17 +13431,19 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
-    control_plane_url: str, mint_test_token: Any
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) count
     the documents a legal hold kept from it. An org admin reads them (the positive
-    control). A viewer and a writer of the held namespace, and a writer and an admin of
+    control). A viewer and a writer of the held namespaces, and a writer and an admin of
     another, read none of them on `erasure.status` or `erasure.list`, nor a count that
-    confirms a hold exists. An admin of one of the two held namespaces a list erasure
-    reached reads that namespace's count only, with `holds_partial` set."""
+    confirms a hold exists. A reader of both held namespaces a list erasure reached who
+    administers one reads that namespace's count only, with `holds_partial` set."""
     org = unique_org("leak-erasure-holds")
     tag = uuid.uuid4().hex[:6]
     a, b, c = f"a-{tag}", f"b-{tag}", f"c-{tag}"
+    # Ada's admin claim on c is capped at a viewer grant, written before any read of c.
+    _grant(ch_client, org, c, f"ada-{tag}@example.com", "viewer", by=f"boss-{tag}@example.com")
     held, free = f"doc://held-{tag}.md", f"doc://free-{tag}.md"
     fields = ('"held_skipped"', '"waiting_on_holds"', '"holds_partial"')
 
@@ -13501,8 +13507,8 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     assert one["holds_partial"] is False and both["holds_partial"] is False
 
     outsiders = {
-        "viewer_a": (person("vic", [a], ["viewer"]), True),
-        "writer_a": (person("wes", [a], ["writer"]), True),
+        "viewer": (person("vic", [a, c], ["viewer"]), True),
+        "writer": (person("wes", [a, c], ["writer"]), True),
         "writer_b": (person("wanda", [b], ["writer"]), False),
         "admin_b": (person("bob", [b], ["admin", "writer"]), False),
     }
@@ -13511,8 +13517,8 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
             r = call(token, "erasure.status", erasure_id=erasures[name])
             assert r.status_code == 200, f"{who} {name}: {r.text[:300]}"
             # A namespace erasure is read by whom its namespace shows to; a list
-            # erasure by a flat member of the org.
-            assert r.json()["found"] is (reads_a or name == "both"), f"{who} {name}"
+            # erasure by a flat member the gate admits to every name it holds.
+            assert r.json()["found"] is reads_a, f"{who} {name}"
             assert not any(f in r.text for f in fields), f"{who} {name}: {r.text[:500]}"
         listed = call(token, "erasure.list")
         assert listed.status_code == 200, f"{who}: {listed.text[:300]}"
@@ -13520,7 +13526,7 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
         assert (erasures["one"] in shown) is reads_a, f"{who}: {listed.text[:500]}"
         assert not any(f in listed.text for f in fields), f"{who}: {listed.text[:500]}"
 
-    admin_a = person("ada", [a], ["admin", "writer"])
+    admin_a = person("ada", [a, c], ["admin", "writer"])
     one, both = status(admin_a, "one"), status(admin_a, "both")
     assert (one["held_skipped"], one["waiting_on_holds"], one["holds_partial"]) == (
         1,
@@ -14041,3 +14047,74 @@ def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
         assert closed not in org_admin and code_ns not in org_admin, org_admin[:300]
     finally:
         _in_process.run(lambda: CodeRepo().deactivate_code_repo(org, code_ns))
+
+
+def test_the_owner_a_first_write_named_sets_it_up_from_a_session_that_names_it_nowhere(
+    control_plane_url, mint_test_token
+) -> None:
+    """A first write from a person's `*` token names that person owner and grants nothing,
+    and the person's sign-in session names only their own account rows. That session finds
+    the name in `namespace.list_mine`'s `completes_registration` and reads its settings
+    with `namespace.get`, and reads none of its memory; a stranger reads neither. Once
+    someone else holds a grant there, the owner's session reads neither either."""
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("owner-setup")
+    person = f"owner-{tag}@example.com"
+    ns = f"first-{tag}"
+    wild = mint_test_token(org=org, subject=person, is_service_account=False)
+    r = _post(
+        control_plane_url,
+        wild,
+        "memory.set",
+        {"org": org, "namespace": ns, "agent": "a", "memory_key": "k", "value": "first note"},
+    )
+    assert r.status_code == 200, r.text[:300]
+
+    def session(subject: str, home: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[home],
+            roles=["writer"],
+            subject=subject,
+            is_service_account=False,
+            session_id=f"dash-{home}",
+            first_party=True,
+        )
+
+    owner = session(person, f"home-{tag}")
+    stranger = session(f"stranger-{tag}@example.com", f"away-{tag}")
+    where = {"org": org, "namespace": ns}
+
+    def completes(token: str) -> list[str]:
+        r = _post(control_plane_url, token, "namespace.list_mine", {"org": org})
+        assert r.status_code == 200, r.text[:300]
+        assert ns not in {row["namespace"] for row in r.json()["rows"]}, r.text[:300]
+        return [e["namespace"] for e in r.json()["completes_registration"]]
+
+    assert completes(owner) == [ns]
+    r = _post(control_plane_url, owner, "namespace.get", where)
+    assert r.status_code == 200, r.text[:300]
+    got = r.json()
+    assert (got["found"], got["owner_email"], got["completes_registration"]) == (
+        True,
+        person,
+        True,
+    ), r.text[:300]
+    r = _post(control_plane_url, owner, "memory.get", {**where, "agent": "a", "memory_key": "k"})
+    assert r.status_code == 403, r.text[:300]
+    assert completes(stranger) == []
+    r = _post(control_plane_url, stranger, "namespace.get", where)
+    assert r.status_code == 403, r.text[:300]
+
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    r = _post(
+        control_plane_url,
+        admin,
+        "grants.create",
+        {**where, "subject": f"joiner-{tag}@example.com", "role": "viewer"},
+    )
+    assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    assert completes(owner) == []
+    r = _post(control_plane_url, owner, "namespace.get", where)
+    assert r.status_code == 403, r.text[:300]

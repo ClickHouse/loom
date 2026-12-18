@@ -84,6 +84,8 @@ class SearchHit:
     # title, item time, time precision, the cited turns (speaker, offset, UTC time, link,
     # char range in `content`), `speakers` and `offset_text`. None for any other document.
     discussion: dict[str, Any] | None = None
+    # The document revision the chunk was written as; 0 when the server names none.
+    revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -101,8 +103,8 @@ class SearchPage:
     - `raw`: the answer as the server sent it, for every other field (`reranked_by`,
       `embedding_model`, `namespaces_skipped`, `stale_dropped`, `vector_index_skipped`,
       `tie_shortlisted_legs`, `ignored_args`). `raw["results"][i]` is the wire hit that
-      `hits[i]` was built from, with its `revision`, `score` and `synced_from`. Not
-      compared and not printed."""
+      `hits[i]` was built from, with its `score` and `synced_from`. Not compared and
+      not printed."""
 
     hits: list[SearchHit]
     next_cursor: str | None = None
@@ -143,6 +145,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         replaced_by=payload.get("replaced_by") or None,
         decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
+        revision=int(payload.get("revision") or 0),
     )
 
 
@@ -955,6 +958,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        contains_whole: bool = False,
         include_hidden: bool = False,
         include_turns: bool = False,
         **extra: Any,
@@ -974,7 +978,9 @@ class KnowledgeClient:
         the page after the one that answered it (`search_page` returns each
         page with its cursor). `match="all"` keeps the chunks that hold every
         word of the query, and `contains` those whose text holds that exact
-        string in any case (an error code, an id, a quoted line); with
+        string in any case (an error code, an id, a quoted line);
+        `contains_whole=True` matches it only as a whole identifier, and raises
+        `NotAppliedError` when the server that answered does not know it. With
         `order="recent"` and `contains` the query may be empty. `include_hidden`
         also searches the text the original file hid, each such hit naming why in
         `hidden` (a person's token over HTTP only; anyone else gets a 403). A hit of a
@@ -999,6 +1005,7 @@ class KnowledgeClient:
             cursor=cursor,
             match=match,
             contains=contains,
+            contains_whole=contains_whole,
             include_hidden=include_hidden,
             include_turns=include_turns,
             **extra,
@@ -1020,6 +1027,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        contains_whole: bool = False,
         include_hidden: bool = False,
         include_turns: bool = False,
         **extra: Any,
@@ -1033,7 +1041,8 @@ class KnowledgeClient:
 
         Raise `LoomError` when the server does not know `cursor`: it answered the
         first page again, so reading on would repeat it. Also when it does not know
-        `match` or `contains`: its answer is not filtered by them."""
+        `match` or `contains`: its answer is not filtered by them. Raise
+        `NotAppliedError` when it does not know `contains_whole`."""
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
         if since_seconds is not None:
@@ -1051,6 +1060,8 @@ class KnowledgeClient:
             payload["match"] = match
         if contains is not None:
             payload["contains"] = contains
+        if contains_whole:
+            payload["contains_whole"] = True
         if include_hidden:
             payload["include_hidden"] = True
         if include_turns:

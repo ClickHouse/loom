@@ -41,12 +41,12 @@ import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
-import { restrictedReason } from "../lib/namespaceUpdate";
+import { holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { isSessionId } from "../lib/sessionId";
-import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
+import { hasPlatformAdminClaim } from "../lib/role";
 import { fmtInt, relativeTime, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
@@ -3504,7 +3504,9 @@ export function AccessTab({
   const gateReason = restricted
     ? restrictedReason(grantRows, whoami, id, { name: repoName, adminWord: "maintainer", what: "its access" })
     : null;
-  const canManage = holdsAdminGrant(whoami, myGrant) && gateReason === null;
+  // A scoped or delegated token's own role here, which the grant list does not carry.
+  const held = useNamespaceRoleRead(id.namespace).role;
+  const canManage = holdsAdminGrant(whoami, myGrant, held) && gateReason === null;
   // A maintainer's controls stay in view for anyone else once the readers are read, with what
   // they need, named by the repository's label; grants.list is a viewer read.
   const lockedId = useId();
@@ -3516,7 +3518,7 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    return manageLine(whoami, !!myGrant, true, repoName);
+    return manageLine(whoami, !!myGrant, true, repoName, held);
   };
   const manageReason = manageNeeds();
   const active = (grants || []).filter((g) => g.status === "active");

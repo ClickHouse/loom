@@ -431,11 +431,12 @@ source with no retention and no pending deletion says what keeps its documents (
 retention: kept while Drive has them"), as `loom sources show` does, and Source details
 summarise the retention, the pending deletions and what removals did to the decisions
 mined from the source. The add form's **Delete automatically** sends `retention` with a
-shared credential; an answer whose `ignored_args` names it says that the server can't
-apply retention yet. The Zoom add form's **Delete transcripts Zoom has deleted** sends
-`retention.follow_store`, and the form reads the source back to say when the server did
-not apply it. Retiring a source without its documents says that its retention ends and
-that its pending deletions are cancelled.
+shared credential; on an answer whose `ignored_args` names it, the dialog stays open with
+an alert that the source was added without retention and that **Privacy and retention…**
+sets it after the upgrade, and offers only **Close**. The Zoom add form's **Delete
+transcripts Zoom has deleted** sends `retention.follow_store`, and the form reads the
+source back to say when the server did not apply it. Retiring a source without its
+documents says that its retention ends and that its pending deletions are cancelled.
 
 ## Follow-the-store
 

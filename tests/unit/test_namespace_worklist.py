@@ -170,6 +170,8 @@ NOT_UPSTREAM = {
     "upstream": None,
     "upstream_changed_rows": None,
     "upstream_dependents_flagged": None,
+    "dependent_kind": None,
+    "dependent_state": None,
 }
 
 # The order every answer keeps: what is served wrong first, then what waits unserved. A

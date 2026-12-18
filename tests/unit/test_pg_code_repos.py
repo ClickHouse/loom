@@ -28,7 +28,7 @@ from server.erasure.store import steps_pg
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "098_code_repos.sql"
 # A later file adds the column ClickHouse took after the head was made, in its order.
-EXCLUDED = MIGRATION.with_name("104_code_repo_excluded_producers.sql")
+EXCLUDED = MIGRATION.with_name("108_code_repo_excluded_producers.sql")
 ORG = "acme"
 
 

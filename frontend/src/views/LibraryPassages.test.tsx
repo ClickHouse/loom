@@ -107,6 +107,12 @@ const LEAD_IN = "Part of this answer is missing:";
 const entry = () => screen.queryByRole("button", { name: ENTRY });
 /** The count's status region: an answer with a note has a second one under it. */
 const countLine = () => must(document.querySelector<HTMLElement>("#library-passages p[role=status]"), "the count");
+/** What ranked the hits, which the count holds behind a tip that opens on focus. */
+async function engineTip(): Promise<HTMLElement> {
+  const note = within(screen.getByRole("status")).getByRole("note");
+  act(() => note.focus());
+  return screen.findByRole("tooltip");
+}
 /** The region of the notes; null for an answer with none. */
 const notesRegion = () => screen.queryAllByRole("status").find((region) => region !== countLine()) ?? null;
 
@@ -1032,9 +1038,9 @@ describe("LibraryPassages", () => {
   ])("labels the method that served the search: %j", async (vector_methods, label) => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], vector_methods, vector_index_skipped: [] });
     await openAndFind("events");
-    await waitFor(() =>
-      expect(screen.getByRole("status").textContent).toBe(`The best passage. Vector search method: ${label}.`),
-    );
+    // Engine detail stays out of the count, behind its tip.
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(await engineTip()).toHaveTextContent(`Vector search method: ${label}.`);
   });
 
   // Fails when an indexed namespace is scanned and the page does not say why.
@@ -1053,11 +1059,8 @@ describe("LibraryPassages", () => {
       vector_index_skipped: [{ namespace: "docs", reason }],
     });
     await openAndFind("events");
-    await waitFor(() =>
-      expect(screen.getByRole("status").textContent).toBe(
-        `The best passage. Vector search method: Brute force (${words}).`,
-      ),
-    );
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(await engineTip()).toHaveTextContent(`Vector search method: Brute force (${words}).`);
   });
 
   // Fails when a search of several places gives a reason without the place it is about,
@@ -1085,10 +1088,9 @@ describe("LibraryPassages", () => {
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Passage to find"), "events");
     await user.click(screen.getByRole("button", { name: "Find" }));
-    await waitFor(() =>
-      expect(screen.getByRole("status").textContent).toBe(
-        "The best passage. Vector search method: HNSW index and Brute force (index building in Place docs).",
-      ),
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(await engineTip()).toHaveTextContent(
+      "Vector search method: HNSW index and Brute force (index building in Place docs).",
     );
   });
 
@@ -1100,6 +1102,7 @@ describe("LibraryPassages", () => {
       vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], ...ranked });
       await openAndFind("events");
       await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+      expect(within(screen.getByRole("status")).queryByRole("note")).toBeNull();
     },
   );
 
@@ -1117,7 +1120,8 @@ describe("LibraryPassages", () => {
   ])("shows the lexical method: %j", async (ranked, label) => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], ...ranked });
     await openAndFind("events");
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(`The best passage. ${label}`));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(await engineTip()).toHaveTextContent(label);
   });
 
   it("shows no label when nothing was found", async () => {
@@ -1480,18 +1484,16 @@ describe("LibraryPassages", () => {
   it.each([
     [
       { tie_shortlisted_legs: ["lexical"] },
-      "The best 10 passages. Lexical search method: Postings. More passages matched the words equally than this page holds; the closest in meaning are shown.",
+      "The best 10 passages. More passages matched the words equally than this page holds; the closest in meaning are shown.",
     ],
-    [{ tie_shortlisted_legs: [] }, "The best 10 passages. Lexical search method: Postings."],
-    [{}, "The best 10 passages. Lexical search method: Postings."],
-    [
-      { tie_shortlisted_legs: ["a word a later server sends"] },
-      "The best 10 passages. Lexical search method: Postings.",
-    ],
+    [{ tie_shortlisted_legs: [] }, "The best 10 passages"],
+    [{}, "The best 10 passages"],
+    [{ tie_shortlisted_legs: ["a word a later server sends"] }, "The best 10 passages"],
   ])("says when a tie was cut by meaning: %j", async (tie, line) => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: page(10), lexical_methods: ["postings"], ...tie });
     await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(line));
+    expect(await engineTip()).toHaveTextContent("Lexical search method: Postings.");
     expect(line.endsWith(TIE_LINE)).toBe("tie_shortlisted_legs" in tie && tie.tie_shortlisted_legs.includes("lexical"));
   });
 

@@ -119,8 +119,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
-    # `include_turns`: `ignored_args` alone tells.
-    "knowledge.search": {"include_hidden": "", "include_turns": ""},
+    # `include_turns`: `ignored_args` alone tells. A server that does not match whole
+    # identifiers answers every chunk that holds the literal anywhere.
+    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {

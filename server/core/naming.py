@@ -27,6 +27,16 @@ SENTINEL = "-"
 # (170_agent_spend_hourly.sql) lists the same two, so a ledger row it counts
 # for no user is one `named` reads as no user.
 ANONYMOUS_IDS = ("", SENTINEL)
+# An id a caller declares for its own bookkeeping (a prompt, a tool call, a conversation, a
+# benchmark run): opaque, grants nothing, and dropped when malformed, never refused.
+DECLARED_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
+
+
+def declared_id(value: Any) -> str:
+    """`value` when it is a well-formed declared id, else ''."""
+    return value if isinstance(value, str) and DECLARED_ID.fullmatch(value) else ""
+
+
 # Namespaces single sign-on creates on a first sign-in (`u-<name>-<hash>`).
 # Their names follow from the email, so where it creates them nobody else
 # may: it would be waiting, with its creator's grants, for that person's

@@ -396,6 +396,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "cost.summary": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "curator.opinions_request": (
@@ -1254,7 +1255,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "memory.set_aside": ("sdk_method",),
+    "memory.set_aside": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.set_from_messages": (
         "sdk_method",
         "sdk_example",
@@ -1388,7 +1392,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "namespace.list": ("sdk_method",),
+    "namespace.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.list_categories": (
         "sdk_method",
         "dashboard",

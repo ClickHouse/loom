@@ -1140,6 +1140,9 @@ describe("Audit: the incomplete-log notice", () => {
       <Audit />
     </>
   );
+  // The banner lists the deployment's problems to whoever applies their fixes: here the one
+  // user of a server with auth off.
+  beforeEach(() => useStore.setState({ whoami: { authenticated: false } }));
 
   // Fails when the notice repeats the server's count, which names no tenant: the page
   // cannot know that this list is the one missing a row.

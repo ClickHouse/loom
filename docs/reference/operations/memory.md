@@ -665,7 +665,7 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | --- | --- | --- |
 | `rule_id` | `str` | The rule evaluated. |
 | `revision` | `int` | The revision of the rule's conditions that was evaluated. |
-| `from_namespace` | `str` | The namespace the rule reads. |
+| `from_namespace` | `str` | The namespace the rule reads; "" in a service account's run when the account does not read it. |
 | `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
 | `source_counts` | `Literal['served', 'withheld']` | `served`, or `withheld` for a service account's run when the account does not read the rule's source: `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are then null, `reason` is null, and `rows`… |
 | `matched` | `int \| None` | Source memories the conditions select that the run reads, at most 1000. |
@@ -716,7 +716,7 @@ Self-service copy of a memory into another namespace.
 | `from_org` | `str` | required | Org (source and target share it). |
 | `from_namespace` | `str` | required | Source namespace. |
 | `memory_key` | `str` | required | Source memory_key to copy. |
-| `from_agent` | `str` | `'*'` | Which agent's row to copy; '*' resolves to the most recently written row for the key under any agent, of from_user_id and from_session_id when named. |
+| `from_agent` | `str` | `'*'` | Which agent's row to copy; '*' takes the row a read of the key under any agent serves, of from_user_id and from_session_id when named. |
 | `from_user_id` | `str` | `'-'` | The source row's user id, part of the identity the key is looked up under. |
 | `from_session_id` | `str` | `'-'` | The source row's session id, part of the identity the key is looked up under. |
 | `to_namespace` | `str` | required | Target namespace. |
@@ -1244,7 +1244,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `code` | `list[CodeLink]` | The code this memory is linked to: each link's path, symbol, lines, state (`fresh`, `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and the path and symbol it was written against when the code has since… |
 | `events` | `list[EventRef]` | The PRs, issues and branches this memory's current text names, each with its item's state and whether it makes the memory out of date now (`marks`); only items in repositories the caller may read. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
-| `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge and changed row. |
+| `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge, changed row and change. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
@@ -1762,7 +1762,7 @@ Lock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED`
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to lock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent, in the session named, else in any session (a miss answers `locked: false`). |
+| `memory_key` | `str` | required | Key to lock under this identity; under agent `*`, the caller's user's served row of it, in the named session or any (a miss answers `locked: false`). |
 | `mode` | `Literal['read_only', 'no_delete']` | `'read_only'` | `read_only` refuses a changed value, a changed expiry and deletion; `no_delete` lets the value change but refuses tombstone, redact, clear, consolidation and reject. |
 | `reason` | `str` | required | Why the row is locked (1..512 chars); a refused write's 423 quotes it. |
 | `until` | `datetime \| None` | `None` | When the lock lapses (must be in the future); None and no `ttl_seconds` = open-ended. |
@@ -1967,7 +1967,7 @@ WHAT: Save a standing fact and protect it.
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
 | `memory_id` | `str` | UUID assigned to this insert; usable with memory.get_by_id |
 | `content_sha256` | `str` | SHA-256 of the just-written value; usable as if_match_sha256 on next write. |
-| `status` | `str` | The written row's lifecycle status (`active`, `duplicate`, `proposed`); "" on a write that stored no row (merge, dry run). |
+| `status` | `str` | The written row's lifecycle status (`active`, `conflicted`, `duplicate`, `proposed`), as stored once the conflict check flagged it; "" on a write that stored no row (merge, dry run). |
 | `duplicate_of` | `str` | Set when this write was tagged status='duplicate': memory_id of the canonical semantically-identical row. |
 | `namespace` | `str` | Echoed so a tool-call response carries citable factual data. |
 | `memory_key` | `str` | The key the request named; on a `merge` see `merged_into_key`. |
@@ -1976,7 +1976,7 @@ WHAT: Save a standing fact and protect it.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, "" otherwise. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, ""… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
@@ -2022,7 +2022,7 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds the decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject; a reopen names the hash the proposal held when it was… |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | For each key, the `content_sha256` of the text the reviewer read; a key with no hash is left undecided (`hash_required`). |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
@@ -2676,7 +2676,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
 | `memory_id` | `str` | UUID assigned to this insert; usable with memory.get_by_id |
 | `content_sha256` | `str` | SHA-256 of the just-written value; usable as if_match_sha256 on next write. |
-| `status` | `str` | The written row's lifecycle status (`active`, `duplicate`, `proposed`); "" on a write that stored no row (merge, dry run). |
+| `status` | `str` | The written row's lifecycle status (`active`, `conflicted`, `duplicate`, `proposed`), as stored once the conflict check flagged it; "" on a write that stored no row (merge, dry run). |
 | `duplicate_of` | `str` | Set when this write was tagged status='duplicate': memory_id of the canonical semantically-identical row. |
 | `namespace` | `str` | Echoed so a tool-call response carries citable factual data. |
 | `memory_key` | `str` | The key the request named; on a `merge` see `merged_into_key`. |
@@ -2685,7 +2685,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, "" otherwise. |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, ""… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
@@ -2714,7 +2714,7 @@ Set aside a requirement, hypothesis, experiment or decision the team no longer p
 | `memory_key` | `str` | The key sent. |
 | `rows` | `list[SetAsideRow]` | Every row at the key this call wrote or found already as asked: the team's rows and the caller's own. |
 | `kind_state` | `KindState` | The state of the caller's own row at the key as this call left it, else the first team row's. |
-| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting aside or restoring cleared. |
+| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting them aside cleared; a restore clears none, and the notes the set-aside cleared show again. |
 
 ## `memory.set_from_messages`
 
@@ -2980,7 +2980,7 @@ Unlock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDE
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to unlock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent, in the session named, else in any session. |
+| `memory_key` | `str` | required | Key to unlock under this identity; under agent `*`, the caller's user's served row of it, in the named session or any. |
 | `unlocked_by` | `str` | `''` | Actor reported when the server runs without auth; under auth the token subject is reported instead. |
 
 | Output field | Type | Meaning |

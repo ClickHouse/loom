@@ -161,9 +161,10 @@ async def spellings(org: str, subject: str, *, ch: object | None = None) -> list
     """Every spelling of `subject` a change keyed by exact spelling must reach
     (a revocation): itself, an email's lower case, and each spelling the
     directory ties to it, as stored, an unverified email too: a revocation
-    reaching further fails closed. Read uncached, and raising when the
-    directory cannot be read: never guess."""
-    from server.core.ch import own_write_reads
+    reaching further fails closed. Read uncached, as a decision statement (a short
+    read leaves a spelling unreached), and raising when the directory cannot be
+    read: never guess."""
+    from server.core.ch import decision_reads, own_write_reads
 
     if not subject:
         return []
@@ -172,7 +173,7 @@ async def spellings(org: str, subject: str, *, ch: object | None = None) -> list
         out.append(subject.lower())  # how the directory keeps an address
     if not has_aliases(subject):
         return out
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         rows = await _rows(org, subject, ch, verified=False)
     for r in rows:
         for spelling in (str(r.get("owner_email") or ""), str(r.get("contact_email") or "")):

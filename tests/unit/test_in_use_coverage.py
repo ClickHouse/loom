@@ -172,7 +172,7 @@ EXEMPT: dict[str, str] = {
         "namespace's administrators decide, and any administrator deletes it"
     ),
     "loom.memory_copy_rule_runs": (
-        "the last unattended run of a rule: times, counts and codes, read only beside a "
+        "the last run of a rule: times, counts and codes, read only beside a "
         "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
     # the code index: every purged table is a census row but the one a view rebuilds
@@ -227,6 +227,7 @@ PG_EXEMPT: dict[str, str] = {
         "name's own chunks"
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
+    "loom.saved_states_backfill": "the saved-state copy's one row: the last thread it copied",
     # A namespace whose messages are gone has nothing left these rows describe.
     "loom.conversation_states": "a message's saved state and saver; holds no content",
     "loom.erased_messages": "the message keys an erasure took; holds no content",
