@@ -34,7 +34,7 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
-from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
+from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED, nesting_refusal
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -581,6 +581,10 @@ async def _screen_tool_call(
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if op is not None and nesting_refusal(op, args) is not None:
+        # Dispatch refuses an argument nested too deep by name before validation, as HTTP
+        # does before its gates: such a namespace is no name to screen.
+        return None
     acting = acting_org(op, args, auth) if op is not None else req_org
     # The namespace is read in the org the handler runs in, as the gate reads it: the one
     # the defaults fill in (an org-wide token's sign-up org), or a plane's.
