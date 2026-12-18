@@ -54,10 +54,12 @@ def check_rerank_name(value: str, *, pick: bool = False) -> str:
         return name
     why = settings.gateway_required_by()
     if why and is_builtin_cohere(name):
-        # Cohere's own API takes no gateway; the reranker would fail open unseen.
+        # Cohere's own API takes no gateway; the reranker would fail open unseen. The
+        # local reranker is suggested only where it runs, so the advice is no second 422.
+        runs = not local_rerank_refusal("builtin:local", settings.local_reranker_aliases())
         raise ValueError(
             f"builtin:cohere is refused while {why} is set: rerank with "
-            "builtin:openai, builtin:local or an endpoint behind the gateway"
+            f"builtin:openai{', builtin:local' if runs else ''} or an endpoint behind the gateway"
         )
     if refusal := local_rerank_refusal(name, settings.local_reranker_aliases()):
         raise ValueError(refusal)  # the reranker would fail open on every search, unseen

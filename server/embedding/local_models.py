@@ -268,17 +268,12 @@ def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
     partial.replace(dest)
 
 
-def _pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
-    """Where `alias`'s files live, checked or not: one directory per alias and revision."""
-    root = Path(settings.local_embedding_model_dir).expanduser() / family.subdir
-    return root / alias / family.pins[alias].revision
-
-
 def _checked(alias: str, names: Iterable[str], family: Family = EMBEDDERS) -> Path:
     """The directory of `alias`'s files with `names` checked, fetching any that are missing.
     Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one."""
     model = family.pins[alias]
-    where = _pinned_dir(alias, family)
+    root = Path(settings.local_embedding_model_dir).expanduser() / family.subdir
+    where = root / alias / model.revision
     where.mkdir(parents=True, exist_ok=True)
     for name in names:
         path = where / name

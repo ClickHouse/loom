@@ -5,6 +5,7 @@ keeps an identifier pin's slot. fastembed is stubbed: nothing is downloaded or l
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import sys
 import threading
@@ -80,8 +81,25 @@ def test_builtin_local_is_accepted_while_the_gateway_is_required(
 ) -> None:
     """Nothing leaves the process, unlike Cohere's own API."""
     assert check_rerank_name("builtin:local") == "builtin:local"
-    with pytest.raises(ValueError, match="builtin:local"):
+    with pytest.raises(ValueError, match="builtin:openai, builtin:local or an endpoint"):
         check_rerank_name("builtin:cohere")  # the refusal names the reranker to use
+
+
+@pytest.mark.parametrize("cannot_run", ["no fastembed", "none served"])
+def test_the_cohere_refusal_suggests_builtin_local_only_where_it_runs(
+    monkeypatch: pytest.MonkeyPatch, gateway_required: None, cannot_run: str
+) -> None:
+    """Advice that names builtin:local where it would be refused too would lead to a
+    second 422."""
+    if cannot_run == "no fastembed":
+        monkeypatch.setattr(catalog, "fastembed_installed", lambda: False)
+    else:
+        monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
+        monkeypatch.setattr(settings, "local_rerankers", "")
+    with pytest.raises(ValueError) as caught:
+        check_rerank_name("builtin:cohere")
+    assert "rerank with builtin:openai or an endpoint behind the gateway" in str(caught.value)
+    assert "builtin:local" not in str(caught.value)
 
 
 @pytest.mark.parametrize("build", _BUILDS)
@@ -532,8 +550,8 @@ async def test_a_failed_load_cools_down_logs_once_and_is_tried_again(
             assert await _local(cands) is cands
     assert len(attempts) == 1  # not tried again within the cool-down
     assert [r.getMessage() for r in caplog.records].count(
-        "builtin:local:minilm-l6 failed to load (no route to huggingface.co); searches keep "
-        "their input order and the load is tried again after 60 s"
+        "builtin:local:minilm-l6 failed to load (OSError('no route to huggingface.co')); "
+        "searches keep their input order and the load is tried again after 60 s"
     ) == 1
     assert any("rerank:local: input_order_kept" in n for n in degradations.current())
     assert failures and set(failures) == {"rerank:local"}  # a failed load counts as one
@@ -545,6 +563,55 @@ async def test_a_failed_load_cools_down_logs_once_and_is_tried_again(
     assert sum("failed to load" in r.getMessage() for r in caplog.records) == 1
     clock.advance(local_rerank.LOAD_RETRY_S)
     await _loaded()
+    assert [c.content_excerpt for c in await _local(cands)] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_load_the_outbound_host_check_refused_marks_no_provider_failing(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`EgressRefused` is a setting to fix, never a provider's failure: searches keep their
+    order naming it. The load is tried again after the cool-down, which is how a live
+    allowlist change takes effect."""
+    from server.core.errors import EgressRefused
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(local_rerank.time, "monotonic", clock.monotonic)
+    attempts: list[int] = []
+
+    def _refused(alias: str, family: Any = None) -> Path:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise EgressRefused("huggingface.co is not an allowed outbound host")
+        return tmp_path
+
+    failures: list[str] = []
+    monkeypatch.setattr(local_models, "model_dir", _refused)
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    cands = _cands("a 1", "b 2")
+    await _loaded()
+    degradations.begin()
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        for _ in range(2):
+            assert await _local(cands) is cands
+    assert degradations.current() == [
+        "rerank:local: input_order_kept"
+        " (EGRESS_REFUSED: huggingface.co is not an allowed outbound host)"
+    ]
+    assert failures == [] and len(attempts) == 1
+    assert [r.getMessage() for r in caplog.records] == [
+        "builtin:local:minilm-l6 failed to load (EgressRefused('huggingface.co is not an allowed"
+        " outbound host')); searches keep their input order and the load is tried again"
+        " after 60 s"
+    ]
+    clock.advance(local_rerank.LOAD_RETRY_S)
+    await _loaded()
+    assert len(attempts) == 2
     assert [c.content_excerpt for c in await _local(cands)] == ["b 2", "a 1"]
 
 
@@ -577,14 +644,19 @@ async def test_only_the_first_candidates_are_scored_and_the_rest_keep_their_orde
 
 @pytest.mark.asyncio
 async def test_an_inference_error_keeps_the_input_order_and_says_so(
-    stub_model: type[_StubCrossEncoder],
+    stub_model: type[_StubCrossEncoder], caplog: pytest.LogCaptureFixture
 ) -> None:
     await _loaded()
     stub_model.fail = RuntimeError("onnx went away")
     degradations.begin()
     cands = _cands("a 1", "b 2")
-    assert await _local(cands) is cands
+    with caplog.at_level(logging.WARNING):
+        assert await _local(cands) is cands
     assert any(n.startswith("rerank:local: input_order_kept") for n in degradations.current())
+    # its caller still waited: logged once, by the rerank
+    assert [r.getMessage() for r in caplog.records] == [
+        "builtin:local rerank failed (RuntimeError('onnx went away')); falling back to input order"
+    ]
 
 
 @pytest.mark.asyncio
@@ -625,6 +697,35 @@ async def test_one_inference_at_a_time_and_a_cut_one_keeps_the_slot_until_it_end
     third = await _local(cands, timeout_s=5)  # takes the slot once the first thread ends
     assert [c.content_excerpt for c in third] == ["b 2", "a 1"]
     assert len(stub_model.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_inference_that_fails_after_its_caller_left_is_logged_once(
+    stub_model: type[_StubCrossEncoder], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The shield drops its own read of the inference when its caller leaves first, so the
+    inference's done callback reads the error: one warning, and no "Task exception was
+    never retrieved" when the task is collected."""
+    await _loaded()
+    stub_model.hold = threading.Event()
+    cands = _cands("a 1", "b 2")
+    # no record of the caller's TimeoutError: through its traceback it would keep the
+    # inference task, and so its unread error, alive past the test
+    with caplog.at_level(logging.ERROR, logger=R.log.name):
+        assert await _local(cands, timeout_s=0.05) is cands  # leaves mid-inference
+    with caplog.at_level(logging.WARNING):
+        stub_model.fail = RuntimeError("onnx failed")
+        stub_model.hold.set()
+        await _until(lambda: not local_rerank._turns().slot.locked())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        gc.collect()
+    messages = [r.getMessage() for r in caplog.records]
+    assert not [m for m in messages if "never retrieved" in m]
+    assert messages == [
+        "builtin:local:minilm-l6 inference failed after its caller left "
+        "(RuntimeError('onnx failed'))"
+    ]
 
 
 @pytest.mark.asyncio

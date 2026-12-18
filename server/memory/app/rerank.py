@@ -60,7 +60,7 @@ import httpx
 
 from server.clients import _http
 from server.core import pg, pg_registry, request_work
-from server.core.errors import ModelEndpointInsecure
+from server.core.errors import EgressRefused, ModelEndpointInsecure
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
@@ -398,7 +398,8 @@ async def _rerank_with_builtin_local(
 
 def _note_unready(alias: str, cause: BaseException | None) -> None:
     """The kept order of a local reranker that cannot score: no provider failure while it
-    loads; a failed load counts as one, and is logged once per alias and cause."""
+    loads; a failed load counts as one, and is logged once per alias and cause. A download
+    the outbound host check refused (`EgressRefused`) is a setting to fix and counts none."""
     from server.embedding.local_rerank import LOAD_RETRY_S
 
     if cause is None:
@@ -406,12 +407,15 @@ def _note_unready(alias: str, cause: BaseException | None) -> None:
         return
     if _LOCAL_LOAD_FAILED_LOGGED.first((alias, type(cause).__name__, str(cause)[:200])):
         log.warning(
-            "builtin:local:%s failed to load (%s); searches keep their input order and the "
+            "builtin:local:%s failed to load (%r); searches keep their input order and the "
             "load is tried again after %.0f s",
             alias,
             cause,
             LOAD_RETRY_S,
         )
+    if isinstance(cause, EgressRefused):
+        _degradations.partial("rerank:local", "input_order_kept", cause)
+        return
     _degradations.note("rerank:local", "input_order_kept", cause)
 
 

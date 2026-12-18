@@ -143,9 +143,9 @@ class LocalReranker:
         while an inference runs and another search waits, and when the budget ends during
         the wait for the slot; TimeoutError when it ends during the inference. The
         inference holds the loop's one inference slot until it ends, past the caller's
-        deadline too: a caller cut while it waits for the slot never starts one. Only the
-        inference is a provider wait; the wait for the slot is Loom time, so contention
-        shows against op budgets."""
+        deadline too, and an error it ends with then is logged: a caller cut while it waits
+        for the slot never starts one. Only the inference is a provider wait; the wait for
+        the slot is Loom time, so contention shows against op budgets."""
         model = self.model()
         query = query[:QUERY_CHARS]
 
@@ -165,11 +165,26 @@ class LocalReranker:
         finally:
             turns.waiting -= 1
         work = asyncio.ensure_future(asyncio.to_thread(_run))
-        # released when the inference ends, whether or not its caller still waits
-        work.add_done_callback(lambda _: turns.slot.release())
+        waiter = asyncio.shield(work)
+
+        def _done(task: asyncio.Future[list[float]]) -> None:
+            # released when the inference ends, whether or not its caller still waits
+            turns.slot.release()
+            # A shield whose caller left stops reading the inference (it drops its own
+            # callback), so the error is read here and named, as nobody else will.
+            if task.cancelled() or (error := task.exception()) is None:
+                return
+            if waiter.cancelled():
+                log.warning(
+                    "builtin:local:%s inference failed after its caller left (%r)",
+                    self.alias,
+                    error,
+                )
+
+        work.add_done_callback(_done)
         async with asyncio.timeout_at(deadline):
             with request_work.provider_wait():
-                return await asyncio.shield(work)
+                return await waiter
 
 
 _RERANKERS: dict[str, LocalReranker] = {}

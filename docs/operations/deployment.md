@@ -940,11 +940,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   fetched there). `fetch-reranker` checks each file's hash and runs the model once. While
   a model loads, and for a minute after its load failed, each search keeps its fused
   order at once and names the reason in `degraded`.
-- **Local reranker memory and CPU.** Each web process loads its own copy of each alias it
-  serves. Measured on one machine, a process's resident memory grew by about 140 MB when
-  `minilm-l6` loaded (210 MB for `minilm-l12`) and peaked about 250 MB higher while it
-  scored 30 to 50 candidates of 300 to 800 characters: ONNX Runtime keeps that working
-  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
+- **Local reranker memory and CPU.** Each web process loads its own copy of each alias a
+  search has named. Measured on one machine, a process's resident memory grew by about
+  140 MB when `minilm-l6` loaded (210 MB for `minilm-l12`) and peaked about 250 MB higher
+  while it scored 30 to 50 candidates of 300 to 800 characters: ONNX Runtime keeps that
+  working memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
   inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, or whose rerank timeout passes while it waits, keeps its fused order
