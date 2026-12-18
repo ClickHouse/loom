@@ -3136,7 +3136,8 @@ class KnowledgeSettings(BaseModel):
     # Its token response cannot prove this registration setting; false disables it.
     connect_notion_read_content_only: bool = False
     # Seconds for the whole optional live-search leg, including final membership checks.
-    # At most five; provider credential deadlines may shorten it further.
+    # At most five; provider credential deadlines may shorten it further, and under
+    # `search.query` the search's section deadline does too.
     knowledge_live_search_timeout_s: float = Field(default=5.0, gt=0, le=5.0)
     # Connected registrations searched per live-search request, from one to three.
     knowledge_live_search_max_sources: int = Field(default=3, ge=1, le=3)
@@ -4645,10 +4646,11 @@ class MemorySearchSettings(BaseModel):
     # are reached by name or their own tools (measured sweep of 24 namespaces: 6.2 s).
     memory_search_fanout_kinds: Annotated[str, LIVE] = "memory"
     # Upper bound on how many of the caller's namespaces an all_mine fan-out
-    # reads besides the addressed one; a search names the rest in
-    # `namespaces_skipped`. Every memory leg issues at least one statement per
-    # namespace. A guard, not a tuning knob: set well above what one person
-    # holds, so it bounds a runaway sweep rather than trimming normal ones.
+    # reads besides the addressed one; memory.search names the rest in
+    # `namespaces_skipped`, and search.query, conversation.search and skill.list
+    # in a `fanout_limit` coverage leg. Every memory leg issues at least one
+    # statement per namespace. A guard, not a tuning knob: set well above what one
+    # person holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
     # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
@@ -6669,6 +6671,15 @@ class RuntimeSettings(BaseModel):
     default_daily_user_cost_cap_usd: Annotated[float, LIVE] = Field(default=0.0, ge=0)
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)
+    # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
+    # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
+    cost_unit_price_storage_gib_month: Annotated[float | None, LIVE] = Field(default=None, ge=0)
+    # Estimated price of one GiB-month of loaded vector index memory, USD (as above).
+    cost_unit_price_index_memory_gib_month: Annotated[float | None, LIVE] = Field(
+        default=None, ge=0
+    )
+    # Estimated price of one ClickHouse CPU second, USD (as above).
+    cost_unit_price_cpu_s: Annotated[float | None, LIVE] = Field(default=None, ge=0)
     # Seconds a namespace's caps and spend, read in one statement, answer this process's
     # cost checks before they are read again; also the longest a failed read backs off
     # before the next. 0 reads on every check.
@@ -6969,6 +6980,9 @@ class StorageSettings(BaseModel):
     # also leave. A change of N can leave out or count again credits between the two
     # windows' starts until the larger N has passed, never below zero.
     retention_memory_usage_events_days: int = 0
+    # Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's longest
+    # `served_to` window) to 3,650. Applied by the retention pass.
+    retention_read_receipts_days: Annotated[int, LIVE] = Field(default=190, ge=90, le=3650)
     # The supervisor re-applies table TTLs from settings + namespace rows on
     # this timer as metadata changes (materialize_ttl_after_modify = 0). A manual
     # MATERIALIZE TTL recalculates each part's recorded expiry
@@ -9012,7 +9026,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # at most 31 days, grouped by the id with an op map per group, at most 5,000 groups.
     # 420 calls over 31 days of 10,000 request rows a day (62,000 turns, so every answer
     # held 5,000 groups) measured p50 356 ms and p99 542 ms, the statement's p99 357 ms.
-    "cost.summary": {"turns": 1000},
+    # "measures": a summary that also reads storage (every org-keyed table's namespace
+    # column over the org's key range, with each table's active parts), index memory (the
+    # vector build rows) or compute (every replica's query log over the window), the reads
+    # side by side.
+    # For an org of 1 million calls in 30 days beside a query log of 10.3 million rows, each
+    # statement read on one thread, the Usage page's org-wide 7-day compute read by
+    # namespace measured 1.9 s (3 million rows, 0.72 GB, 97 MB of memory), and storage over
+    # the ledger's 1 million rows 0.08 s. Compute grows with the log's rows in the window:
+    # 30 days measured 9 to 10 s (11.3 million rows, 3.1 GB, 360 MB).
+    "cost.summary": {"turns": 1000, "measures": 5000},
     # "namespaces": precedents of named namespaces too, one more search a namespace, run
     # side by side. Not measured.
     "decision.precedents": {"namespaces": 1200},

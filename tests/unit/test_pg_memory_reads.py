@@ -255,7 +255,8 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
     assert head is not None and head["memory_key"] == "k"
     sql, args = fake.only()
     assert args == ("o", "n", "k", "a", "u", "s")
-    assert "tombstoned_at' IS NULL" not in sql and "AND NOT" in sql  # expired heads left out
+    # tombstoned heads kept, expired ones left out
+    assert "AND row->>'tombstoned_at' IS NULL" not in sql and "AND NOT" in sql
     assert await pg_memory.head_by_key(("o", "n", "a", "u", "s", NUL), scope=OWN_USER) is None
 
 

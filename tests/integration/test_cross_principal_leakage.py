@@ -1784,6 +1784,41 @@ def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     assert hits("u-a") == []
 
 
+# More namespaces than a fan-out reads, so every all_mine read below leaves some unread.
+_FANOUT_PAST_THE_CAP = 60
+
+
+def test_coverage_names_only_namespaces_the_caller_reads(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """Fails when a coverage leg of `search.query`, `conversation.search` or `skill.list`
+    names a namespace the caller cannot read. The names an all_mine read left unread past
+    the fan-out's cap come from the caller's own list; A's namespace, which the token
+    does not name and whose subject holds no grant, appears nowhere in the block."""
+    mine = [f"{seed.ns_b}-f{i:02}" for i in range(_FANOUT_PAST_THE_CAP)]
+    token = mint_test_token(
+        org=seed.org,
+        namespaces=[seed.ns_b, *mine],
+        roles=["viewer"],
+        subject=f"fanout-{uuid.uuid4().hex[:8]}",
+    )
+    readable = {seed.ns_b, *mine}
+    at = {"org": seed.org, "namespace": seed.ns_b, "namespace_scope": "all_mine"}
+    for op, body in (
+        ("search.query", {"query": seed.value_text, "coverage": "full"}),
+        ("conversation.search", {"query": seed.value_text, "agent": "a"}),
+        ("skill.list", {"kind": "team"}),
+    ):
+        r = _post(control_plane_url, token, op, {**at, **body})
+        assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
+        coverage = r.json()["coverage"]
+        named = {ns for leg in coverage["legs"] for ns in leg.get("namespaces") or []}
+        assert named, f"{op}: the read named no namespace past the cap"
+        assert named <= readable, f"{op} names {sorted(named - readable)}"
+        assert seed.ns_a not in json.dumps(coverage), op
+        assert not seed.leaked(r.text), f"{op}: {seed.leaked(r.text)}"
+
+
 def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, tokens) -> None:
     """Ops addressed by an org-wide id (memory_id) must still refuse or hide a
     row whose namespace the token cannot read. The gate admits a token scoped to

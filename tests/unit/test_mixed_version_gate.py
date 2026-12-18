@@ -284,6 +284,11 @@ def _refuses_the_field(op: str, body: dict) -> dict:
     raise AssertionError(f"{op}: 422 PAST_TIME_UNSUPPORTED")
 
 
+# A search at another time, and one of today that carries a present-time block.
+_PAST = {"results": [], "coverage": {"clock": "record", "complete": True}}
+_PRESENT = {"results": [], "coverage": {"complete": True}}
+
+
 def _drops_the_field(_op: str, _body: dict) -> dict:
     return {"results": []}
 
@@ -297,10 +302,12 @@ def _refuses_for_another_reason(op: str, _body: dict) -> dict:
     [
         pytest.param(_names_the_field, 0, id="named-in-ignored-args"),
         pytest.param(_refuses_the_field, 0, id="refused-as-a-time-field"),
-        pytest.param(lambda _op, _body: {"coverage": {"complete": True}}, 0, id="answers-as-N"),
+        pytest.param(lambda _op, _body: _PAST, 0, id="answers-as-N"),
         # Today's rows for `known_as_of` on the three ops and for `as_of` on
-        # search.query, with nothing that says the time was not applied.
+        # search.query, with nothing that says the time was not applied: the
+        # present-time block `search.query` answers on every request says no time.
         pytest.param(_drops_the_field, 4, id="dropped-silently"),
+        pytest.param(lambda _op, _body: _PRESENT, 4, id="present-time-block"),
         pytest.param(_refuses_for_another_reason, 6, id="refused-for-another-reason"),
     ],
 )
@@ -308,14 +315,15 @@ def test_past_time_search_across_checks_what_each_build_answers(
     monkeypatch: pytest.MonkeyPatch, old_answer, failures: int
 ) -> None:
     """Fails when a base build that serves today's rows for a time field it has no
-    argument for passes without naming the field, or when one that names it fails."""
+    argument for passes without naming the field, or when one that names it fails, or
+    when N passes with a block that has no `clock`."""
     monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
 
     class _Old:
         def call(self, _token: str, op: str, body: dict) -> dict:
             return dict(old_answer(op, body))
 
-    new = _Build({"coverage": {"complete": True}})
+    new = _Build(_PAST)
     scenario = mixed_version.Scenario(_Old(), new, new, 0)  # type: ignore[arg-type]
     scenario.past_time_search_across()
     assert len(scenario.failures) == failures, scenario.failures
@@ -324,6 +332,12 @@ def test_past_time_search_across_checks_what_each_build_answers(
         for op in ("memory.search", "memory.ask", "search.query")
         for field in ("known_as_of", "as_of")
     ]
+    present = _Build(_PRESENT)
+    scenario = mixed_version.Scenario(_Old(), present, present, 0)  # type: ignore[arg-type]
+    scenario.past_time_search_across()
+    assert scenario.failures[0] == (
+        "N answers memory.search with known_as_of with a past-time coverage block"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1058,36 +1072,40 @@ class _Reader:
         return {}
 
 
-@pytest.mark.parametrize("base_receipts", [False, True])
+@pytest.mark.parametrize("base", ["none", "table", "private"])
 def test_no_receipt_is_looked_for_beside_a_base_build_without_the_receipt_table(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, base_receipts: bool
+    tmp_path, monkeypatch: pytest.MonkeyPatch, base: str
 ) -> None:
     """Fails when the passage check reads the receipt module of a base tree that has
-    none, asks such a build for `run.reliance`, or waits for the receipt N does not
-    write beside it; and when a base build that has the table is no longer asked."""
+    none, asks such a build for `run.reliance`, or waits for a receipt N does not write
+    beside it (N writes none beside a base build without the private receipt store);
+    and when a base build that has the table is no longer asked."""
     monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
-    (tmp_path / "schemas" / "migrations").mkdir(parents=True)
-    if base_receipts:
-        (tmp_path / "schemas" / "migrations" / "122_read_receipts.sql").write_text("SELECT 1;\n")
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if base != "none":
+        (migrations / "122_read_receipts.sql").write_text("SELECT 1;\n")
         module = tmp_path / "server" / "memory" / "app" / "read_receipts.py"
         module.parent.mkdir(parents=True)
         module.write_text("def pack_items() -> None: ...\n")
-    old = _Reader("N-1", tmp_path, receipts=base_receipts)
-    new = _Reader("N", tmp_path, receipts=base_receipts)
+    if base == "private":
+        (migrations / "276_read_receipts_private.sql").write_text("SELECT 1;\n")
+    old = _Reader("N-1", tmp_path, receipts=base != "none")
+    new = _Reader("N", tmp_path, receipts=base != "none")
     scenario = object.__new__(mixed_version.Scenario)
     scenario.builds = {"N-1": old, "N": new}  # type: ignore[dict-item]
     scenario.org, scenario.token, scenario.failures = "org", "token", []
     scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
     scenario.passage_receipts_across()
     assert scenario.failures == []
-    assert old.ops.count("run.reliance") == (1 if base_receipts else 0)
+    assert old.ops.count("run.reliance") == (1 if base == "private" else 0)
     assert [op for op in old.ops if op != "run.reliance"] == [
         "run.begin",
         "context.pack",
         "run.begin",
         "memory.ask",
     ]
-    assert new.ops.count("run.reliance") == (6 if base_receipts else 0)
+    assert new.ops.count("run.reliance") == {"none": 0, "table": 4, "private": 6}[base]
 
 
 _REVIEWED = {"reviewed_by": "human:gate@example.com", "result": "confirmed"}

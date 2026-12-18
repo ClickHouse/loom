@@ -44,7 +44,9 @@ STOPPED_LISTED = 100
 # not a setting: a team namespace's readers are counted in tens; the bound caps the count's state
 MAX_SERVED_READERS = 20
 # The longest window a `served_to` condition looks back over, in days.
-# not a setting: read receipts are kept longer than this, so a window never outlives them
+# `retention_read_receipts_days` accepts no fewer days, so a window never outlives the
+# receipts it counts.
+# not a setting: the setting's floor follows it (tests/unit/test_retention_overrides.py)
 MAX_SERVED_DAYS = 90
 # Types whose rows are not copied one by one: a profile is one person's, and a
 # definition is published through its own review.

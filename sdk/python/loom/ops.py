@@ -7844,6 +7844,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    "cost.summary": {"measures": ""},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": ""},
@@ -13775,7 +13776,7 @@ class ConversationSearchBody(TypedDict, total=False):
 
 class ConversationSearchOutput(TypedDict, total=False):
     hits: Required[list["ConversationHit"]]
-    namespaces_skipped: NotRequired[list[str]]
+    coverage: NotRequired[Optional["Coverage"]]
     lexical_truncated: NotRequired[bool]
     empty_note: NotRequired[str]
 
@@ -13793,6 +13794,169 @@ class ConversationHit(TypedDict, total=False):
     source: NotRequired[Literal["conversation", "evidence"]]
     match: Required[Literal["lexical", "semantic", "both"]]
     deletable: NotRequired[bool]
+
+
+class Coverage(TypedDict, total=False):
+    "What a read covered and what it may leave out."
+
+    complete: Required[bool]
+    legs: NotRequired[list["LegCoverage"]]
+    sources: NotRequired[list["SourceCoverage"]]
+    sources_current: NotRequired[Optional[int]]
+    sources_more: NotRequired[Optional[int]]
+    withheld: NotRequired[dict[str, int]]
+    trimmed: NotRequired[dict[str, int]]
+    gaps: NotRequired[list["Gap"]]
+    facet_counts_scope: NotRequired[Optional[str]]
+    delegation: NotRequired[Optional[str]]
+    summary: Required[str]
+    clock: NotRequired[Optional[Literal["record", "world", "both"]]]
+    known_as_of: NotRequired[Optional[str]]
+    record_defaulted: NotRequired[Optional[bool]]
+    as_of: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    kinds: NotRequired[Optional[list["KindCoverage"]]]
+    todays: NotRequired[Optional[list[str]]]
+    precision: NotRequired[Optional["Precision"]]
+    retention_days: NotRequired[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
+
+
+class LegCoverage(TypedDict, total=False):
+    "One corpus or source a read searched: its state and why."
+
+    leg: Required[str]
+    state: Required[
+        Literal[
+            "searched",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "unavailable",
+            "skipped",
+            "refused",
+            "not_found",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    hits: NotRequired[Optional[int]]
+    ms: NotRequired[Optional[int]]
+    namespaces: NotRequired[Optional[list[str]]]
+    namespaces_more: NotRequired[Optional[int]]
+    held_back: NotRequired[Optional["HeldBack"]]
+    vector: NotRequired[Optional[list["VectorLeg"]]]
+    rerank: NotRequired[Optional["RerankLeg"]]
+    lexical: NotRequired[Optional[str]]
+    literal: NotRequired[Optional[str]]
+    tier: NotRequired[Optional[str]]
+
+
+class HeldBack(TypedDict, total=False):
+    "Hits a leg held back behind a leading answer, and why."
+
+    count: Required[int]
+    reason: Required[
+        Literal["home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"]
+    ]
+
+
+class VectorLeg(TypedDict, total=False):
+    "The vector index method one namespace's leg read with."
+
+    namespace: Required[str]
+    method: Required[str]
+    skipped: NotRequired[Optional[str]]
+
+
+class RerankLeg(TypedDict, total=False):
+    "The second-stage reranker a leg's head went through, or why it did not."
+
+    endpoint: Required[str]
+    state: Required[Literal["applied", "skipped"]]
+    reason: NotRequired[Optional[str]]
+
+
+class SourceCoverage(TypedDict, total=False):
+    "A source a read drew on, and how current its copy is."
+
+    name: Required[str]
+    kind: Required[str]
+    mode: NotRequired[Optional[str]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    last_synced_at: NotRequired[Optional[str]]
+    lag_bound_s: NotRequired[Optional[int]]
+
+
+class Gap(TypedDict, total=False):
+    "One reason the answer may leave something out."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    reason: Required[
+        Literal[
+            "before_retained_history",
+            "retention_window",
+            "not_recorded",
+            "pending",
+            "cut",
+            "date_not_stated",
+            "below_precision",
+            "todays",
+        ]
+    ]
+    count: NotRequired[Optional[int]]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Precision(TypedDict, total=False):
+    "The precision of the record clock the answer was read on."
+
+    record_clock: NotRequired[Literal["server_stamp_ns"]]
+    tolerance_s: NotRequired[int]
+    settle_s: Required[float]
+    documents_s: NotRequired[int]
+    settled: Required[bool]
+
+
+class ValidBasis(TypedDict, total=False):
+    "How many items took their world start from each source."
+
+    stated: NotRequired[int]
+    anchor: NotRequired[int]
+    first_write: NotRequired[int]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
@@ -14120,6 +14284,9 @@ class CostSummaryInput(TypedDict, total=False):
                 "prompt_id",
                 "run_id",
                 "session_id",
+                "bot",
+                "source",
+                "idp_group",
             ]
         ]
     ]
@@ -14129,6 +14296,7 @@ class CostSummaryInput(TypedDict, total=False):
     traffic_class: NotRequired[Optional[str]]
     instance_label: NotRequired[Optional[str]]
     include_cache: NotRequired[bool]
+    measures: NotRequired[list[Literal["storage", "index_memory", "compute"]]]
 
 
 class CostSummaryBody(TypedDict, total=False):
@@ -14154,6 +14322,9 @@ class CostSummaryBody(TypedDict, total=False):
                 "prompt_id",
                 "run_id",
                 "session_id",
+                "bot",
+                "source",
+                "idp_group",
             ]
         ]
     ]
@@ -14163,6 +14334,7 @@ class CostSummaryBody(TypedDict, total=False):
     traffic_class: NotRequired[Optional[str]]
     instance_label: NotRequired[Optional[str]]
     include_cache: NotRequired[bool]
+    measures: NotRequired[list[Literal["storage", "index_memory", "compute"]]]
 
 
 class CostSummaryOutput(TypedDict, total=False):
@@ -14174,6 +14346,12 @@ class CostSummaryOutput(TypedDict, total=False):
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
     group_by_values: NotRequired[list[str]]
+    total_storage_bytes: NotRequired[Optional[int]]
+    total_index_memory_bytes: NotRequired[Optional[int]]
+    total_compute_cpu_s: NotRequired[Optional[float]]
+    total_estimated_cost_usd: NotRequired[Optional[float]]
+    estimated: NotRequired[bool]
+    compute_from: NotRequired[Optional[str]]
 
 
 class CostSummaryRow(TypedDict, total=False):
@@ -14189,6 +14367,10 @@ class CostSummaryRow(TypedDict, total=False):
     traffic_class: NotRequired[Optional[str]]
     instance_label: NotRequired[Optional[str]]
     build_commit: NotRequired[Optional[str]]
+    bot: NotRequired[Optional[str]]
+    source: NotRequired[Optional[str]]
+    source_name: NotRequired[Optional[str]]
+    idp_group: NotRequired[Optional[str]]
     ops: Required[int]
     errors: Required[int]
     tokens: Required[int]
@@ -14212,6 +14394,10 @@ class CostSummaryRow(TypedDict, total=False):
     provider_wait_ms: NotRequired[Optional[int]]
     first_evidence_ms: NotRequired[Optional[int]]
     top_ops: NotRequired[Optional[list["OpCount"]]]
+    storage_bytes: NotRequired[Optional[int]]
+    index_memory_bytes: NotRequired[Optional[int]]
+    compute_cpu_s: NotRequired[Optional[float]]
+    estimated_cost_usd: NotRequired[Optional[float]]
 
 
 class OpCount(TypedDict, total=False):
@@ -15882,169 +16068,6 @@ class IdentityDecisionRef(TypedDict, total=False):
     decision: Required[Literal["same", "not_entity"]]
     actor: Required[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
-
-
-class Coverage(TypedDict, total=False):
-    "What a read covered and what it may leave out."
-
-    complete: Required[bool]
-    legs: NotRequired[list["LegCoverage"]]
-    sources: NotRequired[list["SourceCoverage"]]
-    sources_current: NotRequired[Optional[int]]
-    sources_more: NotRequired[Optional[int]]
-    withheld: NotRequired[dict[str, int]]
-    trimmed: NotRequired[dict[str, int]]
-    gaps: NotRequired[list["Gap"]]
-    facet_counts_scope: NotRequired[Optional[str]]
-    delegation: NotRequired[Optional[str]]
-    summary: Required[str]
-    clock: NotRequired[Optional[Literal["record", "world", "both"]]]
-    known_as_of: NotRequired[Optional[str]]
-    record_defaulted: NotRequired[Optional[bool]]
-    as_of: NotRequired[Optional[str]]
-    namespace: NotRequired[Optional[str]]
-    kinds: NotRequired[Optional[list["KindCoverage"]]]
-    todays: NotRequired[Optional[list[str]]]
-    precision: NotRequired[Optional["Precision"]]
-    retention_days: NotRequired[Optional[int]]
-    valid_basis: NotRequired[Optional["ValidBasis"]]
-
-
-class LegCoverage(TypedDict, total=False):
-    "One corpus or source a read searched: its state and why."
-
-    leg: Required[str]
-    state: Required[
-        Literal[
-            "searched",
-            "partial",
-            "cut_off",
-            "rate_limited",
-            "unavailable",
-            "skipped",
-            "refused",
-            "not_found",
-        ]
-    ]
-    reason: NotRequired[Optional[str]]
-    hits: NotRequired[Optional[int]]
-    ms: NotRequired[Optional[int]]
-    namespaces: NotRequired[Optional[list[str]]]
-    namespaces_more: NotRequired[Optional[int]]
-    held_back: NotRequired[Optional["HeldBack"]]
-    vector: NotRequired[Optional[list["VectorLeg"]]]
-    rerank: NotRequired[Optional["RerankLeg"]]
-    lexical: NotRequired[Optional[str]]
-    literal: NotRequired[Optional[str]]
-    tier: NotRequired[Optional[str]]
-
-
-class HeldBack(TypedDict, total=False):
-    "Hits a leg held back behind a leading answer, and why."
-
-    count: Required[int]
-    reason: Required[
-        Literal["home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"]
-    ]
-
-
-class VectorLeg(TypedDict, total=False):
-    "The vector index method one namespace's leg read with."
-
-    namespace: Required[str]
-    method: Required[str]
-    skipped: NotRequired[Optional[str]]
-
-
-class RerankLeg(TypedDict, total=False):
-    "The second-stage reranker a leg's head went through, or why it did not."
-
-    endpoint: Required[str]
-    state: Required[Literal["applied", "skipped"]]
-    reason: NotRequired[Optional[str]]
-
-
-class SourceCoverage(TypedDict, total=False):
-    "A source a read drew on, and how current its copy is."
-
-    name: Required[str]
-    kind: Required[str]
-    mode: NotRequired[Optional[str]]
-    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
-    last_synced_at: NotRequired[Optional[str]]
-    lag_bound_s: NotRequired[Optional[int]]
-
-
-class Gap(TypedDict, total=False):
-    "One reason the answer may leave something out."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    reason: Required[
-        Literal[
-            "before_retained_history",
-            "retention_window",
-            "not_recorded",
-            "pending",
-            "cut",
-            "date_not_stated",
-            "below_precision",
-            "todays",
-        ]
-    ]
-    count: NotRequired[Optional[int]]
-
-
-class KindCoverage(TypedDict, total=False):
-    "How well one kind of content is answered for at the instants asked."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    level: Required[Literal["exact", "identified", "today_only", "none"]]
-    retained_from: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
-
-
-class Precision(TypedDict, total=False):
-    "The precision of the record clock the answer was read on."
-
-    record_clock: NotRequired[Literal["server_stamp_ns"]]
-    tolerance_s: NotRequired[int]
-    settle_s: Required[float]
-    documents_s: NotRequired[int]
-    settled: Required[bool]
-
-
-class ValidBasis(TypedDict, total=False):
-    "How many items took their world start from each source."
-
-    stated: NotRequired[int]
-    anchor: NotRequired[int]
-    first_write: NotRequired[int]
 
 
 class FactsPathInput(TypedDict, total=False):
@@ -28856,6 +28879,7 @@ class MemorySuggestionsInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     workstream: NotRequired[str]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 
@@ -28870,6 +28894,7 @@ class MemorySuggestionsBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     workstream: NotRequired[str]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 
@@ -33852,6 +33877,10 @@ class SearchQueryInput(TypedDict, total=False):
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    sections: NotRequired[
+        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+    ]
+    coverage: NotRequired[Literal["summary", "full"]]
 
 
 class SearchQueryBody(TypedDict, total=False):
@@ -33880,6 +33909,10 @@ class SearchQueryBody(TypedDict, total=False):
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    sections: NotRequired[
+        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+    ]
+    coverage: NotRequired[Literal["summary", "full"]]
 
 
 class SearchQueryOutput(TypedDict, total=False):
@@ -33892,8 +33925,6 @@ class SearchQueryOutput(TypedDict, total=False):
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
     conversations: NotRequired[dict[str, Any]]
-    withheld: NotRequired[Optional[dict[str, Any]]]
-    namespaces_skipped: NotRequired[list[str]]
 
 
 class LiveSearchResults(TypedDict, total=False):
@@ -34592,7 +34623,7 @@ class SkillListOutput(TypedDict, total=False):
     skills: NotRequired[list["SkillRow"]]
     total: NotRequired[int]
     next_cursor: NotRequired[str]
-    namespaces_skipped: NotRequired[list[str]]
+    coverage: NotRequired[Optional["Coverage"]]
     namespaces_not_listed: NotRequired[list[str]]
 
 

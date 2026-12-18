@@ -7742,9 +7742,9 @@ fn conversation_search() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "conversation.search:namespaces_skipped"
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.search:coverage"
     );
     assert_eq!(
         encoded["lexical_truncated"],
@@ -8955,6 +8955,36 @@ fn cost_summary() {
         encoded["group_by_values"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "cost.summary:group_by_values"
+    );
+    assert_eq!(
+        encoded["total_storage_bytes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_storage_bytes"
+    );
+    assert_eq!(
+        encoded["total_index_memory_bytes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_index_memory_bytes"
+    );
+    assert_eq!(
+        encoded["total_compute_cpu_s"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_compute_cpu_s"
+    );
+    assert_eq!(
+        encoded["total_estimated_cost_usd"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_estimated_cost_usd"
+    );
+    assert_eq!(
+        encoded["estimated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "cost.summary:estimated"
+    );
+    assert_eq!(
+        encoded["compute_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:compute_from"
     );
 }
 #[test]
@@ -12814,16 +12844,6 @@ fn search_query() {
         encoded["conversations"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "search.query:conversations"
-    );
-    assert_eq!(
-        encoded["withheld"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "search.query:withheld"
-    );
-    assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "search.query:namespaces_skipped"
     );
 }
 #[test]
@@ -19378,9 +19398,9 @@ fn skill_list() {
         "skill.list:next_cursor"
     );
     assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "skill.list:namespaces_skipped"
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.list:coverage"
     );
     assert_eq!(
         encoded["namespaces_not_listed"],

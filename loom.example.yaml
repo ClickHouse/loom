@@ -3753,7 +3753,8 @@ settings:
   # connect_notion_read_content_only: false
 
   # Seconds for the whole optional live-search leg, including final membership checks.
-  # At most five; provider credential deadlines may shorten it further. [restart]
+  # At most five; provider credential deadlines may shorten it further, and under
+  # `search.query` the search's section deadline does too. [restart]
   # knowledge_live_search_timeout_s: 5.0
 
   # Connected registrations searched per live-search request, from one to three.
@@ -5492,10 +5493,11 @@ settings:
   # memory_search_fanout_kinds: "memory"
 
   # Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides
-  # the addressed one; a search names the rest in `namespaces_skipped`. Every memory leg
-  # issues at least one statement per namespace. A guard, not a tuning knob: set well
-  # above what one person holds, so it bounds a runaway sweep rather than trimming
-  # normal ones. [live]
+  # the addressed one; memory.search names the rest in `namespaces_skipped`, and
+  # search.query, conversation.search and skill.list in a `fanout_limit` coverage leg.
+  # Every memory leg issues at least one statement per namespace. A guard, not a tuning
+  # knob: set well above what one person holds, so it bounds a runaway sweep rather than
+  # trimming normal ones. [live]
   # memory_search_fanout_max_namespaces: 32
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
@@ -6450,6 +6452,18 @@ settings:
   # [live]
   # cost_budget_alert_share: 0.8
 
+  # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
+  # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
+  # [live]
+  # cost_unit_price_storage_gib_month: null
+
+  # Estimated price of one GiB-month of loaded vector index memory, USD (as above).
+  # [live]
+  # cost_unit_price_index_memory_gib_month: null
+
+  # Estimated price of one ClickHouse CPU second, USD (as above). [live]
+  # cost_unit_price_cpu_s: null
+
   # Seconds a namespace's caps and spend, read in one statement, answer this process's
   # cost checks before they are read again; also the longest a failed read backs off
   # before the next. 0 reads on every check. [live]
@@ -6763,6 +6777,10 @@ settings:
   # before also leave. A change of N can leave out or count again credits between the
   # two windows' starts until the larger N has passed, never below zero. [restart]
   # retention_memory_usage_events_days: 0
+
+  # Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's
+  # longest `served_to` window) to 3,650. Applied by the retention pass. [live]
+  # retention_read_receipts_days: 190
 
   # The supervisor re-applies table TTLs from settings + namespace rows on this timer as
   # metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL

@@ -534,6 +534,130 @@ describe("Spending by model", () => {
   });
 });
 
+async function pick(breakdown: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+  await waitFor(() => expect(document.querySelector(`[cui-select-item][data-value="${breakdown}"]`)).not.toBeNull());
+  fireEvent.click(document.querySelector(`[cui-select-item][data-value="${breakdown}"]`) as HTMLElement);
+}
+
+describe("Spending by bot, source and identity-provider group", () => {
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "uncapped"));
+  });
+
+  it("reads the bot and the source breakdowns, naming a source and marking an unknown one", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce(read([cost("memory.ask", 0.3)]))
+      .mockResolvedValueOnce(read([{ ...cost("memory.ask", 0.3), bot: "triage-bot" }]))
+      .mockResolvedValueOnce(
+        read([
+          { ...cost("worker.sync", 0.2), source: "src-1", source_name: "design-docs" },
+          { ...cost("worker.sync", 0.1), source: "src-2", source_name: "" },
+        ]),
+      );
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    await pick("bot");
+    expect(await screen.findByText("triage-bot")).toBeInTheDocument();
+    expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({ groupBy: ["day", "bot"] });
+    await pick("source");
+    expect(await screen.findByText("design-docs")).toHaveAttribute("title", "src-1");
+    expect(screen.getByText("unknown source")).toHaveAttribute("title", "src-2");
+    expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({ groupBy: ["day", "source"] });
+  });
+
+  it("says a group's rows overlap and takes the totals from the answer, not the rows' sum", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce(read([cost("memory.ask", 0.3)]))
+      .mockResolvedValueOnce({
+        rows: [
+          { ...cost("memory.ask", 0.25), idp_group: "group:eng" },
+          { ...cost("memory.ask", 0.25), idp_group: "group:ops" },
+        ],
+        total_ops: 3,
+        total_cost_usd: 0.25,
+      });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    await pick("group");
+    expect(await screen.findByText("group:eng")).toBeInTheDocument();
+    expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({ groupBy: ["day", "idp_group"] });
+    expect(
+      screen.getByText(
+        "A call counts once for each of its caller's groups, so rows overlap; the total counts each call once.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Total cost").parentElement).toHaveTextContent("$0.2500");
+    expect(screen.getByText("Operations (7d)").parentElement).toHaveTextContent("3");
+    expect(screen.queryByText("Cost by day")).toBeNull();
+  });
+});
+
+describe("Spending storage, index memory and compute", () => {
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "uncapped"));
+  });
+
+  const measured = (estimated: boolean) => ({
+    rows: [
+      {
+        ...cost("", 0),
+        storage_bytes: 3 * 1024 ** 3,
+        index_memory_bytes: 512 * 1024 ** 2,
+        compute_cpu_s: 12.5,
+        estimated_cost_usd: estimated ? 1.25 : null,
+      },
+    ],
+    total_ops: 3,
+    total_storage_bytes: 3 * 1024 ** 3,
+    total_index_memory_bytes: 512 * 1024 ** 2,
+    total_compute_cpu_s: 12.5,
+    total_estimated_cost_usd: estimated ? 1.25 : null,
+    estimated,
+  });
+
+  it("reads the measures on request and shows bytes and CPU seconds, unpriced", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.3)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(measured(false));
+    fireEvent.click(screen.getByRole("button", { name: "Measure" }));
+    const table = await screen.findByRole("table", { name: "Storage, index memory and compute by namespace" });
+    expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({
+      groupBy: ["namespace"],
+      measures: ["storage", "index_memory", "compute"],
+    });
+    expect(table).toHaveTextContent("3.0 GiB");
+    expect(table).toHaveTextContent("512.0 MiB");
+    expect(table).toHaveTextContent("12.50");
+    expect(screen.queryByText("Estimated at this deployment's unit prices.")).toBeNull();
+    expect(table).not.toHaveTextContent("Est. $");
+  });
+
+  it("labels the cost estimated when the deployment sets unit prices", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.3)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(measured(true));
+    fireEvent.click(screen.getByRole("button", { name: "Measure" }));
+    expect(await screen.findByText("Estimated at this deployment's unit prices.")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Storage, index memory and compute by namespace" })).toHaveTextContent(
+      "$1.2500",
+    );
+  });
+
+  it("says a server a release behind does not support the measures, and shows no figures", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.3)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    // An older server answers the ledger sums alone and names the field it did not apply.
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...read([cost("", 0)]), ignored_args: ["measures"] });
+    fireEvent.click(screen.getByRole("button", { name: "Measure" }));
+    expect(await screen.findByText("This server does not support measures; nothing was listed.")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Storage, index memory and compute by namespace" })).toBeNull();
+  });
+});
+
 describe("Spending totals", () => {
   it("says Total cost sums the upstream model and embedding calls on priced models", async () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.25, 5, "namespace"));

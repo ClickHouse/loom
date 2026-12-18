@@ -26,6 +26,7 @@ from server.memory.domain.link_suggestions import (
     SuggestionSaidBy,
     SuggestionType,
 )
+from server.operations.base import MCP_HIDDEN
 
 
 class MemorySuggestionsInput(BaseModel):
@@ -51,6 +52,10 @@ class MemorySuggestionsInput(BaseModel):
     workstream: str = Field(default="", max_length=200)
     # Answer `total` and `paused_reason` alone, with no suggestion read; default false.
     count_only: bool = False
+    # Read with sequential consistency, so a list or count asked right after a decision
+    # holds it on whichever replica answers (the dashboard sends it after a decision it
+    # made); default false.
+    fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # At most this many suggestions returned; default 20.
     limit: int = Field(default=20, ge=1, le=100)
     # The `next_cursor` of the answer before, sent with the same filters, to read the page

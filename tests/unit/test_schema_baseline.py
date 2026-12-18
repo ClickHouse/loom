@@ -27,7 +27,6 @@ TRANSIENT_TABLES = {
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
     "memory_exposures": "an access log of which rows a read served",
-    "read_receipts": "which revision of an item a read served: identifiers and a hash",
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
     "code_hook_events": "a code hook's record of the local reads and searches it checked",
@@ -336,6 +335,8 @@ def test_the_journal_files() -> None:
         "273_legal_hold_targets.sql",
         "274_egress_gate.sql",
         "275_memory_excerpt_text_indexes.sql",
+        "276_read_receipts_private.sql",
+        "277_read_receipts_remove_ttl.sql",
     ]
 
 

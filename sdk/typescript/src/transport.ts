@@ -273,8 +273,10 @@ export interface RateState {
 
 /**
  * Throw `PastTimeNotAnswered` when the request asked the op for another time and the
- * answer has no coverage block: a server that did not read the time field served
- * today's state. An op whose answer never carries the block is not checked.
+ * answer has no past-time coverage block, one whose `clock` is set: a server that did not
+ * read the time field served today's state. Some ops answer a present-time block on every
+ * request, so the block alone proves nothing. An op whose answer never carries the block
+ * is not checked.
  */
 function requireCoverage(op: string, body: unknown, result: CallResult<unknown>): void {
   const spec = OP_BY_NAME[op as OpName];
@@ -282,13 +284,14 @@ function requireCoverage(op: string, body: unknown, result: CallResult<unknown>)
   const asked = (body ?? {}) as Record<string, unknown>;
   const sent = spec.timeFields.filter((f) => asked[f] !== undefined && asked[f] !== null);
   const answer = (result.data ?? {}) as Record<string, unknown>;
-  const block = answer[spec.coverageField];
-  if (sent.length === 0 || (block !== undefined && block !== null)) return;
+  const block = answer[spec.coverageField] as Record<string, unknown> | null | undefined;
+  const clock = typeof block === "object" && block !== null ? block.clock : undefined;
+  if (sent.length === 0 || (clock !== undefined && clock !== null)) return;
   throw classed(
     new PastTimeNotAnswered(
-      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField}: the server that ` +
-        "answered did not read the time field and served today's state. Send the request again; " +
-        "during a rolling upgrade an older build answers this way.",
+      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField} for that time: the ` +
+        "server that answered did not read the time field and served today's state. Send the request " +
+        "again; during a rolling upgrade an older build answers this way.",
       sent,
       { op, status: result.status, requestId: result.requestId },
     ),

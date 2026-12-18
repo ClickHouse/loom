@@ -393,3 +393,30 @@ def test_an_entry_reaches_the_namespaces_of_its_decision_reach() -> None:
     with pytest.raises(ValueError):
         dataclasses.replace(_entry({}), decision_reach=None).reaches("eng")
     assert dataclasses.replace(_entry({}), decision_reach=("*",)).reaches("sales")
+
+
+def test_receipt_spellings_are_the_persons_values_lower_cased() -> None:
+    """Of the values receipts and ledger rows name people by, the person's: an unmapped
+    id by its chat member id or address, any other value by its address, a `user:`
+    audience entry's included. Each as the erasure predicates bind it."""
+    person = sm.HashedPerson(
+        "acme",
+        frozenset({ph.person_hash("acme", "email", "ana@acme.com")}),
+        frozenset({ph.person_hash("acme", "slack_id", "U0ACME42")}),
+        frozenset(),
+    )
+    values = [
+        "unmapped:U0ACME42",
+        "user:unmapped:u0acme42",
+        "unmapped:ana@acme.com",
+        "Ana@Acme.com",
+        "user:ANA@acme.com",
+        "unmapped:U0OTHER",
+        "ben@acme.com",
+        "U0ACME42",  # no prefix and no address: never a receipt's spelling of the person
+        "user:",
+        "unmapped:",
+    ]
+    unmapped, addresses = sm.receipt_spellings(person, values)
+    assert unmapped == {"unmapped:u0acme42", "unmapped:ana@acme.com"}
+    assert addresses == {"ana@acme.com"}

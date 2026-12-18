@@ -2803,6 +2803,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("code.repo.set_pr_decisions", &[("read_back", "read_back")]),
+    ("cost.summary", &[("measures", "")]),
     ("decision.precedents", &[("namespaces", "")]),
     ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
     ("erasure.list", &[("person_email", "")]),
@@ -28901,8 +28902,8 @@ pub struct ConversationHit {
 #[non_exhaustive]
 pub struct ConversationSearchOutput {
     pub hits: Vec<ConversationHit>,
-    #[serde(default = "default_conversation_search_output_namespaces_skipped")]
-    pub namespaces_skipped: Vec<String>,
+    #[serde(default = "default_conversation_search_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_conversation_search_output_lexical_truncated")]
     pub lexical_truncated: bool,
     #[serde(default = "default_conversation_search_output_empty_note")]
@@ -30283,6 +30284,14 @@ pub struct CostSummaryRow {
     pub instance_label: Option<String>,
     #[serde(default = "default_cost_summary_row_build_commit")]
     pub build_commit: Option<String>,
+    #[serde(default = "default_cost_summary_row_bot")]
+    pub bot: Option<String>,
+    #[serde(default = "default_cost_summary_row_source")]
+    pub source: Option<String>,
+    #[serde(default = "default_cost_summary_row_source_name")]
+    pub source_name: Option<String>,
+    #[serde(default = "default_cost_summary_row_idp_group")]
+    pub idp_group: Option<String>,
     pub ops: Integer,
     pub errors: Integer,
     pub tokens: Integer,
@@ -30321,6 +30330,14 @@ pub struct CostSummaryRow {
     pub first_evidence_ms: Option<Integer>,
     #[serde(default = "default_cost_summary_row_top_ops")]
     pub top_ops: Option<Vec<OpCount>>,
+    #[serde(default = "default_cost_summary_row_storage_bytes")]
+    pub storage_bytes: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_index_memory_bytes")]
+    pub index_memory_bytes: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_compute_cpu_s")]
+    pub compute_cpu_s: Option<f64>,
+    #[serde(default = "default_cost_summary_row_estimated_cost_usd")]
+    pub estimated_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30338,6 +30355,18 @@ pub struct CostSummaryOutput {
     pub cache_saved_usd: f64,
     #[serde(default = "default_cost_summary_output_group_by_values")]
     pub group_by_values: Vec<String>,
+    #[serde(default = "default_cost_summary_output_total_storage_bytes")]
+    pub total_storage_bytes: Option<Integer>,
+    #[serde(default = "default_cost_summary_output_total_index_memory_bytes")]
+    pub total_index_memory_bytes: Option<Integer>,
+    #[serde(default = "default_cost_summary_output_total_compute_cpu_s")]
+    pub total_compute_cpu_s: Option<f64>,
+    #[serde(default = "default_cost_summary_output_total_estimated_cost_usd")]
+    pub total_estimated_cost_usd: Option<f64>,
+    #[serde(default = "default_cost_summary_output_estimated")]
+    pub estimated: bool,
+    #[serde(default = "default_cost_summary_output_compute_from")]
+    pub compute_from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30369,6 +30398,23 @@ pub enum CostSummaryInputGroupByItem {
     RunId,
     #[serde(rename = "session_id")]
     SessionId,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "idp_group")]
+    IdpGroup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CostSummaryInputMeasuresItem {
+    #[serde(rename = "storage")]
+    Storage,
+    #[serde(rename = "index_memory")]
+    IndexMemory,
+    #[serde(rename = "compute")]
+    Compute,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30430,6 +30476,12 @@ pub struct CostSummaryInput {
         deserialize_with = "present_value"
     )]
     pub include_cache: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub measures: Option<Vec<CostSummaryInputMeasuresItem>>,
 }
 impl CostSummaryInput {
     pub fn new(from_date: impl Into<String>, to_date: impl Into<String>) -> Self {
@@ -30445,6 +30497,7 @@ impl CostSummaryInput {
             traffic_class: None,
             instance_label: None,
             include_cache: None,
+            measures: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -30505,6 +30558,10 @@ impl CostSummaryInput {
     }
     pub fn include_cache(mut self, include_cache: bool) -> Self {
         self.include_cache = Some(include_cache);
+        self
+    }
+    pub fn measures(mut self, measures: Vec<CostSummaryInputMeasuresItem>) -> Self {
+        self.measures = Some(measures);
         self
     }
     pub async fn send(
@@ -74185,6 +74242,12 @@ pub struct MemorySuggestionsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub fresh: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
     #[serde(
         default,
@@ -74208,6 +74271,7 @@ impl MemorySuggestionsInput {
             memory_keys: None,
             workstream: None,
             count_only: None,
+            fresh: None,
             limit: None,
             cursor: None,
         }
@@ -74242,6 +74306,10 @@ impl MemorySuggestionsInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = Some(fresh);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -92064,10 +92132,6 @@ pub struct SearchOutput {
     pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_conversations")]
     pub conversations: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_search_output_withheld")]
-    pub withheld: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_search_output_namespaces_skipped")]
-    pub namespaces_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92111,6 +92175,30 @@ pub enum SearchInputBodies {
     None,
     #[serde(rename = "unit")]
     Unit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputSectionsItem {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "knowledge")]
+    Knowledge,
+    #[serde(rename = "profile")]
+    Profile,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "tracker")]
+    Tracker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputCoverage {
+    #[serde(rename = "summary")]
+    Summary,
+    #[serde(rename = "full")]
+    Full,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92237,6 +92325,18 @@ pub struct SearchInput {
         deserialize_with = "present_value"
     )]
     pub include_turns: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sections: Option<Option<Vec<SearchInputSectionsItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub coverage: Option<SearchInputCoverage>,
 }
 impl SearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -92262,6 +92362,8 @@ impl SearchInput {
             include_scoped: None,
             page: None,
             include_turns: None,
+            sections: None,
+            coverage: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -92366,6 +92468,18 @@ impl SearchInput {
     }
     pub fn include_turns(mut self, include_turns: bool) -> Self {
         self.include_turns = Some(include_turns);
+        self
+    }
+    pub fn sections(mut self, sections: Vec<SearchInputSectionsItem>) -> Self {
+        self.sections = Some(Some(sections));
+        self
+    }
+    pub fn sections_null(mut self) -> Self {
+        self.sections = Some(None);
+        self
+    }
+    pub fn coverage(mut self, coverage: SearchInputCoverage) -> Self {
+        self.coverage = Some(coverage);
         self
     }
     pub async fn send(
@@ -94815,8 +94929,8 @@ pub struct SkillListOutput {
     pub total: Integer,
     #[serde(default = "default_skill_list_output_next_cursor")]
     pub next_cursor: String,
-    #[serde(default = "default_skill_list_output_namespaces_skipped")]
-    pub namespaces_skipped: Vec<String>,
+    #[serde(default = "default_skill_list_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_skill_list_output_namespaces_not_listed")]
     pub namespaces_not_listed: Vec<String>,
 }
@@ -106603,8 +106717,8 @@ fn default_conversation_hit_source() -> ConversationHitSource {
 fn default_conversation_hit_deletable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_conversation_search_output_namespaces_skipped() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_conversation_search_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_conversation_search_output_lexical_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -106705,6 +106819,18 @@ fn default_cost_summary_row_instance_label() -> Option<String> {
 fn default_cost_summary_row_build_commit() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_cost_summary_row_bot() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_source() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_source_name() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_idp_group() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_cost_summary_row_cache_hits() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -106750,6 +106876,18 @@ fn default_cost_summary_row_first_evidence_ms() -> Option<Integer> {
 fn default_cost_summary_row_top_ops() -> Option<Vec<OpCount>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_cost_summary_row_storage_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_index_memory_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_compute_cpu_s() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_estimated_cost_usd() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_cost_summary_output_total_unpriced_ops() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -106761,6 +106899,24 @@ fn default_cost_summary_output_cache_saved_usd() -> f64 {
 }
 fn default_cost_summary_output_group_by_values() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_cost_summary_output_total_storage_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_output_total_index_memory_bytes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_output_total_compute_cpu_s() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_output_total_estimated_cost_usd() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_output_estimated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_cost_summary_output_compute_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_opinions_request_output_asked() -> Vec<CuratorAsked> {
     serde_json::from_str("[]").expect("schema default")
@@ -116769,12 +116925,6 @@ fn default_search_output_profile() -> std::collections::HashMap<String, Value> {
 fn default_search_output_conversations() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_search_output_withheld() -> Option<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_search_output_namespaces_skipped() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
 fn default_session_brief_close_output_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -117319,8 +117469,8 @@ fn default_skill_list_output_total() -> Integer {
 fn default_skill_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_skill_list_output_namespaces_skipped() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_skill_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

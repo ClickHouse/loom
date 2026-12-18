@@ -2993,6 +2993,45 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "cost_unit_price_cpu_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Estimated price of one ClickHouse CPU second, USD (as above)."
+        },
+        "cost_unit_price_index_memory_gib_month": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Estimated price of one GiB-month of loaded vector index memory, USD (as above)."
+        },
+        "cost_unit_price_storage_gib_month": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone."
+        },
         "curator_cadence_seconds": {
           "default": 86400,
           "minimum": 3600,
@@ -4044,7 +4083,7 @@
           "exclusiveMinimum": 0,
           "maximum": 5.0,
           "type": "number",
-          "description": "Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further."
+          "description": "Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further, and under `search.query` the search's section deadline does too."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
@@ -6121,7 +6160,7 @@
           "default": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; a search names the rest in `namespaces_skipped`. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones."
+          "description": "Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; memory.search names the rest in `namespaces_skipped`, and search.query, conversation.search and skill.list in a `fanout_limit` coverage leg. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones."
         },
         "memory_search_floor_mode": {
           "default": "readmit",
@@ -7800,6 +7839,13 @@
           "minimum": 86400,
           "type": "integer",
           "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
+        },
+        "retention_read_receipts_days": {
+          "default": 190,
+          "maximum": 3650,
+          "minimum": 90,
+          "type": "integer",
+          "description": "Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
         },
         "retention_reconcile_enabled": {
           "default": true,

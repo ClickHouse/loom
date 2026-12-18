@@ -13,7 +13,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from typing import Any
 
@@ -66,6 +66,12 @@ _code_mirror_lock = threading.Lock()
 # reported.
 _compaction_due = 0.0
 _compaction_due_until = 0.0
+
+# (table, rows queued, seconds the oldest queued row has waited or None) of each table a
+# process batches after a read's answer; `read_batch` registers its reader, which this
+# module may not import.
+QueueLevels = Callable[[], Iterable[tuple[str, int, float | None]]]
+_queue_readers: list[QueueLevels] = []
 
 
 class _TTLCache:
@@ -697,6 +703,50 @@ def _register_scan_pool_gauges(meter: Any) -> None:
         "(LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS)",
         unit="1",
     )
+
+
+def _register_read_batch_gauges(meter: Any) -> None:
+    """The rows waiting in the process's read batch and the wait of the oldest, by table:
+    process memory only, read from each `add_queue_reader` reader."""
+
+    def depth(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(n, {"table": table}) for table, n, _age in _queue_levels()]
+
+    def age(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [
+            Observation(waited, {"table": table})
+            for table, _n, waited in _queue_levels()
+            if waited is not None
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.read_batch.queue_depth",
+        callbacks=[depth],
+        description="Rows waiting in the process's read batch, by table",
+        unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.read_batch.queue_age_s",
+        callbacks=[age],
+        description="Seconds the oldest row waiting in the process's read batch has waited, "
+        "by table; absent for a table with nothing queued",
+        unit="s",
+    )
+
+
+def _queue_levels() -> list[tuple[str, int, float | None]]:
+    """Every registered reader's levels; a reader that fails reports nothing."""
+    out: list[tuple[str, int, float | None]] = []
+    for reader in _queue_readers:
+        try:
+            out.extend(reader())
+        except Exception:  # noqa: BLE001 — telemetry must never fail the export
+            continue
+    return out
 
 
 def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
@@ -1466,6 +1516,7 @@ def register_state_gauges(
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
+        _register_read_batch_gauges(meter)
         _register_store_gauges(meter, reading)
         meter.create_observable_gauge(
             name="loom.audit.verify_lag_seconds",
@@ -1514,6 +1565,13 @@ def data_disk_reading(path: str = "var") -> tuple[int, int]:
     except Exception:  # noqa: BLE001 — a gauge reading never raises
         return -1, -1
     return int(st.f_bavail * st.f_frsize), int(st.f_blocks * st.f_frsize)
+
+
+def add_queue_reader(reader: QueueLevels) -> None:
+    """Report the levels `reader` returns on `loom.read_batch.queue_depth` and
+    `loom.read_batch.queue_age_s` at each export. Read at export time, so it reads
+    process memory only."""
+    _queue_readers.append(reader)
 
 
 def set_worker_consecutive_failures(name: str, count: int) -> None:

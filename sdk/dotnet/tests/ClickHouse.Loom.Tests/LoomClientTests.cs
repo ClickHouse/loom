@@ -159,10 +159,21 @@ public class LoomClientTests
         Assert.Equal("2030-01-01T00:00:00.000000Z", _stub.Seen[0].Body.GetProperty("known_as_of").GetString());
         Assert.False(_stub.Seen[0].Body.TryGetProperty("as_of", out _));
 
-        _stub.Answer(200, """{"found":false,"verdict":"no_recorded_assertion","coverage":{"complete":true}}""");
+        _stub.Answer(200, """{"found":false,"verdict":"no_recorded_assertion","coverage":{"clock":"record","complete":true}}""");
         var r = await Client().GetAsync("seat_pref", null, at);
         Assert.False(r.Found);
         Assert.Equal("no_recorded_assertion", r.Raw.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public async Task APresentTimeBlockDoesNotAnswerATimeField()
+    {
+        // search.query answers a coverage block on every request; with no clock it is today's.
+        _stub.Answer(200, """{"results":[],"coverage":{"complete":true,"summary":"x"}}""");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().CallAsync(
+            "search.query",
+            new Dictionary<string, object?> { ["query"] = "q", ["as_of"] = "2030-01-01T00:00:00Z" }));
+        Assert.Equal(LoomClient.PastTimeNotAnswered, e.Code);
     }
 
     [Fact]
@@ -357,7 +368,7 @@ public class LoomClientTests
         var deep = Arrays(511);
         _stub.Answer(
             200,
-            """{"found":true,"tombstoned":true,"version":7,"memory_id":"m-1","results":[],"coverage":{},"deep":""" + deep + "}");
+            """{"found":true,"tombstoned":true,"version":7,"memory_id":"m-1","results":[],"coverage":{"clock":"record"},"deep":""" + deep + "}");
         var client = Client();
 
         var set = await client.SetAsync("k", "v");

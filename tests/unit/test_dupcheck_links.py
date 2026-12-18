@@ -360,12 +360,10 @@ async def test_an_answer_without_its_links_says_so_and_is_not_remembered(monkeyp
 async def test_the_search_legs_budget_has_no_room_for_the_pr_search(monkeypatch) -> None:
     from unittest.mock import AsyncMock
 
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app.loom_search import tracker_leg
 
     prepare = AsyncMock(return_value=types.SimpleNamespace(targets=(PUB,)))
     monkeypatch.setattr("server.tracker.app.dupcheck.prepare_duplicate_check", prepare)
-    monkeypatch.setattr("server.identity.app.request_scope.request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr("server.code.domain.scope.current_code_scope", lambda: (ORG, PUB))
     plan = await tracker_leg.prepare_tracker_search(
         "LOGICAL_ERROR crash — already reported?", org=ORG
