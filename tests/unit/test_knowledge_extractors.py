@@ -1022,10 +1022,8 @@ async def test_a_transcription_past_its_deadline_is_unavailable(
 async def test_a_media_name_without_a_declared_format_is_read_as_before(
     hosts: _Hosts, settings_override: Any
 ) -> None:
-    from server.core.document_formats import format_of as main_format_of
-
     _with_transcriber(hosts, settings_override, lambda r: Response())
-    assert main_format_of("talk.mp3") == "text"
+    assert format_of("talk.mp3") == "text"
     with pytest.raises(extractors.ExtractionFailed) as e:
         await extractors.extract(b"ID3\x04\x00", name="talk.mp3", media_type="audio/mpeg")
     assert e.value.code == "unsupported_format", "the default extractor read it as text"

@@ -557,8 +557,8 @@ runtime.
 `LOOM_DOCUMENT_EXTRACTOR_URL`, and streams the media with its size under a deadline its caller gives. `checked_transcript`
 holds a transcript to the upload parser's form and bounds, speaker labels that name no one, no field that names a
 person, a title, a start or a link, and losses it counts again itself
-([what the server checks](../reference/extractor-contract.md#what-the-server-checks)). Nothing in the server calls a
-transcriber: an uploaded audio file is read by its name as any other file, and the reference extractor refuses it as
+([what the server checks](../reference/extractor-contract.md#what-the-server-checks)). No server path sends media to
+a transcriber: an uploaded audio file is read by its name as any other file, and the reference extractor refuses it as
 `unsupported_format`.
 
 **A job.** The service spools the body into a directory of its own under `LOOM_EXTRACTOR_STT_WORK_DIR` (mode 0700, the

@@ -47,8 +47,10 @@ SOURCE_KINDS: tuple[SourceKind, ...] = get_args(SourceKind)
 MEDIA_OPTIONS = ("language", "diarize", "vocabulary", "max_media_seconds", "deadline_factor")
 MAX_VOCABULARY = 100  # not a setting: wire contract of the transcription options
 MAX_TERM_CHARS = 64  # not a setting: wire contract
-# Seconds a call may run past its media's length times the deadline factor: the upload and
-# the answer, beside the transcriber's own slack past the same product.
+# Seconds a call may run past its media's length times the deadline factor. The reference
+# transcriber's deadline is 240 s past the same product, counted once it holds the whole
+# body and has probed it, so media at the bound leaves the upload and the probe 60 s: a
+# slower upload ends the call while the transcriber still runs the job.
 CALL_SLACK_S = 300.0  # not a setting: must stay above the transcriber's slack
 MAX_JOB_BYTES = 4_096  # not a setting: the most of a job's `media` JSON read back
 
@@ -164,11 +166,15 @@ class MediaJob:
 
     @staticmethod
     def of(raw: str) -> MediaJob:
-        """The record `to_json` wrote. ValueError on JSON over MAX_JOB_BYTES, an unknown
-        backend, source kind, capability or lost name, or a number out of its bound."""
+        """The record `to_json` wrote. ValueError on JSON over MAX_JOB_BYTES or nested past
+        the parser's depth, an unknown backend, source kind, capability or lost name, or a
+        number out of its bound."""
         if len(raw.encode()) > MAX_JOB_BYTES:
             raise ValueError(f"a job's media is over {MAX_JOB_BYTES} bytes")
-        d = json.loads(raw)
+        try:
+            d = json.loads(raw)
+        except RecursionError as e:  # within 4 KiB on an interpreter with a low C stack limit
+            raise ValueError("a job's media is nested too deep") from e
         if not isinstance(d, dict):
             raise ValueError("a job's media is not an object")
         by, source = d.get("transcribed_by"), d.get("source")
@@ -367,7 +373,10 @@ def effective_max_seconds(setting_s: int, caps: MediaCapabilities) -> int:
 
 
 def call_deadline_s(max_seconds: int, factor: float) -> float:
-    """Seconds one call may take: the longest media it takes times `factor`, plus slack."""
+    """Seconds one call may take: the longest media it takes times `factor`, plus slack.
+    It counts from before the upload, the transcriber's deadline from after the upload and
+    its probe, so at media of the bound's length those two have 60 s (CALL_SLACK_S less the
+    reference transcriber's slack) before the call gives up on a job still running."""
     return max_seconds * factor + CALL_SLACK_S
 
 

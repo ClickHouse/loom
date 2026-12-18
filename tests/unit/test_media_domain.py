@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -179,9 +180,11 @@ def test_the_bound_in_force_and_the_call_deadline() -> None:
     assert media.call_deadline_s(7_200, 1.0) == 7_500.0
 
 
-def test_a_call_outlasts_the_transcribers_own_deadline() -> None:
-    """The server never gives up on a job the transcriber still runs within its deadline."""
-    assert media.CALL_SLACK_S > pipeline.DEADLINE_SLACK_S
+def test_a_call_leaves_the_upload_and_probe_a_minute_at_the_bound() -> None:
+    """The call's deadline counts from before the upload, the transcriber's from after the
+    upload and its probe: at media of the bound's length, the call's slack less the
+    transcriber's is what those two have, the 60 s `call_deadline_s` states."""
+    assert media.CALL_SLACK_S - pipeline.DEADLINE_SLACK_S == 60
 
 
 def _turn(speaker: str = "Speaker 1", start: float = 0.0, end: float = 2.0, **more: Any) -> dict:
@@ -427,6 +430,21 @@ def test_an_unreadable_media_record_holds_no_bound(record: str) -> None:
     unreadable = _ended("too_large") | {"media": record}
     assert _resubmits(unreadable, max_bytes=10**9, hours=25)
     assert not _resubmits(unreadable, max_bytes=10**9, hours=23)
+
+
+def test_a_media_record_nested_past_the_parsers_depth_holds_no_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """json.loads raises RecursionError, not ValueError, past its depth, which an
+    interpreter with a low C stack limit meets within the record's 4 KiB."""
+
+    def too_deep(raw: str) -> Any:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(media, "json", SimpleNamespace(loads=too_deep, dumps=json.dumps))
+    with pytest.raises(ValueError, match="nested too deep"):
+        media.MediaJob.of("[[]]")
+    assert _resubmits(_ended("too_large") | {"media": "[[]]"}, max_bytes=10**9, hours=25)
 
 
 @pytest.mark.parametrize("code", ["retries_exhausted", "invalid_artifact", "cancelled"])

@@ -96,7 +96,13 @@ def _lite(
     monkeypatch.setattr(
         lite, "print_connect", lambda **kw: shown.append((data / "lite.json").read_text())
     )
-    for name in ("LOOM_INSTANCE_LABEL", "LOOM_JWT_SECRET", "LOOM_DOCUMENT_EXTRACTOR_URL"):
+    for name in (
+        "LOOM_INSTANCE_LABEL",
+        "LOOM_JWT_SECRET",
+        "LOOM_DOCUMENT_EXTRACTOR_URL",
+        "LOOM_DOCUMENT_EXTRACTOR_TOKEN",
+        "LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake-ngram-1024")
     for name, value in (env or {}).items():
@@ -127,11 +133,11 @@ def test_lite_starts_the_server_and_its_extractor_on_loopback(
     # The extractor on loopback with this start's token, and nothing else of this
     # environment: a parser it runs can read it. Its children may not read the data.
     assert extractor.argv[-2:] == ["-m", "loom_extractor"]
-    url, token = extractor.env["LOOM_EXTRACTOR_HOST"], extractor.env["LOOM_EXTRACTOR_TOKEN"]
-    assert server.env["LOOM_DOCUMENT_EXTRACTOR_URL"] == (
-        f"http://{url}:{extractor.env['LOOM_EXTRACTOR_PORT']}"
-    )
-    assert url == "127.0.0.1" and server.env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"] == token
+    host, token = extractor.env["LOOM_EXTRACTOR_HOST"], extractor.env["LOOM_EXTRACTOR_TOKEN"]
+    url = f"http://{host}:{extractor.env['LOOM_EXTRACTOR_PORT']}"
+    assert host == "127.0.0.1" and server.env["LOOM_DOCUMENT_EXTRACTOR_URL"] == url
+    assert json.loads(server.env["LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON"]) == {url: token}
+    assert "LOOM_DOCUMENT_EXTRACTOR_TOKEN" not in server.env
     assert set(extractor.env) == {
         "PATH",
         "LOOM_EXTRACTOR_HOST",
@@ -163,9 +169,9 @@ def test_lite_keeps_the_secret_and_extractor_the_settings_name(
     ("routes", "bundled"),
     [
         # A transcriber's routes name no document extractor: documents still need one.
-        ({"audio": "http://stt.internal:8790", "video/mp4": "http://stt.internal:8790"}, True),
-        ({"pdf": "http://x.internal:8790"}, False),
-        ({"application/pdf": "http://x.internal:8790"}, False),
+        ({"audio": "http://transcriber:8790", "video/mp4": "http://transcriber:8790"}, True),
+        ({"pdf": "http://pdf-extractor:8790"}, False),
+        ({"application/pdf": "http://pdf-extractor:8790"}, False),
     ],
 )
 def test_lite_starts_its_extractor_unless_a_route_serves_documents(
@@ -176,6 +182,30 @@ def test_lite_starts_its_extractor_unless_a_route_serves_documents(
     server = started[-1]
     assert code == 0 and len(started) == 1 + bundled
     assert ("LOOM_DOCUMENT_EXTRACTOR_URL" in server.env) is bundled
+
+
+def test_lite_names_its_extractors_token_by_url_beside_a_transcribers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The shared token stays the operator's, which the transcriber's route reads, and
+    this start's token is held under the reference extractor's URL alone."""
+    routes = {"audio": "http://transcriber:8790", "video": "http://video-transcriber:8790"}
+    env = {
+        "LOOM_DOCUMENT_EXTRACTORS_JSON": json.dumps(routes),
+        "LOOM_DOCUMENT_EXTRACTOR_TOKEN": "a" * 24,
+        "LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON": json.dumps({routes["video"]: "v" * 24}),
+    }
+    (extractor, server), _, code = _lite(
+        monkeypatch, tmp_path / "lite", health=[None, _UP], env=env
+    )
+    url, token = server.env["LOOM_DOCUMENT_EXTRACTOR_URL"], extractor.env["LOOM_EXTRACTOR_TOKEN"]
+    assert code == 0 and server.env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"] == "a" * 24
+    tokens = json.loads(server.env["LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON"])
+    assert tokens == {routes["video"]: "v" * 24, url: token}
+    # The server takes them: the bundled URL is one LOOM_DOCUMENT_EXTRACTOR_URL names.
+    named = {k.removeprefix("LOOM_").lower(): server.env[k] for k in env}
+    settings = Settings(_env_file=None, document_extractor_url=url, **named)  # type: ignore[call-arg]
+    assert settings.document_extractor_token_map() == tokens
 
 
 def test_an_existing_directory_is_made_owner_only(
