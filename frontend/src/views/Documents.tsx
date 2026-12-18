@@ -2025,7 +2025,7 @@ export function Documents() {
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
   // The filters the server applies to the whole library, so they are drawn whatever the rows
-  // loaded hold: one Filters menu at the end of the toolbar, or a phone's View menu.
+  // loaded hold: one Filters menu at the end of the figures line, or a phone's View menu.
   const listsHidden = !emptyLibrary && !resolving;
   const sortSelect = (className: string) => (
     <Select

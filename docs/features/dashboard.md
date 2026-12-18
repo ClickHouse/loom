@@ -2024,8 +2024,8 @@ dashboard](living-documents.md#documents-page)).
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
 it **Not checked for hidden text**, and **Holds hidden text**, in the **Filters** menu
-at the end of the line under the title (which counts the filters in force; on a phone, the **View** menu),
-lists only those holding it (`knowledge.list holds_hidden_text`; a server a release behind lists
+beside **Recently deleted** at the end of the figures line (its button counts the filters
+in force; on a phone, the **View** menu), lists only those holding it (`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the
 passages (`knowledge.get include_hidden`): a banner above the text lists each
 one with where it sits in the original, and, for someone who can write there, **Show to
