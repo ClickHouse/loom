@@ -1307,6 +1307,51 @@ def test_the_directory_orgs_are_asked_eight_at_a_time_and_none_after_a_refusal(
     assert len(limits) == (1 if status == 200 else 0)
 
 
+class _Directory:
+    """ClickHouse's loom.namespaces holding acme's rows, for `directory_orgs`."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, dict[str, Any] | None]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.seen.append((sql, params))
+        return [{"org": "acme"}]
+
+
+async def test_the_directory_orgs_read_the_table_under_clickhouse_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.insights.store import admin as admin_store
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _Directory()
+    assert await admin_store.directory_orgs(ch=ch) == ["acme"]
+    assert ch.seen == [("SELECT DISTINCT org FROM loom.namespaces", None)]
+
+
+async def test_the_directory_orgs_are_the_heads_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under Postgres, the orgs are read from the mirror, which may not hold an
+    org the head registered yet: a caller would be served what that org was never asked
+    about."""
+    from server.core import pg
+    from server.insights.store import admin as admin_store
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert 'FROM "loom"."namespaces"' in sql and not args
+        return [{"org": "acme"}, {"org": "fresh"}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = _Directory()
+    assert await admin_store.directory_orgs(ch=ch) == ["acme", "fresh"]
+    assert ch.seen == []
+
+
 # ---- a suspended org -------------------------------------------------------------
 
 
