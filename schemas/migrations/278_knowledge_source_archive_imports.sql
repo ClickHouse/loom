@@ -28,8 +28,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_archive_imports
     `state` LowCardinality(String) DEFAULT '',
     -- job rows: the code a refusal or failure ended on
     `error` LowCardinality(String) DEFAULT '',
-    -- job rows: why the import waits (screen_unavailable, participants_unreadable,
-    -- publication_pending), '' when not
+    -- job rows: why the import waits, '' when it does not
     `paused_reason` LowCardinality(String) DEFAULT '',
     `upload_ids` Array(UUID) DEFAULT [],
     `part_sha256` Array(String) DEFAULT [],

@@ -1,25 +1,34 @@
 """Archive import jobs against a real ClickHouse (`loom.knowledge_source_archive_imports`):
-the rows read back whole and scoped, the reads leave the 'index' row out, the part hold the
-blob sweep reads holds exactly what the domain's state rule holds, and the erasure steps
-delete a namespace's jobs and blank a user's name on the decisions they made."""
+the rows read back whole and scoped, the reads leave the 'index' row out, an import's
+copies page within its address prefix, the part hold the blob sweep reads holds exactly
+what the domain's state rule holds, and the erasure steps delete a namespace's jobs and
+blank a user's name on the decisions they made."""
 
 from __future__ import annotations
 
 import os
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from tests.integration._archive import (
+    SOURCE_ID,
+    imported_document,
+    seed_decision,
+    seed_imported_document,
+    seed_job,
+)
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
 NS = "eng"
 SRC = "eng-chat"
-SID = "11111111-2222-4333-8444-555555555555"
 ALICE = "alice@example.com"
+BOB = "human:bob@example.com"
 
 
 def _ch() -> Any:
@@ -37,103 +46,98 @@ def _sha(n: int) -> str:
     return f"{n:064x}"
 
 
-async def _job(
-    org: str,
-    state: str,
-    *,
-    ns: str = NS,
-    moved: timedelta = timedelta(minutes=5),
-    job_id: str = "",
-    **over: Any,
-) -> str:
-    from server.knowledge.domain.archive_jobs import JobRow, new_job_id
-    from server.knowledge.store import archive_imports
-
-    job_id = job_id or new_job_id()
-    at = _now() - moved
-    row = JobRow(
-        org=org,
-        namespace=ns,
-        source_name=SRC,
-        source_id=SID,
-        job_id=job_id,
-        state=state,
-        created_at=at,
-        changed_at=at,
-        **over,
-    )
-    await archive_imports.insert_job(row)
-    return job_id
+async def _job(org: str, state: str, *, moved: timedelta = timedelta(minutes=5), **kw: Any) -> str:
+    return await seed_job(org, kw.pop("ns", NS), SRC, state=state, changed_at=_now() - moved, **kw)
 
 
 async def _decide(
-    org: str,
-    job_id: str,
-    kind: str,
-    *,
-    ago: timedelta = timedelta(minutes=1),
-    at: datetime | None = None,
-    by: str = f"human:{ALICE}",
-    **over: Any,
+    org: str, job_id: str, kind: str, *, ago: timedelta = timedelta(minutes=1), **kw: Any
 ) -> None:
-    from server.knowledge.domain.archive_jobs import DecisionRow
-    from server.knowledge.store import archive_imports
-
-    row = DecisionRow(
-        org=org,
-        namespace=NS,
-        source_name=SRC,
-        source_id=SID,
-        job_id=job_id,
-        row_kind=kind,
-        decided_by=by,
-        created_at=at or _now() - ago,
-        **over,
-    )
-    await archive_imports.insert_decision(row)
+    by = kw.pop("by", f"human:{ALICE}")
+    at = kw.pop("at", None) or _now() - ago
+    await seed_decision(org, NS, SRC, job_id, kind, by=by, created_at=at, **kw)
 
 
 async def test_a_job_and_its_decisions_read_back_whole_and_scoped() -> None:
+    from server.knowledge.domain.archive_jobs import DecisionRow, JobRow, JobView, new_job_id
     from server.knowledge.store import archive_imports
+    from server.memory.domain.trust import fold_principal
 
     ch = _ch()
     await ch.connect()
     org = unique_org("archive-jobs")
-    parts = (_sha(1), _sha(2))
-    upload = str(uuid.uuid4())
-    since = _now() - timedelta(days=900)
-    job_id = await _job(
-        org,
-        "previewed",
-        part_sha256=parts,
-        upload_ids=(upload,),
-        channels=("C0000001",),
-        since=since,
-        expires_at=_now() + timedelta(hours=24),
-        counts='{"threads": 3}',
+    at = _now() - timedelta(minutes=5)
+    job = JobRow(
+        org=org,
+        namespace=NS,
+        source_name=SRC,
+        source_id=SOURCE_ID,
+        job_id=new_job_id(),
+        state="previewed",
+        created_at=at - timedelta(minutes=1),
+        changed_at=at,
+        error="archive_unreadable",
+        paused_reason="waiting",
+        upload_ids=(str(uuid.uuid4()), str(uuid.uuid4())),
+        part_sha256=(_sha(1), _sha(2)),
+        archive_bytes=123_456,
+        channels=("C0000001", "C0000002"),
+        since=at - timedelta(days=900),
+        until=at - timedelta(days=30),
+        team_id="T0000001",
+        preview='{"threads": 3}',
+        preview_sha256="cd" * 32,
+        expires_at=at + timedelta(hours=24),
+        counts='{"threads": 1}',
+        checkpoint='{"channel": "C0000001"}',
+        started_at=at - timedelta(seconds=30),
+        ended_at=at - timedelta(seconds=10),
     )
-    await _decide(org, job_id, "confirm", by="Human:Alice@Example.com", decided_sha256="ab" * 32)
+    await archive_imports.insert_job(job)
+    decided = [
+        DecisionRow(
+            org=org,
+            namespace=NS,
+            source_name=SRC,
+            source_id=SOURCE_ID,
+            job_id=job.job_id,
+            row_kind="confirm",
+            decided_by="Human:Alice@Example.com",
+            created_at=at + timedelta(minutes=1),
+            decided_sha256="cd" * 32,
+        ),
+        DecisionRow(
+            org=org,
+            namespace=NS,
+            source_name=SRC,
+            source_id=SOURCE_ID,
+            job_id=job.job_id,
+            row_kind="undo_preview",
+            decided_by=BOB,
+            created_at=at + timedelta(minutes=2),
+            reason="cancelled",
+            preview='{"documents": 2}',
+            preview_sha256="ef" * 32,
+            expires_at=at + timedelta(hours=1),
+        ),
+    ]
+    for d in decided:
+        await archive_imports.insert_decision(d)
     # The cross-day thread index: read only by its full key, never into a view.
-    index = archive_imports.job_row(
-        (await archive_imports.job(org, NS, SRC, job_id)).job,  # type: ignore[union-attr]
-        version=1,
-    )
-    await ch.insert(archive_imports.TABLE, [{**index, "row_kind": "index"}])
+    index = archive_imports.job_row(job, version=1)
+    await ch.insert(archive_imports.TABLE, [{**index, "row_kind": "index", "checkpoint": "{}"}])
     # The same job id in another namespace and another org is no job of this source.
-    await _job(org, "running", ns="other", job_id=job_id)
-    await _job(unique_org("archive-jobs"), "running", job_id=job_id)
+    await _job(org, "running", ns="other", job_id=job.job_id)
+    await _job(unique_org("archive-jobs"), "running", job_id=job.job_id)
 
-    view = await archive_imports.job(org, NS, SRC, job_id)
-    assert view is not None
-    assert (view.job.state, view.job.part_sha256, view.job.upload_ids) == (
-        "previewed",
-        parts,
-        (upload,),
+    want = JobView(
+        job, {d.row_kind: replace(d, decided_by=fold_principal(d.decided_by)) for d in decided}
     )
-    assert view.job.since == since and view.job.namespace == NS
-    assert list(view.decisions) == ["confirm"]
-    assert view.decisions["confirm"].decided_by == f"human:{ALICE}"
-    assert [v.job.job_id for v in await archive_imports.jobs_of(org, NS, SRC)] == [job_id]
+    assert want.decisions["confirm"].decided_by == f"human:{ALICE}"
+    assert await archive_imports.job(org, NS, SRC, job.job_id) == want
+    assert await archive_imports.jobs_of(org, NS, SRC) == [want]
+    active = await archive_imports.active_in_org(org)
+    assert want in active and {v.job.namespace for v in active} == {NS, "other"}
 
 
 async def test_a_source_s_jobs_are_its_newest_five_and_the_org_s_active_ones_moved_lately() -> None:
@@ -155,48 +159,45 @@ async def test_a_source_s_jobs_are_its_newest_five_and_the_org_s_active_ones_mov
     assert active == {confirmed, fresh} and stale not in active
 
 
-async def test_an_import_s_copies_are_the_sync_worker_s_pages_carrying_the_job() -> None:
-    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+async def test_an_import_s_copies_are_the_sync_worker_s_pages_within_the_prefix() -> None:
+    from server.core.ch import query_tag
     from server.knowledge.store import archive_imports
 
     ch = _ch()
     await ch.connect()
     org = unique_org("archive-jobs")
     job_id, tag, prefix = "ai_" + "d" * 24, "src:eng-chat", "chat://acme/C0000001/"
+    for n in (1, 2, 3):
+        await seed_imported_document(org, NS, tag, f"{prefix}t{n}", job_id, revision=2)
+    await seed_imported_document(org, NS, tag, f"{prefix}t4", "ai_" + "e" * 24)  # another's
+    await seed_imported_document(org, NS, tag, f"{prefix}t5", job_id, actor="human:ana")
+    # A copy the job wrote that a later write replaced, and one taken out of service.
+    await seed_imported_document(org, NS, tag, f"{prefix}t6", job_id)
+    await seed_imported_document(org, NS, tag, f"{prefix}t6", "", version=11)
+    await seed_imported_document(org, NS, tag, f"{prefix}t7", job_id, superseded_at=_now())
+    # The namespace's other addresses on both sides of the prefix, the job's copies too.
+    others = [
+        imported_document(org, NS, tag, f"chat://acme/C000000{c}/t{n:04d}", job_id)
+        for c in (0, 2)
+        for n in range(1500)
+    ]
+    await ch.insert("loom.documents", others)
 
-    def doc(uri: str, *, job: str = job_id, actor: str = SYNC_WORKER_ACTOR) -> dict[str, Any]:
-        return {
-            "org": org,
-            "namespace": NS,
-            "source_uri": uri,
-            "doc_id": str(uuid.uuid4()),
-            "content": "archived thread",
-            "title": "thread",
-            "metadata": f'{{"source_import_job": "{job}"}}',
-            "content_sha256": "c" * 64,
-            "tags": [tag],
-            "actor": actor,
-            "version": 10,
-            "revision": 2,
-            "superseded_at": None,
-            "ingested_at": _now(),
-        }
-
-    await ch.insert(
-        "loom.documents",
-        [
-            doc(f"{prefix}t1"),
-            doc(f"{prefix}t2"),
-            doc(f"{prefix}t3"),
-            doc(f"{prefix}t4", job="ai_" + "e" * 24),  # another import's
-            doc(f"{prefix}t5", actor="human:ana"),  # a person's write at the address
-            doc("chat://acme/C0000002/t1"),  # outside the prefix
-        ],
-    )
-    first = await archive_imports.import_copies(org, NS, prefix, tag, job_id, after="", limit=2)
+    run = uuid.uuid4().hex
+    with query_tag(f"archive-copies {run}"):
+        first = await archive_imports.import_copies(org, NS, prefix, tag, job_id, after="", limit=2)
+        rest = await archive_imports.import_copies(org, NS, prefix, tag, job_id, after=first[-1][0])
     assert first == [(f"{prefix}t1", 2), (f"{prefix}t2", 2)]
-    rest = await archive_imports.import_copies(org, NS, prefix, tag, job_id, after=first[-1][0])
     assert rest == [(f"{prefix}t3", 2)]
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    read = await ch.query_all(
+        "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
+        "AND startsWith(log_comment, {tag:String})",
+        params={"tag": f"archive-copies {run}"},
+    )
+    # The key range bounds each read: a granule (64 rows) at either edge at most, never
+    # the 3,000 addresses around the prefix.
+    assert len(read) == 2 and all(int(r["read_rows"]) <= 2 * 64 + 7 for r in read), read
 
 
 # (effective state, stored state, row moved, decisions as (kind, reason, ago), expires in)
@@ -259,6 +260,18 @@ _HOLD_CASES: list[tuple[str, str, timedelta, tuple[tuple[str, str, timedelta], .
         (("cancel", "source_removed", timedelta(minutes=1)),),
         timedelta(0),
     ),
+    # Derived states no build stores, read back as they are.
+    ("queued", "queued", timedelta(minutes=5), (), timedelta(0)),
+    ("stalled", "queued", timedelta(days=8), (), timedelta(0)),
+    (
+        "cancelling",
+        "cancelling",
+        timedelta(minutes=5),
+        (("cancel", "source_removed", timedelta(minutes=1)),),
+        timedelta(0),
+    ),
+    ("stalled", "stalled", timedelta(minutes=5), (), timedelta(0)),
+    ("expired", "expired", timedelta(minutes=5), (), timedelta(0)),
 ]
 
 
@@ -277,14 +290,12 @@ async def test_the_part_hold_holds_what_the_state_rule_holds_and_the_sweep_spare
     states: dict[str, str] = {}
     for n, (effective, state, moved, decisions, expires) in enumerate(_HOLD_CASES):
         sha = _sha(100 + n)
-        job_id = await _job(
-            org, state, moved=moved, part_sha256=(sha,), expires_at=_now() + expires
-        )
+        job_id = await _job(org, state, moved=moved, parts=(sha,), expires_at=_now() + expires)
         for kind, reason, ago in decisions:
             await _decide(org, job_id, kind, ago=ago, reason=reason)
         shas[job_id], states[job_id] = sha, effective
     # A running job of another namespace holds nothing here.
-    await _job(org, "running", ns="other", part_sha256=(_sha(99),))
+    await _job(org, "running", ns="other", parts=(_sha(99),))
 
     now = datetime.now(UTC)
     views = await archive_imports.jobs_of(org, NS, SRC, limit=len(_HOLD_CASES))
@@ -315,7 +326,9 @@ async def test_the_part_hold_holds_what_the_state_rule_holds_and_the_sweep_spare
     assert set(swept.shas) == set(shas.values()) - want
 
 
-async def test_a_namespace_erasure_deletes_its_jobs_and_a_user_erasure_blanks_their_name() -> None:
+async def test_a_namespace_erasure_deletes_its_jobs_and_a_user_erasure_blanks_their_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.core.ch import own_write_reads
     from server.erasure.store import steps_archive_imports as steps
     from server.erasure.store.predicates import label_actors
@@ -329,28 +342,47 @@ async def test_a_namespace_erasure_deletes_its_jobs_and_a_user_erasure_blanks_th
     await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
     # A second version of the same decision: the older one is not merged away yet.
     await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
+    # Her undo dry run that Bob's later one replaced still names her until a merge.
+    await _decide(org, confirmed, "undo_preview", ago=timedelta(minutes=2))
+    await _decide(org, confirmed, "undo_preview", by=BOB)
     undo_at = _now() - timedelta(minutes=10)
     undone = await _job(org, "undone", checkpoint=f'{{"undo_of": "{undo_at.isoformat()}"}}')
     await _decide(org, undone, "undo", at=undo_at)
-    await _decide(org, undone, "preview", by="human:bob@example.com")
+    await _decide(org, undone, "preview", by=BOB)
+    # Her decisions while the step runs: a cancel just before its rewrite is blanked with
+    # the rest; a cancel just after it is the live version of its key and stays whole.
+    before, after = await _job(org, "running"), await _job(org, "running")
+    rewrite = steps.rewrite_live_rows
+
+    async def racing(*args: Any) -> int:
+        await _decide(org, before, "cancel")
+        n = await rewrite(*args)
+        await _decide(org, after, "cancel")
+        return n
+
+    monkeypatch.setattr(steps, "rewrite_live_rows", racing)
 
     erased = await steps.blank_by_user(org, [ALICE])
-    assert erased >= 2
+    assert erased >= 4
     now = datetime.now(UTC)
     first = await archive_imports.job(org, NS, SRC, confirmed)
     assert first is not None and first.decisions["confirm"].decided_by == ""
+    assert first.decisions["undo_preview"].decided_by == BOB
     assert archive_jobs.effective_state(first, now) == "queued"
     second = await archive_imports.job(org, NS, SRC, undone)
     assert second is not None and archive_jobs.effective_state(second, now) == "undone"
     assert second.decisions["undo"].created_at == undo_at
-    assert second.decisions["preview"].decided_by == "human:bob@example.com"
+    assert second.decisions["preview"].decided_by == BOB
+    cancelled = await archive_imports.job(org, NS, SRC, before)
+    assert cancelled is not None and cancelled.decisions["cancel"].decided_by == ""
     with own_write_reads():
-        left = await ch.query_one(
-            f"SELECT count() AS n FROM {archive_imports.TABLE} "
+        left = await ch.query_all(
+            f"SELECT job_id, row_kind FROM {archive_imports.TABLE} "
             "WHERE org = {org:String} AND decided_by IN {actors:Array(String)}",
             params={"org": org, "actors": label_actors([ALICE])},
         )
-    assert left is not None and int(left["n"]) == 0  # no version, merged or not, names her
+    # No version, merged or not, names her but the decision she made after the rewrite.
+    assert [(r["job_id"], r["row_kind"]) for r in left] == [(after, "cancel")]
 
     await _job(org, "running", ns="other")
     assert await steps.delete_by_namespace(org, NS) > 0

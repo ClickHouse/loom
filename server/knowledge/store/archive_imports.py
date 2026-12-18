@@ -24,6 +24,7 @@ from server.knowledge.domain.archive_jobs import (
     HOLDING,
     JOB_STALL,
     JOB_STATES,
+    KNOWN,
     SOURCE_REMOVED,
     DecisionRow,
     JobRow,
@@ -42,7 +43,9 @@ _COLUMNS = (
     "created_at, changed_at"
 )
 _SOURCE = "org = {org:String} AND namespace = {ns:String} AND source_name = {src:String}"
-# Every read that builds a JobView leaves the 'index' row out: it can hold megabytes.
+# Every read that builds a JobView leaves the 'index' row out: it can hold megabytes. Its
+# PREWHERE names sort key columns only, which every version of a row shares, so it is exact
+# before the merge, and FINAL never merges an index row.
 _VIEW_ROWS = "row_kind != 'index'"
 _STALL_S: Final = int(JOB_STALL.total_seconds())
 
@@ -125,18 +128,28 @@ def decision_row(row: DecisionRow, *, version: int) -> dict[str, Any]:
     }
 
 
-async def _insert(stored: dict[str, Any], client: _CHClient) -> None:
-    key = {k: str(stored[k]) for k in ("org", "namespace", "source_name", "job_id", "row_kind")}
-    stored["version"] = await next_version(client, TABLE, key)
-    await client.insert(TABLE, [stored], settings={"async_insert": 0})
+async def _version(row: JobRow | DecisionRow, row_kind: str, client: _CHClient) -> int:
+    """A version past the newest row of the row's own key."""
+    key = {
+        "org": row.org,
+        "namespace": row.namespace,
+        "source_name": row.source_name,
+        "job_id": row.job_id,
+        "row_kind": row_kind,
+    }
+    return await next_version(client, TABLE, key)
 
 
 async def insert_job(row: JobRow, *, ch: _CHClient | None = None) -> None:
-    await _insert(job_row(row, version=0), ch or _default_client())
+    client = ch or _default_client()
+    stored = job_row(row, version=await _version(row, "job", client))
+    await client.insert(TABLE, [stored], settings={"async_insert": 0})
 
 
 async def insert_decision(row: DecisionRow, *, ch: _CHClient | None = None) -> None:
-    await _insert(decision_row(row, version=0), ch or _default_client())
+    client = ch or _default_client()
+    stored = decision_row(row, version=await _version(row, row.row_kind, client))
+    await client.insert(TABLE, [stored], settings={"async_insert": 0})
 
 
 def _when(value: Any) -> datetime | None:
@@ -193,15 +206,19 @@ def _decision_of(org: str, namespace: str, r: Mapping[str, Any]) -> DecisionRow:
 def _views(org: str, rows: Iterable[Mapping[str, Any]]) -> list[JobView]:
     """The jobs among `rows`, newest first; decision rows of a job whose own row is not
     there build none."""
-    jobs: dict[str, JobRow] = {}
-    decisions: dict[str, dict[str, DecisionRow]] = defaultdict(dict)
+    jobs: dict[tuple[str, str, str], JobRow] = {}
+    decisions: dict[tuple[str, str, str], dict[str, DecisionRow]] = defaultdict(dict)
     for r in rows:
-        ns, job_id, kind = str(r["namespace"]), str(r["job_id"]), str(r["row_kind"])
+        kind = str(r["row_kind"])
+        if kind != "job" and kind not in DECISION_KINDS:
+            continue
+        ns = str(r["namespace"])
+        key = (ns, str(r["source_name"]), str(r["job_id"]))
         if kind == "job":
-            jobs[job_id] = _job_of(org, ns, r)
-        elif kind in DECISION_KINDS:
-            decisions[job_id][kind] = _decision_of(org, ns, r)
-    views = [JobView(job, decisions.get(job_id, {})) for job_id, job in jobs.items()]
+            jobs[key] = _job_of(org, ns, r)
+        else:
+            decisions[key][kind] = _decision_of(org, ns, r)
+    views = [JobView(job, decisions.get(key, {})) for key, job in jobs.items()]
     return sorted(views, key=lambda v: (v.job.created_at, v.job.job_id), reverse=True)
 
 
@@ -217,7 +234,7 @@ async def job(
     """One job of the source with its decisions; None when it has no job row."""
     views = await _decision_read(
         f"SELECT namespace, {_COLUMNS} FROM {TABLE} FINAL "
-        f"WHERE {_SOURCE} AND job_id = {{job:String}} AND {_VIEW_ROWS}",
+        f"PREWHERE {_SOURCE} AND job_id = {{job:String}} AND {_VIEW_ROWS}",
         {"org": org, "ns": namespace, "src": source, "job": job_id},
         ch or _default_client(),
     )
@@ -231,7 +248,7 @@ async def jobs_of(
     the one open job of a source, so two dry runs on replicas a moment apart cannot both
     miss the other's job."""
     return await _decision_read(
-        f"SELECT namespace, {_COLUMNS} FROM {TABLE} FINAL WHERE {_SOURCE} AND {_VIEW_ROWS} "
+        f"SELECT namespace, {_COLUMNS} FROM {TABLE} FINAL PREWHERE {_SOURCE} AND {_VIEW_ROWS} "
         f"AND job_id IN (SELECT job_id FROM {TABLE} FINAL WHERE {_SOURCE} AND row_kind = 'job' "
         "ORDER BY created_at DESC, job_id DESC LIMIT {lim:UInt32})",
         {"org": org, "ns": namespace, "src": source, "lim": int(limit)},
@@ -245,7 +262,7 @@ async def active_in_org(org: str, *, ch: _CHClient | None = None) -> list[JobVie
     reads as active. Few rows: at most a few jobs a source."""
     return await _decision_read(
         f"SELECT namespace, {_COLUMNS} FROM {TABLE} FINAL "
-        f"WHERE org = {{org:String}} AND {_VIEW_ROWS} AND job_id IN ("
+        f"PREWHERE org = {{org:String}} AND {_VIEW_ROWS} AND job_id IN ("
         f"SELECT job_id FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND row_kind IN ('job', 'confirm', 'undo') GROUP BY job_id "
         "HAVING greatest(maxIf(changed_at, row_kind = 'job'), "
@@ -304,6 +321,8 @@ def _listed(states: Iterable[str]) -> str:
 _FRESH = f"moved > now64(3) - INTERVAL {_STALL_S} SECOND"
 # The stored states that hold while fresh, unless a source's removal ended them.
 _RUNNING = _listed(s for s in JOB_STATES if s in HOLDING and s != "previewed")
+# The holding states no build stores, which `live_state` reads back as they are.
+_HELD_AS_STORED = _listed(HOLDING - set(JOB_STATES))
 
 # The part hashes the namespace's jobs hold, built from the domain's constants (no caller
 # value enters the text; it binds only org and ns), one scan with no join. It holds exactly
@@ -312,8 +331,10 @@ _RUNNING = _listed(s for s in JOB_STATES if s in HOLDING and s != "previewed")
 #   (a person's cancel reads cancelling, which holds);
 # - a stored previewed job no cancel ended, confirmed (queued) while fresh, unconfirmed
 #   until its expiry;
-# - a state this build does not know while fresh;
-# - never an ended stored state, which a pending undo does not make holding.
+# - a stored queued or cancelling job, or one in a state this build does not know, while
+#   fresh;
+# - never another stored state: an ended one, which a pending undo does not make holding,
+#   or a derived one that does not hold.
 ARCHIVE_HELD_SQL: Final = (
     "SELECT arrayJoin(parts) AS sha FROM ("
     " SELECT anyIf(state, row_kind = 'job') AS job_state,"
@@ -333,5 +354,6 @@ ARCHIVE_HELD_SQL: Final = (
     f"(job_state IN ({_RUNNING}) AND NOT removed AND {_FRESH})"
     " OR (job_state = 'previewed' AND NOT cancelled"
     f" AND ((confirmed AND {_FRESH}) OR (NOT confirmed AND expires > now64(3))))"
-    f" OR (job_state NOT IN ({_listed(JOB_STATES)}) AND {_FRESH}))"
+    f" OR ((job_state IN ({_HELD_AS_STORED}) OR job_state NOT IN ({_listed(KNOWN)}))"
+    f" AND {_FRESH}))"
 )

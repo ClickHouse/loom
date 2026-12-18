@@ -51,7 +51,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
@@ -242,7 +242,7 @@ class _Turn:
     # Addresses whose live copy an archive import wrote (`import_job`), read at turn start:
     # an absence answer never removes them, and no per-item leg reads them again.
     archived: set[str] = field(default_factory=set)
-    # The `store_deleted` removals of archived addresses this turn dropped.
+    # The absence answers about archived addresses this turn dropped.
     archive_kept: int = 0
     stopped: bool = False
 
@@ -257,8 +257,10 @@ class _Turn:
         read_from = str(self.items.get(cid, {}).get("read_from") or "")
         return slack_domain.read_floor(read_from, int(self.config["backfill_days"])) or self.now
 
-    def remove(self, uri: str, *, cause: str, rule_id: str = "") -> None:
-        if cause == "store_deleted" and uri in self.archived:
+    def remove(self, uri: str, *, cause: str, rule_id: str = "", shown: bool = False) -> None:
+        """Hand `uri` to removal. `shown`: Slack showed the message deleted (a tombstone, or
+        a thread it returned with nothing left to write), not only stopped returning it."""
+        if cause == "store_deleted" and uri in self.archived and not shown:
             # The API no longer returning old messages is no evidence about archived history.
             self.archive_kept += 1
             return
@@ -1373,18 +1375,21 @@ async def _all_replies(t: _Turn, cid: str, ts: str) -> list[dict[str, Any]]:
             return found
 
 
-async def _confirm_gone(t: _Turn, cid: str, ts: str) -> bool | None:
-    """The second answer a deletion needs: the parent is not in its channel's history,
-    or is a tombstone. None when Slack does not say so."""
+async def _confirm_gone(t: _Turn, cid: str, ts: str) -> Literal["absent", "tombstone"] | None:
+    """The second answer a deletion needs: `absent` when the parent is not in its channel's
+    history (or the channel is gone), `tombstone` when Slack shows it deleted; None when
+    Slack does not say so."""
     try:
         page = await slack.history(t.token, cid, oldest=ts, latest=ts, inclusive=True, limit=1)
     except slack.ChannelNotFound:
-        return True
+        return "absent"
     except slack.VendorError as e:
         _raise_unless_channel(e)
         return None
     same = [m for m in page.messages if m.get("ts") == ts]
-    return True if not same or same[0].get("subtype") == "tombstone" else None
+    if not same:
+        return "absent"
+    return "tombstone" if same[0].get("subtype") == "tombstone" else None
 
 
 async def _fetch_thread(
@@ -1407,8 +1412,8 @@ async def _fetch_thread(
     try:
         messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
-        if prior is not None and await _confirm_gone(t, cid, ts):
-            t.remove(uri, cause="store_deleted")
+        if prior is not None and (gone := await _confirm_gone(t, cid, ts)):
+            t.remove(uri, cause="store_deleted", shown=gone == "tombstone")
             return "unchanged"
         return "skipped"
     except slack.TooLarge:
@@ -1439,7 +1444,7 @@ async def _write_thread(
     rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
         if prior is not None:
-            t.remove(uri, cause=_empty_cause(t, messages, cutoff))
+            t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
         return "unchanged"
     replies = _reply_count(messages)
     return await _write(
@@ -2303,8 +2308,8 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     try:
         messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
-        if await _confirm_gone(t, cid, ts):
-            t.remove(uri, cause="store_deleted")
+        if gone := await _confirm_gone(t, cid, ts):
+            t.remove(uri, cause="store_deleted", shown=gone == "tombstone")
             return "removed"
         return "unchanged"
     except slack.TooLarge:
@@ -2320,7 +2325,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     cutoff = await _rewrite_cutoff(t, uri)
     rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
-        t.remove(uri, cause=_empty_cause(t, messages, cutoff))
+        t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
         return "removed"
     f = _thread_item(
         t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=slack_domain.ts_key)

@@ -1,8 +1,8 @@
 """The sync turn of a `slack` source past its channel check: threads and channel-days
 written with turn maps and permalinks, leg 1 and the walk, the two answers a deletion
 needs, moved messages, the copies an archive import wrote, the purge queues, stopped
-channels, the reply rounds and the errors that end one channel's legs, over a fake Slack (`tests.unit.slack_fake`) and
-recording fakes of the document store."""
+channels, the reply rounds and the errors that end one channel's legs, over a fake Slack
+(`tests.unit.slack_fake`) and recording fakes of the document store."""
 
 from __future__ import annotations
 
@@ -516,7 +516,7 @@ def test_an_archived_thread_gone_from_the_listing_is_kept_and_never_asked_about(
     assert not _requests_of(world, "conversations.replies")
 
 
-def test_an_archived_thread_whose_parent_was_deleted_is_kept_and_counted(
+def test_an_archived_thread_slack_no_longer_returns_is_kept_and_counted(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     src = _added(world)
@@ -524,16 +524,38 @@ def test_an_archived_thread_whose_parent_was_deleted_is_kept_and_counted(
     _turn(world, src, monkeypatch)
     uri = _thread_uri(DESIGN, ts)
     _archived(docs, uri)
-    # The listing shows the parent deleted and Slack has no replies for it: the two answers
-    # that remove a live copy.
+    # The listing still shows the parent with a new reply; then Slack has neither the thread
+    # nor its parent: the two answers that remove a live copy, both of them absences.
     parent = world.slack.threads.pop((DESIGN, ts))[0]
-    parent.update(subtype="tombstone", user="USLACKBOT", text="This message was deleted.")
-    world.advance(900)
+    parent.update(reply_count=2, latest_reply=_ts(DAY + timedelta(hours=2)))
+    listing = {"ok": True, "messages": [parent], "response_metadata": {"next_cursor": ""}}
+    world.slack.queue("conversations.history", httpx.Response(200, json=listing))
+    world.slack.messages[DESIGN] = []
+    world.advance(3601)
     with caplog.at_level(logging.INFO, logger=source_sync_slack.log.name):
         _turn(world, src, monkeypatch)
     assert docs.removals == [] and uri in docs.rows
     assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]
     assert "kept 1 archived copies the API no longer returns" in caplog.text
+
+
+def test_an_archived_thread_slack_shows_deleted_is_removed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the guard drops a removal Slack shows: a tombstone says the message was
+    deleted, not only that the API stopped returning it."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    parent = world.slack.threads.pop((DESIGN, ts))[0]
+    parent.update(subtype="tombstone", user="USLACKBOT", text="This message was deleted.")
+    world.advance(900)
+    with caplog.at_level(logging.INFO, logger=source_sync_slack.log.name):
+        _turn(world, src, monkeypatch)
+    assert docs.removals == [("store_deleted", [uri])]
+    assert "archived copies" not in caplog.text
 
 
 def test_an_archived_day_missing_from_the_listing_is_never_read_again_or_removed(

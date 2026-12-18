@@ -47,9 +47,9 @@ JOB_STALL: Final = timedelta(days=7)  # not a setting: an open job unchanged thi
 # large preview takes many turns and its confirm often comes hours later; the job holds its
 # parts meanwhile, and the run reports the channels that changed since the preview.
 ARCHIVE_PREVIEW_TTL: Final = timedelta(hours=24)
-# Counted toward the org's job cap.
+# Counted toward the org's job cap (`is_active`).
 ACTIVE: Final = frozenset({"previewing", "queued", "running", "undo_queued", "undoing"})
-# A source holds at most one job in these.
+# A source holds at most one job in these (`is_open`).
 OPEN: Final = ACTIVE | {"cancelling"}
 # The states whose upload parts the blob sweep keeps.
 HOLDING: Final = frozenset({"previewing", "previewed", "queued", "running", "cancelling"})
@@ -185,6 +185,18 @@ def effective_state(view: JobView, now: datetime) -> str:
     s = live_state(view, now)
     stalls = s in STALLS or s not in KNOWN
     return "stalled" if stalls and now - last_change(view) >= JOB_STALL else s
+
+
+def is_active(state: str) -> bool:
+    """Whether a job in `state` (an effective state) counts toward the org's job cap: one
+    of ACTIVE, or a state this build does not know."""
+    return state in ACTIVE or state not in KNOWN
+
+
+def is_open(state: str) -> bool:
+    """Whether a job in `state` (an effective state) keeps its source from taking another
+    dry run, confirm or undo: one of OPEN, or a state this build does not know."""
+    return state in OPEN or state not in KNOWN
 
 
 def holds_parts(state: str) -> bool:

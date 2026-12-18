@@ -132,7 +132,7 @@ def test_a_job_read_builds_its_view_and_leaves_the_index_row_out() -> None:
     assert list(view.decisions) == ["confirm"]
     assert view.decisions["confirm"].decided_by == "human:alice@example.test"
     ((sql, params, sent),) = client.reads
-    assert f"FROM {store.TABLE} FINAL" in sql and "row_kind != 'index'" in sql
+    assert f"FROM {store.TABLE} FINAL PREWHERE" in sql and "row_kind != 'index'" in sql
     assert params == {"org": "acme", "ns": "eng", "src": "eng-chat", "job": JOB}
     assert sent["select_sequential_consistency"] == 1
     assert sent["use_query_condition_cache"] == 0
@@ -155,6 +155,7 @@ def test_a_source_s_jobs_are_its_newest_newest_first() -> None:
     ((sql, params, sent),) = client.reads
     assert "ORDER BY created_at DESC, job_id DESC LIMIT {lim:UInt32}" in sql
     assert params["lim"] == 5 and sql.count("FINAL") == 2
+    assert f"FROM {store.TABLE} FINAL PREWHERE" in sql and "row_kind != 'index'" in sql
     assert sent["select_sequential_consistency"] == 1
     assert sent["use_query_condition_cache"] == 0
 
@@ -165,7 +166,7 @@ def test_an_org_s_active_jobs_are_those_moved_within_the_stall() -> None:
     ((sql, params, sent),) = client.reads
     assert params == {"org": "acme"}
     assert "INTERVAL 604800 SECOND" in sql and "row_kind IN ('job', 'confirm', 'undo')" in sql
-    assert "row_kind != 'index'" in sql
+    assert f"FROM {store.TABLE} FINAL PREWHERE" in sql and "row_kind != 'index'" in sql
     assert sent["select_sequential_consistency"] == 1
     assert sent["use_query_condition_cache"] == 0
 
@@ -197,6 +198,6 @@ def test_the_part_hold_binds_only_the_namespace_and_reads_each_job_once() -> Non
     assert set(re.findall(r"\{(\w+):", store.ARCHIVE_HELD_SQL)) == {"org", "ns"}
     assert store.ARCHIVE_HELD_SQL.count("FINAL") == 1 and "JOIN" not in store.ARCHIVE_HELD_SQL
     assert "GROUP BY job_id" in store.ARCHIVE_HELD_SQL
-    # Every stored state this build writes is named, so an unknown one reads as such.
-    for state in ("previewing", "running", "previewed", "done", "undone"):
+    # Every state this build knows is named, so an unknown one reads as such.
+    for state in ("previewing", "running", "previewed", "done", "undone", "stalled"):
         assert f"'{state}'" in store.ARCHIVE_HELD_SQL

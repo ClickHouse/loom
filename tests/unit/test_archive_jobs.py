@@ -1,8 +1,8 @@
 """The rule that reads an archive import job's state from its job row and the decisions
 people made on it (`server.knowledge.domain.archive_jobs`): the decisions the worker has
 not acted on, the stall rule, a source's removal, a state a later build writes, and which
-states keep their upload parts from the sweep; and the fleet gate every writer of a job
-passes first (`server.knowledge.app.archive_import`)."""
+states count toward the caps and keep their upload parts from the sweep; and the fleet gate
+every writer of a job passes first (`server.knowledge.app.archive_import`)."""
 
 from __future__ import annotations
 
@@ -103,6 +103,11 @@ CASES: list[tuple[str, JobView, str]] = [
     ("a refused job, whatever follows", _view(_job("refused"), _decision("undo")), "refused"),
     ("a running job a person cancelled", _view(_job("running"), _decision("cancel")), "cancelling"),
     (
+        "a previewing job a person cancelled",
+        _view(_job("previewing"), _decision("cancel")),
+        "cancelling",
+    ),
+    (
         "a running job of a removed source",
         _view(_job("running"), _decision("cancel", reason=aj.SOURCE_REMOVED)),
         "cancelled",
@@ -136,29 +141,6 @@ CASES: list[tuple[str, JobView, str]] = [
         ),
         "undo_queued",
     ),
-    (
-        "a done job with a pending undo of a removed source",
-        _view(_job("done"), _decision("undo"), _decision("cancel", reason=aj.SOURCE_REMOVED)),
-        "done",
-    ),
-    (
-        "a cancelled job with a pending undo of a removed source",
-        _view(_job("cancelled"), _decision("undo"), _decision("cancel", reason=aj.SOURCE_REMOVED)),
-        "cancelled",
-    ),
-    (
-        "an undo of a done job when its source is removed",
-        _view(
-            _job("undoing", checkpoint=_checkpoint(undo_from="done")),
-            _decision("cancel", reason=aj.SOURCE_REMOVED),
-        ),
-        "done",
-    ),
-    (
-        "an undo that names no ended state when its source is removed",
-        _view(_job("undoing"), _decision("cancel", reason=aj.SOURCE_REMOVED)),
-        "cancelled",
-    ),
     ("a state a later build writes", _view(_job("paused_v9")), "paused_v9"),
     ("a stalled running job", _view(_job("running", moved=STALE)), "stalled"),
     ("a stalled state a later build writes", _view(_job("paused_v9", moved=STALE)), "stalled"),
@@ -185,10 +167,85 @@ def test_the_effective_state(view: JobView, want: str) -> None:
     assert aj.effective_state(view, NOW) == want
 
 
-def test_the_live_state_is_the_state_before_the_stall_rule() -> None:
-    stalled = _view(_job("running", moved=STALE), _decision("cancel"))
-    assert aj.live_state(stalled, NOW) == "cancelling"
-    assert aj.effective_state(stalled, NOW) == "stalled"
+@pytest.mark.parametrize(
+    ("view", "want"),
+    [c[1:] for c in CASES if c[2] != "stalled"],
+    ids=[c[0] for c in CASES if c[2] != "stalled"],
+)
+def test_the_live_state_is_the_effective_state_of_a_job_that_did_not_stall(
+    view: JobView, want: str
+) -> None:
+    assert aj.live_state(view, NOW) == want
+
+
+STALLED: list[tuple[str, JobView, str]] = [
+    ("a stalled previewing job", _view(_job("previewing", moved=STALE)), "previewing"),
+    ("a stalled running job", _view(_job("running", moved=STALE)), "running"),
+    (
+        "a stalled confirmed preview",
+        _view(_job("previewed", moved=STALE), _decision("confirm", ago=STALE)),
+        "queued",
+    ),
+    (
+        "a stalled cancel of a run",
+        _view(_job("running", moved=STALE), _decision("cancel")),
+        "cancelling",
+    ),
+    (
+        "a stalled undo of a done job",
+        _view(_job("done", moved=STALE), _decision("undo", ago=STALE)),
+        "undo_queued",
+    ),
+    ("a stalled undo under way", _view(_job("undoing", moved=STALE)), "undoing"),
+    ("a stalled state a later build writes", _view(_job("paused_v9", moved=STALE)), "paused_v9"),
+]
+
+
+@pytest.mark.parametrize(("view", "before"), [c[1:] for c in STALLED], ids=[c[0] for c in STALLED])
+def test_the_live_state_of_a_stalled_job_is_the_state_it_stalled_from(
+    view: JobView, before: str
+) -> None:
+    assert aj.effective_state(view, NOW) == "stalled"
+    assert aj.live_state(view, NOW) == before
+
+
+def _removed(job: JobRow, *decisions: DecisionRow) -> JobView:
+    """`job` with `decisions` and the cancel a removal of its source writes, as old as the job."""
+    ago = NOW - job.changed_at
+    return _view(job, *decisions, _decision("cancel", ago=ago, reason=aj.SOURCE_REMOVED))
+
+
+REMOVED: list[tuple[str, JobView, str]] = [
+    (
+        f"{name}, {age}",
+        _removed(_job(state, moved=moved, **job), *(_decision(k, ago=moved) for k in kinds)),
+        want,
+    )
+    for age, moved in (("fresh", timedelta(hours=1)), ("stale", STALE))
+    for name, state, job, kinds, want in [
+        ("a done job with a pending undo", "done", {}, ("undo",), "done"),
+        ("a cancelled job with a pending undo", "cancelled", {}, ("undo",), "cancelled"),
+        (
+            "an undo of a done job",
+            "undoing",
+            {"checkpoint": _checkpoint(undo_from="done")},
+            (),
+            "done",
+        ),
+        ("an undo that names no ended state", "undoing", {}, (), "cancelled"),
+    ]
+]
+
+
+@pytest.mark.parametrize(("view", "want"), [c[1:] for c in REMOVED], ids=[c[0] for c in REMOVED])
+def test_a_source_s_removal_ends_an_undo_at_once_and_frees_the_caps(
+    view: JobView, want: str
+) -> None:
+    """Fails when a removed source's undo waits out the stall or counts toward a cap: no
+    turn of the source runs again."""
+    state = aj.effective_state(view, NOW)
+    assert state == aj.live_state(view, NOW) == want
+    assert not aj.is_active(state) and not aj.is_open(state)
 
 
 def test_a_user_erasure_s_rewrite_of_a_finished_undo_keeps_the_job_undone() -> None:
@@ -220,6 +277,17 @@ def test_the_open_states_are_the_active_ones_and_cancelling() -> None:
     assert aj.ACTIVE <= aj.KNOWN and aj.HOLDING <= aj.KNOWN and aj.STALLS <= aj.KNOWN
     assert aj.ENDED <= set(aj.JOB_STATES)
     assert set(aj.DECISION_KINDS) < set(aj.ROW_KINDS)
+    assert {s for s in aj.KNOWN if aj.is_active(s)} == aj.ACTIVE
+    assert {s for s in aj.KNOWN if aj.is_open(s)} == aj.OPEN
+
+
+def test_a_state_a_later_build_writes_is_active_and_open_until_it_stalls() -> None:
+    """Fails when the caps fail open while two builds serve: a later build's job counts
+    toward the org's cap and keeps its source from taking another."""
+    fresh = aj.effective_state(_view(_job("paused_v9")), NOW)
+    stalled = aj.effective_state(_view(_job("paused_v9", moved=STALE)), NOW)
+    assert aj.is_active(fresh) and aj.is_open(fresh)
+    assert not aj.is_active(stalled) and not aj.is_open(stalled)
 
 
 @pytest.mark.parametrize(

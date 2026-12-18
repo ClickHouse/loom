@@ -1209,9 +1209,8 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
-    source rule or control, a legal hold on a mirrored source or a repository's
-    documents, and an archive import while a live replica lacks the archive import
-    table.
+    source rule or control, and a legal hold on a mirrored source or a repository's
+    documents.
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

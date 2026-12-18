@@ -203,8 +203,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "idempotency replay": lambda c: idempotency._stored("key-1"),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(
-        "acme", "docs", "chat", ch=c
-    ),  # type: ignore[arg-type]
+        "acme",
+        "docs",
+        "chat",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "archive import jobs of an org": lambda c: archive_imports.active_in_org("acme", ch=c),  # type: ignore[arg-type]
     "archive import copies": lambda c: archive_imports.import_copies(
         "acme",
