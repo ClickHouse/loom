@@ -38,8 +38,8 @@ class EvidenceDigest(BaseModel):
 
 
 class EvidenceEdge(BaseModel):
-    """One live `loom.operator_edges` row: a typed link the
-    bundle writes as `relates_to` and the importer re-creates with memory.link."""
+    """One live typed link of `loom.operator_edges`, once whichever authors hold it: the
+    bundle writes it as `relates_to` and the importer re-creates it with memory.link."""
 
     from_key: str
     to_key: str

@@ -8848,6 +8848,70 @@
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
         },
+        "vector_method_default_code": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_conversations": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_documents": {
+          "default": "hnsw",
+          "enum": [
+            "exact",
+            "codes_first",
+            "hnsw"
+          ],
+          "type": "string",
+          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none."
+        },
+        "vector_method_default_entities": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_memory": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_other": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_tracker": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
         "vector_search_quantized_codes": {
           "default": true,
           "type": "boolean",

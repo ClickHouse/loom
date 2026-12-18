@@ -550,6 +550,7 @@ CREATE TABLE IF NOT EXISTS loom.chunk_vector_state
 (
     `org` LowCardinality(String),
     `namespace` String,
+    `vector_class` LowCardinality(String) DEFAULT 'documents',
     `slot` LowCardinality(String),
     `value` String DEFAULT '',
     `detail` String DEFAULT '{}',
@@ -5422,7 +5423,7 @@ CREATE TABLE IF NOT EXISTS loom.operator_edges
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
-ORDER BY (org, namespace, from_key, to_key, relation)
+ORDER BY (org, namespace, from_key, to_key, relation, author)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.org_admins

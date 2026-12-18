@@ -240,6 +240,39 @@ async def test_summary_date_window_excludes_past(control_plane_url: str, ch_clie
     assert result["rows"] == []
 
 
+@pytest.mark.asyncio
+async def test_scan_rows_sum_the_estimated_response_tokens(
+    control_plane_url: str, ch_client
+) -> None:
+    """A scan row's `response_tokens` is the sum of its ledger rows' estimates and names
+    its basis; a roll-up row carries none."""
+    from loom import Agent
+
+    ns = f"cost-rt-{uuid.uuid4().hex[:6]}"
+    async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+        for i in range(3):
+            await a.memory.set(
+                f"k{i}", {"v": "a value long enough to fill a row " * i}, memory_type="semantic"
+            )
+        await _wait_for_events(ch_client, ns, expected_min=3)
+        today = _utc_today()
+        scanned = await a.cost.summary(
+            from_date=today, to_date=today, group_by=["operation", "build_commit"]
+        )
+        rolled = await a.cost.summary(from_date=today, to_date=today, group_by=["operation"])
+    stored = ch_client.query(
+        "SELECT sum(toUInt64(response_tokens)), min(response_tokens) FROM loom.agent_events "
+        "WHERE org = 'cost-test' AND namespace = {ns:String} AND operation = 'memory.set'",
+        parameters={"ns": ns},
+    ).result_rows[0]
+    sets = [r for r in scanned["rows"] if r["operation"] == "memory.set"]
+    assert sets and stored[1] > 0
+    assert sum(r["response_tokens"] for r in sets) == stored[0]
+    assert {r["response_tokens_basis"] for r in scanned["rows"]} == {"estimated_bytes_by_class"}
+    assert rolled["rows"] and all(r["response_tokens"] is None for r in rolled["rows"])
+    assert {r["response_tokens_basis"] for r in rolled["rows"]} == {"estimated_bytes_by_class"}
+
+
 # One op's ledger row as the server writes it after an op that called two LLM models and
 # an embedder: `{prefix}-large` carried it, so the row's `model` names it.
 _THREE_MODELS = (

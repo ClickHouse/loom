@@ -33,7 +33,7 @@ import json
 import os
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol, TextIO
 
@@ -102,6 +102,11 @@ class LoopLimits:
     result_chars: int = 12_000  # a tool result's cap, about 4,000 tokens
     max_tokens: int = 4096  # per request, before traits.output_cap adds the thinking reserve
     effort: str = "medium"
+
+    def budgets(self) -> dict[str, int]:
+        """Every limit but `effort`: the loop's budgets as a plan holds them, with the
+        effort held beside them."""
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "effort"}
 
 
 @dataclass(frozen=True)

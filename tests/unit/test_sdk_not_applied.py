@@ -450,3 +450,36 @@ def test_loom_call_keeps_the_unguarded_write_words(
         "loom call: knowledge.upsert: stored without the expected_revision check by an older "
         "replica; read it back\n"
     )
+
+
+@pytest.mark.parametrize("method", ["search", "search_page"])
+async def test_a_whole_identifier_search_an_older_server_answered_raises(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Fails when `knowledge.search` takes an answer that names a sent `contains_whole` in
+    `ignored_args` as a whole-identifier one: that server matched the literal anywhere. A
+    search without the switch sends no key and passes."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["contains_whole"] if "contains_whole" in body else []
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        search = getattr(a.knowledge, method)
+        await search("deploy", contains="x-ab-12")
+        with pytest.raises(NotAppliedError) as raised:
+            await search("deploy", contains="x-ab-12", contains_whole=True)
+    assert ["contains_whole" in body for body in sent] == [False, True]
+    assert sent[1]["contains_whole"] is True and sent[1]["contains"] == "x-ab-12"
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("contains_whole",), False, "NOT_APPLIED")

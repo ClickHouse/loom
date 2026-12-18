@@ -4171,6 +4171,15 @@ type CompareBlock struct {
 	OnlyThere TouchedSet `json:"only_there"`
 }
 
+// CompletableEntry is a model used by Loom operations.
+type CompletableEntry struct {
+	Namespace   string  `json:"namespace"`
+	Kind        *string `json:"kind,omitempty"`
+	Visibility  *string `json:"visibility,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+}
+
 // ConfirmIn is a model used by Loom operations.
 type ConfirmIn struct {
 	Section      string                 `json:"section"`
@@ -5574,26 +5583,28 @@ type CostSummaryOutput struct {
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow struct {
-	Namespace     Optional[string] `json:"namespace,omitempty"`
-	Agent         Optional[string] `json:"agent,omitempty"`
-	Day           Optional[string] `json:"day,omitempty"`
-	Operation     Optional[string] `json:"operation,omitempty"`
-	MemoryKey     Optional[string] `json:"memory_key,omitempty"`
-	UserID        Optional[string] `json:"user_id,omitempty"`
-	Model         Optional[string] `json:"model,omitempty"`
-	TrafficClass  Optional[string] `json:"traffic_class,omitempty"`
-	InstanceLabel Optional[string] `json:"instance_label,omitempty"`
-	BuildCommit   Optional[string] `json:"build_commit,omitempty"`
-	Ops           int64            `json:"ops"`
-	Errors        int64            `json:"errors"`
-	Tokens        int64            `json:"tokens"`
-	EmbedTokens   int64            `json:"embed_tokens"`
-	CostUsd       float64          `json:"cost_usd"`
-	LatencyP50Ms  float64          `json:"latency_p50_ms"`
-	LatencyP95Ms  float64          `json:"latency_p95_ms"`
-	LatencyP99Ms  float64          `json:"latency_p99_ms"`
-	CacheHits     *int64           `json:"cache_hits,omitempty"`
-	CacheSavedUsd *float64         `json:"cache_saved_usd,omitempty"`
+	Namespace           Optional[string] `json:"namespace,omitempty"`
+	Agent               Optional[string] `json:"agent,omitempty"`
+	Day                 Optional[string] `json:"day,omitempty"`
+	Operation           Optional[string] `json:"operation,omitempty"`
+	MemoryKey           Optional[string] `json:"memory_key,omitempty"`
+	UserID              Optional[string] `json:"user_id,omitempty"`
+	Model               Optional[string] `json:"model,omitempty"`
+	TrafficClass        Optional[string] `json:"traffic_class,omitempty"`
+	InstanceLabel       Optional[string] `json:"instance_label,omitempty"`
+	BuildCommit         Optional[string] `json:"build_commit,omitempty"`
+	Ops                 int64            `json:"ops"`
+	Errors              int64            `json:"errors"`
+	Tokens              int64            `json:"tokens"`
+	EmbedTokens         int64            `json:"embed_tokens"`
+	CostUsd             float64          `json:"cost_usd"`
+	LatencyP50Ms        float64          `json:"latency_p50_ms"`
+	LatencyP95Ms        float64          `json:"latency_p95_ms"`
+	LatencyP99Ms        float64          `json:"latency_p99_ms"`
+	CacheHits           *int64           `json:"cache_hits,omitempty"`
+	CacheSavedUsd       *float64         `json:"cache_saved_usd,omitempty"`
+	ResponseTokens      Optional[int64]  `json:"response_tokens,omitempty"`
+	ResponseTokensBasis *string          `json:"response_tokens_basis,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.
@@ -10205,6 +10216,7 @@ type KnowledgeSearchInput struct {
 	Cursor             Optional[string] `json:"cursor,omitempty"`
 	Match              *string          `json:"match,omitempty"`
 	Contains           Optional[string] `json:"contains,omitempty"`
+	ContainsWhole      *bool            `json:"contains_whole,omitempty"`
 	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
 	IncludeTurns       *bool            `json:"include_turns,omitempty"`
@@ -13635,6 +13647,7 @@ type MemoryLinkOutput struct {
 	KeptOldEdge       Optional[KeptOldEdge] `json:"kept_old_edge,omitempty"`
 	StatusSet         *[]StatusSet          `json:"status_set,omitempty"`
 	StatusDeferred    *bool                 `json:"status_deferred,omitempty"`
+	OtherAuthors      *int64                `json:"other_authors,omitempty"`
 }
 
 // MemoryListEntry is a model used by Loom operations.
@@ -15824,6 +15837,7 @@ type NamespaceGetOutput struct {
 	LoggingNeverSet                     *bool                                  `json:"logging_never_set,omitempty"`
 	Own                                 *bool                                  `json:"own,omitempty"`
 	OwnWithPersonalToken                *bool                                  `json:"own_with_personal_token,omitempty"`
+	CompletesRegistration               *bool                                  `json:"completes_registration,omitempty"`
 	CaptureGenerationIo                 Optional[bool]                         `json:"capture_generation_io,omitempty"`
 	CoverageSweep                       Optional[bool]                         `json:"coverage_sweep,omitempty"`
 	UserCorrections                     Optional[bool]                         `json:"user_corrections,omitempty"`
@@ -16043,12 +16057,13 @@ type NamespaceListMineInput struct {
 
 // NamespaceListMineOutput is the response from namespace.list_mine.
 type NamespaceListMineOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	Rows           []MineEntry        `json:"rows"`
-	TokenRolesRead *bool              `json:"token_roles_read,omitempty"`
+	IgnoredArgs           *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored              *bool               `json:"mirrored,omitempty"`
+	Degraded              *[]string           `json:"degraded,omitempty"`
+	Rows                  []MineEntry         `json:"rows"`
+	TokenRolesRead        *bool               `json:"token_roles_read,omitempty"`
+	CompletesRegistration *[]CompletableEntry `json:"completes_registration,omitempty"`
 }
 
 // NamespaceListOntologyInput is the request to namespace.list_ontology.
@@ -17035,12 +17050,13 @@ type OrgListInput struct {
 
 // OrgListOutput is the response from org.list.
 type OrgListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Orgs        []Org              `json:"orgs"`
-	NextCursor  string             `json:"next_cursor"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Orgs         []Org              `json:"orgs"`
+	NextCursor   string             `json:"next_cursor"`
+	Unregistered *[]string          `json:"unregistered,omitempty"`
 }
 
 // OrgModelCallsInput is the request to org.model_calls.
@@ -22941,6 +22957,13 @@ type ValidBasis struct {
 	FirstWrite *int64 `json:"first_write,omitempty"`
 }
 
+// VectorClassDefault is a model used by Loom operations.
+type VectorClassDefault struct {
+	VectorClass string    `json:"vector_class"`
+	Method      string    `json:"method"`
+	ExactTables *[]string `json:"exact_tables,omitempty"`
+}
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip struct {
 	Namespace string `json:"namespace"`
@@ -23005,6 +23028,7 @@ type VectorSearchSetOutput struct {
 	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
 	Eligible       bool                            `json:"eligible"`
 	Refusal        *string                         `json:"refusal,omitempty"`
+	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	Changed        *bool                           `json:"changed,omitempty"`
 }
 
@@ -23040,6 +23064,7 @@ type VectorSearchStatusOutput struct {
 	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
 	Eligible       bool                            `json:"eligible"`
 	Refusal        *string                         `json:"refusal,omitempty"`
+	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

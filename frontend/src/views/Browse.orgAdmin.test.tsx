@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowseEntry, MyNamespaceEntry, OrgNamespace, WhoAmI } from "../api";
+import type { BrowseEntry, MineRows, MyNamespaceEntry, OrgNamespace, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -42,8 +42,12 @@ const org = (namespace: string, kind = "memory", classification?: "restricted"):
 
 // Leave asks first: the test reads what it asks, and answers no.
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => false) }));
+// The dialog a row's Settings opens: the test reads which namespace it opened on.
+vi.mock("../flows/NamespaceSettingsDialog", () => ({
+  NamespaceSettingsDialog: ({ namespace }: { namespace: string }) => <div data-testid="settings-of">{namespace}</div>,
+}));
 
-const listMine = vi.fn<() => Promise<MyNamespaceEntry[]>>();
+const listMine = vi.fn<() => Promise<MineRows>>();
 const listOrgNamespaces = vi.fn<() => Promise<{ rows: OrgNamespace[]; truncated: boolean }>>();
 let browse: BrowseEntry[] = [];
 vi.mock("../api", async (importOriginal) => {
@@ -204,5 +208,56 @@ describe("Namespaces in your org: where you stand on a public namespace", () => 
     expect(within(rowOf("team-b")).getByText("You: writer")).toBeInTheDocument();
     expect(within(rowOf("team-c")).queryByText(/^You:/)).toBeNull();
     expect(screen.getByRole("heading", { name: "Public namespaces" })).toBeInTheDocument();
+  });
+});
+
+describe("Namespaces in your org: a namespace a first write registered", () => {
+  const completable = (namespace: string) => ({
+    namespace,
+    kind: "memory",
+    visibility: "private" as const,
+    title: "",
+    description: "",
+  });
+
+  it("lists one its owner sets up under those it manages, with Settings opening its settings", async () => {
+    useStore.setState({ whoami: who(["WRITER"], false) });
+    // The owner holds no grant on it: list_mine's completes_registration names it apart.
+    listMine.mockResolvedValue(
+      Object.assign([mineRow("team-b", "writer")], { completes_registration: [completable("rae-team")] }),
+    );
+    render(<Browse />);
+    const section = await managed();
+    expect(within(section).queryByRole("button", { name: "team-b" })).toBeNull();
+    // A writer invites nobody: Settings is its one action.
+    expect(within(section).queryByRole("button", { name: /Invite people/ })).toBeNull();
+    await userEvent.hover(within(section).getByRole("button", { name: "Settings" }));
+    expect(
+      await screen.findAllByText(
+        "You created rae-team by saving to it. You can change its settings until someone else joins.",
+      ),
+    ).not.toHaveLength(0);
+    await userEvent.click(within(section).getByRole("button", { name: "Settings" }));
+    expect(screen.getByTestId("settings-of")).toHaveTextContent("rae-team");
+  });
+
+  it("says No owner only on an org namespace a first write registered with no person named", async () => {
+    useStore.setState({ whoami: who(["ORG_ADMIN"], true) });
+    listMine.mockResolvedValue([]);
+    listOrgNamespaces.mockResolvedValue({
+      rows: [
+        { ...org("bot-team"), tags: ["auto-registered"] },
+        { ...org("rae-team"), owner_email: "rae@adm.test", tags: ["auto-registered"] },
+        org("made-team"),
+      ],
+      truncated: false,
+    });
+    render(<Browse />);
+    const section = await managed();
+    const rowOf = (ns: string) =>
+      within(section).getByRole("button", { name: ns }).closest<HTMLElement>(".list-row") as HTMLElement;
+    expect(await within(rowOf("bot-team")).findByText("No owner")).toBeInTheDocument();
+    expect(within(rowOf("rae-team")).queryByText("No owner")).toBeNull();
+    expect(within(rowOf("made-team")).queryByText("No owner")).toBeNull();
   });
 });

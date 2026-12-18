@@ -5,11 +5,12 @@ page committed; under the ClickHouse authority, nothing
 (server/knowledge/app/vector_state_boot.py, server/core/mode_steps.py).
 
 A defect these fail on: a row copied twice, left out, or copied with another version
-than ClickHouse's millisecond; a page read or inserted by more than one booting process;
-a walk cut short that starts over or skips rows; a row whose name, detail, value or actor
-Postgres cannot store failing every boot; a cursor Postgres cannot store, or one that
-stays behind a page of rows left out; a page read without sequential reads; a row of an
-unfinished erasure's scope left out; and the step missing from the boot's steps.
+than ClickHouse's millisecond or another vector class; a page read or inserted by more
+than one booting process; a walk cut short that starts over or skips rows; a row whose
+name, detail, value or actor Postgres cannot store failing every boot; a cursor Postgres
+cannot store, or one that stays behind a page of rows left out; a page read without
+sequential reads; a row of an unfinished erasure's scope left out; and the step missing
+from the boot's steps.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ def row(org: str, ns: str, slot: str, value: str = "", detail: Any = None, **kw:
         "detail": detail if isinstance(detail, str) else json.dumps(detail or {}),
         "actor": kw.get("actor", "process:x"),
         "written_ms": kw.get("written_ms", BASE_MS),
+        "vector_class": kw.get("vector_class", "documents"),
     }
 
 
@@ -162,6 +164,7 @@ async def test_every_row_is_copied_once_with_its_millisecond(
             "detail": json.loads(r["detail"]),
             "actor": r["actor"],
             "written_ms": r["written_ms"],
+            "vector_class": r["vector_class"],
         }
         for r in rows
     }
@@ -352,6 +355,24 @@ async def test_a_value_or_actor_postgres_cannot_store_is_copied_as_empty(
     assert db.rows[("a", "n", vi.BUILD)]["value"] == vi.READY
 
 
+async def test_a_row_keeps_its_vector_class_and_one_with_none_is_a_documents_row(
+    db: FakePg, sessions: list[Session]
+) -> None:
+    """A slot of another class keeps the class its row names; an empty class, or one
+    Postgres cannot store, reads as the documents class, as the column's default does."""
+    ch = PagedCH(
+        [
+            row("a", "n", "method/code/repo@main", "ivf", vector_class="code"),
+            row("a", "n", vi.METHOD, vi.HNSW, vector_class=""),
+            row("a", "n", vi.RESET, "", vector_class="co\x00de"),
+        ]
+    )
+    assert await copy(ch) == 3
+    assert db.rows[("a", "n", "method/code/repo@main")]["vector_class"] == "code"
+    assert db.rows[("a", "n", vi.METHOD)]["vector_class"] == "documents"
+    assert db.rows[("a", "n", vi.RESET)]["vector_class"] == "documents"
+
+
 async def test_clickhouse_only_copies_nothing_and_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -403,6 +424,20 @@ async def test_the_page_read_runs_on_the_table(tmp_path: Path) -> None:
         "loom.chunk_vector_state",
         [dict(zip(columns, r, strict=True)) | {"actor": "t"} for r in stored],
     )
+    # A row of another class, as a writer that names the class inserts it.
+    await kept.insert(
+        "loom.chunk_vector_state",
+        [
+            {
+                "org": "c",
+                "namespace": "n",
+                "slot": "method/code/repo@main",
+                "value": "ivf",
+                "written_at": "2026-01-01 00:00:04.000",
+                "vector_class": "code",
+            }
+        ],
+    )
 
     async def page(after: Key, n: int) -> list[dict[str, Any]]:
         return await vector_state_copy.page(after, n, ch=kept)
@@ -418,4 +453,10 @@ async def test_the_page_read_runs_on_the_table(tmp_path: Path) -> None:
         ("a", "n1", vi.METHOD, vi.HNSW, _ms("2026-01-01 00:00:00.123")),
         ("b", "n", TERMS, "complete", _ms("2026-01-01 00:00:03.999")),
     ]
-    assert await page(key(rest[-1]), 2) == []
+    # A row inserted without the class is the documents class's.
+    assert {r["vector_class"] for r in first + rest} == {"documents"}
+    last = await page(key(rest[-1]), 2)
+    assert [(*key(r), r["vector_class"]) for r in last] == [
+        ("c", "n", "method/code/repo@main", "code")
+    ]
+    assert await page(key(last[-1]), 2) == []

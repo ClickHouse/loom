@@ -3223,7 +3223,8 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     query and a literal string: the scan, the exact-key leg, the three statements of
     the ranked lexical leg and the leg ordered by date. Then a search ordered by date
     whose query holds no word, which matches on the literal alone, on a later page with
-    the read of the documents answered before."""
+    the read of the documents answered before, and the same page with the literal matched
+    as a whole identifier."""
     from dataclasses import replace
 
     from server.knowledge.app import lexical_leg
@@ -3234,6 +3235,7 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         keys_search,
         recent_page,
     )
+    from server.knowledge.domain.docset import DocSetFilter
 
     query = HybridSearchQuery(
         org=ORG,
@@ -3242,7 +3244,7 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=SMALL_VEC,
         top_k=4,
         every_token=["refund", "window"],
-        contains="max-insert-threads",
+        docset=DocSetFilter(contains="max-insert-threads"),
         tokens=["refund", "window"],
         idfs=[1.0, 1.0],
         avgdl=10.0,
@@ -3259,12 +3261,14 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         query_vec=[],
         top_k=15,
-        contains="ERR_QUOTA_EXCEEDED",
+        docset=DocSetFilter(contains="ERR_QUOTA_EXCEEDED"),
         recent=True,
         after=(at, NS, "policies/refunds.md", 2),
     )
     await recent_page(literal, ch=ch)
     await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
+    whole = DocSetFilter(contains="ERR_QUOTA_EXCEEDED", contains_whole=True)
+    await recent_page(replace(literal, docset=whole), ch=ch)
 
 
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -156,6 +156,10 @@ jobs:
       # generated from server/core/invisible_chars.py.
       - name: invisible-character fixture is current
         run: python scripts/codegen/invisible_chars.py --check
+      # The dashboard's coverage words and the phrase fixture their ports test against are
+      # generated from server/core/read_envelope.py.
+      - name: coverage words are current
+        run: python scripts/codegen/coverage_words.py --check
       # The SDK ships py.typed: it is type-checked strictly
       # on its own, apart from the server's ratchet below.
       - name: mypy --strict on the Python SDK
@@ -1881,6 +1885,7 @@ jobs:
           tests/integration/test_vector_index_read.py
           tests/integration/test_vector_index_writes.py
           tests/integration/test_vector_search_option.py
+          tests/integration/test_vector_method_slots.py
           tests/integration/test_erasure_chunk_vectors.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py

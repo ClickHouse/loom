@@ -18,7 +18,8 @@ import { listMine, isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "..
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/membership";
-import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withdrawWords, withReached } from "../lib/namespace";
+import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withReached } from "../lib/namespace";
+import { withdrawWords } from "../lib/namespaceUpdate";
 import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind } from "../lib/format";
 import { parseChTime } from "../lib/chTime";

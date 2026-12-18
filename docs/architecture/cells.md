@@ -2152,7 +2152,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   names it) registers it, which is how such an org gets its owner claim; a sign-up answers
   `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
   row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
-  `org.list` lists the rows.
+  `org.list` lists the rows. Its first page with no filter also names, in `unregistered`,
+  up to 500 orgs that hold a `loom.namespaces` row, live or not, and have no directory row,
+  so the **Orgs** page can list every org in use and offer to register it. With a router
+  the field is empty: its backfill registers every org a cell held.
 - **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a

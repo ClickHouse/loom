@@ -4456,6 +4456,8 @@ export interface CostSummaryRow {
   latency_p99_ms: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  response_tokens?: number | null;
+  response_tokens_basis?: "estimated_bytes_by_class";
 }
 
 export interface CostSummaryOutput {
@@ -9252,6 +9254,8 @@ export interface KnowledgeSearchInput {
   cursor?: string | null;
   match?: "any" | "all";
   contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
   lexical_weight?: number;
   narrow_spans?: boolean;
   include_turns?: boolean;
@@ -11335,6 +11339,12 @@ export interface VectorSearchReference {
   p95_brute_force_ms: number;
 }
 
+export interface VectorClassDefault {
+  vector_class: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
+  method: "exact" | "codes_first" | "hnsw" | "ivf";
+  exact_tables?: string[];
+}
+
 export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
@@ -11356,6 +11366,7 @@ export interface KnowledgeVectorSearchSetOutput {
   reference?: VectorSearchReference | null;
   eligible: boolean;
   refusal?: string;
+  class_defaults?: VectorClassDefault[];
   changed?: boolean;
 }
 
@@ -11385,6 +11396,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   reference?: VectorSearchReference | null;
   eligible: boolean;
   refusal?: string;
+  class_defaults?: VectorClassDefault[];
 }
 
 export interface LearningsListInput {
@@ -14023,6 +14035,7 @@ export interface MemoryLinkOutput {
   kept_old_edge?: KeptOldEdge | null;
   status_set?: StatusSet[];
   status_deferred?: boolean;
+  other_authors?: number;
 }
 
 export interface MemoryListInput {
@@ -16055,6 +16068,7 @@ export interface NamespaceGetOutput {
   logging_never_set?: boolean;
   own?: boolean;
   own_with_personal_token?: boolean;
+  completes_registration?: boolean;
   capture_generation_io?: boolean | null;
   coverage_sweep?: boolean | null;
   user_corrections?: boolean | null;
@@ -16323,9 +16337,18 @@ export interface MineEntry {
   open_marks?: number | null;
 }
 
+export interface CompletableEntry {
+  namespace: string;
+  kind?: string;
+  visibility?: "private" | "public";
+  title?: string;
+  description?: string;
+}
+
 export interface NamespaceListMineOutput {
   rows: MineEntry[];
   token_roles_read?: boolean;
+  completes_registration?: CompletableEntry[];
 }
 
 export interface NamespaceListOntologyInput {
@@ -17433,6 +17456,8 @@ export interface OrgListOutput {
   orgs: Org[];
   /** Pass as `cursor` for the next page; empty at the end. */
   next_cursor: string;
+  /** With no router: orgs that hold namespaces and have no directory row, since such an org serves as its tokens' claim. On the first page with no filter, in name or */
+  unregistered?: string[];
 }
 
 export interface OrgModelCallsInput {
@@ -22010,7 +22035,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"include_hidden": "", "include_turns": ""} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "include_hidden": "", "include_turns": ""} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },

@@ -279,6 +279,9 @@ export interface NamespaceInfo {
   /** Whether the namespace is the caller's own, where a writer sets its Record
    *  conversations switch. A server that does not answer it sends no field. */
   own?: boolean;
+  /** The caller may change the settings as the owner a first write named, until someone
+   *  else joins. Absent from a server a release behind. */
+  completes_registration?: boolean;
   /** null/undefined = inherit the server default; false = this namespace declined
    *  to have its prompt/completion text captured. */
   capture_generation_io?: boolean | null;

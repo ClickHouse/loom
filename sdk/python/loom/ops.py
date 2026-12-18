@@ -7917,7 +7917,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"include_hidden": "", "include_turns": ""},
+    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -14184,6 +14184,8 @@ class CostSummaryRow(TypedDict, total=False):
     latency_p99_ms: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    response_tokens: NotRequired[Optional[int]]
+    response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
 
 
 class CuratorOpinionsRequestInput(TypedDict, total=False):
@@ -20584,6 +20586,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -20626,6 +20629,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -22967,6 +22971,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
     changed: NotRequired[bool]
 
 
@@ -22987,6 +22992,16 @@ class VectorSearchReference(TypedDict, total=False):
     recall_brute_force: Required[float]
     p95_hnsw_ms: Required[float]
     p95_brute_force_ms: Required[float]
+
+
+class VectorClassDefault(TypedDict, total=False):
+    "One vector class and its default method, a platform setting no search reads."
+
+    vector_class: Required[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    exact_tables: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -23038,6 +23053,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -25380,7 +25396,7 @@ class EvidenceDigest(TypedDict, total=False):
 
 
 class EvidenceEdge(TypedDict, total=False):
-    "One live `loom.operator_edges` row: a typed link the"
+    "One live typed link of `loom.operator_edges`, once whichever authors hold it: the"
 
     from_key: Required[str]
     to_key: Required[str]
@@ -26700,6 +26716,7 @@ class MemoryLinkOutput(TypedDict, total=False):
     kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
     status_set: NotRequired[list["StatusSet"]]
     status_deferred: NotRequired[bool]
+    other_authors: NotRequired[int]
 
 
 class KeptOldEdge(TypedDict, total=False):
@@ -29798,6 +29815,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     logging_never_set: NotRequired[bool]
     own: NotRequired[bool]
     own_with_personal_token: NotRequired[bool]
+    completes_registration: NotRequired[bool]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     user_corrections: NotRequired[Optional[bool]]
@@ -30133,6 +30151,7 @@ class NamespaceListMineBody(TypedDict, total=False):
 class NamespaceListMineOutput(TypedDict, total=False):
     rows: Required[list["MineEntry"]]
     token_roles_read: NotRequired[bool]
+    completes_registration: NotRequired[list["CompletableEntry"]]
 
 
 class MineEntry(TypedDict, total=False):
@@ -30153,6 +30172,14 @@ class MineEntry(TypedDict, total=False):
     in_sessions: NotRequired[Optional[bool]]
     open_document_drafts: NotRequired[Optional[int]]
     open_marks: NotRequired[Optional[int]]
+
+
+class CompletableEntry(TypedDict, total=False):
+    namespace: Required[str]
+    kind: NotRequired[str]
+    visibility: NotRequired[Literal["private", "public"]]
+    title: NotRequired[str]
+    description: NotRequired[str]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):
@@ -31623,6 +31650,7 @@ class OrgListBody(TypedDict, total=False):
 class OrgListOutput(TypedDict, total=False):
     orgs: Required[list["Org"]]
     next_cursor: Required[str]
+    unregistered: NotRequired[list[str]]
 
 
 class OrgModelCallsInput(TypedDict, total=False):
