@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import PG_IN_USE_LIVE, PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.test_migrations_additive import _without_comments
@@ -316,8 +316,15 @@ def test_the_in_use_check_reads_no_org_admin_row() -> None:
 
 def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
     keyed = _keyed_by_name(migrated_sql())
-    read = set(PG_IN_USE_TABLES)
+    read = set(PG_IN_USE_TABLES) | set(PG_IN_USE_LIVE)
     missing = keyed - read - set(PG_EXEMPT)
     assert not (read & set(PG_EXEMPT)), "a table is both read and exempt"
     assert not missing, f"read by the in-use check, or exempt with a reason: {sorted(missing)}"
     assert set(PG_EXEMPT) <= keyed, f"exempt but gone: {sorted(set(PG_EXEMPT) - keyed)}"
+
+
+def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> None:
+    """Under Postgres the ClickHouse statement leaves out the mirror of each head
+    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_in_use_heads`)."""
+    assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
+    assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
