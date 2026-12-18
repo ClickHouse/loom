@@ -203,7 +203,7 @@ _HOLDERS = (
     "FROM (SELECT namespace, agent, user_id, session_id, memory_id FROM loom.memory_versions "
     "WHERE org = {org:String} AND (namespace, toString(memory_id)) IN "
     "{ids:Array(Tuple(String, String))} UNION ALL SELECT namespace, agent, user_id, "
-    "session_id, memory_id FROM loom.memory FINAL WHERE org = {org:String} AND "
+    "session_id, memory_id FROM loom.memory WHERE org = {org:String} AND "
     "(namespace, toString(memory_id)) IN {ids:Array(Tuple(String, String))})"
 )
 # The point refusals of a page of `_UNHASHED`: of each tombstone's own identity and the
@@ -971,8 +971,9 @@ async def _moves(
 
 
 # A memory id a move named, under the identity it moved in (namespace, agent, user id and
-# session id), and the rows that lead on from one that left: each with the hash the live
-# head it leads to must serve, '' for none.
+# session id), and the rows that lead on from one that left, or the same id under the one
+# identity that holds it when the named one holds no row (`_holders`): each with the hash
+# the live head it leads to must serve, '' for none.
 _Moved = tuple[str, str, str, str, str]
 _Hop = tuple[_Moved, str]
 
@@ -1015,7 +1016,7 @@ async def _moved_heads(
             for r in await query_all_sliced(ch, history, params, "ids"):
                 found.setdefault(_moved(r, r["mid"]), []).append(r)
         unheld = [a for a in frontier if a not in found]
-        holders = await _holders(ch, org, unheld) if unheld else {}
+        holders = await _holders(ch, org, unheld)
         left: list[tuple[_Moved, dict[str, Any]]] = []
         for at in frontier:
             rows = found.get(at, [])

@@ -253,10 +253,11 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     import server.auth.authz as authz
     import server.memory.store as memory_repo
     from server.memory.app import curation
-    from server.memory.store import history, redaction
+    from server.memory.store import history, link_suggestions, redaction
 
     ch = _StatefulLocalCH(
         *_PROFILE_TABLES,
+        ddl("memory_suggestions"),  # a redaction drops the suggestions bound to its text
         ddl("llm_response_cache"),
         ddl("memory_ask_precedents"),
         ddl("code_answers"),
@@ -277,6 +278,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     )
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
     monkeypatch.setattr(history, "_default_client", lambda: ch)
+    monkeypatch.setattr(link_suggestions, "_default_client", lambda: ch)
 
     async def in_scope(*_a: Any, **_k: Any) -> bool:
         return True
