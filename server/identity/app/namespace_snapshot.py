@@ -26,6 +26,7 @@ from server.identity.api.models import (
     _SnapshotTypeRow,
 )
 from server.identity.app import namespace as _registry
+from server.identity.app.restricted_access import named_namespaces
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
@@ -57,6 +58,17 @@ async def handle_namespace_snapshot(
     # Memories — active, non-tombstoned.
     memory_rows = await memory_snapshot.read_namespace(ch, org=input.org, namespace=input.namespace)
     memories = [snapshot_memory_row(r) for r in memory_rows]
+    # A copy's source is named only to a reader of it: for any other caller the row
+    # carries no lineage, and a restore stores it as an uncopied row.
+    named = await named_namespaces(
+        input.org,
+        (m.cross_promoted_from_namespace for m in memories),
+        op="namespace.snapshot",
+        transport="copy_lineage",
+    )
+    for m in memories:
+        if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
+            m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
     # Per-type configs.
     type_dicts = await list_type_configs(input.org, input.namespace)
     types = [_SnapshotTypeRow(**t) for t in type_dicts]
@@ -104,8 +116,8 @@ async def handle_namespace_snapshot(
                 event_type=a["event_type"],
                 actor=a.get("actor") or "",
                 # An erasure failure an older build wrote with the driver's text is cut.
-                # A copy rule run's source counts and a repository group edit's member
-                # names are withheld for every caller: the tail leaves the server inside
+                # A copy's source name, a copy rule run's source counts and a repository
+                # group edit's member names are withheld for every caller: the tail leaves the server inside
                 # the snapshot, a file read later by people no scope check saw.
                 subject_json=caller_audit_subject(
                     str(a["event_type"]), str(a.get("subject_json") or "")

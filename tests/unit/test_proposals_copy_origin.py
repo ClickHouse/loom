@@ -1,7 +1,7 @@
 """`memory.proposals` names where a proposal a copy rule's run wrote came from: the source
 namespace stored on the row, and the rule and revision of the run. A row without the
-rule's marker and its lineage names neither, and a restricted source is named only to a
-caller who reads it.
+rule's marker and its lineage names neither, and a source is named only to a caller who
+reads it.
 
 Each test runs the handler over the listing's own statements on the production table."""
 
@@ -11,9 +11,10 @@ from typing import Any
 
 import pytest
 
-import server.identity.app.namespace_classification as nc
 from server.auth import authz
+from server.auth.fail_closed import answered_unverified
 from server.core import request_work
+from server.core.errors import BackendUnavailableError
 from server.identity.app import restricted_access
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_proposals import MemoryProposalsInput
@@ -119,18 +120,12 @@ async def test_a_proposal_that_is_no_copy_names_neither(
     assert origins["no_lineage"] == ("", "")
 
 
-async def test_a_restricted_source_is_named_only_to_its_readers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`vault` is restricted and the reviewer holds no grant on it, nor on `notes`. Fails
-    when the reviewer is told `vault` or the rule that read it, when the standard `notes`
-    is withheld, or when a reviewer granted `vault` is told it without the restricted-access
-    audit row."""
+async def test_a_source_is_named_only_to_its_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reviewer reads neither `vault`, which is restricted, nor `notes`. Fails when
+    it is told either source or the rule that read it, or when a reviewer granted `vault`
+    is told it without the note a read of it leaves."""
     grants: set[str] = set()
     noted: list[tuple[str, str, str]] = []
-
-    async def is_restricted(org: str, namespace: str) -> bool:
-        return namespace == "vault"
 
     async def row_in_scope(org: str, namespace: str, *_a: Any, **_k: Any) -> bool:
         return namespace in grants
@@ -139,26 +134,40 @@ async def test_a_restricted_source_is_named_only_to_its_readers(
         noted.append((op, namespace, transport))
         return True
 
-    monkeypatch.setattr(nc, "is_restricted", is_restricted)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(restricted_access, "note_restricted_access", note)
     request_work.begin().admitted = ("o", "n")
     withheld = await _listed(monkeypatch)
-    assert withheld["sealed/keys"] == ("", "")
-    assert withheld["share/deploys"] == ("notes", "shared@3")
+    assert withheld["sealed/keys"] == withheld["share/deploys"] == ("", "")
     assert noted == []
     grants.add("vault")
     named = await _listed(monkeypatch)
     assert named["sealed/keys"] == ("vault", "sealed@1")
+    assert named["share/deploys"] == ("", "")
     assert noted == [("memory.proposals", "vault", "copy_origin")]
 
 
-async def test_an_unread_classification_names_no_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a source is named while whether it is restricted cannot be read."""
+async def test_a_check_that_fails_withholds_the_name_and_marks_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a scope check that raises fails the listing, names its source, leaves
+    the request unmarked, or withholds a source whose check was made."""
 
-    async def unread(org: str, namespace: str) -> bool:
-        raise nc.ClassificationUnavailable("the directory could not be read")
+    async def row_in_scope(org: str, namespace: str, *_a: Any, **_k: Any) -> bool:
+        if namespace == "vault":
+            raise BackendUnavailableError("the grants could not be read")
+        return True
 
-    monkeypatch.setattr(nc, "is_restricted", unread)
-    origins = await _listed(monkeypatch)
-    assert origins["share/deploys"] == origins["sealed/keys"] == ("", "")
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    request_work.begin()
+    with caplog.at_level("WARNING", logger=restricted_access.__name__):
+        origins = await _listed(monkeypatch)
+    assert origins["sealed/keys"] == ("", "")
+    assert origins["share/deploys"] == ("notes", "shared@3")
+    assert answered_unverified()
+    logged = [r.getMessage() for r in caplog.records if r.name == restricted_access.__name__]
+    # The error's class, never its text.
+    assert logged == [
+        "memory.proposals: the caller's reach of a namespace the answer names could not be "
+        "checked (BackendUnavailableError); the name is withheld"
+    ]

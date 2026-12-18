@@ -19,8 +19,8 @@ from typing import Any
 import pydantic
 import pytest
 
-import server.identity.app.namespace_classification as nc
 from server.auth import authz
+from server.auth.fail_closed import answered_unverified
 from server.core import instances, leases, request_work
 from server.core.ch import caller_shaped_var
 from server.core.ch_params import FIELD_BYTES, format_bind_value
@@ -165,7 +165,8 @@ def rules(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(instances, "read_live", read_live)
     monkeypatch.setattr(copy_rules, "get_client", lambda: object())
     monkeypatch.setattr(copy_rules, "row_in_scope", row_in_scope)
-    monkeypatch.setattr(copy_rules, "row_reach", row_reach)
+    # The check a source's name and a last run's reason are told by.
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(copy_rules, "standing", standing)
     return state
 
@@ -562,12 +563,12 @@ async def test_the_reason_is_read_by_the_owner_and_by_a_reader_of_the_source(rul
 
     rules.checks.clear()
     assert await reason(ALICE) == ("restricted", "refused", 3)
-    # The owner's own rule takes no check.
-    assert rules.checks == []
+    # One check for each list, the owner's included: it also decides the source's name.
+    assert rules.checks == [(SOURCE, Role.VIEWER)]
     assert await reason(BOB) == ("restricted", "refused", 3)
     # A viewer of the destination alone reads the outcome and the counts.
     assert await reason(viewer) == (None, "refused", 3)
-    assert rules.checks == [(SOURCE, Role.VIEWER)] * 2
+    assert rules.checks == [(SOURCE, Role.VIEWER)] * 3
     # With sign-in off there is no caller to withhold from.
     assert await reason(None) == ("restricted", "refused", 3)
     # A check that cannot be made withholds, and the list still answers.
@@ -576,25 +577,28 @@ async def test_the_reason_is_read_by_the_owner_and_by_a_reader_of_the_source(rul
     assert await reason(ALICE) == ("restricted", "refused", 3)
 
 
-@pytest.mark.parametrize(
-    ("failed", "named"),
-    [("unverifiable", "OverloadedError"), ("unread", "its grant was not read")],
-)
-async def test_a_source_whose_reach_could_not_be_checked_is_withheld_and_logged(
-    rules: Any, caplog: pytest.LogCaptureFixture, failed: str, named: str
+@pytest.mark.parametrize(("failed", "logged"), [("unverifiable", True), ("unread", False)])
+async def test_a_source_whose_reach_could_not_be_checked_is_withheld_and_marks_the_request(
+    rules: Any, caplog: pytest.LogCaptureFixture, failed: str, logged: bool
 ) -> None:
+    """Fails when a check that could not be made fails the list, names the source or
+    serves the reason, or leaves the request unmarked."""
     await save(ALICE)
     ran(rules)
-    with caplog.at_level("WARNING", logger=copy_rules.__name__):
+    request_work.begin()
+    with caplog.at_level("WARNING", logger=restricted_access.__name__):
         [readable] = await listed(auth=BOB)
-        assert readable.last_run.reason == "restricted" and caplog.records == []
+        assert (readable.from_namespace, readable.last_run.reason) == (SOURCE, "restricted")
+        assert not answered_unverified() and caplog.records == []
         getattr(rules, failed).add(SOURCE)
         [withheld] = await listed(auth=BOB)
-    assert (withheld.last_run.reason, withheld.last_run.outcome) == (None, "refused")
-    assert [record.getMessage() for record in caplog.records] == [
-        "memory.copy_rule.list: the caller's reach of a copy rule's source could not be "
-        f"checked ({named}); the reason of its last run is withheld"
-    ]
+    assert (withheld.from_namespace, withheld.last_run.reason) == ("", None)
+    assert withheld.last_run.outcome == "refused" and answered_unverified()
+    raised = (
+        "memory.copy_rule.list: the caller's reach of a namespace the answer names could not "
+        "be checked (OverloadedError); the name is withheld"
+    )
+    assert [record.getMessage() for record in caplog.records] == ([raised] if logged else [])
 
 
 async def test_a_namespace_with_no_rule_reads_no_run_and_a_failed_read_fails_the_list(
@@ -636,34 +640,30 @@ async def test_a_list_of_100_rules_from_20_sources_makes_20_scope_checks_and_one
         readable = rule.from_namespace in reader.namespaces
         assert rule.last_run.reason == ("restricted" if readable else None), rule.rule_id
         assert rule.last_run.outcome == "refused"
-    # The owner's own rules take no check, and one named rule one read of one id.
+    # The owner's list takes the same checks, and one named rule one read of one id.
     rules.checks.clear()
     assert all(r.last_run.reason == "restricted" for r in await listed(auth=owner))
-    assert rules.checks == [] and len(rules.run_reads) == 2
+    assert rules.checks == [(source, Role.VIEWER) for source in sources]
+    assert len(rules.run_reads) == 2
+    rules.checks.clear()
     [one] = await listed("rule-007", reader)
     assert rules.run_reads[2] == ["rule-007"]
     assert rules.checks == [("notes-07", Role.VIEWER)]
     assert one.last_run.reason is None
 
 
-async def test_a_restricted_source_is_named_only_to_a_reader_of_it(
+async def test_a_source_is_named_only_to_a_reader_of_it(
     rules: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`alice-notes` is restricted; `team-notes` is not, and the administrator of the
-    destination holds no grant on either. Fails when the administrator is told the
-    restricted source, when the standard one is withheld from it, or when the owner, who
-    reads the restricted one, is told it without the restricted-access audit row."""
+    """The administrator of the destination reads neither source. Fails when it is told
+    either name, whether or not the source is restricted, or when the owner, who reads
+    both, is told them without the note a read of each leaves."""
     noted: list[tuple[str, str, str]] = []
-
-    async def is_restricted(org: str, namespace: str) -> bool:
-        return namespace == SOURCE
 
     async def note(auth: Any, *, op: str, org: str, namespace: str, transport: str) -> bool:
         noted.append((op, namespace, transport))
         return True
 
-    monkeypatch.setattr(nc, "is_restricted", is_restricted)
-    monkeypatch.setattr(authz, "row_in_scope", copy_rules.row_in_scope)
     monkeypatch.setattr(restricted_access, "note_restricted_access", note)
     owner = principal(
         "writer", subject="alice", service_account=False, namespaces=(TEAM, SOURCE, "team-notes")
@@ -673,11 +673,15 @@ async def test_a_restricted_source_is_named_only_to_a_reader_of_it(
     request_work.begin().admitted = (ORG, TEAM)
     assert [(r.rule_id, r.from_namespace) for r in await listed(auth=ADMIN)] == [
         ("runbooks", ""),
-        ("shared", "team-notes"),
+        ("shared", ""),
     ]
     assert noted == []
     assert [r.from_namespace for r in await listed(auth=owner)] == [SOURCE, "team-notes"]
-    assert noted == [("memory.copy_rule.list", SOURCE, "copy_rule")]
+    # `note_restricted_access` writes a row for a restricted namespace alone.
+    assert noted == [
+        ("memory.copy_rule.list", SOURCE, "copy_rule"),
+        ("memory.copy_rule.list", "team-notes", "copy_rule"),
+    ]
 
 
 # The owner's standing: a consent is stored only while its owner reaches both namespaces

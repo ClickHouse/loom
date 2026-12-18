@@ -1139,12 +1139,16 @@ exist:
   writes its own `namespace.restricted_access` row. A row's `source_trace` is its
   writer's own text and is served as written, so the dashboard's **Propose to
   namespace…** states its source only when that namespace reads as `standard`.
-- A copy rule's source, which `memory.copy_rule.list` answers as `from_namespace` and
-  `memory.proposals` as the `copied_from` of a run's proposal, is named to every viewer
-  of the destination unless it is restricted, and then only to a caller who reads it,
-  through the same check (`restricted_access.unnamed_namespaces`). Any other caller gets
-  `from_namespace` blank, and `copied_from` and `copy_rule` blank. A classification that
-  cannot be read names no source.
+- A copy's source namespace is named by the same rule, whether it is restricted or not,
+  with each distinct source checked once per answer (`restricted_access.named_namespaces`):
+  `memory.copy_rule.list`'s `from_namespace`, `memory.proposals`' `copied_from` and
+  `copy_rule`, a service account's `memory.copy_rule.run` answer, the `from_namespace` of
+  the `memory.copy_rule.run`, `memory.copy_rule.set` and `memory.copy_to` audit rows that
+  `audit.list` and `erasure.export` answer, and the lineage of a `namespace.snapshot`
+  row. Any other caller gets the name blank, so a blank does not tell whether the source
+  is restricted, and a check that fails withholds the name and marks the request. A
+  preview or run refused for the source says the caller cannot read the rule's source
+  and does not name it.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and

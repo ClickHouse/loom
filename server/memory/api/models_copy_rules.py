@@ -52,7 +52,7 @@ class CopyRule(BaseModel):
     # The rule's id within its namespace.
     rule_id: str
     # The namespace of the same org the rule reads; fixed for the rule's life. "" for a
-    # restricted source the caller does not read.
+    # source the caller does not read.
     from_namespace: str
     # The stored conditions, every one of which a copied memory meets.
     conditions: dict[str, Any]
@@ -222,7 +222,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     rule_id: str
     # The revision of the rule's conditions that was evaluated.
     revision: int
-    # The namespace the rule reads.
+    # The namespace the rule reads; "" in a service account's run when the account does
+    # not read it.
     from_namespace: str
     # The sha256 of the stored conditions that were evaluated.
     conditions_sha256: str

@@ -19,7 +19,7 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
-from server.identity.app.restricted_access import unnamed_namespaces
+from server.identity.app.restricted_access import named_namespaces
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
@@ -329,15 +329,15 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             label=served_label.label(stage, said_by, not_current=""),
         )
         kept.append((proposal, int(r["version"])))
-    # A copy rule's restricted source is named only to a reader of it.
-    hidden = await unnamed_namespaces(
+    # A copy rule's source is named only to a reader of it.
+    named = await named_namespaces(
         input.org,
-        (p.copied_from for p, _v in kept if p.copied_from),
+        (p.copied_from for p, _v in kept),
         op="memory.proposals",
         transport="copy_origin",
     )
     for p, _v in kept:
-        if p.copied_from in hidden:
+        if p.copied_from not in named:
             p.copied_from = p.copy_rule = ""
     # The text is read for the rows this answer returns; a high value is readable by key
     # only, so its row is never named.

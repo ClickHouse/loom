@@ -325,6 +325,12 @@ def _line(text: object) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
+def _source(name: object) -> str:
+    """A rule's source on one line: the server names it only to a reader of the source,
+    and answers it blank to anyone else."""
+    return _line(name) if name else "withheld"
+
+
 def _print_notes(*answers: object) -> None:
     """On standard error, what the server did not apply and what each of `answers` is
     missing: each line once, so a read and a save that say the same say it once."""
@@ -375,7 +381,7 @@ def _rule_head(rule: Mapping[str, Any]) -> str:
         )
     return (
         f"{_line(rule.get('rule_id'))} revision {_line(rule.get('revision'))}, "
-        f"from {_line(rule.get('from_namespace'))}, "
+        f"from {_source(rule.get('from_namespace'))}, "
         f"{_state(rule.get('enabled'))}, "
         f"owner {_line(rule.get('owner'))}; schedule: {words}"
     )
@@ -410,7 +416,7 @@ def render(answer: Mapping[str, Any]) -> str:
     wrote = answer.get("dry_run") is False
     head = (
         f"copy rule {_line(answer.get('rule_id'))} revision {_line(answer.get('revision'))}, "
-        f"from {_line(answer.get('from_namespace'))}: {'run' if wrote else 'preview'}, "
+        f"from {_source(answer.get('from_namespace'))}: {'run' if wrote else 'preview'}, "
     )
     pending = f"; {answer.get('pending', 0)} undecided before this call"
     withheld = answer.get("source_counts") == "withheld"
@@ -520,6 +526,11 @@ def _resend(
     async def steps(call: _Call) -> tuple[dict[str, Any], dict[str, Any]]:
         listed = await call("memory.copy_rule.list", {"rule_id": args.rule_id})
         rule = _stored_rule(listed, args)
+        if not rule["from_namespace"]:
+            # A save names the source, and only a reader of it may save the rule.
+            raise ValueError(
+                f"you cannot read the source of copy rule {args.rule_id}, so you cannot change it"
+            )
         stored = {name: rule[name] for name in ("from_namespace", "conditions", "enabled")}
         saved = await call("memory.copy_rule.set", {"rule_id": args.rule_id, **stored, **change})
         return listed, saved
@@ -675,7 +686,7 @@ def _would_save(
     ]
     if stored is not None and stored.get("from_namespace") != body["from_namespace"]:
         out.append(
-            f"    stored: {_line(stored.get('from_namespace'))}; the server refuses a save "
+            f"    stored: {_source(stored.get('from_namespace'))}; the server refuses a save "
             "that changes a rule's source: delete the rule and save another"
         )
     form = _stored_form(body["conditions"])

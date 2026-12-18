@@ -9,9 +9,16 @@ the first two keep identifiers and digests and drop the text, and the third
 gains one row per request, or per granted namespace for a token mint — the
 same shape as `memory.sensitive_read`, per request rather than per row.
 
-Every check here is `is_restricted_cached`: synchronous, no I/O, answered
+Those writers check `is_restricted_cached`: synchronous, no I/O, answered
 from the snapshot the caller's own authorization (or classification read)
 filled a moment earlier in the same request.
+
+A stored reference to another namespace (a copy's source, a citation, a stated
+source) is named in an answer only to a caller who reads that namespace as a
+viewer, whether it is restricted or not: `reads_named_namespace` asks for one
+name and `named_namespaces` for several. Both make the viewer check, which can
+read the caller's grants, and a restricted namespace that passes leaves the
+audit row a read of it leaves.
 """
 
 from __future__ import annotations
@@ -155,29 +162,32 @@ async def reads_named_namespace(org: str, namespace: str, *, op: str, transport:
     return True
 
 
-async def unnamed_namespaces(
+async def named_namespaces(
     org: str, namespaces: Iterable[str], *, op: str, transport: str
-) -> set[str]:
-    """The namespaces of `namespaces` a stored name may not be shown to the current
-    principal as: a restricted one it does not read (`reads_named_namespace`, which leaves
-    the audit row of one it reads), and any whose classification could not be read, which
-    marks the request. A namespace that reads as `standard` is named."""
-    from server.auth.directory import ClassificationUnavailable
+) -> frozenset[str]:
+    """The namespaces among `namespaces` that an answer may name to the current
+    principal: those it reads as a viewer (`reads_named_namespace`), each distinct one
+    asked once. A check that fails leaves its namespace out, marks the request and is
+    logged, so a failure withholds a name and never fails the answer."""
     from server.auth.fail_closed import note_answered_unverified
-    from server.identity.app import namespace_classification as nc
+    from server.core.errors import LoomServerError
 
-    async def unnamed(namespace: str) -> bool:
+    async def named(namespace: str) -> bool:
         try:
-            if not await nc.is_restricted(org, namespace):
-                return False
-        except ClassificationUnavailable:
+            return await reads_named_namespace(org, namespace, op=op, transport=transport)
+        except LoomServerError as e:
             note_answered_unverified()
-            return True
-        return not await reads_named_namespace(org, namespace, op=op, transport=transport)
+            log.warning(
+                "%s: the caller's reach of a namespace the answer names could not be "
+                "checked (%s); the name is withheld",
+                op,
+                type(e).__name__,
+            )
+            return False
 
-    asked = sorted(set(namespaces))
-    hidden = await asyncio.gather(*(unnamed(ns) for ns in asked))
-    return {ns for ns, hide in zip(asked, hidden, strict=True) if hide}
+    asked = sorted({ns for ns in namespaces if ns})
+    verdicts = await asyncio.gather(*(named(ns) for ns in asked))
+    return frozenset(ns for ns, ok in zip(asked, verdicts, strict=True) if ok)
 
 
 async def note_restricted_grants(
@@ -218,6 +228,6 @@ __all__ = [
     "note_restricted_access",
     "note_restricted_grants",
     "note_worker_access",
+    "named_namespaces",
     "reads_named_namespace",
-    "unnamed_namespaces",
 ]

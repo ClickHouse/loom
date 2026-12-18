@@ -753,17 +753,15 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
         None,
         "ran",
     )
+    # The source is named only to a reader of it.
+    assert answer["from_namespace"] == ""
     assert (answer["applied"], answer["failed"], answer["pending"], answer["dry_run"]) == (
         1,
         0,
         2,
         False,
     )
-    assert (answer["rule_id"], answer["revision"], answer["from_namespace"]) == (
-        "runbooks",
-        3,
-        SOURCE,
-    )
+    assert (answer["rule_id"], answer["revision"]) == ("runbooks", 3)
     # One row: the proposal, without the agent and session the source files it under.
     assert answer["rows"] == [
         {

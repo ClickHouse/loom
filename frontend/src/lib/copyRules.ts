@@ -20,6 +20,10 @@ export const RULE_TYPES = ["semantic", "preference", "procedural", "decision", "
 /** What a row says in place of a rule's conditions when they cannot be read. */
 export const UNREADABLE = "This server cannot read what this rule selects.";
 
+/** Why a rule whose source the caller does not read is not changed from here: a save
+ *  names the source and needs read access to it. */
+export const SOURCE_UNREAD = "You can't read this rule's source, so you can't change the rule.";
+
 /** What the page, and its dialog, say on a server that does not serve copy rules (a replica
  *  of the build before them, during a rolling upgrade). */
 export const COPY_RULES_ABSENT = "Copy rules are not available on this deployment yet.";
@@ -525,8 +529,9 @@ export interface PastRun {
   withheld: boolean;
 }
 
-/** What a cell of Past runs reads for a count the record withholds, and the mark such a
- *  record's subject carries as `source_counts`. */
+/** What a cell of Past runs reads for a count the record withholds, the mark such a
+ *  record's subject carries as `source_counts`, and what a rule's row reads for a source
+ *  the server names only to a reader of it. */
 export const WITHHELD = "withheld";
 
 /** What the record of a preview or a run says, from its audit subject; null for a subject

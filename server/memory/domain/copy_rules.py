@@ -53,6 +53,10 @@ UNCOPIED_TYPES = frozenset({"profile", "definition"})
 # The event type of the audit row a preview or a run of a rule leaves in the
 # destination namespace.
 RUN_EVENT = "memory.copy_rule.run"
+# The audit rows that name a copy's source namespace in `from_namespace`: a rule's
+# runs, its saves, and a copy made by `memory.copy_to`. A reader of the audit trail is
+# told the name only when it reads the source (`caller_audit_subject`).
+SOURCE_NAMING_EVENTS = frozenset({RUN_EVENT, "memory.copy_rule.set", "memory.copy_to"})
 # The fields of that row's subject that record a write into the destination, and who
 # and what made the run: every reader of the destination reads them.
 RUN_SUBJECT_KEPT = (

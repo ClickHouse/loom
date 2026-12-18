@@ -9600,17 +9600,6 @@ in ClickHouse as before.
      that rest on it, and its set-aside settles none of its own notes. The notes are
      computed and N-1 serves a stored prefix as rule 399 says, so a rollback leaves
      nothing else behind: N-1 serves the notes it served before. The mixed-version gate
-
-468. **A copy rule's restricted source is named only to a reader of it** (no migration,
-     no stored form): N's `memory.copy_rule.list` answers `from_namespace: ""`, and N's
-     `memory.proposals` answers `copied_from` and `copy_rule` blank, for a rule whose
-     source is restricted and which the caller does not read, or whose classification
-     could not be read; a caller who reads it is named the source and leaves a
-     `namespace.restricted_access` audit row. N-1 names every source to every viewer of
-     the destination. While both builds serve, such a caller is named the source by an
-     N-1 replica and not by an N one. Nothing is stored, so a rollback leaves nothing
-     behind. `tests/unit/test_copy_rule_ops.py` and
-     `tests/unit/test_proposals_copy_origin.py` check N's side; the mixed-version gate
      does not check this rule.
 
 468. **The refusal step drains no fence under the Postgres authority** (no migration, no
@@ -9786,6 +9775,24 @@ in ClickHouse as before.
      needs no step: N-1 reads no removed row.
      `tests/integration/test_tracker_source_removed_password.py` checks the removal, the
      migration and the reseal; the mixed-version gate does not check this rule.
+
+473. **A copy's source is named only to a reader of it** (no migration, no stored form):
+     N names a copy's source namespace only to a caller who reads it as a viewer,
+     whether it is restricted or not. For any other caller N answers blank
+     `memory.copy_rule.list`'s `from_namespace`, `memory.proposals`' `copied_from` and
+     `copy_rule`, the `from_namespace` of a service account's `memory.copy_rule.run`
+     answer, the `from_namespace` of the `memory.copy_rule.run`, `memory.copy_rule.set`
+     and `memory.copy_to` audit rows that `audit.list`, `erasure.export` and a
+     snapshot's audit tail answer, and the lineage of a `namespace.snapshot` row; a
+     refused preview or run says that the caller cannot read the rule's source and does
+     not name it. N-1 names each of them. While both builds serve, such a caller is told
+     the source by an N-1 replica and not by an N one. A snapshot taken on N carries no
+     lineage for a source its caller does not read, and a restore on either build stores
+     such a row as an uncopied one. Nothing else is stored, so a rollback leaves nothing
+     behind. `tests/unit/test_copy_rule_ops.py`, `tests/unit/test_proposals_copy_origin.py`,
+     `tests/unit/test_copy_rule_audit_projection.py`,
+     `tests/unit/test_copy_rule_unattended.py` and `tests/unit/test_namespace_snapshot.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

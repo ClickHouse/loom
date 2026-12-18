@@ -1300,7 +1300,7 @@ tagged `runbook` in the source:
 {
   "rule_id": "runbooks",
   "revision": 1,
-  "from_namespace": "alice-notes",
+  "from_namespace": "",
   "conditions_sha256": "0e45c714cc46af90cfde7c9ad78fb0d9ae9805fb5e5b764cc0f0186d7d104de6",
   "source_counts": "withheld",
   "matched": null,
@@ -1355,7 +1355,9 @@ const org = process.env.LOOM_ORG ?? "dev";
 const client = new LoomClient(); // LOOM_BASE_URL and LOOM_API_KEY from the environment
 
 function printCounts(answer: MemoryCopyRuleRunOutput): void {
-  console.log(`rule ${answer.rule_id} revision ${answer.revision}, from ${answer.from_namespace}`);
+  // The source is named only to a reader of it.
+  const source = answer.from_namespace || "withheld";
+  console.log(`rule ${answer.rule_id} revision ${answer.revision}, from ${source}`);
   if (answer.source_counts === "withheld") {
     // A null count is one this caller may not read, never zero.
     console.log("source counts withheld");
@@ -1407,7 +1409,7 @@ the rule. The job needs no revision and no person signed in:
 
 ```console
 $ loom copy-rule run runbooks --namespace team --apply
-copy rule runbooks revision 3, from alice-notes: run, source counts withheld
+copy rule runbooks revision 3, from withheld: run, source counts withheld
 applied 1, failed 0; 2 undecided before this call
 outcome: ran
   applied: runbook/deploy
@@ -1442,8 +1444,9 @@ A run that was made answers 200 and is recorded, and the job reads its `outcome`
 - `failed`: the server could not make the run; exit 1. The rule is due again in an hour.
 
 An account that also reads the rule's source is printed every count and the `reason`.
-One that does not is printed `source counts withheld`, the proposals written and no
-reason: the counts over a namespace are that namespace's data
+One that does not is printed `from withheld` and `source counts withheld`, the proposals
+written and no reason: the name of a namespace and the counts over it are told only to a
+reader of it
 ([what a requester reads](../architecture/copy-rules.md#what-a-requester-reads)).
 
 ## Regression suites

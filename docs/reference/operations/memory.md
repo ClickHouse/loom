@@ -665,7 +665,7 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | --- | --- | --- |
 | `rule_id` | `str` | The rule evaluated. |
 | `revision` | `int` | The revision of the rule's conditions that was evaluated. |
-| `from_namespace` | `str` | The namespace the rule reads. |
+| `from_namespace` | `str` | The namespace the rule reads; "" in a service account's run when the account does not read it. |
 | `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
 | `source_counts` | `Literal['served', 'withheld']` | `served`, or `withheld` for a service account's run when the account does not read the rule's source: `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` are then null, `reason` is null, and `rows`… |
 | `matched` | `int \| None` | Source memories the conditions select that the run reads, at most 1000. |

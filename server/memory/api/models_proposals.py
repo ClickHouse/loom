@@ -244,7 +244,7 @@ class MemoryProposal(BaseModel):
     checks: ProposalChecks | None = None
     # The namespace a copy rule's run copied the proposal's text from, as stored on its
     # row. "" for a proposal no rule's run wrote, for text proposed again or revised at the
-    # key of a run's proposal, and for a restricted source the caller does not read.
+    # key of a run's proposal, and for a source the caller does not read.
     copied_from: str = ""
     # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. Set
     # and "" with `copied_from`.
