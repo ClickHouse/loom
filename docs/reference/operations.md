@@ -106,6 +106,16 @@ turn. A hidden field is still accepted by name. See
 output, and [HTTP API](./http-api.md#discovering-what-a-deployment-serves) for reading the
 catalogue at start-up.
 
+## Announced changes
+
+Each change below is announced in the release notes of a minor release before the one that makes
+it ([removing something](../operations/supported-versions.md#removing-something)), and is not made
+yet:
+
+| Operation         | Change                                                                                                                                                                                                           | Notice                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `erasure.request` | The `speaker` scope is refused over MCP, takes `preview_id` and `added_left_out` and ignores `preview_turns`, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the person erasure request](../operations/upgrades.md#the-person-erasure-request) |
+
 ## How the table is generated
 
 `scripts/codegen/docs_reference.py` imports `ALL_OPERATIONS`, groups ops by the text before
