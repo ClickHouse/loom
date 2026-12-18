@@ -1839,31 +1839,37 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
     re-emitted at the new version with every column kept, as memory.verify confirms. The
     batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
     restatement. A row whose value the blacklist now refuses is not confirmed, as
-    memory.set refuses its restatement. A refusal of the copy (the head moved since the
-    lookup, the recheck rollout gate) leaves the time where it was: the row stays due,
-    and the answer says `recheck_unconfirmed` among its degradations."""
+    memory.set refuses its restatement. A check of the stored value that fails (a busy
+    matcher) or a refusal of the copy (the head moved since the lookup, the recheck
+    rollout gate) leaves the time where it was: the row stays due, and the answer says
+    `recheck_unconfirmed` among its degradations."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import stored_value_text
 
-    policy = pg_memory.policy_part(state.generations, input.org) or None
-    heads = [
-        head
-        for head in state.confirms.values()
-        if await blacklist_guard.find_match(
-            org=input.org, namespace=input.namespace, value=stored_value_text(head), policy=policy
-        )
-        is None
-    ]
-    if not heads:
+    if not state.confirms:
         return
-    now = naive_utc_now()
-    rows = [
-        memory_repo.build_memory_version_row(
-            head, version=version_over(head), **recheck.next_columns(head, confirmed=True, now=now)
-        )
-        for head in heads
-    ]
+    policy = pg_memory.policy_part(state.generations, input.org) or None
+    heads: list[Any] = []
+    rows: list[dict[str, Any]] = []
     try:
+        for head in state.confirms.values():
+            value = stored_value_text(head)
+            match = await blacklist_guard.find_match(
+                org=input.org, namespace=input.namespace, value=value, policy=policy
+            )
+            if match is None:
+                heads.append(head)
+        if not heads:
+            return
+        now = naive_utc_now()
+        rows = [
+            memory_repo.build_memory_version_row(
+                head,
+                version=version_over(head),
+                **recheck.next_columns(head, confirmed=True, now=now),
+            )
+            for head in heads
+        ]
         await memory_repo.insert_versions_over_heads(
             rows, heads, ch=ch, exact=True, on_commit=lambda: state.confirmed_rows.extend(rows)
         )
