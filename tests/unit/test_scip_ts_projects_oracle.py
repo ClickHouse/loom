@@ -3064,3 +3064,86 @@ def test_delta_and_full_pass_agree_on_the_same_compiled_tree(
         assert dropped == []
     if shape["id"] == "generated_no_tsconfig_member":
         assert "plug/a.js" in full["kept"]
+
+
+def _resolve_package_import(root: Path, compiler: str, importer: str, specifier: str) -> str:
+    node = shutil.which("node")
+    assert node
+    script = (
+        "const path=require('path');"
+        "const ts=require(path.join(process.argv[1], 'typescript'));"
+        "const root=process.argv[2];"
+        "const cfg=path.join(root, 'pkg/app/tsconfig.json');"
+        "const read=ts.readConfigFile(cfg, ts.sys.readFile);"
+        "const parsed=ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(cfg));"
+        "const res=ts.resolveModuleName(process.argv[3], path.join(root, process.argv[4]),"
+        " parsed.options, ts.sys);"
+        "process.stdout.write(res.resolvedModule ?"
+        " path.relative(root, res.resolvedModule.resolvedFileName).split(path.sep).join('/') : 'UNRESOLVED');"
+    )
+    proc = subprocess.run(
+        [node, "-e", script, compiler, str(root), specifier, importer],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return proc.stdout.strip()
+
+
+def test_an_enclosing_package_manifest_edit_selects_its_member_users(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "pkg"}]}),
+            "pkg/package.json": json.dumps(
+                {
+                    "name": "pkg",
+                    "type": "module",
+                    "imports": {"#shared": "./app/one.js"},
+                }
+            ),
+            "pkg/tsconfig.json": json.dumps(
+                {"include": ["app"], "references": [{"path": "./ref"}]}
+            ),
+            "pkg/app/tsconfig.json": json.dumps(
+                {
+                    "compilerOptions": {
+                        "module": "NodeNext",
+                        "moduleResolution": "NodeNext",
+                    },
+                    "include": ["*.ts"],
+                }
+            ),
+            "pkg/app/a.ts": 'import { value } from "#shared";\nexport const a = value;\n',
+            "pkg/app/one.ts": "export const value = 1;\n",
+            "pkg/app/two.ts": "export const value = 2;\n",
+            "pkg/ref/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/ref/r.ts": "export const r = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "pkg/package.json",
+        json.dumps(
+            {
+                "name": "pkg",
+                "type": "module",
+                "imports": {"#shared": "./app/two.js"},
+            }
+        ),
+    )
+    _commit(tmp_path, "switch #shared target")
+    assert _resolve_package_import(tmp_path, compiler, "pkg/app/a.ts", "#shared") == (
+        "pkg/app/two.ts"
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["pkg/app", "pkg/ref"]
+    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    assert selected == members
+    assert dropped == []
+    full = _merged(tmp_path, members, tree=tree)
+    delta = _merged(tmp_path, selected, members, tree)
+    assert delta["kept"] == full["kept"]

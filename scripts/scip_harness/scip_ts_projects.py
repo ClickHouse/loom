@@ -1541,6 +1541,52 @@ def _scope_owners(projects: list[str], path: str) -> list[str]:
     return [project for project in owners if scope_specificity(project) == best]
 
 
+def _nearest_package_manifest(scope: str, checkout: Path | None) -> str | None:
+    if checkout is None:
+        return None
+    current = "" if scope in ("", ".") else posix_path(scope).rstrip("/")
+    while True:
+        candidate = f"{current}/package.json" if current else "package.json"
+        if (checkout / candidate).is_file():
+            return candidate
+        if not current:
+            return None
+        parent = str(PurePosixPath(current).parent)
+        current = "" if parent == "." else posix_path(parent)
+
+
+def _enclosing_manifest_members(projects: list[str], checkout: Path | None, path: str) -> list[str]:
+    """Members that resolve this package.json as their nearest enclosing
+    package manifest: directory at or under the manifest's directory, no
+    closer package.json, and not a member nested under another member's
+    directory (that member's residual owns its own subtree)."""
+    if checkout is None:
+        return []
+    manifest = posix_path(path)
+    if PurePosixPath(manifest).name != "package.json":
+        return []
+    manifest_dir = str(PurePosixPath(manifest).parent)
+    manifest_dir = "." if manifest_dir in ("", ".") else posix_path(manifest_dir)
+    if manifest_dir == ".":
+        return list(projects)
+    scopes = [(project, project_scope(project)) for project in projects]
+    out: list[str] = []
+    for project, scope in scopes:
+        if scope in ("", ".") or not project_owns(manifest_dir, scope):
+            continue
+        if any(
+            other != project
+            and other_scope not in ("", ".")
+            and other_scope != scope
+            and project_owns(other_scope, scope)
+            for other, other_scope in scopes
+        ):
+            continue
+        if _nearest_package_manifest(scope, checkout) == manifest:
+            out.append(project)
+    return out
+
+
 def _competing_member_targets(
     tree: _Tree,
     checkout: Path | None,
@@ -1788,6 +1834,10 @@ def select_projects_for_delta(
         if is_project_config_change(path):
             saw_config = True
             touched = _scope_owners(projects, path)
+            if PurePosixPath(path).name == "package.json":
+                for project in _enclosing_manifest_members(projects, checkout, path):
+                    if project not in touched:
+                        touched.append(project)
             for project in touched:
                 add(project)
             for project in _competing_member_targets(
