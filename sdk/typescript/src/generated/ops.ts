@@ -19,6 +19,7 @@ export interface UserSummary {
   is_org_admin?: boolean | null;
   last_active?: string | null;
   has_password_auth?: boolean;
+  is_service_account?: boolean | null;
 }
 
 export interface UserNamespaceGrant {
@@ -37,6 +38,7 @@ export interface AdminUsersOutput {
   total_pending_elevations?: number;
   total_active_last_7d?: number;
   platform_admins_configured: string[];
+  org_admin_count?: number | null;
 }
 
 export interface AgentsConnectedInput {

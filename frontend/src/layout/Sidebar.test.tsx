@@ -800,6 +800,16 @@ describe("Sidebar collapsed rail", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, sidebarCollapsed: false });
   });
 
+  // Fails when the page that says no page is at the address leaves the landing view's entry
+  // marked as the current page.
+  it("marks no entry current on a missing page", () => {
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ view: "memories", pageMissing: true });
+    render(<Sidebar />);
+    expect(document.querySelector('[aria-current="page"]')).toBeNull();
+    useStore.setState({ pageMissing: false });
+  });
+
   // Fails if a route of the Memories section leaves the rail with no current entry.
   it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
     seed(viewer, [row("team-a", "viewer")]);

@@ -11279,6 +11279,11 @@ fn admin_users() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "admin.users:total_active_last_7d"
     );
+    assert_eq!(
+        encoded["org_admin_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "admin.users:org_admin_count"
+    );
 }
 #[test]
 fn instance_export() {
