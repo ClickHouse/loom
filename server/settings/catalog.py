@@ -73,7 +73,8 @@ class AssistantSettings(BaseModel):
     assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
     # UTF-8 bytes of the complete context, tools and messages included.
     assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)
-    # Characters allowed in one tool result; oversize results refuse.
+    # Characters allowed in one tool result; oversize results refuse, and an assistant
+    # connection's worklist answer drops rows to fit.
     assistant_max_tool_result_chars: int = Field(default=20000, ge=1000, le=100000)
     # Characters of provisional answer text allowed across all model turns.
     assistant_max_output_chars: int = Field(default=20000, ge=1000, le=100000)
@@ -6674,11 +6675,13 @@ class RuntimeSettings(BaseModel):
     # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
     # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
     cost_unit_price_storage_gib_month: Annotated[float | None, LIVE] = Field(default=None, ge=0)
-    # Estimated price of one GiB-month of loaded vector index memory, USD (as above).
+    # Estimated price of one GiB-month of loaded vector index memory, USD, for
+    # cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
     cost_unit_price_index_memory_gib_month: Annotated[float | None, LIVE] = Field(
         default=None, ge=0
     )
-    # Estimated price of one ClickHouse CPU second, USD (as above).
+    # Estimated price of one ClickHouse CPU second, USD, for cost.summary's
+    # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
     cost_unit_price_cpu_s: Annotated[float | None, LIVE] = Field(default=None, ge=0)
     # Seconds a namespace's caps and spend, read in one statement, answer this process's
     # cost checks before they are read again; also the longest a failed read backs off

@@ -77,7 +77,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_MAX_STEPS` | `int` | `8` |  | Model turns, including the final answer; tool calls share a separate total bound. |
 | `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer. |
 | `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` | `int` | `100000` |  | UTF-8 bytes of the complete context, tools and messages included. |
-| `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` | `int` | `20000` |  | Characters allowed in one tool result; oversize results refuse. |
+| `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` | `int` | `20000` |  | Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit. |
 | `LOOM_ASSISTANT_MAX_OUTPUT_CHARS` | `int` | `20000` |  | Characters of provisional answer text allowed across all model turns. |
 | `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` | `int` | `2048` |  | Output tokens requested from one model turn. |
 | `LOOM_ASSISTANT_MAX_TOKENS` | `int` | `100000` |  | Total reported input and output tokens allowed across all turns. |
@@ -2121,8 +2121,8 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_DEFAULT_DAILY_USER_COST_CAP_USD` | `float` | `0.0` | live | Separate daily cap per named user_id within a namespace, over the same hours, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive. |
 | `LOOM_COST_BUDGET_ALERT_SHARE` | `float` | `0.8` | live | Fraction of a cap that warns its namespace's configured inbox on the next check. |
 | `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone. |
-| `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of loaded vector index memory, USD (as above). |
-| `LOOM_COST_UNIT_PRICE_CPU_S` | `float \| None` | `None` | live | Estimated price of one ClickHouse CPU second, USD (as above). |
+| `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of loaded vector index memory, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
+| `LOOM_COST_UNIT_PRICE_CPU_S` | `float \| None` | `None` | live | Estimated price of one ClickHouse CPU second, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
 | `LOOM_BUDGET_SPEND_CACHE_SECONDS` | `float` | `60.0` | live | Seconds a namespace's caps and spend, read in one statement, answer this process's cost checks before they are read again; also the longest a failed read backs off before the next. 0 reads on every check. |
 | `LOOM_BUDGET_SPEND_STALE_SECONDS` | `float` | `600.0` | live | Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call) while the next reads fail; at least budget_spend_cache_seconds. |
 | `LOOM_READS_LLM_FREE` | `bool` | `False` |  | True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion embeddings, and rerank only as named, since a reranker is a model call. |

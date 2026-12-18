@@ -2025,7 +2025,7 @@ export function Documents() {
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
   // The filters the server applies to the whole library, so they are drawn whatever the rows
-  // loaded hold: one Filters menu at the end of the toolbar, or a phone's View menu.
+  // loaded hold: one Filters menu at the end of the figures line, or a phone's View menu.
   const listsHidden = !emptyLibrary && !resolving;
   const sortSelect = (className: string) => (
     <Select
@@ -2064,13 +2064,16 @@ export function Documents() {
     </MenuChoice>
   ));
   const filtersOn = [hiddenOnly, protectedOnly, draftOnly].filter(Boolean).length;
-  // A wider page has the sort and Recently deleted in view: the filters alone are a menu at
-  // the end of the toolbar, filled and counted while one is in force, as Tasks' Filters is.
+  // A wider page has the sort in the toolbar: the filters are a menu at the end of the line
+  // of figures, beside Recently deleted, filled and counted while one is in force. The toolbar
+  // has no room for it beside the search. The small box with a 24 px target, as its neighbour.
   const filterMenu = (
     <Dropdown modal={false}>
       <MenuTrigger>
         <IconButton
           icon="filter"
+          size="xs"
+          minTarget
           type={filtersOn > 0 ? "secondary" : "ghost"}
           label={filtersOn > 0 ? `Filters (${filtersOn})` : "Filters"}
           tooltip={filterItems.map((f) => f.name).join(", ")}
@@ -2687,6 +2690,7 @@ export function Documents() {
         {/* Its negative margin keeps the line the height of its text. */}
         {!phone && (
           <span className="-my-1 ml-auto flex items-center gap-x-3">
+            {filterMenu}
             {deletedButton}
             {seesChecks && !resolving && !all && (
               <Button
@@ -2793,7 +2797,6 @@ export function Documents() {
         )}
         {!phone && canFindPassages && passagesToggle("shrink-0")}
         {!phone && sortSelect("w-40 shrink-0")}
-        {!phone && filterMenu}
       </ListToolbar>
       {/* A phone's toolbar has room for the search only; the passage toggle, the Dates button
           and the View menu sit under it. */}

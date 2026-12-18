@@ -721,3 +721,41 @@ def test_a_projected_list_entry_sends_no_stage_for_a_decided_row() -> None:
     payload = MemoryListOutput(entries=[entry], truncated=False).model_dump(mode="json")
     assert payload["entries"][0]["stage"] == "decided"
     assert lean(payload)["entries"] == [{"memory_key": "ci_cache", "value": "Pin exact versions"}]
+
+
+def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an assistant connection's `namespace.worklist` result is over the bound
+    `Tools._request` refuses a result over, when its text and structured copies differ,
+    when its kind is not marked truncated, or when another connection's result is cut."""
+    import contextvars
+
+    from server.settings import settings
+    from server.transport.assistant_call import set_assistant_call
+    from tests.unit.test_native_assistant import _widest_worklist_answer
+
+    bound = settings.assistant_max_tool_result_chars
+    arguments = {"org": "acme", "namespace": "team", "kinds": ["upstream_changed"], "limit": 5}
+
+    def served(on_assistant: bool) -> dict[str, Any]:
+        set_assistant_call(on_assistant)
+        answer = _widest_worklist_answer("upstream_changed", 5)
+        # a kind of five rows, all listed: only a cut marks it truncated
+        answer["kinds"] = [
+            {**k, "total": 5, "truncated": False} if k["kind"] == "upstream_changed" else k
+            for k in answer["kinds"]
+        ]
+        return _served(monkeypatch, "namespace.worklist", arguments, answer)
+
+    cut = contextvars.copy_context().run(served, True)
+    structured = cut["structuredContent"]
+    assert len(json.dumps(structured, ensure_ascii=False)) <= bound
+    assert json.loads(cut["content"][0]["text"]) == structured
+    assert 0 < len(structured["entries"]) < 5
+    (row,) = (k for k in structured["kinds"] if k["kind"] == "upstream_changed")
+    assert row["truncated"] is True
+    whole = contextvars.copy_context().run(served, False)["structuredContent"]
+    assert len(whole["entries"]) == 5
+    (row,) = (k for k in whole["kinds"] if k["kind"] == "upstream_changed")
+    assert row["truncated"] is False
