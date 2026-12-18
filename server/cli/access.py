@@ -169,6 +169,11 @@ def _cmd_mint_token(args: argparse.Namespace) -> int:
     if reason:
         # Before the keyring read: no such token can be minted, connected or not.
         print(f"  ✗ {reason}: {args.subject!r}", file=sys.stderr)
+        prefix, _, name = args.subject.partition(":")
+        if prefix.lower() == "agent" and name and not subject_refusal(f"sa:{name}"):
+            print(
+                f"    an agent's token is a service account's: --subject sa:{name}", file=sys.stderr
+            )
         return 2
     refused = _platform_admin_refusal(args) if args.platform_admin else None
     if refused:

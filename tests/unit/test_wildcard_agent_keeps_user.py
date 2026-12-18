@@ -147,6 +147,36 @@ async def test_a_wildcard_agent_read_keeps_a_named_user_and_session(
     assert (row.user_id if row is not None else None) == holder
 
 
+@pytest.mark.asyncio
+async def test_a_wildcard_agent_read_serves_a_live_row_under_a_newer_retired_one(
+    table: MemoryStore,
+) -> None:
+    """bob's row, the key's newest, was retired: the `*` read answers alice's live row,
+    in process as ClickHouse orders it (`WILDCARD_KEY_ORDER`, checked against a real
+    server in tests/integration/test_memory_get_served_row.py); bob's own read still
+    answers his row."""
+    bob = next(r for r in table.final().values() if r["user_id"] == "bob")
+    table.insert("memory", [{**bob, "version": 3, "status": "superseded"}])
+    wide = Identity(org="o", namespace="A", agent="*", user_id="-", session_id="-")
+    row = await table.get_by_key(wide, "k", scope=WHOLE_NAMESPACE)
+    assert row is not None and (row.user_id, row.status) == ("alice", "active")
+    own = Identity(org="o", namespace="A", agent="b", user_id="bob", session_id="s2")
+    theirs = await table.get_by_key(own, "k", scope=WHOLE_NAMESPACE)
+    assert theirs is not None and (theirs.version, theirs.status) == (3, "superseded")
+
+    sql: list[str] = []
+
+    class _Statements(_CH):
+        async def query_one(self, statement: str, params: dict[str, Any], **kw: Any) -> Any:
+            sql.append(statement)
+            return await super().query_one(statement, params, **kw)
+
+    for identity in (wide, own):
+        await reads.get_by_key(identity, "k", ch=_Statements(table), scope=WHOLE_NAMESPACE)
+    assert f"ORDER BY {reads.WILDCARD_KEY_ORDER}" in sql[0]
+    assert "ORDER BY" not in sql[1]
+
+
 _ALICE: dict[str, Any] = {"org": "o", "namespace": "A", "agent": "*", "user_id": "alice"}
 
 

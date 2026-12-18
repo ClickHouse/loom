@@ -45,10 +45,13 @@ def _paged(read: list[tuple[str, str, str]]) -> list[str]:
     return [table for table, sql, _ in read if "page_key" in sql]
 
 
-async def test_the_refusal_step_reads_history_but_not_the_delivered_tables(monkeypatch):
-    """Under Postgres the refusal step drains the scope's fences and pages every source
-    but what a delivery or a content send writes: `memory.refusals.delivered` reads those,
-    once nothing a removed delivery or a content send in flight sent can still land."""
+async def test_under_postgres_the_refusal_step_takes_no_fence_and_skips_the_delivered_tables(
+    monkeypatch,
+):
+    """Under Postgres no send takes a refusal fence, so the refusal step drains none. It
+    pages every source but what a delivery or a content send writes:
+    `memory.refusals.delivered` reads those, once nothing a removed delivery or a content
+    send in flight sent can still land."""
     from server.core import pg
     from server.erasure.store import refusals
 
@@ -56,7 +59,7 @@ async def test_the_refusal_step_reads_history_but_not_the_delivered_tables(monke
     read, fences = _capture_reads(monkeypatch)
     assert await refusals.capture_user("o", "alice") == 0
     assert await refusals.capture_namespace("o", "n") == 0
-    assert len(fences) == 2  # each capture's drain
+    assert fences == []
     others = {table for table, _ in refusals._sources()} - set(refusals._DELIVERED)
     assert set(_paged(read)) == others
     assert not {"loom.memory_evidence", "loom.memory_chunks"} & set(_paged(read))
@@ -64,8 +67,9 @@ async def test_the_refusal_step_reads_history_but_not_the_delivered_tables(monke
 
 
 async def test_under_clickhouse_alone_the_refusal_step_reads_every_table(monkeypatch):
-    """A ClickHouse-authority saga runs no second capture, so its refusal step pages
-    memory rows and search documents too."""
+    """A ClickHouse-authority saga runs no second capture, so its refusal step drains the
+    scope's fences, which every sender takes there, and pages memory rows and search
+    documents too."""
     from server.core import pg
     from server.erasure.store import refusals
 

@@ -337,6 +337,31 @@ export async function getNamespace(
   return r.found ? r : null;
 }
 
+/** One row of `namespace.list`: a namespace of the org, as an org admin reads it. */
+export interface OrgNamespace {
+  namespace: string;
+  kind: string;
+  owner_email: string;
+  description: string;
+  tags: string[];
+  visibility: "private" | "public";
+  /** Absent from a server a release behind, which is read as standard. */
+  classification?: "standard" | "restricted";
+}
+
+/** The rows of `namespace.list` one page holds at most. */
+export const ORG_NAMESPACES_LIMIT = 2000;
+
+/** POST /v1/namespace.list: the org's live namespaces, in name order, for an org admin (the
+ *  server leaves out the collections and restricted namespaces it cannot read). One page:
+ *  `truncated` says more namespaces follow it. */
+export async function listOrgNamespaces(
+  org: string,
+  opts: RequestOpts = {},
+): Promise<{ rows: OrgNamespace[]; truncated: boolean }> {
+  return post("/v1/namespace.list", { org, limit: ORG_NAMESPACES_LIMIT }, opts.signal);
+}
+
 /** Toggle whether this namespace records conversation transcripts.
  *  When disabled, conversation.append accepts calls but stores nothing. */
 export async function setConversationLogging(
@@ -1175,13 +1200,15 @@ export async function listPolicyDecisions(
 // Shape backed by /v1/cost.summary — field names mirror the backend
 // (loom.agent_cost_rollup MV). Do NOT rename here; the server controls
 // these.
-export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id";
+export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model";
 
 export interface CostRow {
   day: string | null;
   agent: string | null;
   namespace: string | null;
   user_id: string | null;
+  // Grouped by model: the model whose own cost the row books ('' = no model call).
+  model: string | null;
   operation: string;
   ops: number;
   errors: number;
@@ -1196,7 +1223,7 @@ export interface CostRow {
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
   opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[] }> {
+): Promise<{ rows: CostRow[]; total_ops: number }> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),

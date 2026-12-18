@@ -44,6 +44,7 @@ import {
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
+import { TipTarget } from "../components/ui/TipTarget";
 import { ReportMissingButton, ReportProblemButton } from "../flows/ReportProblemButton";
 import { citedLink } from "../lib/discussion";
 import { displayLink } from "../lib/displayLink";
@@ -57,6 +58,7 @@ import {
   refusedSearchControl,
 } from "../lib/errorWords";
 import { citation } from "../lib/locator";
+import { isCollectionName } from "../lib/namespace";
 import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
@@ -139,9 +141,8 @@ const LEXICAL_LABELS = [
 
 /** What ranked the vector leg of the search on screen, and why any indexed namespace was
  *  scanned (in a search of several places, with the place), then what ranked its lexical
- *  leg, then that the lexical leg's last score was a tie cut by meaning; "" for a search
- *  with neither leg and for a server that does not say. A leg a later server names as tied
- *  adds no sentence. */
+ *  leg; "" for a search with neither leg and for a server that does not say. Engine detail:
+ *  the count holds it behind a tip, for whoever asks. */
 function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
   const ranked = found.vector_methods ?? [];
   const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);
@@ -155,7 +156,6 @@ function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: strin
   return [
     methods.length ? `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.` : "",
     lexical.length ? `Lexical search method: ${andList(lexical)}.` : "",
-    found.tie_shortlisted_legs?.includes("lexical") ? TIE_LINE : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -194,17 +194,30 @@ function fromText(synced: SyncedFrom, notSyncing: boolean): string {
     .join(", ");
 }
 
-/** What a search reads: this place, or every place (how many once the places are known,
- *  and how many it leaves out). */
-function hint(everywhere: boolean, waiting: boolean, places: number, notSearched: number, tagged: boolean): string {
-  const known = everywhere && !waiting;
+/** What a search reads: this place, a collection and the collections inside it, or every
+ *  place (how many once the places are known). `notSearched`: the places it leaves out, or
+ *  the collections inside that the last answer left out. */
+function hint(
+  everywhere: boolean,
+  waiting: boolean,
+  places: number,
+  notSearched: number,
+  tagged: boolean,
+  collection: boolean,
+): string {
   const where = !everywhere
-    ? "this place"
+    ? collection
+      ? "this collection and the collections inside it"
+      : "this place"
     : waiting
       ? "every place you read"
       : `${places} place${places === 1 ? "" : "s"}`;
   const left =
-    known && notSearched > 0 ? `; ${notSearched} other place${notSearched === 1 ? " is" : "s are"} not searched` : "";
+    notSearched <= 0 || (everywhere && waiting)
+      ? ""
+      : everywhere
+        ? `; ${notSearched} other place${notSearched === 1 ? " is" : "s are"} not searched`
+        : `; ${notSearched} collection${notSearched === 1 ? "" : "s"} inside ${notSearched === 1 ? "is" : "are"} not searched`;
   // With "All of these tags" on, the list's tags narrow the search too.
   return tagged
     ? `Searches the documents in ${where} that carry every tag chosen${left}.`
@@ -224,6 +237,7 @@ export function LibraryPassages({
   everywhere = false,
   unavailable = null,
   notSearched = 0,
+  nested = false,
   placeLabel,
   navEnabled,
   knownAsOf = null,
@@ -243,6 +257,9 @@ export function LibraryPassages({
   unavailable?: string | null;
   /** Places a search everywhere leaves out (refused, past the most one read takes). */
   notSearched?: number;
+  /** The place is a collection with collections inside it the person reads: its search
+   *  reads them too. */
+  nested?: boolean;
   /** A place's name, for the hits of a search of several: each says where it is. */
   placeLabel?: (namespace: string) => string;
   /** The arrows move through the hits (off while a dialog is open). */
@@ -265,6 +282,12 @@ export function LibraryPassages({
   // sources it named answered (null: it named some and holds no live section).
   const [answer, setAnswer] = useState<(KnowledgeSearchResult & { live?: KnowledgeLive | null }) | null>(null);
   const hits = answer?.results ?? null;
+  // Each hit names its place where the answer spans several: a search everywhere, or a
+  // collection's, which reads the collections inside it.
+  const spans = [...(hits ?? []), ...(answer?.vector_index_skipped ?? [])].some(
+    (h) => h.namespace && h.namespace !== home,
+  );
+  const placeOf = everywhere || spans ? placeLabel : undefined;
   // What a report of missing knowledge says of the last response; null when that response
   // cannot be reported (none yet, it failed, it carried no request id, a record time).
   const [unfound, setUnfound] = useState<NewReportSearch | null>(null);
@@ -429,7 +452,15 @@ export function LibraryPassages({
             : found,
         );
         // The last response alone: after a page by cursor, that page's id, notes and hits.
-        if (requestId && !knownAsOf) setUnfound(searchReference(requestId, "knowledge.search", found));
+        // A report is filed in this place, and a hit's address names no namespace: a hit of a
+        // collection inside would be read as this place's document of that address.
+        if (requestId && !knownAsOf)
+          setUnfound(
+            searchReference(requestId, "knowledge.search", {
+              ...found,
+              results: found.results.filter((h) => !h.namespace || h.namespace === home),
+            }),
+          );
         else dropUnfound();
         setAsked({
           query: q,
@@ -506,7 +537,10 @@ export function LibraryPassages({
   // A partial answer with no hit blames no filter.
   const noMatchFiltered = hits?.length === 0 && asked.filtered && !partial;
   // Beside the count of the hits it ranked; a search that found none says only that.
-  const method = shown && answer ? methodText(answer, placeLabel) : "";
+  const method = shown && answer ? methodText(answer, placeOf) : "";
+  // That the lexical leg's last score was a tie cut by meaning, which says why these hits:
+  // in the count's words. A leg a later server names as tied adds nothing.
+  const tie = shown && answer?.tie_shortlisted_legs?.includes("lexical") ? `. ${TIE_LINE}` : "";
 
   // Built once per answer, not per keystroke in the field above it.
   const list = useMemo(
@@ -553,6 +587,7 @@ export function LibraryPassages({
                       from,
                       h.section,
                       said ? discussionLabel(said) : "",
+                      placeOf && h.namespace ? `in ${placeOf(h.namespace)}` : "",
                       cited,
                       matched.length ? `matched ${matched.join(", ")}` : "",
                       h.since === "changed" ? SINCE.changed.text : "",
@@ -570,9 +605,7 @@ export function LibraryPassages({
                       {from && <span className="text-text-muted">{from}</span>}
                       {h.section && <span className="text-text-muted">{h.section}</span>}
                       {said && <DiscussionCitation discussion={said} />}
-                      {placeLabel && h.namespace && (
-                        <span className="text-text-muted">in {placeLabel(h.namespace)}</span>
-                      )}
+                      {placeOf && h.namespace && <span className="text-text-muted">in {placeOf(h.namespace)}</span>}
                       {cited && <Badge size="sm" state="neutral" text={cited} />}
                       {h.since === "changed" && (
                         <Badge size="sm" state={SINCE.changed.state} text={SINCE.changed.text} />
@@ -617,6 +650,10 @@ export function LibraryPassages({
                     <span className="list-row-control">
                       <ReportProblemButton
                         place={{ org, namespace: h.namespace || home }}
+                        // A collection by its title in the role's reason; a namespace by its address.
+                        placeName={
+                          isCollectionName(h.namespace || home) ? placeLabel?.(h.namespace || home) : undefined
+                        }
                         target={{ kind: "document", uri: h.source_uri }}
                         name={name}
                         read={{ write: { kind: "document", docId: "", revision: h.revision ?? 0 } }}
@@ -629,7 +666,7 @@ export function LibraryPassages({
           })}
         </ol>
       ),
-    [hits, busy, nav, onOpen, placeLabel, org, home],
+    [hits, busy, nav, onOpen, placeOf, placeLabel, org, home],
   );
 
   return (
@@ -640,7 +677,14 @@ export function LibraryPassages({
           {!unavailable &&
             (knownAsOf
               ? "Searches the passages this place held at the time set. "
-              : `${hint(everywhere, waiting, namespaces.length + 1, notSearched, !!sent.tagsEvery?.length)} `)}
+              : `${hint(
+                  everywhere,
+                  waiting,
+                  namespaces.length + 1,
+                  everywhere ? notSearched : (answer?.namespaces_skipped?.length ?? 0),
+                  !!sent.tagsEvery?.length,
+                  nested,
+                )} `)}
           Each passage is cited by the revision it was read from and its place.
         </p>
         <form
@@ -695,7 +739,20 @@ export function LibraryPassages({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {/* In the page from the start, so a screen reader announces each new count. */}
           <p role="status" className="text-xs text-text-muted">
-            {busy && liveBusy ? "Searching live sources" : method ? `${count}. ${method}` : count}
+            {busy && liveBusy ? (
+              "Searching live sources"
+            ) : (
+              <>
+                {method ? (
+                  <TipTarget tip={method} underline>
+                    {count}
+                  </TipTarget>
+                ) : (
+                  count
+                )}
+                {tie}
+              </>
+            )}
           </p>
           {noMatchFiltered && (
             <Button
@@ -711,8 +768,9 @@ export function LibraryPassages({
             </Button>
           )}
           {/* One entry for an answer with hits and for one with none: this row is the
-              panel's empty state. A report belongs to one place, so under a search of
-              several the entry is unavailable and says why. */}
+              panel's empty state. A report belongs to one place: a collection's search,
+              the collections inside it included, is one, and under a search everywhere
+              the entry is unavailable and says why. */}
           {unfound && (
             <span ref={entryEl} className="ml-auto">
               <ReportMissingButton

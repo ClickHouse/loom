@@ -469,6 +469,9 @@ def test_every_function_that_chooses_text_or_json_reaches_the_notes() -> None:
 # The commands with no `--json`, each with what it prints of an answer's notes.
 _NO_JSON = {
     "call": "prints the answer as JSON, then the line of ignored fields",
+    "memory get": "runs as `call memory.get`",
+    "memory set": "runs as `call memory.set`",
+    "memory search": "runs as `call memory.search`",
     "login": "signs in and prints no op's answer",
     "logout": "signs out and prints no op's answer",
     "whoami": "prints the stored session as JSON",
@@ -485,6 +488,7 @@ _NO_JSON = {
     "curator reminders": "prints the row it sends, then the notes of the write",
     "copy-rule schedule": "prints the notes through cli_copy_rule._show",
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
+    "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
 }
 
@@ -526,8 +530,11 @@ _SENTENCE = "names a command in a sentence"
 _SUBJECT = "the subject of an error line"
 _LOCAL = "runs on this machine and takes no session option"
 _NO_SESSION = {
+    "cli._call": _SUBJECT,
+    "cli_default_namespace.command_name": _SUBJECT,
     "cli_docs.<module>": _SENTENCE,
     "cli_docs.need_terminal": _SUBJECT,
+    "cli_docs.resolve_document": _SUBJECT,
     "cli_git_hook.<module>": _LOCAL,
     "cli_guardrails._name": _SUBJECT,
     "cli_guardrails._rules_text": _SENTENCE,
@@ -543,6 +550,7 @@ _NO_SESSION = {
     "cli_proposals._named": _SENTENCE,
     "cli_review._review": _SENTENCE,
     "cli_skill._preview": _SENTENCE,
+    "cli_skill._session": _SUBJECT,
 }
 
 _PRINTERS = {

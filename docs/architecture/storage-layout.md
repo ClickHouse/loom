@@ -656,7 +656,9 @@ head's, and a tombstone's is a retired row at its own version, so a vector that 
 stays below it. A search's barrier waits on no `shared.publish` job: the send's insert
 leaves its unconfirmed markers, as every direct write does. A shared commit is no memory
 revision, and its erasure keeps today's rules: a user's copies are the heads its sources
-name, and the copies of the summaries the user's memories fed.
+name, and the copies of the summaries the user's memories fed. Every read of a shared copy
+by key or by namespace reads the heads (`server/memory/store/shared.py`), and the projection
+serves the scans, such as a promotion's conflict check and a read at a time field.
 
 A promotion, a definition and a demote commit the head and its job in one transaction, with
 no ClickHouse statement while it is open, and send the job's rows after the commit, and for
@@ -1321,18 +1323,18 @@ snapshot.
   `machine_identities` (a bot's name is held in one org at a time and read by name alone on
   every proof) and its `issuer` index (an exchange that names no client reads the active
   trusts of the token's issuer), the `id` index of `oauth_state` (a refresh grant is read by
-  its token's hash alone; its clients and owed revocations are under org ''), which are
-  local to one database, and the tables of the cell rather than a tenant, each keyed by what
-  identifies its row there: `signing_keys` by `kid`, `sso_links` by
+  its token's hash alone; its clients and owed revocations are under org '') and the GIN
+  indexes of `scim_users` on its addresses and subjects (the cell's SCIM users are under
+  org ''), which are local to one database, and the tables of the cell rather than a tenant,
+  each keyed by what identifies its row there: `signing_keys` by `kid`, `sso_links` by
   `(email, org, namespace)`, `instances` and `cell_heartbeats` by process, `revoked_tokens`
   by `(kind, key)`, `oauth_signin_state` by its claim key, `move_acks` by `(move, process)`,
   the singleton rows, `auth_attempts` by kind, hashed key and bucket, `auth_attempt_slots`
-  by kind, `scim_users` by its id, `carry_acks` by process, `table_moves` by move, the
-  configuration tables by their ClickHouse key (`deployment_config` by name,
-  `runtime_overrides` by `(kind, key)`, `provider_configuration` by `config_id`,
-  `embedder_calibration` by model), `analysis_secrets` and `assistant_service` by id,
-  `backfill_steps` by what it sets, `mode_step_passes` by step, `pg_migrations` by file, and
-  `cell_probe` by name.
+  by kind, `carry_acks` by process, `table_moves` by move, the configuration tables by their
+  ClickHouse key (`deployment_config` by name, `runtime_overrides` by `(kind, key)`,
+  `provider_configuration` by `config_id`, `embedder_calibration` by model),
+  `analysis_secrets` and `assistant_service` by id, `backfill_steps` by what it sets,
+  `mode_step_passes` by step, `pg_migrations` by file, and `cell_probe` by name.
 - **Identifiers.** `uuid` for ids made by writers (UUIDv7 where order helps an index),
   `bigint` for sequences and tokens. Text keys stay where they are user-chosen names
   (`memory_key`, `namespace`), with `COLLATE "C"` so ordering and equality match
@@ -1581,7 +1583,7 @@ them (`server/erasure/store/provider_copies.py`).
 | `keyring_readers`    | MT `(seen_at, process)`, TTL                            | merge into Postgres `instances.keyring_refresh_s`                                 | Coord                                    | no content                                              | 1    | one value per live process; the instance row already exists; named in `server/auth/keyring.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `service_accounts`   | RMT(version) `(org, name)`, by `org`                    | Postgres `service_accounts`, copied at the upgrade's boot                         | SoR                                      | no content                                              | 1    | read by `(org, sa_subject)` on every delegated request through a cache and by `(org, name)` on token mint; a revocation's passes read by creator or lineage, with no org, on indexes of their own; named in `server/auth/service_accounts.py`, `server/identity/app/me_service_accounts.py`                                                                                                                                                                                                                                                                                                                                                        |
 | `machine_identities` | RMT(version) `name`                                     | Postgres `machine_identities`, copied at the upgrade's boot                       | SoR                                      | no content                                              | 1    | workload trusts, read by name on token exchange and by issuer on one that names no client; keyed `(org, name)`, a name held in one org at a time; named in `server/auth/machines.py`, `server/observability/otel_probes.py`                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `scim_users`         | RMT(version) `id`                                       | Postgres `scim_users`                                                             | SoR                                      | no content                                              | 1    | deprovisioning revokes tokens: a stale read keeps access; named in `server/auth/scim.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `scim_users`         | RMT(version) `id`                                       | Postgres `scim_users`, copied at the upgrade's boot                               | SoR                                      | no content                                              | 1    | deprovisioning revokes tokens: a stale read keeps access; keyed `(org, id)`, the cell token's users under org '' with the id `scim.user_id` makes; every text stored escaped (`pg.escape_text`), so a deactivated row is kept whatever its text; read by id, by userName in any case on a column the server lower-cases, by address and in userName order, each on an index of its own that keys a text by its first 256 characters, so a userName, address or subject of any length is stored as ClickHouse stores it; kept, as ClickHouse keeps every row; named in `server/auth/scim.py`                                                        |
 | `sso_links`          | RMT(version) `(email, org, namespace)`                  | Postgres `sso_links`                                                              | SoR                                      | no content                                              | 1    | account ownership decided at sign-in by `(email, org, namespace)`; named in `server/auth/sso_links.py`, `server/identity/store/namespace_census.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `principal_groups`   | RMT(version) `(org, group_id)`                          | Postgres `principal_groups`                                                       | SoR                                      | step `groups.remove_member`                             | 1    | group membership expands grants at check time; named in `server/identity/app/scim_groups.py`, `server/erasure/store/steps_principals.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `oauth_state`        | RMT(version) `(record_type, id)`, by `record_type`, TTL | Postgres `oauth_state`, copied at the upgrade's boot                              | SoR                                      | no content                                              | 1    | registered clients, refresh grants including optional OIDC-verified email metadata (written before the token is handed out, read by the token's hash on an index of its own) and owed revocations (`revocation_owed`), keyed `(org, record_type, id)` with clients and owed revocations under org ''; what a sign-in spends once is in `oauth_signin_state`; a grant is deleted past its expiry, a client no sign-in used a day after its registration and one a sign-in used 90 days after it; the copy drops ClickHouse's `session_refresh` partition once Postgres holds it; named in `server/auth/oauth_store.py`, `server/auth/revocation.py` |
@@ -2407,6 +2409,16 @@ It empties nothing: the ClickHouse rows leave by their TTL. Every statement on t
 table refuses until the step has passed (`ready` in `server/core/mode_steps.py`). From then
 on the table is read and written in Postgres alone; ClickHouse-only keeps its table and
 paths.
+
+The step that copies `scim_users` (`copy_step` in `server/auth/scim.py`) pages from `FINAL`
+by id and copies every row under org `''`, deactivated and deleted ones too, since none
+lapses. It leaves out no erasure's scope, since no erasure reaches a SCIM user: the rows
+hold no memory content, and no org's deletion matches org `''`. It empties nothing: no build
+reads the ClickHouse rows under the Postgres authority, and they stay as the step found
+them, with no TTL. A command that reads SCIM users refuses at its entry until the step has
+passed (`require_copied` in `server/auth/scim.py`), in place of `ready` on each statement.
+From then on the table is read and written in Postgres alone; ClickHouse-only keeps its
+table and paths.
 
 ### Restores
 

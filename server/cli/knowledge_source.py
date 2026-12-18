@@ -859,7 +859,7 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
 def _record_results(args: argparse.Namespace) -> str:
     """The command that records results for a held file, in the run's namespace and on
     the run's server (`sdk_words`): a `loom call` that names no namespace writes to the
-    token's first."""
+    token's default."""
     call = ["loom", "call", "knowledge.suites.submit_results"]
     command = printed_command(
         [*call, *option("--namespace", args.namespace)],

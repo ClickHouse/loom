@@ -131,6 +131,18 @@ def test_descendants_follow_children_down() -> None:
     assert tree.height("a") == 2 and tree.height("c") == 0
 
 
+def test_below_lists_the_collections_inside_level_by_level() -> None:
+    """Fails when a collection deeper down comes before a shallower one, a level is not in
+    name order, or the walk goes past MAX_DEPTH levels or round a cycle."""
+    tree = _tree(top="", z="top", a="top", deep="a", other="", loop="loop2", loop2="loop")
+    assert tree.below("top") == ["a", "z", "deep"]
+    assert tree.below("deep") == [] and tree.below("absent") == []
+    assert tree.below("loop") == ["loop2"]
+    names = [f"c{i:02}" for i in range(12)]
+    chain = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)})
+    assert chain.below("c00") == names[1 : sharing.MAX_DEPTH + 1]
+
+
 def test_a_collection_cannot_move_under_itself() -> None:
     tree = _tree(a="", b="a", c="b")
     with pytest.raises(Exception, match="cannot hold itself"):
@@ -1415,7 +1427,13 @@ def test_an_end_user_s_search_reads_its_namespace_unless_it_asks_for_more(
         async def embed(self, text: str) -> list[float]:
             return [0.0]
 
+    async def _collection(org: str, namespace: str) -> Any:
+        scopes.append("this")
+        raise _Read
+
     monkeypatch.setattr(knowledge_search, "namespaces_to_search", _namespaces)
+    # A collection's search under `this` reads the collections inside it too.
+    monkeypatch.setattr(knowledge_search, "_collection_and_inside", _collection)
     monkeypatch.setattr(knowledge_search, "get_embedder", _Embedder)
     scope = {} if asked is None else {"namespace_scope": asked}
     query = KnowledgeSearchInput(org=ORG, namespace="col-team", query="q", **scope)

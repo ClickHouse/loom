@@ -5,12 +5,12 @@ import {
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
-  hasWriterClaim,
-  holdsAdminGrant,
+  hasOwnReach,
   isNamespaceAdmin,
+  readsOrg,
   wieldedRoles,
 } from "./role";
-import { canUpdateNamespace, restrictedMisses } from "./namespaceUpdate";
+import { canUpdateNamespace, hasWriterClaim, holdsAdminGrant, restrictedMisses } from "./namespaceUpdate";
 
 // Who sees the Admin drawer, and which claim each admin surface and /v1/admin/* route takes.
 
@@ -116,6 +116,33 @@ describe("a platform_admin the token does not wield (whoami's wielded_roles)", (
   });
 });
 
+describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim and grants)", () => {
+  const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"], reads_org: true };
+  const star: WhoAmI = { ...viewerJwt, roles: ["ADMIN"], namespaces: ["*"], reads_org: true };
+  it("takes the server's answer, whatever the roles say", () => {
+    expect(readsOrg(orgAdmin)).toBe(true);
+    expect(readsOrg(star)).toBe(true);
+    // An org admin token of org `*` holds the role and administers no org.
+    expect(readsOrg({ ...orgAdmin, org: "*", reads_org: false })).toBe(false);
+    expect(readsOrg({ ...platform, reads_org: false })).toBe(false);
+  });
+  it("falls back to the platform admin role when an older replica sends no field", () => {
+    expect(readsOrg(platform)).toBe(true);
+    expect(readsOrg({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(false);
+    expect(readsOrg(heldOnly)).toBe(false);
+  });
+  it("is never true with auth off", () => {
+    expect(readsOrg(authOff)).toBe(false);
+    expect(hasOwnReach(authOff)).toBe(false);
+  });
+  it("hasOwnReach: an org or platform admin's reach, not a `*` claim's", () => {
+    expect(hasOwnReach(orgAdmin)).toBe(true);
+    expect(hasOwnReach(platform)).toBe(true);
+    expect(hasOwnReach(star)).toBe(false);
+    expect(hasOwnReach({ ...orgAdmin, reads_org: false })).toBe(false);
+  });
+});
+
 describe("isNamespaceAdmin (the Admin drawer)", () => {
   it("is false for a viewer or writer grant", () => {
     expect(isNamespaceAdmin(viewerJwt, [row("team-a", "viewer")], "team-a")).toBe(false);
@@ -159,9 +186,12 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
       false,
     );
     expect(isNamespaceAdmin(delegated, [row("team-a", "admin")], "team-a")).toBe(false);
-    // The members dialog's rule reads a grant list: the claim alone does not open it.
-    expect(holdsAdminGrant(delegated, undefined)).toBe(false);
-    expect(holdsAdminGrant(delegated, { role: "admin", status: "active" })).toBe(true);
+    // The members dialog's rule: the claim alone does not open it, and nor does the
+    // person's admin grant where the token acts as less.
+    expect(holdsAdminGrant(delegated, undefined, null)).toBe(false);
+    expect(holdsAdminGrant(delegated, { role: "admin", status: "active" }, "admin")).toBe(true);
+    expect(holdsAdminGrant(delegated, { role: "admin", status: "active" }, "writer")).toBe(false);
+    expect(holdsAdminGrant(delegated, { role: "admin", status: "active" }, null)).toBe(false);
   });
 
   it("is true on an admin claim regardless of grants", () => {
@@ -178,12 +208,21 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
 
 describe("holdsAdminGrant (grants.* from the namespace's own grant list)", () => {
   it("is an active admin grant or an admin claim, case-insensitively", () => {
-    expect(holdsAdminGrant(writerJwt, { role: "admin", status: "active" })).toBe(true);
-    expect(holdsAdminGrant(writerJwt, { role: "admin", status: "pending" })).toBe(false);
-    expect(holdsAdminGrant(writerJwt, { role: "writer", status: "active" })).toBe(false);
-    expect(holdsAdminGrant(writerJwt, undefined)).toBe(false);
-    expect(holdsAdminGrant({ ...viewerJwt, roles: ["org_admin"] }, undefined)).toBe(true);
-    expect(holdsAdminGrant(authOff, undefined)).toBe(true);
+    expect(holdsAdminGrant(writerJwt, { role: "admin", status: "active" }, null)).toBe(true);
+    expect(holdsAdminGrant(writerJwt, { role: "admin", status: "pending" }, null)).toBe(false);
+    expect(holdsAdminGrant(writerJwt, { role: "writer", status: "active" }, null)).toBe(false);
+    expect(holdsAdminGrant(writerJwt, undefined, null)).toBe(false);
+    expect(holdsAdminGrant({ ...viewerJwt, roles: ["org_admin"] }, undefined, null)).toBe(true);
+    expect(holdsAdminGrant(authOff, undefined, null)).toBe(true);
+  });
+
+  it("takes a scoped token's own role there, which the grant list does not carry", () => {
+    const scoped: WhoAmI = { ...viewerJwt, roles: [], ns_roles: { gated: "admin", "team-a": "viewer" } };
+    // The person admins team-a; this token acts as viewer there.
+    expect(holdsAdminGrant(scoped, { role: "admin", status: "active" }, "viewer")).toBe(false);
+    expect(holdsAdminGrant(scoped, { role: "admin", status: "active" }, null)).toBe(false);
+    // A namespace the token names at admin, with no grant row of the person's.
+    expect(holdsAdminGrant(scoped, undefined, "admin")).toBe(true);
   });
 });
 

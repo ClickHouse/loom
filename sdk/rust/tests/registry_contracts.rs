@@ -8618,6 +8618,21 @@ fn erasure_request() {
         "erasure.request:census"
     );
     assert_eq!(
+        encoded["held_skipped"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:held_skipped"
+    );
+    assert_eq!(
+        encoded["waiting_on_holds"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:waiting_on_holds"
+    );
+    assert_eq!(
+        encoded["holds_partial"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:holds_partial"
+    );
+    assert_eq!(
         encoded["purge"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "erasure.request:purge"
@@ -10180,6 +10195,11 @@ fn namespace_list_mine() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["token_roles_read"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.list_mine:token_roles_read"
+    );
 }
 #[test]
 fn namespace_mark_seen() {

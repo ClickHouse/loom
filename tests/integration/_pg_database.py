@@ -36,14 +36,18 @@ def with_database(dsn: str, name: str) -> str:
     return urlunsplit(urlsplit(dsn)._replace(path=f"/{name}"))
 
 
-async def create_database(admin_dsn: str) -> tuple[str, str]:
-    """A new, empty database on `admin_dsn`'s server: its name and its DSN."""
+async def create_database(admin_dsn: str, *, locale: str = "") -> tuple[str, str]:
+    """A new, empty database on `admin_dsn`'s server, of `locale` when given: its name and
+    its DSN."""
     import asyncpg
 
     name = f"loom_it_{uuid.uuid4().hex[:10]}"
+    create = f'CREATE DATABASE "{name}"'
+    if locale:
+        create += f" LOCALE '{locale}' TEMPLATE template0"
     admin = await asyncpg.connect(admin_dsn)
     try:
-        await admin.execute(f'CREATE DATABASE "{name}"')
+        await admin.execute(create)
     finally:
         await admin.close()
     return name, with_database(admin_dsn, name)
@@ -76,15 +80,17 @@ async def _journal_partitions(conn: Any) -> None:
 
 
 @contextlib.asynccontextmanager
-async def own_database(*, journal: bool = True, threads_copied: bool = True) -> AsyncIterator[str]:
+async def own_database(
+    *, journal: bool = True, threads_copied: bool = True, locale: str = ""
+) -> AsyncIterator[str]:
     """The DSN of a new database holding every Postgres migration and, with `journal`, the
-    journal partitions a commit needs. With `threads_copied` it records the copy of
-    ClickHouse's thread rows as ended, as a booted deployment's database does, so erasure
-    steps on the thread heads run."""
+    journal partitions a commit needs, of `locale` when given. With `threads_copied` it
+    records the copy of ClickHouse's thread rows as ended, as a booted deployment's database
+    does, so erasure steps on the thread heads run."""
     dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     import asyncpg
 
-    name, target = await create_database(dsn)
+    name, target = await create_database(dsn, locale=locale)
     try:
 
         @contextlib.asynccontextmanager

@@ -1444,6 +1444,9 @@ ROUTES: dict[str, str] = {
     "/v1/me/personal_tokens.create POST": "token",
     "/v1/me/service_accounts.revoke POST": "token",
     "/v1/me/set-default-namespace POST": "token",
+    # For a `*` or org-less token it reads the caller's org only where this cell holds it
+    # (`caller_home.answers_here`), as MCP's defaults do.
+    "/v1/me/default-namespace GET": "token",
     "/v1/me/sharing-summary GET": "token",
     "/v1/operations GET": "the op catalogue",
     "/v1/task/watch GET": "named",
@@ -1771,6 +1774,7 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
     from datetime import UTC, datetime
 
     from server.observability import events
+    from server.observability.cost_accumulator import ModelCost
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", {"held"})
@@ -1791,6 +1795,13 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
             memory_key="k",
             args={"memory_key": "k"},
             kind=kind,
+            prompt_id="p-1",
+            tool_call_id="t-1",
+            bot="bot-a",
+            audience="user:u",
+            upstream_cost_usd=0.5,
+            unpriced_calls=1,
+            cost_by_model=[ModelCost("gpt-4o-mini", "llm", 1, 10, 0, 0, 5, 0.5, 1)],
         )
 
     other = events.for_this_cell(_event("beta"))
@@ -1803,6 +1814,10 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
     )
     assert other.memory_key == "" and other.args == {}
     assert other.subject == "" and other.consumer == ""
+    # The turn names the tenant's conversation and principals; the spend is the op's.
+    assert (other.prompt_id, other.tool_call_id, other.bot, other.audience) == ("", "", "", "")
+    assert [e.model for e in other.cost_by_model] == ["gpt-4o-mini"]
+    assert (other.upstream_cost_usd, other.unpriced_calls) == (0.5, 1)
     assert (other.operation, other.error_code, other.latency_ms) == ("memory.set", "WRONG_CELL", 3)
     assert events.for_this_cell(_event("held")).org == "held"
     # A worker's pass runs on the cell's own stores: its rows keep their org.
@@ -2509,8 +2524,9 @@ def test_the_mcp_pre_check_refuses_a_scim_deactivated_subject_before_the_cells_c
 def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tracker call refused by the acted-for check gets the role refusal's code, with no
-    index reason or namespace and nothing of the cell, ledgered as the caller's failure."""
+    """A tracker call refused by the acted-for check gets the role refusal's code and the
+    refused subject's reason, with no index reason or namespace and nothing of the cell,
+    ledgered as the caller's failure."""
     _scim_users(monkeypatch, [{"x": 1}])
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-acme", "numbers": [1]}
@@ -2518,7 +2534,7 @@ def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     assert answer is not None
     body = answer["result"]["structuredContent"]
     assert body["code"] == "AUTH_INSUFFICIENT"
-    assert "reason" not in body and "namespace" not in body
+    assert body["reason"] == "subject_refused" and "namespace" not in body
     assert "us-1" not in str(answer)
     assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
 

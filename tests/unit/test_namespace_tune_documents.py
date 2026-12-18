@@ -13,15 +13,18 @@ test_namespace_tune_documents_sql.py.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.embedding._provider import count_tokens
 from server.identity.api.models_namespace_tune import NamespaceTuneInput
 from server.knowledge.app import tune
 from server.knowledge.app.extractors import Service, endpoint_for
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.settings import settings
+from tests.unit.embedder_tokens import TokenEmbedder
 from tests.unit.withheld_copies import withhold
 
 SECRET = "http://user:token@pdf-extractor:8080"
@@ -54,6 +57,8 @@ class Docs:
         self.sample = [_long_sections(f"docs/{i}.md") for i in range(6)]
         self.live = 6
         self.limit: int | None = 8191
+        # The serving embedder; None: a hosted one counting with cl100k up to `limit`.
+        self.embedder: Any = None
         self.unavailable: list[dict[str, Any]] = []
         self.coverage: list[dict[str, Any]] = []
         self.services = [Service("LOOM_DOCUMENT_EXTRACTOR_URL", DEFAULT, frozenset({"markdown"}))]
@@ -100,9 +105,7 @@ class Docs:
             "endpoint_for",
             lambda fmt, media="": self.routed.get((fmt, media)) or self.routed.get(fmt, DEFAULT),
         )
-        monkeypatch.setattr(
-            tune, "_embedder", reader("embedder", lambda: ("text-embedding-3-small", self.limit))
-        )
+        monkeypatch.setattr(tune, "_embedder", reader("embedder", self._embedder))
 
         async def locate(org: str, ns: str, sha: str) -> Any:
             data = self.artifacts.get(sha)
@@ -116,6 +119,13 @@ class Docs:
         monkeypatch.setattr(settings, "knowledge_chunk_size", 1500)
         monkeypatch.setattr(settings, "knowledge_chunk_stride", 1230)
         monkeypatch.setattr(settings, "namespace_tune_document_sample", 50)
+
+    def _embedder(self) -> Any:
+        return self.embedder or SimpleNamespace(
+            model_name="text-embedding-3-small",
+            max_input_tokens=self.limit,
+            count_tokens=count_tokens,
+        )
 
 
 @pytest.fixture
@@ -258,6 +268,25 @@ async def test_inputs_over_the_limit_draft_the_largest_smaller_size_that_fits(
     assert p.preview.after.over_input_limit == 0
     assert p.preview.after.size < 1500
     assert "300-token limit" in p.rationale
+
+
+@pytest.mark.asyncio
+async def test_inputs_are_counted_by_the_embedders_own_tokenizer(docs: Docs) -> None:
+    """Fails when the sample is counted with cl100k rather than the embedder's count: a
+    run of dots is a token or two there, and a token per dot here."""
+    dotted = ("word " + "." * 20 + " ") * 60  # 1,560 characters, about 1,260 tokens here
+    docs.sample = [
+        _row(f"docs/{i}.md", "\n\n".join(f"# Part {j}\n\n{dotted}" for j in range(3)))
+        for i in range(6)
+    ]
+    docs.embedder = TokenEmbedder(limit=800)
+    out, _ = await _drafts()
+    assert out.chunking.input_token_limit == 800
+    assert out.chunking.current.max_input_tokens > 800
+    (p,) = _target(out, "settings.knowledge_chunking")
+    assert p.preview.before.over_input_limit > 0
+    assert p.preview.after.over_input_limit == 0
+    assert "token-test-embedder's 800-token limit" in p.rationale
 
 
 @pytest.mark.asyncio
@@ -578,9 +607,9 @@ async def test_each_candidate_size_is_tried_once(
     tried: list[int] = []
     measure = tune._measure
 
-    def counting(d: Any, size: int, stride: int, limit: Any) -> Any:
+    def counting(d: Any, size: int, stride: int, limit: Any, count: Any) -> Any:
         tried.append(size)
-        return measure(d, size, stride, limit)
+        return measure(d, size, stride, limit, count)
 
     monkeypatch.setattr(tune, "_measure", counting)
     monkeypatch.setattr(settings, "knowledge_chunk_size", 100)

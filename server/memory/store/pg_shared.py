@@ -21,6 +21,7 @@ A ClickHouse-only deployment has none of this.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -52,8 +53,12 @@ from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store.pg_memory import bfloat16_floats
-from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, build_embedding_row, created_month
-from server.memory.store.shared import SHARED_PERSISTED_COLS
+from server.memory.store.rows import (
+    EMBEDDING_PERSISTED_COLS,
+    SHARED_PERSISTED_COLS,
+    build_embedding_row,
+    created_month,
+)
 from server.memory.store.sql import _SEQUENTIAL
 from server.settings import settings
 
@@ -421,8 +426,10 @@ async def read_head(
     conn: Any = None,
     lock: Literal["UPDATE", "SHARE"] | None = None,
 ) -> WriterHead | None:
-    """The key's head, None when it has none; with `lock`, locked in `conn`'s
-    transaction."""
+    """The key's head, None when it has none (a key Postgres cannot store has none); with
+    `lock`, locked in `conn`'s transaction."""
+    if pg.unstorable_key([org, namespace, memory_key]):
+        return None
     sql = _HEAD + (f" FOR {lock} OF c" if lock else "")
     found = await (pg if conn is None else conn).fetchrow(sql, org, namespace, memory_key)
     head = _head(found)
@@ -579,14 +586,43 @@ def _definition_names(value: Any) -> tuple[str, list[str]]:
     )
 
 
-# The namespace's definition heads, a `definition/` key range (COLLATE "C" orders by bytes);
-# a plain row is filtered to the live definitions here, a sealed one once opened.
+# The namespace's live definition heads, a `definition/` key range (COLLATE "C" orders by
+# bytes): `tombstoned_at` and `memory_type` are never sealed.
+_LIVE_DEFINITION = (
+    "c.org = $1 AND c.namespace = $2 AND c.memory_key >= $3 AND c.memory_key < $4 "
+    "AND c.row IS NOT NULL AND c.row->>'tombstoned_at' IS NULL AND c.row->>'memory_type' = $5"
+)
 _DEFINITIONS = (
     f"SELECT c.row, {key_sql('c')} AS content_key FROM loom.shared_current c "
-    "WHERE c.org = $1 AND c.namespace = $2 AND c.memory_key >= $3 AND c.memory_key < $4 "
-    "AND c.row IS NOT NULL AND (c.row ? 'enc' OR (c.row->>'tombstoned_at' IS NULL "
-    "AND c.row->>'memory_type' = $5))"
+    f"WHERE {_LIVE_DEFINITION}"
 )
+# Their names: a plain value's `term` and `aliases`, taken out here so that no other part
+# of it leaves the store. A sealed row comes whole, to be opened, and so does one whose
+# value Postgres does not read as JSON though `json.loads` does (NaN, `\u0000`). OFFSET 0
+# keeps the planner from copying the parse into each of the four uses of `v.value`.
+_DEFINITION_NAMES = (
+    "SELECT c.memory_key, c.row->'promoted_from' AS promoted_from, "
+    "c.row->>'promoted_at' AS promoted_at, c.row->>'promotion_event' AS promotion_event, "
+    "jsonb_build_object('term', v.value->'term', 'aliases', v.value->'aliases') AS names, "
+    "CASE WHEN v.value IS NULL THEN c.row END AS row, "
+    f"CASE WHEN v.value IS NULL THEN {key_sql('c')} END AS content_key "
+    "FROM loom.shared_current c CROSS JOIN LATERAL (SELECT CASE WHEN "
+    "pg_input_is_valid(c.row->>'value', 'jsonb') THEN (c.row->>'value')::jsonb END AS value "
+    f"OFFSET 0) v WHERE {_LIVE_DEFINITION}"
+)
+
+
+def _definition_args(org: str, namespace: str) -> tuple[str, ...]:
+    end = DEFINITION_KEY_PREFIX[:-1] + chr(ord(DEFINITION_KEY_PREFIX[-1]) + 1)
+    return org, namespace, DEFINITION_KEY_PREFIX, end, DEFINITION
+
+
+def _newest_first(rows: list[dict[str, Any]]) -> None:
+    """By `promoted_at`, then `promotion_event` as text, the most recent first."""
+    rows.sort(
+        key=lambda r: (r.get("promoted_at") or datetime.min, str(r.get("promotion_event"))),
+        reverse=True,
+    )
 
 
 async def definitions(
@@ -596,30 +632,92 @@ async def definitions(
     their `term`, `aliases`, `promoted_from`, `promoted_at` and `promotion_event`, the most
     recently promoted first, at most `limit`. A namespace holds at most its ceiling of live
     definitions, which promotion keeps."""
-    end = DEFINITION_KEY_PREFIX[:-1] + chr(ord(DEFINITION_KEY_PREFIX[-1]) + 1)
     found = await (pg if conn is None else conn).fetch(
-        _DEFINITIONS, org, namespace, DEFINITION_KEY_PREFIX, end, DEFINITION
+        _DEFINITION_NAMES, *_definition_args(org, namespace)
     )
     out = []
     for r in found:
-        row = decode_row(open_row(r["row"], r["content_key"]))
-        if row.get("tombstoned_at") is not None or row.get("memory_type") != DEFINITION:
-            continue
-        term, aliases = _definition_names(row.get("value"))
+        names = r["names"]
+        if r["row"] is not None:
+            # Opening decrypts and parses the whole value: a turn of the loop before each.
+            await asyncio.sleep(0)
+            names = open_row(r["row"], r["content_key"]).get("value")
+        term, aliases = _definition_names(names)
+        promoted_at = r["promoted_at"]
         out.append(
             {
-                "memory_key": row["memory_key"],
+                "memory_key": r["memory_key"],
                 "term": term,
                 "aliases": aliases,
-                "promoted_from": list(row.get("promoted_from") or []),
-                "promoted_at": row.get("promoted_at"),
-                "promotion_event": row.get("promotion_event"),
+                "promoted_from": list(r["promoted_from"] or []),
+                "promoted_at": datetime.fromisoformat(promoted_at) if promoted_at else None,
+                "promotion_event": r["promotion_event"],
             }
         )
-    out.sort(
-        key=lambda r: (r["promoted_at"] or datetime.min, str(r["promotion_event"])), reverse=True
-    )
+    _newest_first(out)
     return out[:limit]
+
+
+async def definition_rows(org: str, namespace: str, ceiling: int) -> list[dict[str, Any]]:
+    """`shared.definition_rows` from the heads: the live shared definitions' key, `value`,
+    `promoted_from`, `promoted_at`, `promotion_event` and `total` (the count of every live
+    shared definition), the most recently promoted first, at most twice `ceiling`. Past
+    the first `ceiling` the value is ''."""
+    found = await pg.fetch(_DEFINITIONS, *_definition_args(org, namespace))
+    rows = [decode_row(open_row(r["row"], r["content_key"])) for r in found]
+    _newest_first(rows)
+    return [
+        {
+            "memory_key": row["memory_key"],
+            "value": row.get("value") if i < ceiling else "",
+            "promoted_from": list(row.get("promoted_from") or []),
+            "promoted_at": row.get("promoted_at"),
+            "promotion_event": row.get("promotion_event"),
+            "total": len(rows),
+        }
+        for i, row in enumerate(rows[: 2 * ceiling])
+    ]
+
+
+# --- Readers by key ---
+
+# The heads of one org's (namespace, memory_key) pairs ($2, $3), a tombstone included.
+_ROWS = (
+    f"SELECT c.namespace, c.memory_key, c.row, {key_sql('c')} AS content_key "
+    "FROM unnest($2::text[], $3::text[]) AS k(namespace, memory_key) "
+    "JOIN loom.shared_current c ON c.org = $1 AND c.namespace = k.namespace "
+    "AND c.memory_key = k.memory_key WHERE c.row IS NOT NULL"
+)
+# The keys among $3 whose head holds a live row: `tombstoned_at` is never sealed.
+_LIVE_KEYS = (
+    "SELECT memory_key FROM loom.shared_current WHERE org = $1 AND namespace = $2 "
+    "AND memory_key = ANY($3::text[]) AND row IS NOT NULL AND row->>'tombstoned_at' IS NULL"
+)
+
+
+async def head_rows(
+    org: str, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """The loom.shared row each of `org`'s (namespace, memory_key) `keys` holds as its head,
+    a tombstone included, by key; a key with no head (one Postgres cannot store has none)
+    is left out."""
+    named = sorted({(ns, k) for ns, k in keys if not pg.unstorable_key([org, ns, k])})
+    if not named:
+        return {}
+    found = await pg.fetch(_ROWS, org, [ns for ns, _ in named], [k for _, k in named])
+    return {
+        (r["namespace"], r["memory_key"]): decode_row(open_row(r["row"], r["content_key"]))
+        for r in found
+    }
+
+
+async def live_keys(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
+    """Those of `keys` whose head in `namespace` holds a live row."""
+    named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
+    if not named:
+        return set()
+    found = await pg.fetch(_LIVE_KEYS, org, namespace, named)
+    return {r["memory_key"] for r in found}
 
 
 # --- The boot copy ---

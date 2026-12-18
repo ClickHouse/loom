@@ -156,6 +156,20 @@ describe("LibraryCollections", () => {
     expect(screen.queryByRole("menuitem", { name: "Delete collection" })).not.toBeInTheDocument();
   });
 
+  it("tells a scoped token the role it acts as on the collection, its role there", async () => {
+    const before = useStore.getState().whoami;
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "acme", roles: [], ns_roles: { "col-plans": "viewer" } },
+    });
+    render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[0]} onPick={() => undefined} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+    const line =
+      "Needs admin on col-plans. This token acts as viewer there: its own role, and any grant it acts within there, limit it.";
+    for (const name of ["Budget…", "Regression suites"])
+      expect(await screen.findByRole("menuitem", { name })).toHaveAccessibleDescription(line);
+    useStore.setState({ whoami: before });
+  });
+
   describe("the Regression suites item", () => {
     const before = useStore.getState();
     const pick = (namespace: string) => {

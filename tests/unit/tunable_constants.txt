@@ -90,7 +90,6 @@ server/code/app/index/compaction.py::DEFAULT_POLL_S
 server/code/app/index/describe.py::_DESCRIBE_MAX_CHARS
 server/code/app/index/egress.py::MAX_TUNNELS
 server/code/app/index/embed_text.py::EMBED_MAX_CHARS
-server/code/app/index/embed_text.py::EMBED_MAX_TOKENS
 server/code/app/index/entry_lock.py::_POLL_S
 server/code/app/index/fork_upstream.py::MAX_CACHE
 server/code/app/index/fork_upstream.py::MAX_CANDIDATES

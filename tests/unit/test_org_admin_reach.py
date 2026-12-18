@@ -231,6 +231,59 @@ def test_an_org_admin_with_reach_decides_requests_on_every_namespace_with_no_adm
     assert _claim_names(_org_admin(write_namespaces=("personal",)), ORG) == ["personal"]
 
 
+_STAR = principal(Role.VIEWER, org=ORG, namespaces=("*",))
+_PLATFORM = principal(Role.PLATFORM_ADMIN, org=ORG, namespaces=("personal",), service_account=False)
+_PAST_CLAIMS = {
+    "org admin": (lambda mp: _org_admin(), True),
+    "org admin's own sign-in session": (
+        lambda mp: _org_admin(session_id="family-1", first_party=True),
+        True,
+    ),
+    "platform admin": (lambda mp: _PLATFORM, True),
+    "service account with a `*` claim": (lambda mp: _STAR, True),
+    "`*` claim in a third-party session": (lambda mp: replace(_STAR, session_id="family-1"), True),
+    "delegated `*` claim": (lambda mp: _not_own(_STAR, "delegated", mp), False),
+    "named claim": (
+        lambda mp: replace(_STAR, namespaces=("personal",), roles=(Role.ADMIN,)),
+        False,
+    ),
+    "org admin of every org": (lambda mp: _org_admin(org="*"), False),
+    **{
+        f"org admin, {authority}": (
+            lambda mp, authority=authority: _not_own(_org_admin(), authority, mp),
+            False,
+        )
+        for authority in ("scoped", "impersonated", "delegated", "third-party session")
+    },
+}
+
+
+@pytest.mark.parametrize("host", [False, True], ids=["deployment host", "org host"])
+@pytest.mark.parametrize("who", list(_PAST_CLAIMS))
+async def test_reads_past_claims_answers_as_the_gate_on_a_namespace_no_claim_names(
+    org, monkeypatch, who, host
+):
+    """whoami's `reads_org` (`context.reads_past_claims`) is what the gate answers for a
+    viewer read of a standard namespace of the token's org that its claim does not name,
+    on the deployment's host and on the org's own host, where a platform admin's token of
+    the org counts as its org admin."""
+    from server.auth import org_host
+
+    bound = org_host.bind(ORG) if host else None
+    try:
+        build, expected = _PAST_CLAIMS[who]
+        auth = build(monkeypatch)
+        try:
+            await authz.check_authorized(auth, Role.VIEWER, ORG, STANDARD)
+            admitted = True
+        except PermissionError:
+            admitted = False
+        assert (context.reads_past_claims(auth), admitted) == (expected, expected)
+    finally:
+        if bound is not None:
+            org_host.unbind(bound)
+
+
 async def test_the_default_leaves_org_admin_reach_out(org, monkeypatch):
     from server.core import grant_cache
 

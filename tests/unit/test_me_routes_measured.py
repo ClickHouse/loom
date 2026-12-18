@@ -34,6 +34,7 @@ from server.transport import http as http_transport
 _REFUSE = "X-Test-Refuse"
 
 ME_OPERATIONS = {
+    "me.default-namespace",
     "me.personal_tokens.create",
     "me.service_accounts",
     "me.service_accounts.create",

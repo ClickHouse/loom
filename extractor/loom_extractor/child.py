@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import platform
+import signal
 import site
 import struct
 import sys
@@ -31,6 +32,7 @@ from loom_extractor.source import ExtractionError, Options, extract
 
 EXIT_REFUSED = 3
 EXIT_RESOURCE_LIMIT = 4
+_PR_SET_PDEATHSIG = 1
 _PR_SET_DUMPABLE = 4
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_SECCOMP = 22
@@ -47,6 +49,16 @@ def no_new_privileges() -> None:
     """No exec from this process or its children gains privileges (setuid, file
     capabilities). Kept across fork and exec."""
     _prctl(_PR_SET_NO_NEW_PRIVS, 1, "PR_SET_NO_NEW_PRIVS")
+
+
+def die_with_parent(parent: int) -> None:
+    """Linux: this process is killed when the service that started it (`parent`)
+    ends, so it does not outlive a service killed before it could stop it: outside a
+    container, whose PID namespace would end with the service, nothing else would.
+    One whose parent is already gone exits at once."""
+    _prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, "PR_SET_PDEATHSIG")
+    if os.getppid() != parent:
+        os._exit(1)
 
 
 def no_dump() -> None:
@@ -77,6 +89,17 @@ _NO_SOCKETS = {
     ),
 }
 _X32_BIT = 0x40000000  # an x86_64 process can still call the x32 ABI's numbers
+# A process held to threads (the transcriber's model process, `no_sockets(threads_only=True)`):
+# fork and vfork (x86_64 alone has them) and a clone that starts no thread fail with EPERM;
+# clone3 passes its flags in memory a filter cannot read, so it fails with ENOSYS and glibc
+# starts each thread with clone. Execution is closed by Landlock.
+_FORKS = {"x86_64": (57, 58), "aarch64": ()}
+_CLONE = {"x86_64": 56, "aarch64": 220}
+_CLONE3 = 435
+CLONE_THREAD = 0x00010000
+_LD_W_ABS, _JEQ, _JGE, _JSET, _RET = 0x20, 0x15, 0x35, 0x45, 0x06
+_ALLOW, _KILL = 0x7FFF0000, 0x80000000
+_EPERM, _ENOSYS = 0x00050000 | errno.EPERM, 0x00050000 | errno.ENOSYS
 
 
 def _bpf(code: int, k: int, jt: int = 0, jf: int = 0) -> bytes:
@@ -91,31 +114,42 @@ def socket_filter(machine: str) -> tuple[int, tuple[int, ...]]:
     return _NO_SOCKETS[machine]
 
 
-def no_sockets() -> None:
+def filter_program(machine: str, *, threads_only: bool = False) -> bytes:
+    """The classic-BPF program `no_sockets` installs on `machine`: another
+    architecture's numbers kill the process, each refused call (and on x86_64
+    every x32 number) answers EPERM, and with `threads_only` fork, vfork and a
+    clone without CLONE_THREAD answer EPERM and clone3 ENOSYS; the rest is allowed."""
+    arch, calls = socket_filter(machine)
+    prog = [_bpf(_LD_W_ABS, 4), _bpf(_JEQ, arch, 1, 0), _bpf(_RET, _KILL), _bpf(_LD_W_ABS, 0)]
+    # Each check returns its answer when it matches, else skips that return.
+    if machine == "x86_64":
+        prog += [_bpf(_JGE, _X32_BIT, 0, 1), _bpf(_RET, _EPERM)]
+    refused = list(calls) + (list(_FORKS[machine]) if threads_only else [])
+    for nr in refused:
+        prog += [_bpf(_JEQ, nr, 0, 1), _bpf(_RET, _EPERM)]
+    if threads_only:
+        prog += [_bpf(_JEQ, _CLONE3, 0, 1), _bpf(_RET, _ENOSYS)]
+        # clone: its first argument's low word holds the flags.
+        prog += [
+            _bpf(_JEQ, _CLONE[machine], 0, 3),
+            _bpf(_LD_W_ABS, 16),
+            _bpf(_JSET, CLONE_THREAD, 1, 0),
+            _bpf(_RET, _EPERM),
+        ]
+    return b"".join([*prog, _bpf(_RET, _ALLOW)])
+
+
+def no_sockets(*, threads_only: bool = False) -> None:
     """A seccomp filter on this process and all it starts: making a socket, using
     ptrace or process_vm_* on another process, or any System V IPC fails with
     EPERM, so an extraction a hostile source has taken over reaches no address, the
-    Loom server on its network included, and no other process's memory. Needs
+    Loom server on its network included, and no other process's memory. With
+    `threads_only` it may start threads and no process (`filter_program`). Needs
     no-new-privileges (set first) and no privilege. Another architecture refuses to
     extract."""
-    machine = platform.machine()
-    arch, calls = socket_filter(machine)
-    ld_w_abs, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06
-    # Each check jumps to deny when it matches, else on to the next one.
-    checks = [(jge, _X32_BIT)] if machine == "x86_64" else []
-    checks += [(jeq, nr) for nr in calls]
-    # [0 load arch] [1 arch?] [2 load nr] [3.. checks] [allow] [deny] [kill]
-    allow = 3 + len(checks)
-    deny, kill = allow + 1, allow + 2
-    prog = [_bpf(ld_w_abs, 4), _bpf(jeq, arch, 0, kill - 2), _bpf(ld_w_abs, 0)]
-    prog += [_bpf(op, k, deny - (3 + i) - 1, 0) for i, (op, k) in enumerate(checks)]
-    prog += [
-        _bpf(ret, 0x7FFF0000),  # SECCOMP_RET_ALLOW
-        _bpf(ret, 0x00050000 | errno.EPERM),  # SECCOMP_RET_ERRNO
-        _bpf(ret, 0x80000000),  # SECCOMP_RET_KILL_PROCESS
-    ]
-    filters = ctypes.create_string_buffer(b"".join(prog))
-    fprog = struct.pack("@HP", len(prog), ctypes.addressof(filters))  # struct sock_fprog
+    program = filter_program(platform.machine(), threads_only=threads_only)
+    filters = ctypes.create_string_buffer(program)
+    fprog = struct.pack("@HP", len(program) // 8, ctypes.addressof(filters))  # struct sock_fprog
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, ctypes.c_char_p(fprog), 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_SECCOMP) failed")
@@ -142,6 +176,14 @@ def import_roots(pythonpath: str) -> set[str]:
     return module_roots(pythonpath) | {p for p in prefixes if os.path.isdir(p)}
 
 
+def home_dir() -> str:
+    """This user's home directory from the password database, symbolic links resolved
+    (Linux and macOS)."""
+    import pwd
+
+    return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+
+
 def read_roots(private: str = "") -> list[str]:
     """The `import_roots` this child reads. A directory at or above the home
     directory would open all of it again, so none is, nor one inside `private`. On
@@ -151,11 +193,8 @@ def read_roots(private: str = "") -> list[str]:
     (`__main__.refuse_unconfinable`)."""
     if sys.platform == "win32":
         raise OSError("a Windows parser reads from its AppContainer runtime")
-    import pwd
-
-    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
     inside = os.path.realpath(private) if private else ""
-    closed = [home] + ([inside] if inside and sys.platform != "darwin" else [])
+    closed = [home_dir()] + ([inside] if inside and sys.platform != "darwin" else [])
     return sorted(
         r
         for r in import_roots(os.environ.get("PYTHONPATH", ""))
@@ -330,10 +369,17 @@ def restrict_reads(roots: list[str]) -> None:
         os.close(ruleset)
 
 
-def confine(private: str = "") -> None:
-    """On Linux: no-new-privileges, non-dumpable, with a `private` directory the
-    Landlock read allowlist (`restrict_reads`), and the socket filter; on macOS the
-    Seatbelt profile. On Windows verify the AppContainer before reading stdin."""
+def confine(
+    private: str = "",
+    *,
+    landlock: bool = False,
+    reads: tuple[str, ...] = (),
+    threads_only: bool = False,
+) -> None:
+    """On Linux: no-new-privileges, non-dumpable, with a `private` directory or
+    `landlock` the Landlock read allowlist (`restrict_reads`, `reads` added to its
+    roots), and the socket filter (`no_sockets`, `threads_only` passed on); on macOS
+    the Seatbelt profile. On Windows verify the AppContainer before reading stdin."""
     if sys.platform == "win32":
         from loom_extractor.windows_job import check_container
 
@@ -348,12 +394,14 @@ def confine(private: str = "") -> None:
         )
     no_new_privileges()
     no_dump()
-    if private:
-        restrict_reads(read_roots(private) + list(LINUX_READS))
-    no_sockets()
+    if private or landlock:
+        restrict_reads(read_roots(private) + list(LINUX_READS) + list(reads))
+    no_sockets(threads_only=threads_only)
 
 
-def _limit(memory_bytes: int, cpu_s: int) -> None:
+def limit(memory_bytes: int, cpu_s: int, *, nproc: bool = True) -> None:
+    """This process's resource limits: its address space (Linux), CPU seconds,
+    no file written and no core dump, and with `nproc` no process or thread."""
     if sys.platform == "win32":
         raise OSError("a Windows parser requires a job before it starts")
     import resource
@@ -367,7 +415,8 @@ def _limit(memory_bytes: int, cpu_s: int) -> None:
     # No process of its own, and on Linux no thread (the kernel holds every user to it
     # but root and CAP_SYS_RESOURCE or CAP_SYS_ADMIN; macOS counts no threads here):
     # nothing a parser starts outlives its extraction.
-    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+    if nproc:
+        resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
 
 
 def _refuse(code: str, message: str) -> int:
@@ -396,7 +445,7 @@ def main(argv: list[str]) -> int:
     limits = json.loads(argv[1])
     confine(limits.get("private_dir", ""))
     if sys.platform != "win32":  # The Windows job sets both before process creation.
-        _limit(limits["memory_bytes"], limits["cpu_s"])
+        limit(limits["memory_bytes"], limits["cpu_s"])
     elif limits.get("probe"):
         return _probe(limits["private_dir"])
     ocr.configure(**limits["ocr"])
