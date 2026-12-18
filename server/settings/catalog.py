@@ -3675,8 +3675,8 @@ class MemorySettings(BaseModel):
         default=300.0, ge=0
     )
     # Suggest kinds and links for the rows coding captures write, for a person to accept or
-    # reject; off writes no job, runs no pass, and the suggestion list says off.
-    memory_link_suggestions_enabled: Annotated[bool, LIVE] = True
+    # reject; off (the default) writes no job, runs no pass, and the suggestion list says off.
+    memory_link_suggestions_enabled: Annotated[bool, LIVE] = False
     # Seconds the suggestion worker waits after a pass; at least 1.
     memory_link_suggestions_interval_seconds: float = Field(default=15.0, ge=1.0)
     # Seconds a suggestion pass may run before the supervisor abandons it; under the

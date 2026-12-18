@@ -240,8 +240,8 @@ def _lacking_kinds(s: _Shown) -> list[tuple[MemoryRow, str]]:
 
 def _said_by(r: Mapping[str, Any], me: str | None) -> tuple[str, bool]:
     """Who said the rows a suggestion rests on, and whether it was the caller: the caller
-    when the caller's session captured them, else the first capture's writer; nobody when
-    the assistant alone said them."""
+    when the caller's session captured them, else, of the capture writers it keeps, the
+    one who asked for it least recently; nobody when the assistant alone said them."""
     owners = list(r["owners"])
     if r["said_by"] == "assistant" or not owners:
         return "", False
@@ -946,8 +946,8 @@ def model_missing() -> str | None:
     return None
 
 
-def cap_args(*, fail_open: bool) -> dict[str, Any]:
-    """The cost cap every check of the pass reads (`budget.namespace_over_cap`): its own
+def cap_args() -> dict[str, Any]:
+    """The cost cap every check of the pass reads (`server.observability.budget`): its own
     spend against `memory_link_suggestions_cap_share` of the namespace's daily cap, the
     namespace's whole spend against the rest of the cap, which the pass leaves to every
     other caller, and, with no cap, its own spend against
@@ -958,7 +958,6 @@ def cap_args(*, fail_open: bool) -> dict[str, Any]:
         "share": share,
         "reserve": share,
         "fallback_cap": float(settings.memory_link_suggestions_fallback_cap_usd),
-        "fail_open": fail_open,
     }
 
 
@@ -966,14 +965,14 @@ async def paused_reason(org: str, namespace: str) -> str | None:
     """Why the pass makes no suggestions in the namespace: `off` (the setting off, no key
     for the model, or the namespace's switch off) or `cost_cap` (the pass's cap reached);
     None when it makes them. A failed cost read reads as not capped, so the notice does
-    not flap with the read."""
+    not flap with that read; a failed switch read reads off, as the capture's gate does."""
     from server.observability.budget import namespace_over_cap
 
     if not settings.memory_link_suggestions_enabled or model_missing():
         return "off"
     if not await LINK_SUGGESTIONS.on(org, namespace):
         return "off"
-    if await namespace_over_cap(org, namespace, **cap_args(fail_open=True)):
+    if await namespace_over_cap(org, namespace, **cap_args()):
         return "cost_cap"
     return None
 
@@ -1097,7 +1096,9 @@ async def _new_rows(job: Job, scope: ReadFilters) -> tuple[list[domain.PromptRow
     """The job's rows a prompt may show, in job order, read by id inside `scope`: served
     or held for review, neither `high` nor session-scoped, and each with the readers of
     the first; with how many were left out for their readers (`audience`)."""
-    heads = await heads_in_scope(job.org, job.namespace, job.memory_ids, scope)
+    # In sequence: the job is due as soon as the capture wrote its rows, which a replica
+    # may not have yet, or may serve at an adopted row's earlier revision.
+    heads = await heads_in_scope(job.org, job.namespace, job.memory_ids, scope, strong=True)
     kept: list[MemoryRow] = []
     drops: Counter[str] = Counter()
     for mid in job.memory_ids:

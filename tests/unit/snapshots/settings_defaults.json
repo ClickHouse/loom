@@ -994,7 +994,7 @@
  "memory_instructions_locate_max_rows_to_read": 10000000,
  "memory_link_suggestions_cap_share": 0.25,
  "memory_link_suggestions_concurrency": 4,
- "memory_link_suggestions_enabled": true,
+ "memory_link_suggestions_enabled": false,
  "memory_link_suggestions_fallback_cap_usd": 0.25,
  "memory_link_suggestions_interval_seconds": 15.0,
  "memory_link_suggestions_max_pass_seconds": 120.0,

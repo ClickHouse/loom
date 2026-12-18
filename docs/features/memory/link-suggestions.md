@@ -16,7 +16,9 @@ model and its cost, and the switches.
 
 ## When suggestions are made
 
-A capture from a coding plugin's session (`source:claude-code`, `source:codex` or
+Suggestions are off by default: a deployment turns them on with
+`LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED=true` ([switches](#switches)). Once on, a capture
+from a coding plugin's session (`source:claude-code`, `source:codex` or
 `source:cursor`) that wrote or adopted at least one memory writes one suggestion job once
 its memories are stored. The job holds the memories' ids, the capture's repository, branch,
 lineage and workstream tags, and the read scope of the token that sent the capture, never
@@ -64,11 +66,12 @@ one of five relations:
 | `refutes`      | refutes    | any memory                                        | a hypothesis                          |
 | `tests`        | tests      | an experiment                                     | a hypothesis                          |
 
-A memory's kind is its stored kind, else the kind the same reply suggests for it. A
-planned experiment has no outcome yet, so it may only test a hypothesis: a `supports` or
-`refutes` link from it is left out. `refutes` is evidence, never a conflict: once a
-person accepts it, a done experiment's `refutes` link sets the hypothesis to `refuted`,
-and each memory that rests on the hypothesis gets a `refuted` note
+A memory's kind is its stored kind, else the kind the same reply suggests for it, else a
+kind suggested for it that waits for review. A planned experiment has no outcome yet, so
+it may only test a hypothesis: a `supports` or `refutes` link from it is left out.
+`refutes` is evidence, never a conflict: once a person accepts it, a done experiment's
+`refutes` link sets the hypothesis to `refuted`, and each memory that rests on the
+hypothesis gets a `refuted` note
 ([decisions that rest on assumptions](../tasks-and-decisions.md#decisions-that-rest-on-assumptions)).
 
 Each link quotes the new memory's own words, which the reviewer reads, and every
@@ -128,8 +131,8 @@ and also once the namespace's whole spend reaches the rest of the cap, which it 
 every other caller. A namespace whose other spend nears its cap gets no suggestions that
 day, even with the pass's own share unspent. With no cap, the pass stops once its own
 spend reaches `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` ($0.25), about 25 calls a
-day. A spend read that fails skips the call. A capture whose job waits past its day ends
-unanswered.
+day. A spend read that fails makes no call and leaves the job waiting for the next pass.
+A capture whose job waits past its day ends unanswered.
 
 Every `memory.suggestions` answer carries `paused_reason`: `off` when suggestions are
 switched off or there is no key for the model, `cost_cap` when the pass's cap is reached,
@@ -140,14 +143,14 @@ and null when suggestions are being made.
 - The namespace's `link_suggestions` switch, set by an administrator:
   `loom namespace set <ns> link_suggestions=false --apply`
   ([namespace settings](../namespaces-and-sharing.md)). Off, its captures write no job.
-- `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`, for the deployment. Off, no capture writes a job
-  and no pass runs. The setting is live.
+- `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`, for the deployment, off by default. Off, no
+  capture writes a job and no pass runs. The setting is live.
 
 ## Settings
 
 | Setting                                         | Default       | What it does                                                                          |
 | ----------------------------------------------- | ------------- | ------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`          | `true`        | Make suggestions for coding captures; live.                                           |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`          | `false`       | Make suggestions for coding captures; off by default; live.                           |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`            | `gpt-6.1-sol` | The model the pass calls; without its provider key the pass is off.                   |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_INTERVAL_SECONDS` | `15`          | Seconds the worker waits after a pass.                                                |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_MAX_PASS_SECONDS` | `120`         | Seconds a pass may run; under the 180 seconds a job is claimed for.                   |

@@ -1,18 +1,22 @@
 """The suggestion worker's pass: idle while the pass is off or its model has no key; jobs of
 an org not active on the cell never read; a job of a namespace over the pass's cap, or of
-an org whose model calls are off, ended skipped; a claim read back before the call, and a
-lost one left alone; a hold leaving the job owed with no attempt spent; an error backing
-off until the attempts run out; one cost event per job run; stale jobs ended."""
+an org whose model calls are off, ended skipped, and one whose spend cannot be read left
+owed; a job read again before any write, and one erased or taken since the due read left
+alone; a claim read back before the call, and a lost one left alone; a hold leaving the
+job owed with no attempt spent until it ends; an error backing off from the failure until
+the attempts run out, a pass cut mid-call included; one job's error never stopping
+another; one cost event per job run; stale jobs ended."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.core import org_registry
+from server.core.errors import ModelCallRefused
 from server.llm import customer
 from server.memory.app import link_suggestions as suggestions
 from server.memory.domain import link_suggestions as domain
@@ -21,6 +25,7 @@ from server.memory.workers import link_suggestions as worker
 from server.observability import budget, events
 from server.settings import settings
 from server.workers import cost_event
+from server.workers.holds import hold_seconds
 
 AT = datetime(2026, 12, 1, 9, 0, 0)
 
@@ -59,8 +64,14 @@ class Queue:
         self.versions: list[dict[str, Any]] = list(rows)
         self.due_reads: list[dict[str, Any]] = []
         self.stale: list[dict[str, Any]] = []
+        # Claimed by another replica right after this pass's claim.
         self.lost: set[str] = set()
+        # Erased by a user erasure right after the due read.
         self.erased: set[str] = set()
+        # Moved on (ended or claimed by another pass) right after the due read.
+        self.moved: set[str] = set()
+        # Whose writes raise.
+        self.failing: set[str] = set()
 
     def current(self, cid: str) -> dict[str, Any] | None:
         mine = [v for v in self.versions if v["capture_id"] == cid]
@@ -87,37 +98,45 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def due_jobs(*, limit: int, exclude_orgs: list[str], now: datetime, **_: Any):
         q.due_reads.append({"exclude_orgs": exclude_orgs, "limit": limit})
-        return [
-            q.current(v["capture_id"])
+        due = [
+            v
             for v in q.versions
             if v["version"] == q.current(v["capture_id"])["version"]  # type: ignore[index]
             and v["org"] not in exclude_orgs
-            and v["state"] == "owed"
+            and v["state"] in ("owed", "running")
         ]
+        q.versions = [v for v in q.versions if v["capture_id"] not in q.erased]
+        return due
 
     async def stale_jobs(*, now: datetime, **_: Any) -> list[dict[str, Any]]:
         return list(q.stale)
 
     async def put_jobs(rows: list[dict[str, Any]], **_: Any) -> None:
+        if q.failing & {r["capture_id"] for r in rows}:
+            raise ConnectionError("insert")
         q.versions.extend(rows)
 
     async def job(org: str, ns: str, cid: str, **_: Any) -> dict[str, Any] | None:
-        if cid in q.erased:
-            return None
         current = q.current(cid)
-        if cid in q.lost and current is not None:
+        if current is not None and (
+            cid in q.moved or (cid in q.lost and current["state"] == "running")
+        ):
             return current | {"version": current["version"] + 1}
         return current
 
     async def work_refused() -> list[str] | None:
         return seen["refused"]
 
-    async def namespaces_over_cap(pairs: Any, **kw: Any) -> dict[tuple[str, str], bool]:
+    async def namespaces_over_share(pairs: Any, **kw: Any) -> dict[tuple[str, str], bool]:
         seen["cap_args"].append(kw)
+        if seen["over"] is None:
+            raise ConnectionError("spend read")
         return {p: seen["over"].get(p, False) for p in pairs}
 
-    async def namespace_over_cap(org: str, ns: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, ns: str, **kw: Any) -> bool:
         seen["cap_args"].append(kw)
+        if seen["over_one"] is None:
+            raise ConnectionError("spend read")
         return bool(seen["over_one"])
 
     async def switched_off_orgs() -> frozenset[str]:
@@ -125,6 +144,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def run_job(job: Any) -> suggestions.JobOutcome:
         seen["run"].append(job)
+        await asyncio.sleep(seen.get("call_s", 0))
         outcome = seen["outcome"]
         if isinstance(outcome, BaseException):
             raise outcome
@@ -137,8 +157,8 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(store, "job", job)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: org not in refused)
-    monkeypatch.setattr(budget, "namespaces_over_cap", namespaces_over_cap)
-    monkeypatch.setattr(budget, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(budget, "namespaces_over_share", namespaces_over_share)
+    monkeypatch.setattr(budget, "operation_over_share", operation_over_share)
     monkeypatch.setattr(customer, "switched_off_orgs", switched_off_orgs)
     monkeypatch.setattr(suggestions, "model_missing", lambda: None)
     monkeypatch.setattr(suggestions, "run_job", run_job)
@@ -201,8 +221,11 @@ def test_capped_namespace_jobs_skip(wired: dict[str, Any]) -> None:
     assert wired["q"].current("c2")["skip_reason"] == "capped"
     assert {j.capture_id for j in wired["run"]} == {"c1", "c3"}
     assert out["capped_namespaces"] == 1 and out["skipped"] == 1
-    assert all(kw == suggestions.cap_args(fail_open=False) for kw in wired["cap_args"][:1])
-    assert all(kw["operation"] == suggestions.OPERATION for kw in wired["cap_args"])
+    first, *each = wired["cap_args"]
+    assert first == suggestions.cap_args()
+    assert each and all(
+        kw == suggestions.cap_args() | {"user_id": "-", "serve": "uncached"} for kw in each
+    )
 
 
 def test_cap_reached_mid_pass_skips_before_the_call(wired: dict[str, Any]) -> None:
@@ -210,6 +233,21 @@ def test_cap_reached_mid_pass_skips_before_the_call(wired: dict[str, Any]) -> No
     run_pass()
     assert wired["run"] == []
     assert wired["q"].current("c1")["skip_reason"] == "capped"
+
+
+def test_an_unread_spend_leaves_the_jobs_owed(wired: dict[str, Any]) -> None:
+    """Fails when a spend read that fails ends a job, as a reached cap does, or costs a
+    call: the batch read's failure ends the pass, a job's own read leaves that job."""
+    q = wired["q"]
+    before = list(q.versions)
+    wired["over"] = None
+    with pytest.raises(ConnectionError):
+        run_pass()
+    assert q.versions == before
+    wired["over"], wired["over_one"] = {}, None
+    out = run_pass()
+    assert q.versions == before and wired["run"] == []
+    assert (out["done"], out["skipped"], out["failed"]) == (0, 0, 0)
 
 
 def test_model_calls_off_skip(wired: dict[str, Any]) -> None:
@@ -222,12 +260,24 @@ def test_model_calls_off_skip(wired: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("hold", [*customer.HOLDS, *customer.GROUP_HOLDS])
 def test_holds_leave_owed_without_attempt(wired: dict[str, Any], hold: type[Exception]) -> None:
-    """Fails when a held call spends an attempt, or leaves the job other than owed and due."""
-    wired["outcome"] = hold("held")
+    """Fails when a held call spends an attempt, or leaves the job other than owed and due
+    once its hold ends."""
+    wired["outcome"] = held = hold("held")
     run_pass()
     current = wired["q"].current("c1")
     assert (current["state"], current["attempts"]) == ("owed", 0)
-    assert current["lease_until"] <= wired["q"].written("c1")[0]["updated_at"]
+    wait = current["lease_until"] - current["updated_at"]
+    assert wait == timedelta(seconds=hold_seconds(held))
+
+
+def test_a_refused_call_waits_its_cooldown(wired: dict[str, Any]) -> None:
+    """Fails when a job the gateway refused for ten minutes is due before then: each
+    pickup would pay for the embeddings and searches again."""
+    wired["outcome"] = ModelCallRefused("refused", hold_s=600.0)
+    run_pass()
+    current = wired["q"].current("c1")
+    assert (current["state"], current["attempts"]) == ("owed", 0)
+    assert current["lease_until"] - current["updated_at"] == timedelta(minutes=10)
 
 
 def test_transient_error_backs_off_then_fails(wired: dict[str, Any]) -> None:
@@ -236,7 +286,8 @@ def test_transient_error_backs_off_then_fails(wired: dict[str, Any]) -> None:
     run_pass()
     current = wired["q"].current("c1")
     assert (current["state"], current["attempts"]) == ("owed", 1)
-    assert current["lease_until"] > wired["q"].written("c1")[0]["updated_at"]
+    # Counted from the failure, not from the start of the pass.
+    assert current["lease_until"] - current["updated_at"] == domain.BACKOFF
     # The fake due read takes an owed job whatever its lease.
     for _ in range(domain.MAX_ATTEMPTS - 1):
         run_pass()
@@ -252,19 +303,69 @@ def test_job_failed_ends_at_once(wired: dict[str, Any]) -> None:
     assert out["failed"] == 3
 
 
+def test_a_job_cut_mid_call_out_of_attempts_fails_without_a_call(
+    wired: dict[str, Any],
+) -> None:
+    """Fails when a job left running by a cut pass, its attempts spent, is paid for again."""
+    q = wired["q"]
+    q.versions.append(
+        store.job_version(
+            store.Job.from_row(q.current("c1")),
+            now=AT,
+            state="running",
+            attempts=domain.MAX_ATTEMPTS,
+            lease_until=AT,
+        )
+    )
+    out = run_pass()
+    assert "c1" not in {j.capture_id for j in wired["run"]}
+    current = q.current("c1")
+    assert (current["state"], current["skip_reason"]) == ("failed", "error")
+    assert out["failed"] == 1
+
+
 def test_claim_lost_skips(wired: dict[str, Any]) -> None:
     """Fails when a job another replica claimed since the read is run here too."""
     wired["q"].lost = {"c1"}
     run_pass()
+    assert wired["q"].written("c1")[0]["state"] == "running"
     assert "c1" not in {j.capture_id for j in wired["run"]}
 
 
 def test_lost_job_is_a_lost_claim(wired: dict[str, Any]) -> None:
-    """Fails when a job erased since the due read costs a call or an error."""
-    wired["q"].erased = {"c1"}
+    """Fails when a job erased since the due read costs a call or an error, or is written
+    back with the erased person's principals."""
+    q = wired["q"]
+    q.erased = {"c1"}
     out = run_pass()
     assert "c1" not in {j.capture_id for j in wired["run"]}
+    assert [v for v in q.versions if v["capture_id"] == "c1"] == []
     assert out["failed"] == 0
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_a_job_moved_on_since_the_due_read_is_not_written(
+    wired: dict[str, Any], over: bool
+) -> None:
+    """Fails when a job another pass ended or claimed since the due read is claimed or
+    ended again here."""
+    q = wired["q"]
+    q.moved = {"c1"}
+    wired["over"] = {("acme", "team"): over}
+    run_pass()
+    assert q.written("c1") == []
+    assert "c1" not in {j.capture_id for j in wired["run"]}
+
+
+def test_one_jobs_write_error_leaves_the_others(wired: dict[str, Any]) -> None:
+    """Fails when a job whose claim cannot be written cancels the calls of the jobs in
+    flight beside it."""
+    wired["q"].failing = {"c1"}
+    wired["call_s"] = 0.05
+    out = run_pass()
+    assert {j.capture_id for j in wired["run"]} == {"c2", "c3"}
+    assert out["done"] == 2
+    assert [wired["q"].current(c)["state"] for c in ("c2", "c3")] == ["done", "done"]
 
 
 def test_cost_event_per_job(wired: dict[str, Any]) -> None:

@@ -4298,8 +4298,9 @@ settings:
   # memory_conflict_resolver_recheck_idle_seconds: 300.0
 
   # Suggest kinds and links for the rows coding captures write, for a person to accept
-  # or reject; off writes no job, runs no pass, and the suggestion list says off. [live]
-  # memory_link_suggestions_enabled: true
+  # or reject; off (the default) writes no job, runs no pass, and the suggestion list
+  # says off. [live]
+  # memory_link_suggestions_enabled: false
 
   # Seconds the suggestion worker waits after a pass; at least 1. [restart]
   # memory_link_suggestions_interval_seconds: 15.0

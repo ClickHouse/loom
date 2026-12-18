@@ -1348,7 +1348,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_ATTEMPTS` | `int` | `3` | live | Times a row is judged and left owed (a flagged peer the answer leaves out, an error after the call) before it is stamped, errored: each is a paid call. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_PAUSE_AFTER_STOP_SECONDS` | `float` | `300.0` | live | Seconds the resolver waits after a pass the model, the locks or a provider outage stopped, and a namespace whose rows got the same refusal row after row waits alone. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_RECHECK_IDLE_SECONDS` | `float` | `300.0` | live | Seconds before the re-check of unjudged `conflicted` rows runs again once its read came back short; the read scans every `conflicted` row. |
-| `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED` | `bool` | `True` | live | Suggest kinds and links for the rows coding captures write, for a person to accept or reject; off writes no job, runs no pass, and the suggestion list says off. |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED` | `bool` | `False` | live | Suggest kinds and links for the rows coding captures write, for a person to accept or reject; off (the default) writes no job, runs no pass, and the suggestion list says off. |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_INTERVAL_SECONDS` | `float` | `15.0` |  | Seconds the suggestion worker waits after a pass; at least 1. |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_MAX_PASS_SECONDS` | `float` | `120.0` |  | Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s lease a job is claimed for, so no other pass takes a job this one still runs. |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_CONCURRENCY` | `int` | `4` | live | Model calls a suggestion pass makes at once. |

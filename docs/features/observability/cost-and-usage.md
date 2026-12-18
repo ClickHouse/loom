@@ -164,9 +164,8 @@ callers skip their paid step, or refuse where noted:
 
 Callers not in the table do not check the cap, for example embeddings in direct
 `memory.set` and search requests, and deferred extraction. The guard defaults to
-**fail-open**: a failed spend read counts as under the cap. The conflict resolver, the
-link suggestion pass, knowledge gaps, query history, document source sync and the
-definition drafting step
+**fail-open**: a failed spend read counts as under the cap. The conflict resolver,
+knowledge gaps, query history, document source sync and the definition drafting step
 that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead
 fail closed: a failed spend read skips that model work.
 
@@ -175,7 +174,8 @@ The link suggestion pass checks its own share of the cap
 it skips its call once its own spend reaches its share or the namespace's spend reaches
 the rest of the cap, and, in an uncapped namespace, once its own spend reaches
 `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD`
-([link suggestions](../memory/link-suggestions.md#model-and-cost)).
+([link suggestions](../memory/link-suggestions.md#model-and-cost)). A failed spend read
+makes no call either, but is not a reached cap: the job waits for the next pass.
 
 The native assistant checks its own share of the cap (`LOOM_ASSISTANT_BUDGET_SHARE`)
 instead. It refuses a question with a retry hint once its share or the namespace's whole

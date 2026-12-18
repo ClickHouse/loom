@@ -270,11 +270,14 @@ def pending_row(
     now: datetime,
 ) -> dict[str, Any]:
     """A suggestion `job`'s call made, pending: every column set. A refresh of a stored
-    one (`previous`) keeps its partition key `first_seen_at` and its owners, adding the
-    job's, and never brings its removal forward."""
+    one (`previous`) keeps its partition key `first_seen_at` and its owners, the job's
+    moved to the end, and never brings its removal forward."""
     memory, target = proposed.memory, proposed.target
     expires_at = now + EXPIRY
-    owners = [*(previous["owners"] if previous else []), job.owner]
+    # Newest last, so the cut at MAX_OWNERS drops whoever asked for it least recently.
+    owners = [o for o in (previous["owners"] if previous else []) if o and o != job.owner]
+    if job.owner:
+        owners.append(job.owner)
     return {
         "org": job.org,
         "namespace": job.namespace,
@@ -300,7 +303,7 @@ def pending_row(
         "reason": proposed.reason,
         "quote": proposed.quote,
         "said_by": proposed.said_by,
-        "owners": list(dict.fromkeys(o for o in owners if o))[-MAX_OWNERS:],
+        "owners": owners[-MAX_OWNERS:],
         "capture_id": job.capture_id,
         "workstream": workstream_of(job.line_tags),
         "held": int(memory.held),

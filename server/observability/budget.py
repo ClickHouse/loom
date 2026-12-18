@@ -21,7 +21,8 @@ for a while, and for a second no read in line either.
 Fail-open: any error in the budget read returns False (not over cap) so a
 transient ClickHouse blip never silently halts a worker; a caller that spends in the
 background (the conflict resolver) passes `fail_open=False`, reads uncached, and a
-failed read is over.
+failed read is over. `operation_over_share` and `namespaces_over_share` raise instead,
+for a caller that answers an unreadable spend apart from a spent one.
 """
 
 from __future__ import annotations
@@ -194,8 +195,6 @@ async def namespaces_over_cap(
     *,
     operation: str = "",
     share: float = 1.0,
-    reserve: float = 0.0,
-    fallback_cap: float = 0.0,
     fail_open: bool = True,
     ch: Any | None = None,
 ) -> dict[tuple[str, str], bool]:
@@ -205,21 +204,11 @@ async def namespaces_over_cap(
     entity extractor asks once per pass for the namespaces of the rows it is
     about to extract, instead of two point reads per namespace. With `operation`, a
     namespace is also over once that operation's own spend reaches `share` of the cap
-    (a worker held to its part of the cap), once the namespace's whole spend reaches the
-    `reserve` it keeps for the callers without a share, and, uncapped, once the
-    operation's own spend reaches `fallback_cap` (`BudgetSnapshot.over`). On a read
-    error every pair reads `not fail_open`, as the single form does."""
+    (a worker held to its part of the cap). On a read error every pair reads
+    `not fail_open`, as the single form does."""
     wanted = sorted({(str(o), str(n)) for o, n in pairs})
-    if not wanted:
-        return {}
     try:
-        read = await _read(wanted, users="none", ch=ch)
-        return {
-            pair: _snapshot(entry, operation, "").over(
-                "", operation, share, reserve=reserve, fallback_cap=fallback_cap
-            )
-            for pair, entry in read.items()
-        }
+        return await namespaces_over_share(wanted, operation=operation, share=share, ch=ch)
     except Exception:
         log.warning(
             "budget guard failed for %d namespaces (%s)",
@@ -228,6 +217,32 @@ async def namespaces_over_cap(
             exc_info=True,
         )
         return dict.fromkeys(wanted, not fail_open)
+
+
+async def namespaces_over_share(
+    pairs: Iterable[tuple[str, str]],
+    *,
+    operation: str = "",
+    share: float = 1.0,
+    reserve: float = 0.0,
+    fallback_cap: float = 0.0,
+    ch: Any | None = None,
+) -> dict[tuple[str, str], bool]:
+    """`namespaces_over_cap` with no choice made for a failed read: it raises, for a
+    caller that answers an unreadable spend apart from a spent one. With `operation`, a
+    namespace is also over once the namespace's whole spend reaches the `reserve` it keeps
+    for the callers without a share, and, uncapped, once the operation's own spend
+    reaches `fallback_cap` (`BudgetSnapshot.over`)."""
+    wanted = sorted({(str(o), str(n)) for o, n in pairs})
+    if not wanted:
+        return {}
+    read = await _read(wanted, users="none", ch=ch)
+    return {
+        pair: _snapshot(entry, operation, "").over(
+            "", operation, share, reserve=reserve, fallback_cap=fallback_cap
+        )
+        for pair, entry in read.items()
+    }
 
 
 def effective_cap(ns_cap: Any) -> tuple[float, Literal["namespace", "global", "uncapped"]]:
@@ -547,15 +562,15 @@ async def namespace_over_cap(
     `fail_open=False` (a background spender, which reads uncached so it sees the spend
     it has flushed)."""
     try:
-        snapshot = await budget_snapshot(
+        return await operation_over_share(
             org,
             namespace,
             operation=operation,
+            share=share,
+            reserve=reserve,
+            fallback_cap=fallback_cap,
             user_id=user_id,
             serve="stale" if fail_open else "uncached",
-        )
-        return snapshot.over(
-            named_user(user_id), operation, share, reserve=reserve, fallback_cap=fallback_cap
         )
     except BudgetUnread:
         pass  # its read failed a moment ago, and was logged then
@@ -573,13 +588,26 @@ async def namespace_over_cap(
 
 
 async def operation_over_share(
-    org: str, namespace: str, *, operation: str = "", share: float = 1.0, user_id: str = ""
+    org: str,
+    namespace: str,
+    *,
+    operation: str = "",
+    share: float = 1.0,
+    reserve: float = 0.0,
+    fallback_cap: float = 0.0,
+    user_id: str = "",
+    serve: Literal["fresh", "stale", "uncached"] = "fresh",
 ) -> bool:
     """`namespace_over_cap` with no choice made for a failed read: it raises, for a
-    caller that answers an unreadable spend apart from a spent one. Only a fresh entry
-    answers it."""
-    snapshot = await budget_snapshot(org, namespace, operation=operation, user_id=user_id)
-    return snapshot.over(named_user(user_id), operation, share)
+    caller that answers an unreadable spend apart from a spent one. A fresh entry answers
+    it, unless `serve` says otherwise (`budget_snapshot`): a background spender reads
+    `uncached`, so it sees the spend it has flushed."""
+    snapshot = await budget_snapshot(
+        org, namespace, operation=operation, user_id=user_id, serve=serve
+    )
+    return snapshot.over(
+        named_user(user_id), operation, share, reserve=reserve, fallback_cap=fallback_cap
+    )
 
 
 async def namespace_budget_ratio(org: str, namespace: str, *, user_id: str = "") -> float:

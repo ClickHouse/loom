@@ -134,6 +134,8 @@ class World:
     drops: list[tuple[str, int]] = field(default_factory=list)
     searches: list[SearchQuery] = field(default_factory=list)
     embeds: list[list[str]] = field(default_factory=list)
+    # Whether each read of rows by id was made in sequence.
+    strong_reads: list[bool] = field(default_factory=list)
     llm: _Replies = field(default_factory=lambda: _Replies([]))
 
 
@@ -153,7 +155,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World(rows=[N1, N2, S1, S2])
     texts: list[str] = []
 
-    async def heads_by_ids(org: str, ns: str, ids: list[str], **_: Any) -> dict[str, MemoryRow]:
+    async def heads_by_ids(
+        org: str, ns: str, ids: list[str], *, strong: bool = False, **_: Any
+    ) -> dict[str, MemoryRow]:
+        w.strong_reads.append(strong)
         return {r.memory_id: r for r in w.rows if r.memory_id in ids}
 
     async def get_many_by_keys(identity: Any, keys: list[str], *, scope: ReadFilters, **_: Any):
@@ -281,12 +286,15 @@ def test_job_of_only_high_rows_skips_with_no_call(world: World) -> None:
 
 
 def test_new_rows_read_by_id(world: World) -> None:
-    """Fails when another identity's newer row at the same key answers for the job's row."""
+    """Fails when another identity's newer row at the same key answers for the job's row,
+    or when the rows are read other than in sequence: the job is due as soon as the
+    capture wrote them, and a replica that lacks them would end it `no_rows`."""
     world.rows.append(row("m9", N1.memory_key, "Bo's newer text at the same key.", user_id="bo"))
     world.near = {N1.value: [(S1.memory_key, 0.2)]}
     world.llm.replies = [(reply(), "")]
     run(job("m1"))
     assert N1.value in prompt(world) and "Bo's newer text" not in prompt(world)
+    assert world.strong_reads == [True]
 
 
 def test_new_rows_of_two_audiences_keep_the_first(world: World) -> None:

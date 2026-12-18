@@ -5,9 +5,9 @@ The capture's job is written in this process as the capture pipeline writes it, 
 pass runs here too, reading only this test's org; the rows are written, listed and decided
 on the server, against the same ClickHouse. A rejected pair is not suggested again by a
 later capture, a held row's suggestions go when the row is rejected in review, a namespace
-switched off writes no job, and one accept of a journey's suggestions refutes the
-hypothesis and notes the decision resting on it. The prompt holds only rows every reader
-of its new rows can read.
+switched off writes no job, the pass's own spend stops it at its share of the namespace's
+cap, and one accept of a journey's suggestions refutes the hypothesis and notes the
+decision resting on it. The prompt holds only rows every reader of its new rows can read.
 
 Needs LOOM_BASE_URL and the server's ClickHouse (LOOM_CH_HOST)."""
 
@@ -23,6 +23,7 @@ import httpx
 import pytest
 
 from server.llm.client import LLMResult
+from server.memory.api.models_suggestions import MemorySuggestionsInput
 from server.memory.app import link_suggestions as suggestions
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import link_suggestions as domain
@@ -69,6 +70,8 @@ class _Model:
     def __init__(self) -> None:
         self.prompts: list[str] = []
         self.answer: Callable[[_Prompt], dict[str, Any]] = lambda _p: {"kinds": [], "links": []}
+        # USD each call bills, as a provider's reply would.
+        self.charge = 0.0
 
     async def complete(
         self,
@@ -78,6 +81,10 @@ class _Model:
         response_format: dict[str, Any] | None = None,
     ) -> LLMResult:
         self.prompts.append(user)
+        if self.charge:
+            from server.observability import cost_accumulator
+
+            cost_accumulator.report_charge(self.model, self.charge)
         text = json.dumps(self.answer(_Prompt(user)))
         return LLMResult(
             text=text,
@@ -393,6 +400,43 @@ async def test_switch_off_writes_no_job(ns: _Ns, model: _Model) -> None:
             params=params,
         )
     assert int(jobs["n"]) == 0
+
+
+async def test_cost_cap_pauses(ns: _Ns, model: _Model) -> None:
+    """The pass's own spend, billed as `worker.link_suggestions`, reaches its share of the
+    namespace's cap: the next capture's job ends skipped `capped` with no call, and a page
+    and a count of `memory.suggestions` say `cost_cap`. Fails when the cost events and the
+    cap read name the pass's spend apart. The answers are read in this process, where the
+    scripted model stands in for the pinned one: the server under test has no key for it."""
+    from server.memory.app.suggestions_ops import handle_memory_suggestions
+
+    await ns.call("namespace.register", owner_email="ops@example.test", daily_cost_cap_usd=0.40)
+    await ns.call(
+        "hypothesis.record", agent=AGENT, memory_key="hyp:cache", name="cache", claim=HYP_CLAIM
+    )
+    await ns.set("bench/run", RUN_TEXT)
+    rows = await ns.rows("bench/run", "hyp:cache")
+    # Past the pass's share of the cap, 0.25 of 0.40, and short of the whole cap.
+    model.charge = 0.20
+    first = await ns.capture(rows["bench/run"])
+    assert (first["done"], first["skipped"]) == (1, 0), first
+    second = await ns.capture(rows["bench/run"])
+    assert (second["done"], second["skipped"]) == (0, 1), second
+    assert len(model.prompts) == 1
+    asked = {"org": ns.org, "namespace": ns.namespace}
+    async with _in_process.stores() as ch:
+        jobs = await ch.query_all(
+            "SELECT state, skip_reason FROM loom.memory_suggestion_jobs FINAL"
+            " WHERE org = {org:String} AND namespace = {namespace:String}",
+            params=asked,
+        )
+        page = await handle_memory_suggestions(MemorySuggestionsInput(**asked))
+        count = await handle_memory_suggestions(MemorySuggestionsInput(**asked, count_only=True))
+    assert sorted((j["state"], j["skip_reason"]) for j in jobs) == [
+        ("done", ""),
+        ("skipped", "capped"),
+    ]
+    assert (page.paused_reason, count.paused_reason) == ("cost_cap", "cost_cap")
 
 
 DECISION = {

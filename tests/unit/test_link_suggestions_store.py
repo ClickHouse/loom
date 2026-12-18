@@ -138,6 +138,33 @@ def test_suggestion_version_keeps_first_seen_at() -> None:
     assert new["version"] > stored["version"]
 
 
+def _end(label: str, key: str) -> domain.PromptRow:
+    return domain.PromptRow(label, key, f"id-{key}", "a" * 64, key, "", "", "", "", "", "-", "s-1", False)  # fmt: skip
+
+
+def test_a_refresh_moves_its_owner_last_and_drops_the_least_recent() -> None:
+    """Fails when an owner already listed who asks again keeps an old place: once the list
+    holds MAX_OWNERS, the next new owner would cut the one who just asked."""
+    owners = [f"human:o{i}" for i in range(domain.MAX_OWNERS)]
+    link = domain.Proposed(
+        "link", _end("N1", "auth/login"), _end("S1", "auth/tokens"), "depends_on",
+        "auth/login", "auth/tokens", "", "", "login reads the tokens", "login needs", "user",
+    )  # fmt: skip
+
+    def refresh(previous: list[str], owner: str) -> list[str]:
+        job = store.Job.from_row(job_row(owner=owner))
+        row = store.pending_row(
+            job, link, fingerprint=FP, previous=suggestion(owners=previous), model="m", now=NOW
+        )
+        return list(row["owners"])
+
+    again = refresh(owners, owners[0])
+    assert again == [*owners[1:], owners[0]]
+    assert refresh(again, "human:new") == [*owners[2:], owners[0], "human:new"]
+    assert refresh(["human:a", "human:b"], "human:a") == ["human:b", "human:a"]
+    assert refresh(["human:a"], "") == ["human:a"]
+
+
 def test_job_version_keeps_enqueued_at() -> None:
     job = store.Job.from_row(job_row())
     later = NOW + timedelta(days=2)

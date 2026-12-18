@@ -3315,7 +3315,7 @@ The flow has three tables ([storage layout](storage-layout.md)):
    text. The capture pipeline's bulk-write step runs the write's body unchanged, then the
    enqueue, so a capture that only adopted rows still writes a job and the extraction path
    is the same with suggestions on or off. The gate, cheapest check first: the deployment
-   setting, a coding plugin's source tag, a declared source class, a session, a written or
+   setting (off by default), a coding plugin's source tag, a declared source class, a session, a written or
    adopted row, every live replica on the tables' migration, a key for the pinned model,
    the namespace's switch and a read scope that resolves. The setting, the source tag and
    the rows, which stop almost every capture outside a coding session, are counted by
@@ -3324,14 +3324,18 @@ The flow has three tables ([storage layout](storage-layout.md)):
    fails the capture: a failed write notes `job_not_enqueued` in `degraded`.
 2. **The pass.** The leader's `link_suggestions` worker
    (`server/memory/workers/link_suggestions.py`) reads up to 32 jobs of the last day that
-   are owed or whose lease ran out, and ends older ones `skipped`/`stale`. It claims a job
-   by writing it `running` with a 180-second lease and one more attempt, then reads it back
-   and runs it only when its own version is the newest, so two replicas seldom pay for one
-   job. A job whose namespace is over the pass's cap, or whose org's model calls are off,
-   ends `skipped`. A customer hold leaves it owed with its attempt given back; a reply with
-   nothing usable, or a stored read scope that does not replay, ends it `failed`; any other
-   error leaves it owed after a 30-second backoff per attempt, until its third attempt
-   fails. Each claimed job emits its own cost event.
+   are owed or whose lease ran out, and ends older ones `skipped`/`stale`. A job out of
+   attempts, as a pass cut mid-call leaves one, ends `failed`; one whose namespace is over
+   the pass's cap, or whose org's model calls are off, ends `skipped`. Before it writes a
+   job, the pass reads it again in sequence and leaves it when it is gone or has a newer
+   version, so a job a user erasure deleted since the due read is not written back. It
+   claims a job by writing it `running` with a 180-second lease and one more attempt, then
+   reads it back and runs it only when its own version is the newest, so two replicas
+   seldom pay for one job. A customer hold leaves it owed with its attempt given back
+   until the hold ends; a reply with nothing usable, or a stored read scope that does not
+   replay, ends it `failed`; any other error leaves it owed for 30 seconds per attempt
+   from the failure, until its third attempt fails. Each claimed job emits its own cost
+   event, and one job's error never cancels another's call.
 3. **The suggestions.** `link_suggestions.run_job` runs as the capture's writer, under the
    read scope the job stored, and bills that writer. It reads the new rows by id (served or
    held for review, neither `high` nor session-scoped, each with the readers of the first),
@@ -3353,16 +3357,19 @@ The flow has three tables ([storage layout](storage-layout.md)):
    `loom.memory_suggestion_rejections`, which the pass reads by primary key.
 
 **The cap.** The pass is the namespace's lowest-priority spender. Every check of it, the
-`paused_reason` of `memory.suggestions` included, passes the same arguments to
-`budget.namespace_over_cap` (`link_suggestions.cap_args`): over when its own spend
+`paused_reason` of `memory.suggestions` included, passes the same arguments
+(`link_suggestions.cap_args`): over when its own spend
 (operation `worker.link_suggestions`) reaches `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE` of
 the namespace's daily cap, when the namespace's whole spend reaches the rest of the cap
 (`reserve`), or, with no cap, when its own spend reaches
 `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` (`fallback_cap`). Both keywords default to
-0, so every other caller reads as before. The pass reads the cap fail-closed, once for all
-due namespaces and again before each call, after flushing the costs of the calls already
-made, since the calls in flight at once can cross it together; `paused_reason` reads it
-fail-open, so the notice does not flap with a failed read.
+0, so every other caller reads as before. The pass reads the cap once for all due
+namespaces (`budget.namespaces_over_share`) and again before each call
+(`budget.operation_over_share`, uncached), after flushing the costs of the calls already
+made, since the calls in flight at once can cross it together. Both raise on a failed
+read, which is no reached cap: the first ends the pass and the second leaves its job, both
+owed for the next pass, with no call made. `paused_reason` reads it fail-open
+(`budget.namespace_over_cap`), so the notice does not flap with a failed read.
 
 **The fleet.** No job is written until every live replica runs the tables' migration
 (`instances.every_live_replica_at`): an older replica's erasure has no step for them

@@ -14,7 +14,7 @@ import time
 from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import org_registry
@@ -27,6 +27,7 @@ from server.memory.store import link_suggestions as store
 from server.memory.store.link_suggestions import Job
 from server.settings import settings
 from server.workers import pass_context
+from server.workers.holds import hold_seconds
 from server.workers.status import log_pass_errors, record_pass
 
 log = logging.getLogger(__name__)
@@ -75,24 +76,60 @@ async def _sweep_stale(p: _Pass) -> None:
     p.counts["skipped"] += len(ended)
 
 
+async def _skip(p: _Pass, job: Job) -> tuple[domain.JobState, str] | None:
+    """How a due job ends without a call, or None when it is called: out of attempts (a
+    pass cut mid-call spends one too), its namespace over the pass's cap, or its org's
+    model calls off. The cap is read again here, as the jobs in flight at once can cross
+    it together, after the calls finished so far are flushed. A failed read raises: an
+    unread spend is no reached cap, and the job waits for the next pass."""
+    from server.observability.budget import operation_over_share
+    from server.observability.events import get_emitter
+
+    if job.attempts >= domain.MAX_ATTEMPTS:
+        return "failed", "error"
+    if p.over.get((job.org, job.namespace)):
+        return "skipped", "capped"
+    if job.org in p.off:
+        return "skipped", "model_calls_off"
+    await get_emitter().flush_now()
+    if await operation_over_share(
+        job.org,
+        job.namespace,
+        **suggestions.cap_args(),
+        user_id=job.user_id,
+        serve="uncached",
+    ):
+        return "skipped", "capped"
+    return None
+
+
+async def _owe(job: Job, wait: timedelta, **changes: Any) -> None:
+    """Leave `job` owed again, due `wait` from now."""
+    now = naive_utc_now()
+    await store.put_jobs(
+        [store.job_version(job, now=now, state="owed", lease_until=now + wait, **changes)]
+    )
+
+
 async def _run_one(p: _Pass, row: Mapping[str, Any]) -> None:
-    """Claim one due job, read the claim back, and run it, unless its org is not active,
-    its namespace is over the pass's cap or its org's model calls are off. A hold leaves
-    it owed with no attempt spent; an error leaves it owed after a backoff, until its
+    """Run one due job unless its org is not active or it ends without a call (`_skip`):
+    read it again, claim it, read the claim back, then call. A hold leaves it owed with no
+    attempt spent until the hold ends; an error leaves it owed after a backoff, until its
     attempts run out."""
     from server.observability import cost_accumulator
-    from server.observability.budget import namespace_over_cap
-    from server.observability.events import get_emitter
     from server.workers.cost_event import emit_worker_cost_event_for
 
     job = Job.from_row(row)
     if not org_registry.takes_work(job.org, p.inactive):
         return
-    if p.over.get((job.org, job.namespace)):
-        await _end(p, job, "skipped", "capped")
-        return
-    if job.org in p.off:
-        await _end(p, job, "skipped", "model_calls_off")
+    ended = await _skip(p, job)
+    # Read last before any write: the insert of a job a user erasure deleted since the due
+    # read would bring it back, with the erased person's principals.
+    current = await store.job(job.org, job.namespace, job.capture_id)
+    if current is None or current["version"] != job.version:
+        return  # erased, or taken by another pass, since the due read
+    if ended:
+        await _end(p, job, *ended)
         return
     claimed_row = store.job_version(
         job,
@@ -104,21 +141,13 @@ async def _run_one(p: _Pass, row: Mapping[str, Any]) -> None:
     await store.put_jobs([claimed_row])
     current = await store.job(job.org, job.namespace, job.capture_id)
     if current is None or current["version"] != claimed_row["version"]:
-        return  # erased since the read, or another replica claimed it
+        return  # another replica claimed it between the two reads
     claimed = Job.from_row(claimed_row)
     started = time.monotonic()
     # Each job's call bills its own namespace, which the cap reads. The job runs in its
     # own task, so the accumulator is this job's alone.
     cost_accumulator.begin_op()
     try:
-        # Read before every call: the jobs in flight at once can cross the cap together.
-        # The calls finished so far are flushed first, so the read sees them.
-        await get_emitter().flush_now()
-        if await namespace_over_cap(
-            job.org, job.namespace, **suggestions.cap_args(fail_open=False), user_id=job.user_id
-        ):
-            await _end(p, claimed, "skipped", "capped")
-            return
         outcome = await suggestions.run_job(claimed)
         await _end(
             p,
@@ -131,12 +160,9 @@ async def _run_one(p: _Pass, row: Mapping[str, Any]) -> None:
             model=outcome.model,
         )
         p.counts["suggested"] += outcome.n
-    except (*customer.HOLDS, *customer.GROUP_HOLDS):
-        # Held: owed again at once, the attempt given back.
-        again = store.job_version(
-            claimed, now=naive_utc_now(), state="owed", attempts=job.attempts, lease_until=p.now
-        )
-        await store.put_jobs([again])
+    except (*customer.HOLDS, *customer.GROUP_HOLDS) as e:
+        # Held: the attempt given back, and not taken again before the hold ends.
+        await _owe(claimed, timedelta(seconds=hold_seconds(e)), attempts=job.attempts)
     except suggestions.JobFailed as e:
         await _end(p, claimed, "failed", e.reason)
     except Exception as e:  # noqa: BLE001 — one job's failure must not stop the pass
@@ -144,16 +170,7 @@ async def _run_one(p: _Pass, row: Mapping[str, Any]) -> None:
         if claimed.attempts >= domain.MAX_ATTEMPTS:
             await _end(p, claimed, "failed", "error")
         else:
-            await store.put_jobs(
-                [
-                    store.job_version(
-                        claimed,
-                        now=naive_utc_now(),
-                        state="owed",
-                        lease_until=p.now + domain.BACKOFF * claimed.attempts,
-                    )
-                ]
-            )
+            await _owe(claimed, domain.BACKOFF * claimed.attempts)
     finally:
         emit_worker_cost_event_for(
             org=job.org,
@@ -173,7 +190,7 @@ def _idle(p: _Pass, rec: Any) -> dict[str, Any]:
 
 
 async def run_pass() -> dict[str, Any]:
-    from server.observability.budget import namespaces_over_cap
+    from server.observability.budget import namespaces_over_share
 
     set_query_tag(f"worker.{NAME}")
     p = _Pass()
@@ -191,17 +208,22 @@ async def run_pass() -> dict[str, Any]:
         if not jobs:
             return _idle(p, rec)
         pairs = sorted({(str(j["org"]), str(j["namespace"])) for j in jobs})
-        p.over = await namespaces_over_cap(pairs, **suggestions.cap_args(fail_open=False))
+        # A failed read ends the pass: every job stays owed for the next one.
+        p.over = await namespaces_over_share(pairs, **suggestions.cap_args())
         p.counts["capped_namespaces"] = sum(p.over.values())
         p.off = await customer.switched_off_orgs()
         slots = asyncio.Semaphore(int(settings.memory_link_suggestions_concurrency))
 
         async def guarded(row: Mapping[str, Any]) -> None:
             async with slots:
-                await _run_one(p, row)
+                try:
+                    await _run_one(p, row)
+                except Exception as e:  # noqa: BLE001 — one job's error must not cancel the others' paid calls
+                    p.errors.append(
+                        f"{row['namespace']}/{row['capture_id']}: {type(e).__name__}: {e}"
+                    )
 
-        # A task group: whatever escapes a job cancels the others and waits for them, so the
-        # pass never ends while a job still writes.
+        # The group waits for every job, so the pass never ends while one still writes.
         async with asyncio.TaskGroup() as group:
             for row in jobs:
                 group.create_task(guarded(row))
