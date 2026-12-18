@@ -930,4 +930,16 @@ test("a checkout is asked about at most eight repositories, origin, upstream and
     kept.map((c) => c.via),
     ["origin", "upstream", "remote:a2", "remote:a3", "remote:a4", "remote:a5", "remote:a6", "remote:a8"],
   );
+
+  // An entry is counted in characters as the server counts them: one outside
+  // the BMP is one. The remote is written to the config file, so no shell
+  // carries the characters.
+  const wide = ["\u{1d400}".repeat(half - 1), "\u{1d400}".repeat(half)];
+  assert.equal(wide.join("/").length, 2 * BOUNDS.lookup_entry_chars - 1);
+  const wideDir = checkout([]);
+  fs.appendFileSync(path.join(wideDir, ".git", "config"), `[remote "origin"]\n\turl = ${url(...wide)}\n`);
+  assert.deepEqual(
+    checkoutRemotes(wideDir, NO_OVERRIDE).map((c) => c.stated),
+    [wide.join("/")],
+  );
 });
