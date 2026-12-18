@@ -546,7 +546,9 @@ hits = await bot.published_only(await bot.knowledge.search("install"))
   name defaults to its address. `pub.write(op, body, part=...)` writes a part through
   any idempotent op that is not read-only, and a `knowledge.add` or `knowledge.upsert`
   body gets the tag too. Each returns a `PartResult`: the part's name, op and digest,
-  for a document its address, `doc_id` and `revision`, and `replayed`.
+  for a document its address, `doc_id` and `revision`, and `replayed`. Two parts
+  cannot write one address, and no part writes the marker's address: such a write
+  raises `ValueError` and sends nothing.
 - Each part is sent with the `Idempotency-Key` `pub:<id>:` followed by 32 hex
   characters of a hash of the namespace and the part's name, so a part sent again
   after a timeout, a crash or a re-run is stored once and answers what it answered
@@ -558,11 +560,14 @@ hits = await bot.published_only(await bot.knowledge.search("install"))
   `PublicationSet`. A clean exit from the `async with` block completes the set; an
   exception leaves it without a marker. `complete()` raises `ValueError` with no part
   written or a write in flight, and `PublicationError` (`.part`, `.outcome`) when a
-  part's last write raised or a document part was held as a `draft` or refused as a
-  `conflict`; write that part again, then complete.
+  part's last write raised (`failed`) or a document part was held as a `draft` or
+  refused as a `conflict`. Write a `failed` part again, then complete. The server
+  replays a `draft` or `conflict` answer to the part's key for 24 hours, so that set
+  takes a new publication id.
 - `await pub.read()` returns the set, or None unless the marker exists and every
-  document part is live at the revision the manifest names. A refused or failed read
-  raises: None always means the set is absent.
+  document part is live at the revision the manifest names. It reads each document
+  part with `knowledge.get`, which answers the part's whole text. A refused or failed
+  read raises: None always means the set is absent.
 - `await bot.published_only(hits, namespace=...)` returns the hits less each one
   tagged `publication:<id>` whose set has no marker at `publication/<id>`, or whose
   revision is not the manifest's. Untagged hits pass, and a hit may be a `SearchHit`

@@ -22,6 +22,7 @@
  */
 
 import type { Agent, Body } from "./agent.js";
+import type { OpInput } from "./client.js";
 import { classed, LoomError } from "./errors.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import type { RetryOverride } from "./retry.js";
@@ -89,7 +90,9 @@ export type AddOptions = { part?: string; title?: string; tags?: string[]; metad
 /**
  * The publication cannot be completed: a part was not stored live (its `outcome` is `draft`,
  * `conflict` or `unknown`), or its last write threw (`failed`). `part` names it, `""` for the
- * marker. Write the part again, then call `complete()` again.
+ * marker. Write a `failed` part again, then call `complete()` again. Any other outcome is an
+ * answer the server keeps under the part's key and replays for 24 hours, so that set takes a
+ * new publication id.
  */
 export class PublicationError extends LoomError {
   constructor(
@@ -178,6 +181,10 @@ export function defaultMarkerUri(publicationId: string): string {
   return `publication/${publicationId}`;
 }
 
+// A write's answer, read field by field.
+type Answer = CallResult<Record<string, unknown>>;
+
+/** A marker as a reader found it: its revision and the parts its manifest lists. */
 type Marker = { revision: number; parts: PartResult[] };
 
 /** One publication of an Agent: see the module doc. */
@@ -185,9 +192,10 @@ export class Publication {
   readonly namespace: string;
   readonly markerUri: string;
   private readonly tag: string;
-  // Every part name a write started, the parts that landed, and the op of each part whose
-  // last write failed.
+  // Every part name a write started, the part that writes each document address, the parts
+  // that landed, and the outcome of each part whose last write failed.
   private readonly names = new Set<string>();
+  private readonly addresses = new Map<string, string>();
   private readonly parts = new Map<string, PartResult>();
   private readonly failed = new Map<string, string>();
   private inFlight = 0;
@@ -229,31 +237,33 @@ export class Publication {
    * namespace. A document op's body gets the tag `publication:<id>`.
    *
    * Rejects with a `LoomError` of category `input` before anything is sent for another op, a
-   * part name that is empty or longer than 512 characters, a part past the 256th, or a write
-   * after `complete()`; with `PublicationError` when a document write answered `draft` or
-   * `conflict`; with `IdempotentConflict` when the part was sent before with another body;
-   * with any error of the call itself.
+   * part name that is empty or longer than 512 characters, a part past the 256th, a document
+   * part at the marker's address or at one another part writes, or a write after `complete()`;
+   * with `PublicationError` when a document write answered `draft` or `conflict`; with
+   * `IdempotentConflict` when the part was sent before with another body; with any error of the
+   * call itself.
    */
   async write(op: string, body: Record<string, unknown>, opts: { part: string }): Promise<PartResult> {
     const spec = OP_BY_NAME[op as OpName];
     if (!spec?.idempotent || spec.readOnly)
       throw misuse(`${op}: a publication part goes through an idempotent write op`);
     const sent = { ...body };
-    const sha256 = DOCUMENT_OPS.includes(op) ? await this.tagged(sent) : await bodySha256(sent);
+    const content = DOCUMENT_OPS.includes(op) ? this.tagged(sent) : undefined;
     const { part } = opts;
-    this.reserve(part);
-    const key = await idempotencyKey("part", this.publicationId, this.namespace, part);
-    let res: CallResult<Record<string, unknown>>;
+    // Claimed and counted before the first await: a complete() called from here on refuses.
+    this.reserve(part, content === undefined ? undefined : (sent.source_uri as string));
     this.inFlight++;
+    let result: PartResult;
     try {
-      res = await this.send(op, sent, key);
+      const sha256 = await (content === undefined ? bodySha256(sent) : contentSha256(content));
+      const key = await idempotencyKey("part", this.publicationId, this.namespace, part);
+      result = landed(op, part, sha256, sent, await this.send(op, sent, key));
     } catch (e) {
-      this.failed.set(part, op);
+      this.failed.set(part, e instanceof PublicationError ? e.outcome : "failed");
       throw e;
     } finally {
       this.inFlight--;
     }
-    const result = this.landed(op, part, sha256, sent, res);
     this.parts.set(part, result);
     this.failed.delete(part);
     this.agent.client.transport.log.info(
@@ -265,20 +275,21 @@ export class Publication {
   /**
    * Write the marker once every part has landed, and return the set; a second call returns it
    * again. Rejects with a `LoomError` of category `input` before anything is sent when no part
-   * was written or a part write is in flight, and with `PublicationError` when a part's last
-   * write failed or the marker was not stored.
+   * was written or a part write is in flight, and with `PublicationError` naming the part, and
+   * its outcome, whose last write threw or was not stored, or the marker's outcome.
    */
   async complete(): Promise<PublicationSet> {
     if (this.done) return this.done;
     if (this.names.size === 0) throw misuse("a publication is completed after its parts are written");
     if (this.inFlight > 0) throw misuse("a part write is in flight: await it before complete()");
-    const [failed] = this.failed.keys();
-    if (failed !== undefined) throw new PublicationError(failed, "failed");
+    const [failed] = this.failed;
+    if (failed !== undefined) throw new PublicationError(...failed);
     const parts = [...this.parts.values()].sort((a, b) => byCodePoint(a.part, b.part));
-    const key = await idempotencyKey("marker", this.publicationId, this.namespace, "");
+    // Sealed before the first await: a write started from here on is refused.
     this.sealing = true;
-    let res: CallResult<Record<string, unknown>>;
+    let res: Answer;
     try {
+      const key = await idempotencyKey("marker", this.publicationId, this.namespace, "");
       res = await this.send("knowledge.add", this.markerBody(parts), key);
     } finally {
       this.sealing = false;
@@ -299,8 +310,9 @@ export class Publication {
   /**
    * The set as readers see it: null unless the marker exists, its manifest is one for this
    * publication and namespace, and every document part is live at the revision the manifest
-   * names. An error of a read rejects: a caller that cannot read the marker is never answered
-   * null.
+   * names. Each document part is read with a whole `knowledge.get`, so the check downloads
+   * every part's full text. An error of a read rejects: a caller that cannot read the marker is
+   * never answered null.
    */
   async read(): Promise<PublicationSet | null> {
     const marker = await readMarker(this.agent, this.namespace, this.publicationId, this.markerUri);
@@ -319,12 +331,15 @@ export class Publication {
   }
 
   /** `op` with the Agent's identity in the publication's namespace, as `Agent.call` sends it. */
-  private send(op: string, body: Record<string, unknown>, key: string): Promise<CallResult<Record<string, unknown>>> {
-    const input = { ...this.agent.identity(), ...body, namespace: this.namespace };
-    return this.agent.client.transport.postWithMeta(op, input, { idempotencyKey: key, retry: this.opts.retry });
+  private send(op: string, body: Record<string, unknown>, key: string): Promise<Answer> {
+    const input = { ...this.agent.identity(), ...body, namespace: this.namespace } as OpInput<OpName>;
+    const opts = { idempotencyKey: key, retry: this.opts.retry };
+    return this.agent.client.callWithResponse(op as OpName, input, opts) as Promise<Answer>;
   }
 
-  private reserve(part: string): void {
+  /** Claim `part`, and for a document part its address `uri`: a second part, or the marker, at
+   *  one address would leave a manifest no reader can match. */
+  private reserve(part: string, uri: string | undefined): void {
     if (this.done || this.sealing) throw misuse("the publication is complete: a changed set takes a new id");
     if (typeof part !== "string" || part.length < 1 || part.length > PART_NAME_MAX) {
       throw misuse(`a part name is 1 to ${PART_NAME_MAX} characters`);
@@ -332,37 +347,24 @@ export class Publication {
     if (!this.names.has(part) && this.names.size >= PARTS_MAX) {
       throw misuse(`a publication holds at most ${PARTS_MAX} parts`);
     }
+    if (uri !== undefined) {
+      if (uri === this.markerUri) throw misuse("a document part cannot be at the publication's marker address");
+      const owner = this.addresses.get(uri) ?? part;
+      if (owner !== part) throw misuse("another part of the publication writes that address");
+      this.addresses.set(uri, part);
+    }
     this.names.add(part);
   }
 
-  /** Tag a document body with the publication, each tag once, and resolve to its content's digest. */
-  private tagged(body: Record<string, unknown>): Promise<string> {
+  /** Tag a document body with the publication, each tag once, and return its content. */
+  private tagged(body: Record<string, unknown>): string {
     const { source_uri: uri, content, tags = [] } = body;
     if (typeof uri !== "string" || typeof content !== "string") {
       throw misuse("a document part needs a source_uri and a content, each a string");
     }
     if (!Array.isArray(tags)) throw misuse("a document part's tags are a list of strings");
     body.tags = [...new Set([...tags, this.tag])];
-    return contentSha256(content);
-  }
-
-  private landed(
-    op: string,
-    part: string,
-    sha256: string,
-    body: Record<string, unknown>,
-    res: CallResult<Record<string, unknown>>,
-  ): PartResult {
-    const result = { part, op, sha256, sourceUri: "", docId: "", revision: 0, replayed: res.replayed };
-    if (!DOCUMENT_OPS.includes(op)) return result;
-    let revision: number;
-    try {
-      revision = storedRevision(part, res);
-    } catch (e) {
-      this.failed.set(part, op);
-      throw e;
-    }
-    return { ...result, sourceUri: String(body.source_uri), docId: String(res.data.doc_id ?? ""), revision };
+    return content;
   }
 
   private markerBody(parts: PartResult[]): Record<string, unknown> {
@@ -408,6 +410,13 @@ export async function publishedOnly<H extends object>(
   return hits.filter((hit, i) => (groups[i] ?? []).every((g) => holds(markers.get(g) ?? null, splitGroup(g)[1], hit)));
 }
 
+function landed(op: string, part: string, sha256: string, body: Record<string, unknown>, res: Answer): PartResult {
+  const result = { part, op, sha256, sourceUri: "", docId: "", revision: 0, replayed: res.replayed };
+  if (!DOCUMENT_OPS.includes(op)) return result;
+  const revision = storedRevision(part, res);
+  return { ...result, sourceUri: String(body.source_uri), docId: String(res.data.doc_id ?? ""), revision };
+}
+
 function entry(p: PartResult): Record<string, unknown> {
   const out: Record<string, unknown> = { part: p.part, op: p.op, sha256: p.sha256 };
   return DOCUMENT_OPS.includes(p.op) ? { ...out, source_uri: p.sourceUri, doc_id: p.docId, revision: p.revision } : out;
@@ -415,7 +424,7 @@ function entry(p: PartResult): Record<string, unknown> {
 
 /** The revision a document write stored or found live; `PublicationError` naming its outcome
  *  when it did neither (a draft, a conflict, or a server that does not say). */
-function storedRevision(part: string, res: CallResult<Record<string, unknown>>): number {
+function storedRevision(part: string, res: Answer): number {
   const { outcome, revision } = res.data;
   if (typeof outcome !== "string" || !STORED.has(outcome) || !Number.isInteger(revision) || (revision as number) < 1) {
     throw new PublicationError(part, typeof outcome === "string" && outcome ? outcome : "unknown");
@@ -423,14 +432,21 @@ function storedRevision(part: string, res: CallResult<Record<string, unknown>>):
   return revision as number;
 }
 
-/** `read` of each item, in order, `READ_CONCURRENCY` at most in flight. */
+/** `read` of each item, in order, `READ_CONCURRENCY` at most in flight. Once a read rejects, no
+ *  other read starts, and the first rejection is the result. */
 async function bounded<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next++;
-      out[i] = await read(items[i] as T);
+      try {
+        out[i] = await read(items[i] as T);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, items.length) }, worker));
@@ -481,7 +497,8 @@ function manifestPart(e: unknown): PartResult | null {
 }
 
 /** The revision live at a document part's address, null when none is. The read sends only
- *  fields every served build knows, so it answers during a rolling upgrade. */
+ *  fields every served build knows, so it answers during a rolling upgrade, and so it answers
+ *  the part's whole text. */
 async function liveRevision(agent: Agent, namespace: string, part: PartResult): Promise<number | null> {
   const got = await agent.call("knowledge.get", { source_uri: part.sourceUri, namespace } as Body<"knowledge.get">);
   return got.found && Number.isInteger(got.revision) ? (got.revision as number) : null;

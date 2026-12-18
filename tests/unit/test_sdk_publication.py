@@ -21,6 +21,7 @@ from loom.errors import AuthInsufficient, BackendUnavailable, IdempotentConflict
 from loom.knowledge import SearchHit, _hit
 from loom.publication import (
     PARTS_MAX,
+    READ_CONCURRENCY,
     body_sha256,
     content_sha256,
     idempotency_key,
@@ -52,6 +53,8 @@ class FakeLoom:
         # An address whose write waits for the event before it answers, and the event set
         # once such a write arrived.
         self.held: dict[str, asyncio.Event] = {}
+        # Once set, every read of an address not in `forbidden` waits for it to clear.
+        self.reads_held: asyncio.Event | None = None
         self.arrived = asyncio.Event()
 
     def ops(self, op: str) -> list[dict[str, Any]]:
@@ -63,6 +66,8 @@ class FakeLoom:
         key = req.headers.get("Idempotency-Key", "")
         self.sent.append((op, body, key))
         if op == "knowledge.get":
+            if self.reads_held is not None and body["source_uri"] not in self.forbidden:
+                await self.reads_held.wait()
             return self._get(body)
         uri = str(body.get("source_uri") or body.get("memory_key") or "")
         if uri in self.held:
@@ -337,9 +342,32 @@ async def test_a_part_held_as_a_draft_or_refused_raises_naming_the_outcome(outco
         with pytest.raises(PublicationError) as raised:
             await pub.add("guide/a", "alpha")
         assert (raised.value.part, raised.value.outcome) == ("guide/a", outcome)
-        with pytest.raises(PublicationError):
+        with pytest.raises(PublicationError) as raised:
             await pub.complete()
+        assert (raised.value.part, raised.value.outcome) == ("guide/a", outcome)
         assert len(fake.sent) == 1
+    finally:
+        await agent.close()
+
+
+async def test_a_second_part_or_the_marker_at_one_address_is_refused() -> None:
+    fake = FakeLoom()
+    agent = await _agent(fake)
+    try:
+        pub = agent.publication("p1")
+        await pub.add("guide/a", "alpha", part="intro")
+        await pub.add("guide/a", "alpha", part="intro")
+        with pytest.raises(ValueError, match="another part"):
+            await pub.add("guide/a", "alpha, again", part="setup")
+        upsert = {"source_uri": "guide/a", "content": "alpha"}
+        with pytest.raises(ValueError, match="another part"):
+            await pub.write("knowledge.upsert", upsert, part="other")
+        with pytest.raises(ValueError, match="marker address"):
+            await pub.add("publication/p1", "beta")
+        assert len(fake.sent) == 2
+        assert [p.part for p in (await pub.complete()).parts] == ["intro"]
+        elsewhere = agent.publication("p2", marker_uri="sets/p2")
+        assert (await elsewhere.add("publication/p2", "beta")).revision == 1
     finally:
         await agent.close()
 
@@ -433,6 +461,22 @@ async def test_published_only_keeps_what_a_marker_holds() -> None:
         await agent.close()
 
 
+async def test_a_failed_read_starts_no_other_read() -> None:
+    fake = FakeLoom()
+    fake.forbidden.add("publication/p00")
+    fake.reads_held = asyncio.Event()
+    agent = await _agent(fake)
+    try:
+        hits = [{"source_uri": f"guide/{i}", "tags": [f"publication:p{i:02}"]} for i in range(20)]
+        with pytest.raises(AuthInsufficient):
+            await agent.published_only(hits)
+        fake.reads_held.set()
+        await asyncio.sleep(0.05)  # what a read left running would send by now
+        assert 1 <= len(fake.ops("knowledge.get")) <= READ_CONCURRENCY
+    finally:
+        await agent.close()
+
+
 async def test_published_only_reads_one_marker_per_namespace_and_id() -> None:
     fake = FakeLoom()
     agent = await _agent(fake)
@@ -489,6 +533,7 @@ def test_a_search_hit_carries_its_revision_and_zero_without_one() -> None:
 def test_a_sync_agent_publication_blocks_and_completes_on_exit() -> None:
     fake = FakeLoom()
     with SyncAgent("acme", "docs", "writer", base_url="http://x", api_key="k") as sa:
+        sa._run(sa.transport._client.aclose())
         sa.transport._client = httpx.AsyncClient(
             base_url="http://x", transport=httpx.MockTransport(fake)
         )

@@ -29,7 +29,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
 
 from loom._logging import logger
 from loom.errors import LoomError
@@ -122,14 +122,19 @@ class PublicationSet:
     replayed: bool = False
 
 
-# A marker as a reader found it: its revision and the parts its manifest lists.
-_Marker = tuple[int, tuple[PartResult, ...]]
+class _Marker(NamedTuple):
+    """A marker as a reader found it: its revision and the parts its manifest lists."""
+
+    revision: int
+    parts: tuple[PartResult, ...]
 
 
 class PublicationError(LoomError):
     """The publication cannot be completed: a part was not stored live (its `outcome` is
     `draft`, `conflict` or `unknown`), or its last write raised (`failed`). `.part` names
-    it, '' for the marker. Write the part again, then call `complete()` again."""
+    it, '' for the marker. Write a `failed` part again, then call `complete()` again. Any
+    other outcome is an answer the server keeps under the part's key and replays for 24
+    hours, so that set takes a new publication id."""
 
     code = "PUBLICATION_INCOMPLETE"
     _sdk_class = ("input", False)
@@ -164,9 +169,10 @@ class Publication:
         self.marker_uri: str = marker_uri or default_marker_uri(publication_id)
         self._retry = retry
         self._tag = TAG_PREFIX + publication_id
-        # Every part name a write started, the parts that landed, and the op of each
-        # part whose last write failed.
+        # Every part name a write started, the part that writes each document address,
+        # the parts that landed, and the outcome of each part whose last write failed.
         self._names: set[str] = set()
+        self._addresses: dict[str, str] = {}
         self._parts: dict[str, PartResult] = {}
         self._failed: dict[str, str] = {}
         self._in_flight = 0
@@ -202,7 +208,8 @@ class Publication:
         publication's namespace. A document op's body gets the tag `publication:<id>`.
 
         Raises `ValueError` before anything is sent for another op, a part name that is
-        empty or longer than 512 characters, a part past the 256th, or a write after
+        empty or longer than 512 characters, a part past the 256th, a document part at
+        the marker's address or at one another part writes, or a write after
         `complete()`; `PublicationError` when a document write answered `draft` or
         `conflict`; `IdempotentConflict` when the part was sent before with another
         body; any error of the call itself."""
@@ -212,20 +219,24 @@ class Publication:
         if s is None or not s.idempotent or s.read_only:
             raise ValueError(f"{op}: a publication part goes through an idempotent write op")
         sent = dict(body)
-        sha256 = self._tagged(sent) if op in DOCUMENT_OPS else body_sha256(sent)
-        self._reserve(part)
+        document = op in DOCUMENT_OPS
+        sha256 = self._tagged(sent) if document else body_sha256(sent)
+        self._reserve(part, sent["source_uri"] if document else None)
         key = idempotency_key("part", self.publication_id, self.namespace, part)
         self._in_flight += 1
         try:
             res = await self.agent.call_with_meta(
                 op, sent, namespace=self.namespace, idempotency_key=key, retry=self._retry
             )
+            result = _landed(op, part, sha256, sent, res)
+        except PublicationError as e:
+            self._failed[part] = e.outcome
+            raise
         except BaseException:
-            self._failed[part] = op
+            self._failed[part] = "failed"
             raise
         finally:
             self._in_flight -= 1
-        result = self._landed(op, part, sha256, sent, res)
         self._parts[part] = result
         self._failed.pop(part, None)
         logger.info(
@@ -239,8 +250,8 @@ class Publication:
     async def complete(self) -> PublicationSet:
         """Write the marker once every part has landed, and return the set; a second call
         returns it again. Raises `ValueError` before anything is sent when no part was
-        written or a part write is in flight, and `PublicationError` when a part's last
-        write failed or the marker was not stored."""
+        written or a part write is in flight, and `PublicationError` naming the part, and
+        its outcome, whose last write raised or was not stored, or the marker's outcome."""
         if self._set is not None:
             return self._set
         if not self._names:
@@ -248,7 +259,7 @@ class Publication:
         if self._in_flight:
             raise ValueError("a part write is in flight: await it before complete()")
         if self._failed:
-            raise PublicationError(next(iter(self._failed)), "failed")
+            raise PublicationError(*next(iter(self._failed.items())))
         parts = tuple(sorted(self._parts.values(), key=lambda p: p.part))
         key = idempotency_key("marker", self.publication_id, self.namespace, "")
         self._sealing = True
@@ -272,19 +283,21 @@ class Publication:
     async def read(self) -> PublicationSet | None:
         """The set as readers see it: None unless the marker exists, its manifest is one
         for this publication and namespace, and every document part is live at the
-        revision the manifest names. An error of a read raises: a caller that cannot read
-        the marker is never answered None."""
+        revision the manifest names. Each document part is read with a whole
+        `knowledge.get`, so the check downloads every part's full text. An error of a
+        read raises: a caller that cannot read the marker is never answered None."""
         marker = await _read_marker(
             self.agent, self.namespace, self.publication_id, self.marker_uri
         )
         if marker is None:
             return None
-        revision, parts = marker
-        documents = [p for p in parts if p.op in DOCUMENT_OPS]
+        documents = [p for p in marker.parts if p.op in DOCUMENT_OPS]
         live = await _bounded(lambda p: _live_revision(self.agent, self.namespace, p), documents)
         if any(r != p.revision for r, p in zip(live, documents, strict=True)):
             return None
-        return PublicationSet(self.publication_id, self.namespace, self.marker_uri, revision, parts)
+        return PublicationSet(
+            self.publication_id, self.namespace, self.marker_uri, marker.revision, marker.parts
+        )
 
     async def __aenter__(self) -> Publication:
         return self
@@ -300,13 +313,20 @@ class Publication:
         if exc_type is None:
             await self.complete()
 
-    def _reserve(self, part: str) -> None:
+    def _reserve(self, part: str, uri: str | None) -> None:
+        """Claim `part`, and for a document part its address `uri`: a second part, or the
+        marker, at one address would leave a manifest no reader can match."""
         if self._set is not None or self._sealing:
             raise ValueError("the publication is complete: a changed set takes a new id")
         if not isinstance(part, str) or not 1 <= len(part) <= PART_NAME_MAX:
             raise ValueError(f"a part name is 1 to {PART_NAME_MAX} characters")
         if part not in self._names and len(self._names) >= PARTS_MAX:
             raise ValueError(f"a publication holds at most {PARTS_MAX} parts")
+        if uri is not None:
+            if uri == self.marker_uri:
+                raise ValueError("a document part cannot be at the publication's marker address")
+            if self._addresses.setdefault(uri, part) != part:
+                raise ValueError("another part of the publication writes that address")
         self._names.add(part)
 
     def _tagged(self, body: dict[str, Any]) -> str:
@@ -319,19 +339,6 @@ class Publication:
             raise ValueError("a document part's tags are a list of strings")
         body["tags"] = list(dict.fromkeys([*tags, self._tag]))
         return content_sha256(content)
-
-    def _landed(
-        self, op: str, part: str, sha256: str, body: Mapping[str, Any], res: CallResult
-    ) -> PartResult:
-        if op not in DOCUMENT_OPS:
-            return PartResult(part, op, sha256, replayed=res.replayed)
-        try:
-            revision = _stored_revision(part, res)
-        except PublicationError:
-            self._failed[part] = op
-            raise
-        uri, doc_id = str(body["source_uri"]), str(res.data.get("doc_id") or "")
-        return PartResult(part, op, sha256, uri, doc_id, revision, res.replayed)
 
     def _marker_body(self, parts: Sequence[PartResult]) -> dict[str, Any]:
         manifest = {
@@ -375,6 +382,16 @@ async def published_only(
     ]
 
 
+def _landed(
+    op: str, part: str, sha256: str, body: Mapping[str, Any], res: CallResult
+) -> PartResult:
+    if op not in DOCUMENT_OPS:
+        return PartResult(part, op, sha256, replayed=res.replayed)
+    revision = _stored_revision(part, res)
+    uri, doc_id = str(body["source_uri"]), str(res.data.get("doc_id") or "")
+    return PartResult(part, op, sha256, uri, doc_id, revision, res.replayed)
+
+
 def _entry(p: PartResult) -> dict[str, Any]:
     entry: dict[str, Any] = {"part": p.part, "op": p.op, "sha256": p.sha256}
     if p.op in DOCUMENT_OPS:
@@ -392,14 +409,22 @@ def _stored_revision(part: str, res: CallResult) -> int:
 
 
 async def _bounded(read: Callable[[_T], Awaitable[_R]], items: Sequence[_T]) -> list[_R]:
-    """`read` of each item, in order, `READ_CONCURRENCY` at most in flight."""
-    gate = asyncio.Semaphore(READ_CONCURRENCY)
+    """`read` of each item, in order, by `READ_CONCURRENCY` workers that share the items.
+    The first read that raises cancels the rest, and its error is raised as it is."""
+    out: list[Any] = [None] * len(items)
+    pending = iter(enumerate(items))
 
-    async def one(item: _T) -> _R:
-        async with gate:
-            return await read(item)
+    async def worker() -> None:
+        for i, item in pending:
+            out[i] = await read(item)
 
-    return list(await asyncio.gather(*(one(i) for i in items)))
+    try:
+        async with asyncio.TaskGroup() as group:
+            for _ in range(min(READ_CONCURRENCY, len(items))):
+                group.create_task(worker())
+    except BaseExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return out
 
 
 async def _read_marker(
@@ -413,7 +438,7 @@ async def _read_marker(
     parts = _manifest_parts(
         (got.get("metadata") or {}).get("publication"), publication_id, namespace
     )
-    return None if parts is None else (int(got.get("revision") or 0), parts)
+    return None if parts is None else _Marker(int(got.get("revision") or 0), parts)
 
 
 def _manifest_parts(
@@ -456,7 +481,8 @@ def _manifest_part(entry: Any) -> PartResult | None:
 
 async def _live_revision(agent: Agent, namespace: str, part: PartResult) -> int | None:
     """The revision live at a document part's address, None when none is. The read sends
-    only fields every served build knows, so it answers during a rolling upgrade."""
+    only fields every served build knows, so it answers during a rolling upgrade, and
+    so it answers the part's whole text."""
     got = await agent.call("knowledge.get", {"source_uri": part.source_uri, "namespace": namespace})
     revision = got.get("revision")
     return revision if got.get("found") and type(revision) is int else None
@@ -488,5 +514,5 @@ def _holds(marker: _Marker | None, publication_id: str, hit: object) -> bool:
         return True
     return any(
         p.op in DOCUMENT_OPS and p.source_uri == uri and (not revision or revision == p.revision)
-        for p in marker[1]
+        for p in marker.parts
     )

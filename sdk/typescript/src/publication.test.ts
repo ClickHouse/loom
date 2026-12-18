@@ -20,6 +20,7 @@ import {
   PublicationError,
   type PublicationOptions,
   type PublicationSet,
+  READ_CONCURRENCY,
 } from "./publication.js";
 import { Transport } from "./transport.js";
 
@@ -116,9 +117,8 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   return new Response(JSON.stringify(body), { status, headers: { "X-Request-Id": "r1", ...headers } });
 }
 
-function harness() {
-  const fake = new FakeLoom();
-  const t = new Transport({ baseUrl: "http://x", fetch: fake.fetch, sleep: async () => {}, retry: { maxAttempts: 1 } });
+function harness(fake = new FakeLoom(), fetch = fake.fetch) {
+  const t = new Transport({ baseUrl: "http://x", fetch, sleep: async () => {}, retry: { maxAttempts: 1 } });
   return { fake, bot: new Agent("acme", "docs", "writer", new LoomClient(t)) };
 }
 
@@ -283,6 +283,48 @@ describe("writing a publication", () => {
     expect((await pub.complete()).parts.map((p) => p.part)).toEqual(["guide/a"]);
   });
 
+  it("refuses to complete while a part started in the same tick is still being keyed", async () => {
+    const { fake, bot } = harness();
+    const pub = bot.publication("p1");
+    await pub.add("guide/a", "alpha");
+    const writing = pub.add("guide/b", "beta");
+    await refused(pub.complete(), /in flight/);
+    await writing;
+    expect((await pub.complete()).parts.map((p) => p.part)).toEqual(["guide/a", "guide/b"]);
+    const first = bot.publication("p2");
+    const alone = first.add("guide/c", "gamma");
+    await refused(first.complete(), /in flight/);
+    await alone;
+    expect(fake.ops("knowledge.add").length).toBe(4);
+  });
+
+  it("refuses a write started while the marker is being keyed", async () => {
+    const { fake, bot } = harness();
+    const pub = bot.publication("p1");
+    await pub.add("guide/a", "alpha");
+    const sealing = pub.complete();
+    await refused(pub.add("guide/b", "beta"), /new id/);
+    expect((await sealing).parts.map((p) => p.part)).toEqual(["guide/a"]);
+    expect(fake.ops("knowledge.add").map((b) => b.source_uri)).toEqual(["guide/a", "publication/p1"]);
+  });
+
+  it("refuses a second part, or the marker, at one address", async () => {
+    const { fake, bot } = harness();
+    const pub = bot.publication("p1");
+    await pub.add("guide/a", "alpha", { part: "intro" });
+    await pub.add("guide/a", "alpha", { part: "intro" });
+    await refused(pub.add("guide/a", "alpha, again", { part: "setup" }), /another part/);
+    await refused(
+      pub.write("knowledge.upsert", { source_uri: "guide/a", content: "alpha" }, { part: "other" }),
+      /another part/,
+    );
+    await refused(pub.add("publication/p1", "beta"), /marker address/);
+    expect(fake.sent.length).toBe(2);
+    expect((await pub.complete()).parts.map((p) => p.part)).toEqual(["intro"]);
+    const elsewhere = bot.publication("p2", { markerUri: "sets/p2" });
+    expect((await elsewhere.add("publication/p2", "beta")).revision).toBe(1);
+  });
+
   it("refuses to complete after a part threw, until the part is written again", async () => {
     const { fake, bot } = harness();
     fake.failing.add("guide/b");
@@ -304,7 +346,9 @@ describe("writing a publication", () => {
     const pub = bot.publication("p1");
     const e = await pub.add("guide/a", "alpha").catch((err: unknown) => err);
     expect([(e as PublicationError).part, (e as PublicationError).outcome]).toEqual(["guide/a", outcome]);
-    await expect(pub.complete()).rejects.toBeInstanceOf(PublicationError);
+    const sealed = await pub.complete().catch((err: unknown) => err);
+    expect(sealed).toBeInstanceOf(PublicationError);
+    expect([(sealed as PublicationError).part, (sealed as PublicationError).outcome]).toEqual(["guide/a", outcome]);
     expect(fake.sent.length).toBe(1);
   });
 });
@@ -373,6 +417,29 @@ describe("reading a publication", () => {
     expect(kept).toEqual([hits[0], hits[1], hits[2], more[0], more[2], more[3]]);
     expect(kept[3]).toBe(more[0]);
     expect(fake.ops("knowledge.get").length).toBe(2);
+  });
+
+  it("starts no read once one read rejected", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const fake = new FakeLoom();
+    fake.forbidden.add("publication/p00");
+    const { bot } = harness(fake, async (url, init) => {
+      const answer = fake.fetch(url, init);
+      if (!String(init.body).includes('"publication/p00"')) await gate;
+      return answer;
+    });
+    const hits = Array.from({ length: 20 }, (_, i) => ({
+      source_uri: `guide/${i}`,
+      tags: [`publication:p${String(i).padStart(2, "0")}`],
+    }));
+    await expect(bot.publishedOnly(hits)).rejects.toBeInstanceOf(AuthError);
+    release();
+    await new Promise((r) => setTimeout(r, 50)); // what a read left running would send by now
+    expect(fake.sent.length).toBeGreaterThanOrEqual(1);
+    expect(fake.sent.length).toBeLessThanOrEqual(READ_CONCURRENCY);
   });
 
   it("reads one marker per namespace and id", async () => {

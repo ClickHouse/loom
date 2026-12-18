@@ -382,14 +382,18 @@ const hits = await bot.publishedOnly(reply.results);
 - `pub.add(sourceUri, content, { part, title, tags, metadata, ...fields })` and
   `pub.write(op, body, { part })` resolve to a `PartResult` (`part`, `op`, `sha256`,
   `sourceUri`, `docId`, `revision`, `replayed`). Each part is sent with the
-  `Idempotency-Key` `pub:<id>:<32 hex>`, so sending it again is stored once.
+  `Idempotency-Key` `pub:<id>:<32 hex>`, so sending it again is stored once. Two parts
+  cannot write one address, and no part writes the marker's address.
 - `pub.complete()` writes the marker and resolves to a `PublicationSet`. There is no
   block form: call `complete()` once every part resolved. It rejects with a
   `LoomError` of category `input` with no part written or a write in flight, and with
   `PublicationError` (`part`, `outcome`) when a part's last write failed or a
-  document part was held as a draft or refused.
+  document part was held as a draft or refused. Only a `failed` part is written
+  again: a `draft` or `conflict` answer replays for 24 hours, so that set takes a
+  new id.
 - `pub.read()` resolves to the set, or `null` unless the marker exists and every
-  document part is live at its manifest revision. `bot.publishedOnly(hits, { namespace })`
+  document part is live at its manifest revision; it fetches each document part's
+  whole text to compare revisions. `bot.publishedOnly(hits, { namespace })`
   drops each hit tagged `publication:<id>` whose set has no marker or whose revision is
   not the manifest's.
 - `CallResult.replayed` is true when the server answered from its replay of an
