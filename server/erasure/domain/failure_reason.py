@@ -16,7 +16,12 @@ import json
 
 from server.code.domain.repo_groups import EDIT_OPS, scoped_audit_subject
 from server.core.errors import stored_caller_text
-from server.memory.domain.copy_rules import RUN_EVENT, SOURCE_NAMING_EVENTS, scoped_run_subject
+from server.memory.domain.copy_rules import (
+    RUN_EVENT,
+    SOURCE_NAMING_EVENTS,
+    scoped_run_subject,
+    unnamed_source,
+)
 
 # The failure_reason prefix of the recovery worker's terminal row: a saga at
 # its attempts budget whose row does not start with it was never abandoned.
@@ -73,12 +78,13 @@ def caller_audit_subject(
     members `code.repos` lists to the caller, any other subject as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
-    it, a rule save's and a `memory.copy_to` row's name that namespace in
-    `from_namespace` (`SOURCE_NAMING_EVENTS`). Each is answered as stored, byte for
-    byte, when its source is in `readable_sources`, the source namespaces the caller
-    reads, or names none. Otherwise its `from_namespace` is blank and a run's counts
-    are withheld (`scoped_run_subject`); a run subject that is not a JSON object is
-    withheld whole, since its source cannot be read from it. A group edit's subject
+    it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
+    namespace in `from_namespace` (`SOURCE_NAMING_EVENTS`). Each is answered as stored,
+    byte for byte, when its source is in `readable_sources`, the source namespaces the
+    caller reads, and a save's or a copy's also when it names none. Otherwise the fields
+    that name the source are blank (`unnamed_source`) and a run's counts are withheld
+    (`scoped_run_subject`); a run subject that is not a JSON object is withheld whole,
+    since its source cannot be read from it. A group edit's subject
     names only the members in `listed_members` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
     if event_type in EDIT_OPS:
@@ -119,9 +125,7 @@ def _copy_subject(event_type: str, subject: str, readable_sources: frozenset[str
         return subject
     if event_type == RUN_EVENT:
         parsed = scoped_run_subject(parsed)
-    if "from_namespace" in parsed:
-        parsed = {**parsed, "from_namespace": ""}
-    return json.dumps(parsed, sort_keys=True)
+    return json.dumps(unnamed_source(parsed), sort_keys=True)
 
 
 def _one_reason(reason: str) -> str:

@@ -210,10 +210,13 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
     monkeypatch,
 ) -> None:
     """A row copied from `notes`, which the caller reads, keeps its lineage; one copied
-    from `vault`, which it does not, carries none. Fails when the snapshot names `vault`
-    or keeps the id of a memory there, drops a lineage the caller reads, or when a row
-    without lineage does not restore as an uncopied row."""
+    from `vault`, which it does not, carries none, and the audit tail follows the same
+    rule. Fails when the snapshot names `vault` or keeps the id of a memory there, drops
+    a source the caller reads, checks a source twice, or when a row without lineage does
+    not restore as an uncopied row."""
     import asyncio
+    import json
+    from datetime import UTC, datetime
 
     import server.identity.app.namespace as registry
     import server.identity.app.namespace_snapshot as ns_handlers
@@ -242,9 +245,18 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
             "cross_promoted_from_memory_id": source_id if source else None,
         }
 
+    def copied(source: str) -> dict:
+        subject = {"from_namespace": source, "from_memory_id": source_id, "to_namespace": "n"}
+        return {
+            "ts": datetime.now(UTC),
+            "event_type": "memory.cross_promote",
+            "actor": "a",
+            "subject_json": json.dumps(subject),
+        }
+
     class _CH:
         async def query_all(self, sql, params=None):
-            return []
+            return [copied("notes"), copied("vault")] if "loom.audit_log" in sql else []
 
         async def query_one(self, sql, params=None):
             return None
@@ -277,6 +289,11 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
         for m in out.memories
     }
     assert lineage == {"shared": ("notes", source_id), "sealed": ("", ""), "own": ("", "")}
+    tail = [json.loads(a.subject_json) for a in out.audit_tail]
+    assert [(t["from_namespace"], t["from_memory_id"]) for t in tail] == [
+        ("notes", source_id),
+        ("", ""),
+    ]
     assert sorted(asked) == ["notes", "vault"]
     # The withheld row restores as an uncopied one.
     sealed = next(m for m in out.memories if m.memory_key == "sealed")

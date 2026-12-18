@@ -1392,9 +1392,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
-        # A requested run of a copy rule is made and answered either way; this picks
-        # whether the counts of its source namespace are shown.
-        ("server/memory/app/copy_rules.py", "_run_on_request", never),
         # A repository group is listed either way; this picks whether its maintainer
         # flag is set.
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),

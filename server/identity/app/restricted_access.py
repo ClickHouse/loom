@@ -167,8 +167,9 @@ async def named_namespaces(
 ) -> frozenset[str]:
     """The namespaces among `namespaces` that an answer may name to the current
     principal: those it reads as a viewer (`reads_named_namespace`), each distinct one
-    asked once. A check that fails leaves its namespace out, marks the request and is
-    logged, so a failure withholds a name and never fails the answer."""
+    asked once. A check that fails or cannot be verified leaves its namespace out and
+    marks the request, and a failure logs the error's class, so it withholds a name and
+    never fails the answer."""
     from server.auth.fail_closed import note_answered_unverified
     from server.core.errors import LoomServerError
 
@@ -225,9 +226,9 @@ __all__ = [
     "EVENT_TYPE",
     "digest_text",
     "drain",
+    "named_namespaces",
     "note_restricted_access",
     "note_restricted_grants",
     "note_worker_access",
-    "named_namespaces",
     "reads_named_namespace",
 ]

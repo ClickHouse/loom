@@ -30,7 +30,7 @@ import {
   SCHEDULE_HINT,
   SCHEDULE_NEEDS_ENABLED,
   SCHEDULE_ON,
-  SOURCE_UNREAD,
+  SOURCE_UNNAMED,
   UNREADABLE,
   WITHHELD,
   lastRunCounts,
@@ -318,7 +318,7 @@ function RuleList() {
                     (!owns
                       ? `Only its owner, ${rule.owner}, changes this rule.`
                       : rule.from_namespace === ""
-                        ? SOURCE_UNREAD
+                        ? SOURCE_UNNAMED
                         : null);
                   const removeReason =
                     deleteReason ??

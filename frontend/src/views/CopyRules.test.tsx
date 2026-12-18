@@ -47,7 +47,7 @@ const DESCRIPTION =
   "A copy rule proposes memories from another namespace to this one's reviewers. It approves nothing and gives nobody access to the source. To limit what agents may write here, use a guardrail policy.";
 const UNREADABLE = "This server cannot read what this rule selects.";
 const WITHHELD = "withheld";
-const SOURCE_UNREAD = "You can't read this rule's source, so you can't change the rule.";
+const SOURCE_UNNAMED = "This rule's source is not named to you, so you can't change the rule.";
 const OLGA = "olga@example.com";
 const PAVEL = "pavel@example.com";
 
@@ -420,7 +420,7 @@ describe("CopyRules", () => {
     expect(within(row).getByText("On")).toBeInTheDocument();
     const { revise } = await menuOf(user, "runbooks");
     expect(revise).toHaveAttribute("aria-disabled", "true");
-    expect(revise).toHaveAccessibleDescription(SOURCE_UNREAD);
+    expect(revise).toHaveAccessibleDescription(SOURCE_UNNAMED);
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
   });
 

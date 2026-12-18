@@ -329,16 +329,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             label=served_label.label(stage, said_by, not_current=""),
         )
         kept.append((proposal, int(r["version"])))
-    # A copy rule's source is named only to a reader of it.
-    named = await named_namespaces(
-        input.org,
-        (p.copied_from for p, _v in kept),
-        op="memory.proposals",
-        transport="copy_origin",
-    )
-    for p, _v in kept:
-        if p.copied_from not in named:
-            p.copied_from = p.copy_rule = ""
+    await _name_copy_sources(input.org, [p for p, _v in kept])
     # The text is read for the rows this answer returns; a high value is readable by key
     # only, so its row is never named.
     previews = await proposals_repo.fetch_previews(
@@ -349,8 +340,13 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         scope,
     )
     # As the text: the checks are read for the rows this answer returns.
-    contents = [(p.memory_key, stored[p.memory_id]) for p, _ in kept]
-    checks = await _checks(ch, input.org, input.namespace, contents, scope)
+    checks = await _checks(
+        ch,
+        input.org,
+        input.namespace,
+        [(p.memory_key, stored[p.memory_id]) for p, _ in kept],
+        scope,
+    )
     page: list[MemoryProposal] = []
     cited: list[list[dict[str, Any]] | None] = []
     for p, version in kept:
@@ -405,6 +401,18 @@ def _references(
     if preview is not None:
         return citation_pointer.parse(preview.grounding, preview.evidence, namespace)
     return [] if p.sensitivity == "high" else None
+
+
+async def _name_copy_sources(org: str, proposals: list[MemoryProposal]) -> None:
+    """Blank the `copied_from` of each proposal whose source the caller does not read: a
+    copy rule's source is named only to a reader of it. The rule, `<rule_id>@<revision>`,
+    names no namespace and is kept, as the rule list and the audit trail serve it."""
+    named = await named_namespaces(
+        org, (p.copied_from for p in proposals), op="memory.proposals", transport="copy_origin"
+    )
+    for p in proposals:
+        if p.copied_from not in named:
+            p.copied_from = ""
 
 
 def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:

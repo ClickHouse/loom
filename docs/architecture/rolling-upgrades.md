@@ -9779,11 +9779,13 @@ in ClickHouse as before.
 473. **A copy's source is named only to a reader of it** (no migration, no stored form):
      N names a copy's source namespace only to a caller who reads it as a viewer,
      whether it is restricted or not. For any other caller N answers blank
-     `memory.copy_rule.list`'s `from_namespace`, `memory.proposals`' `copied_from` and
-     `copy_rule`, the `from_namespace` of a service account's `memory.copy_rule.run`
-     answer, the `from_namespace` of the `memory.copy_rule.run`, `memory.copy_rule.set`
-     and `memory.copy_to` audit rows that `audit.list`, `erasure.export` and a
-     snapshot's audit tail answer, and the lineage of a `namespace.snapshot` row; a
+     `memory.copy_rule.list`'s `from_namespace`, `memory.proposals`' `copied_from`, the
+     `from_namespace` of a service account's `memory.copy_rule.run` answer, the
+     `from_namespace` (and a cross-promotion's `from_memory_id`) of the
+     `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and
+     `memory.cross_promote` audit rows that `audit.list`, `erasure.export` and a
+     snapshot's audit tail answer, the `from_namespace` argument of those calls' ledger
+     rows that `erasure.export` answers, and the lineage of a `namespace.snapshot` row; a
      refused preview or run says that the caller cannot read the rule's source and does
      not name it. N-1 names each of them. While both builds serve, such a caller is told
      the source by an N-1 replica and not by an N one. A snapshot taken on N carries no

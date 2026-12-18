@@ -122,8 +122,9 @@ async def test_a_proposal_that_is_no_copy_names_neither(
 
 async def test_a_source_is_named_only_to_its_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reviewer reads neither `vault`, which is restricted, nor `notes`. Fails when
-    it is told either source or the rule that read it, or when a reviewer granted `vault`
-    is told it without the note a read of it leaves."""
+    it is told either source, is not told the rule that read it, which names no
+    namespace, or when a reviewer granted `vault` is told it without the note a read of
+    it leaves."""
     grants: set[str] = set()
     noted: list[tuple[str, str, str]] = []
 
@@ -138,12 +139,15 @@ async def test_a_source_is_named_only_to_its_readers(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(restricted_access, "note_restricted_access", note)
     request_work.begin().admitted = ("o", "n")
     withheld = await _listed(monkeypatch)
-    assert withheld["sealed/keys"] == withheld["share/deploys"] == ("", "")
+    assert (withheld["sealed/keys"], withheld["share/deploys"]) == (
+        ("", "sealed@1"),
+        ("", "shared@3"),
+    )
     assert noted == []
     grants.add("vault")
     named = await _listed(monkeypatch)
     assert named["sealed/keys"] == ("vault", "sealed@1")
-    assert named["share/deploys"] == ("", "")
+    assert named["share/deploys"] == ("", "shared@3")
     assert noted == [("memory.proposals", "vault", "copy_origin")]
 
 
@@ -162,7 +166,7 @@ async def test_a_check_that_fails_withholds_the_name_and_marks_the_request(
     request_work.begin()
     with caplog.at_level("WARNING", logger=restricted_access.__name__):
         origins = await _listed(monkeypatch)
-    assert origins["sealed/keys"] == ("", "")
+    assert origins["sealed/keys"] == ("", "sealed@1")
     assert origins["share/deploys"] == ("notes", "shared@3")
     assert answered_unverified()
     logged = [r.getMessage() for r in caplog.records if r.name == restricted_access.__name__]

@@ -19,6 +19,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.auth.fail_closed import answered_unverified
+from server.core import request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -883,19 +886,21 @@ async def test_a_reach_that_cannot_be_checked_withholds_and_the_run_is_still_aud
 ) -> None:
     """The run is made and recorded before the requester's reach of the source is
     asked. A check that cannot be made then decides only what the answer shows: the
-    call answers, and its audit row is whole."""
+    call answers, its audit row is whole, and the request is marked unverified."""
     world.read = [_memory("a"), _memory("b", sensitivity="high")]
 
     async def unchecked(org: str, namespace: str, role: Any, **_: Any) -> bool:
         assert len(world.runs) == 1, "the reach is asked once the run is recorded"
         raise BackendUnavailableError("the grant store did not answer")
 
-    monkeypatch.setattr(copy_rules, "row_in_scope", unchecked)
+    monkeypatch.setattr(authz, "row_in_scope", unchecked)
     sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
+    request_work.begin()
     with acting_as(READER):
         out = await copy_rules.handle_copy_rule_run(sent)
         answer = out.model_dump(mode="json")
         subject = op.audit_subject(sent, answer)
+    assert answered_unverified()
     assert (answer["source_counts"], answer["matched"], answer["reason"], answer["outcome"]) == (
         "withheld",
         None,

@@ -1606,7 +1606,7 @@ turned on.
 | Column   | Shows                                                                                                                                                                    |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Rule     | The rule's name. A rule keeps it.                                                                                                                                        |
-| From     | The namespace the rule reads. A rule keeps it.                                                                                                                           |
+| From     | The namespace the rule reads. A rule keeps it. A viewer who cannot read that namespace reads **withheld**.                                                               |
 | Selects  | The conditions in words, such as "key starts with runbooks/; pinned". A memory is selected when it meets every one.                                                      |
 | Owner    | The person who saved the rule.                                                                                                                                           |
 | Revision | A number that rises by one each time the conditions change. Enabling or pausing a rule does not change it.                                                               |
@@ -1621,7 +1621,7 @@ and its schedule as text, and it can be deleted but not switched or revised.
 | ----------------------------------------- | ------------------------------------------------------------------- |
 | See the rules, their schedules and runs   | Every viewer of the namespace.                                      |
 | **Add copy rule**                         | A writer of the namespace. The rule is theirs, and is saved paused. |
-| Enable, pause, **Revise**                 | The rule's owner, while a writer of the namespace.                  |
+| Enable, pause, **Revise**                 | The rule's owner, while a writer who can read the rule's source.    |
 | **Preview**                               | A writer of the namespace who can read the rule's source.           |
 | Run a previewed rule                      | The rule's owner, signed in as a person, while the rule is enabled. |
 | Schedule a rule, or turn its schedule off | The rule's owner, while a writer and while the rule is enabled.     |
@@ -3273,7 +3273,9 @@ found**.
 The review of a proposal that the run of a
 [copy rule](namespaces-and-sharing.md#run-a-rule) wrote has a line **Copied from** under
 the key: the namespace the copy came from, the rule and its revision ("field-notes by copy
-rule shared, revision 3"). Every other proposal has no such line, and neither has a
+rule shared, revision 3"). A reviewer who cannot read that namespace reads a line **Copied
+by** instead, which names the rule and says the source is withheld ("copy rule shared,
+revision 3; source withheld"). Every other proposal has no such line, and neither has a
 proposal rewritten at the key of a run's proposal, whose text is its writer's. The list
 row shows none.
 

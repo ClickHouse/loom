@@ -506,23 +506,13 @@ async def _run_on_request(
     whole = run.output
     # The rule read under the claim: the one that ran, whatever `stored` held.
     _RUN_SUBJECT.set(_whole_subject(whole, run.rule, "request"))
+    # The run is made and recorded: this check decides what the answer shows, not
+    # whether it is given, and one that cannot be made withholds.
     source = whole.from_namespace
-    # The refusal of this check decides what the answer shows, not whether it is given.
-    try:
-        reads = await row_in_scope(input.org, source, Role.VIEWER, hides_answer=False)
-    except LoomServerError as e:
-        # The run is made and recorded: a reach that cannot be checked withholds.
-        log.warning(
-            "memory.copy_rule.run: the requester's reach of the source could not be "
-            "checked (%s); its counts are withheld",
-            type(e).__name__,
-        )
-        reads = False
-    if not reads:
+    if source not in await named_namespaces(
+        input.org, [source], op="memory.copy_rule.run", transport="op"
+    ):
         return _withheld(whole)
-    await note_restricted_access(
-        current_auth(), op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
-    )
     return whole.model_copy(update={"rows": _listed_rows(whole.rows, input.limit)})
 
 

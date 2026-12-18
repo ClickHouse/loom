@@ -327,8 +327,11 @@ restores one and rolls back.
 | `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                                                                                                                                                              |
 
 A snapshot row keeps the namespace and id a copy was made from only when the caller
-reads that namespace; for any other caller the row carries no lineage, and a restore
-stores it as an uncopied row.
+reads that namespace, and its audit tail names a copy's source to the same callers; for
+any other caller the row carries no lineage, and a restore stores it as an uncopied row.
+A restore writes each row as a new version, so restoring such a snapshot over a namespace
+that still holds the copies replaces each one with a row without lineage, which a copy
+rule's runs and `memory.provenance` no longer read as a copy.
 
 Under the Postgres authority a restore leaves out a memory an erasure removed from the
 target while its [deletion evidence](../architecture/storage-authority.md) is kept, and

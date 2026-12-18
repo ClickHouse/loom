@@ -99,19 +99,23 @@ def test_a_subject_that_is_not_an_object_is_withheld_whole(stored: str) -> None:
     assert "matched" not in json.loads(answered)
 
 
-@pytest.mark.parametrize("event", ["memory.copy_rule.set", "memory.copy_to"])
+@pytest.mark.parametrize(
+    "event", ["memory.copy_rule.set", "memory.copy_to", "memory.cross_promote"]
+)
 def test_a_save_or_a_copy_names_its_source_only_to_a_reader_of_it(event: str) -> None:
     """Fails when a rule save's or a copy's audit row tells a caller who does not read
-    the source its name, or changes any other field."""
-    stored = json.dumps({"rule_id": "runbooks", "from_namespace": "notes", "to_namespace": "team"})
-    assert caller_audit_subject(event, stored, readable_sources=frozenset({"notes"})) == stored
-    for readable in (frozenset(), frozenset({"other"})):
-        answered = caller_audit_subject(event, stored, readable_sources=readable)
-        assert json.loads(answered) == {
-            "rule_id": "runbooks",
-            "from_namespace": "",
-            "to_namespace": "team",
-        }
+    the source its name or the id of the source row, or changes any other field."""
+    fields = {"rule_id": "runbooks", "from_namespace": "notes", "to_namespace": "team"}
+    for row in (fields, {**fields, "from_memory_id": "m-1", "to_memory_id": "m-2"}):
+        stored = json.dumps(row)
+        assert caller_audit_subject(event, stored, readable_sources=frozenset({"notes"})) == stored
+        for readable in (frozenset(), frozenset({"other"})):
+            answered = caller_audit_subject(event, stored, readable_sources=readable)
+            assert json.loads(answered) == {
+                **row,
+                "from_namespace": "",
+                **({"from_memory_id": ""} if "from_memory_id" in row else {}),
+            }
     # A row that names no source, or is no JSON object, is answered as stored.
     for plain in (json.dumps({"rule_id": "runbooks"}), "not json", "[]"):
         assert caller_audit_subject(event, plain) == plain
@@ -255,3 +259,32 @@ async def test_a_page_of_500_run_rows_checks_each_source_once(
     assert readable == frozenset(sources[:5])
     assert checks.asked == sorted(sources)
     assert len(checks.noted) == 5
+
+
+async def test_a_copys_ledger_row_names_its_source_only_to_a_reader_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`erasure.export` answers agent_events rows with their arguments. Fails when the
+    ledger row of a copy tells a caller who does not read the source its name, when a
+    source in both sections is checked twice, or when another row or field changes."""
+    checks = _Checks(monkeypatch, {"notes"}, set())
+    copies = [
+        {"operation": op, "args": {"from_namespace": source, "memory_key": "k"}}
+        for op in ("memory.copy_to", "memory.cross_promote", "memory.copy_rule.set")
+        for source in ("notes", "hidden")
+    ]
+    others = [
+        {"operation": "memory.set", "args": {"from_namespace": "hidden"}},
+        {"operation": "memory.copy_to", "args": {"memory_key": "k"}},
+        {"operation": "memory.copy_to", "args": {}},
+    ]
+    readable = await copy_rule_audit.readable_sources(
+        "acme", [_run("hidden")], op="erasure.export", ledger_rows=[*copies, *others]
+    )
+    assert readable == frozenset({"notes"}) and checks.asked == ["hidden", "notes"]
+    answered = [copy_rule_audit.scoped_ledger_row(row, readable) for row in copies]
+    assert [row["args"] for row in answered] == [
+        {"from_namespace": "notes", "memory_key": "k"},
+        {"from_namespace": "", "memory_key": "k"},
+    ] * 3
+    assert [copy_rule_audit.scoped_ledger_row(row, readable) for row in others] == others

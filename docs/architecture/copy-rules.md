@@ -251,9 +251,9 @@ The audit row is written in the destination and counts memories of the source. A
 - A caller with the viewer role on the rule's source reads the subject as stored. The check is the one a read of the source takes, made once for each source among the rows of an answer, and a restricted source leaves the restricted-access audit row.
 - Every other reader of the destination reads `rule_id`, `revision`, `conditions_sha256`, `dry_run`, `applied`, `failed`, `pending` and `applied_rows`, `from_namespace: ""`, and `source_counts: "withheld"` in place of `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons`. The kept fields record a write into the destination: each entry of `applied_rows` names a proposal that exists there. The row stays visible, and the source's name is withheld as the rule list withholds it.
 
-The audit rows of `memory.copy_rule.set` and `memory.copy_to` name the source in `from_namespace` too, and are answered with it blank to the same callers; the rest of their subject is as stored.
+The audit rows of `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote` name the source in `from_namespace` too, and are answered with it blank to the same callers, as is the source row's `from_memory_id` that a `memory.cross_promote` row holds; the rest of their subject is as stored. The ledger rows of those calls keep `from_namespace` among their arguments, and `erasure.export` answers it blank to the same callers; no other answer serves a ledger row's arguments.
 
-`audit.list` and `erasure.export` answer by the caller. The audit tail of `namespace.snapshot` withholds the counts and the source's name for every caller, a reader of the source included: the payload is kept as a file and read later by people no check saw. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject.
+`audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` answer by the caller, as the snapshot's memory rows keep their lineage. A subject that cannot be parsed is answered as the mark alone, a source whose check fails is treated as one the caller does not read, and a field the projection does not know is dropped. The stored row is not changed, and `row_hash` covers the stored subject.
 
 ## Run
 
@@ -323,7 +323,7 @@ A proposal a run wrote is decided with `memory.proposal_decide`, by the content 
 
 An accepted copy keeps its `source_trace`, so the copies of one revision are found by it: a `memory.apply` preview with the filter `source_trace: "copy_rule:<rule_id>@<revision>"` lists them, and a second call that names the previewed rows deletes them (`loom memory apply --source-trace copy_rule:<rule_id>@<revision> --action delete --out <file>` saves the preview, and `loom memory apply --from <file> --apply` sends the second call).
 
-The marker says that a rule's run wrote the row's text. A request cannot write it: a `source_trace` starting with `copy_rule:` is refused on every write that takes one, and `namespace.restore` drops it from a payload row. A row that holds another text than the run wrote does not keep it: `memory.update` and `memory.update_by_id` drop it when they store another text, `memory.set` stores its caller's trace in its place, and a copy of a rule-made copy into another namespace drops it. Such a row keeps its lineage columns, so the outcome table judges it as this source's copy, and it is not counted among the rule's undecided proposals. `memory.proposals` answers `copied_from` and `copy_rule` for a row that has both the marker and the lineage, and neither field for any other row, nor for a caller who does not read the source, as the rule list withholds its name.
+The marker says that a rule's run wrote the row's text. A request cannot write it: a `source_trace` starting with `copy_rule:` is refused on every write that takes one, and `namespace.restore` drops it from a payload row. A row that holds another text than the run wrote does not keep it: `memory.update` and `memory.update_by_id` drop it when they store another text, `memory.set` stores its caller's trace in its place, and a copy of a rule-made copy into another namespace drops it. Such a row keeps its lineage columns, so the outcome table judges it as this source's copy, and it is not counted among the rule's undecided proposals. `memory.proposals` answers `copied_from` and `copy_rule` for a row that has both the marker and the lineage, and neither field for any other row. A caller who does not read the source gets `copy_rule` alone, as the rule list withholds the source's name and serves the rule.
 
 ### What a run does not propose again
 
@@ -512,7 +512,7 @@ The outcome, the times, the revision, the trigger and the three counts describe 
 - a caller with the viewer role on the rule's source;
 - every caller of a deployment with sign-in off.
 
-Every other caller reads `reason: null`. There is no stand-in code, so a code a later build adds is withheld the same way. The check is the one a read of the source takes, made once for each distinct source among the listed rules that ran and that the caller does not own. A check that cannot be made withholds the reason and does not fail the list.
+Every other caller reads `reason: null`. There is no stand-in code, so a code a later build adds is withheld the same way. The check is the one that decides whether the list names the source, made once for each distinct source in the list. A check that cannot be made withholds the reason and does not fail the list.
 
 ### A run older than its rule
 
@@ -635,8 +635,8 @@ A rollback leaves the stored rules and the proposals in place, and the schedule 
 - `server/memory/workers/copy_rule_runs.py`: the worker's pass and its bounds.
 - `server/memory/app/copy_rule_standing.py`, `server/auth/authz.py` (`claims_reach`): the owner's standing.
 - `server/memory/app/copy_ops.py`: `copy_one`, the write of one proposal.
-- `server/memory/domain/copy_rules.py`: the conditions, the stored form, the bounds, when a schedule is live, the outcomes and reason codes of an unattended run, when a rule is next due, and the fields of a run's audit subject that every reader of the destination reads.
-- `server/memory/app/copy_rule_audit.py`, `server/erasure/domain/failure_reason.py`: which sources the reader of a run's audit rows reads, and the subject as that reader gets it.
+- `server/memory/domain/copy_rules.py`: the conditions, the stored form, the bounds, when a schedule is live, the outcomes and reason codes of an unattended run, when a rule is next due, and the fields of a run's audit subject that every reader of the destination reads, and those that name a copy's source.
+- `server/memory/app/copy_rule_audit.py`, `server/erasure/domain/failure_reason.py`: which sources the reader of a copy's audit and ledger rows reads, and the subject and arguments as that reader gets them.
 - `server/memory/domain/copy_outcome.py`: the exclusions and the outcome of one memory.
 - `server/memory/domain/delete_marks.py`: the `copy_rule:` trace and the refusal of it on a request.
 - `server/memory/store/copy_rules.py`: every statement on the rule table, the read of the due rules, the candidate read and the read of a rule's copies.

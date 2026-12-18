@@ -20,9 +20,9 @@ export const RULE_TYPES = ["semantic", "preference", "procedural", "decision", "
 /** What a row says in place of a rule's conditions when they cannot be read. */
 export const UNREADABLE = "This server cannot read what this rule selects.";
 
-/** Why a rule whose source the caller does not read is not changed from here: a save
- *  names the source and needs read access to it. */
-export const SOURCE_UNREAD = "You can't read this rule's source, so you can't change the rule.";
+/** Why a rule whose source the server answered blank is not changed from here: a save
+ *  names the source, and the server names it only to a reader of it. */
+export const SOURCE_UNNAMED = "This rule's source is not named to you, so you can't change the rule.";
 
 /** What the page, and its dialog, say on a server that does not serve copy rules (a replica
  *  of the build before them, during a rolling upgrade). */
