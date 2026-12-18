@@ -171,6 +171,21 @@ def test_the_release_holds_only_lite_and_the_sdk_that_runs_it_for_the_engine() -
     assert waiting == {"pypi-lite", "pypi"}
 
 
+@pytest.mark.parametrize("minor", [12, 13])
+def test_lite_has_a_locked_re2_wheel_for_macos_14_on_apple_silicon(minor: int) -> None:
+    from packaging.tags import cpython_tags, mac_platforms
+    from packaging.utils import parse_wheel_filename
+
+    lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
+    (re2,) = [pkg for pkg in lock["package"] if pkg["name"] == "google-re2"]
+    platforms = list(mac_platforms((14, 0), "arm64"))
+    supported = set(cpython_tags((3, minor), abis=[f"cp3{minor}"], platforms=platforms))
+    assert any(
+        supported.intersection(parse_wheel_filename(Path(wheel["url"]).name)[3])
+        for wheel in re2["wheels"]
+    ), re2["version"]
+
+
 def test_lite_runs_the_images_extras_and_lemma_where_it_has_wheels() -> None:
     config = tomllib.loads((LITE / "pyproject.toml").read_text())["tool"]["hatch"]["metadata"]
     hooks = config["hooks"]["custom"]
