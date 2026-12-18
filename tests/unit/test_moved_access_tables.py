@@ -32,16 +32,15 @@ ROOT = Path(__file__).resolve().parents[2]
 TABLE = "loom.namespaces"
 
 # The mirror reads kept off the head for a reason other than the ClickHouse tables they read
-# beside, and the reason each entry gives: a request-path read stays until it is a cached
-# Postgres point read, and the agent-trust gauges' count of every org's machine-tagged
-# namespaces has no head index to serve it.
+# beside, and the reason each entry gives.
 _POINT_READ = "a request-path identity read, on the mirror until it is a cached Postgres point read"
+_NO_HEAD_INDEX = (
+    "a count over every org's rows that no head index serves, so it stays on the column store"
+)
 OWN_REASON = {
     "server/identity/app/traffic_class_registry.py::registry_class": _POINT_READ,
     "server/observability/capture_consent.py::_read": _POINT_READ,
-    "server/observability/otel_probes.py::_agent_marks": (
-        "a count over every org's rows that no head index serves, so it stays on the column store"
-    ),
+    "server/observability/otel_probes.py::_agent_marks": _NO_HEAD_INDEX,
 }
 
 SITES = {
@@ -231,7 +230,7 @@ SITES = {
     "server/observability/budget.py::spend_sql": "ch_only: the head's caps and the spend apart under Postgres (_read)",
     "server/observability/capture_consent.py::_read": f"orgs: consent read as off; {_POINT_READ}",
     "server/observability/integrity_census.py::slice_sql": "gauge: the census reads it twice (_registered_again)",
-    "server/observability/otel_probes.py::_agent_marks": "patch: read again the next period; a count over every org's rows that no head index serves, so it stays on the column store",
+    "server/observability/otel_probes.py::_agent_marks": f"patch: read again the next period; {_NO_HEAD_INDEX}",
     "server/observability/otel_probes.py::_probe_agent_trusts": "gauge: a deployment total",
     "server/storage/retention_admission.py::_org_backlog": "orgs: the pass runs again; beside retention_restamps",
     "server/storage/retention_overrides.py::fetch_namespace_overrides": "ch_only: the head's writer or reader under Postgres",
