@@ -10307,7 +10307,7 @@ behind does not check:
      before its symbols and file row with and without a mirror. The mixed-version
      gate does not run this scenario.
 
-307. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
+488. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
      `backfill_head:index` in `loom.code_index_state`, no migration): once every file is
      indexed, N resolves their edges again in slices before it writes `git_head`. N-1 knows
      neither the pass nor the pinned commit: it takes the cursor at the end as done and
