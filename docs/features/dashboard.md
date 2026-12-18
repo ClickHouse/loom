@@ -2801,9 +2801,10 @@ with the same badges; a badge whose read fails is hidden.
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
 projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
-what is stored: **Extraction quality**, **How agents use memory** (the operation mix, for an
-org admin), **This namespace's memory** and, once the namespace has a consolidation run,
-**Merged memories**. The operation mix's **Whole org** choice counts the org only for an
+what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
+agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
+not counted, and the section says so), **This namespace's memory** and, once the namespace
+has a consolidation run, **Merged memories**. The operation mix's **Whole org** choice counts the org only for an
 admin that reads all of it: for one a restricted namespace or a repository is hidden from,
 the org is counted per namespace, so the namespace's mix stays and a note takes the
 choice's place, or, with no namespace picked, the section asks for one. Each section says in a sentence or two what it shows and what to do

@@ -932,6 +932,13 @@ describe("Health tabs", () => {
     expect(paths().some((u) => u.includes("workers.status"))).toBe(false);
   });
 
+  it("the operation mix says the dashboard's own calls are not counted", () => {
+    as(["ORG_ADMIN"]);
+    render(<Health />);
+    fireEvent.mouseDown(tab("Is it good"));
+    expect(screen.getByText(/calls this dashboard and Ask AI make for you are not counted/)).toBeInTheDocument();
+  });
+
   it("reads the open tab's sections alone: Is it good reads nothing until it opens", async () => {
     as(["PLATFORM_ADMIN"]);
     render(<Health />);
