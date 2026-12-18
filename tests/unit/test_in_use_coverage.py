@@ -246,6 +246,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.namespace_calibration": _DERIVED,
+    "loom.oauth_state": "clients and refresh grants for names a registered row holds",
 }
 
 

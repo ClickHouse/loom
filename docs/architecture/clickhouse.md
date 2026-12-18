@@ -2351,6 +2351,16 @@ versions.
   beside it, with a lightweight `DELETE FROM` whose predicate names the slot or, under
   the Postgres authority, a delete of the row (`delete_chunk_vector_build_row`).
 
+- **The upgrade to the Postgres authority** drops the `session_refresh` partition of
+  `loom.oauth_state` once, after the boot's one-time step `table_copied:oauth_state` has
+  moved the live refresh grants to Postgres and checked that every row landed
+  (`server/auth/oauth_store.py`). The table is `PARTITION BY record_type`, so the drop is a
+  metadata change that rewrites no part, and it carries `max_partition_size_to_drop = 0`.
+  The grants hold sealed upstream refresh tokens; the drop leaves no copy of them in
+  ClickHouse, where no build reads them again. The step is recorded passed only after the
+  drop, so a boot that stopped between the two runs the drop again, on a partition that is
+  already gone.
+
 - **`skill.delete`** removes the text an administrator asked to remove with one
   `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows
   below the `delete` row it wrote first (`server/identity/store/skills.py`). The statement

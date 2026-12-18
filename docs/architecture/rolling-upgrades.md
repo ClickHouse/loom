@@ -51,8 +51,13 @@ copied once too, by `loom migrate` or that boot, into Postgres heads that ClickH
 then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
 copied whole, revoked and disabled ones too, since a revocation still reaches what their
 tokens made. Namespace invitations are copied for as long as the ClickHouse TTL keeps them,
-a week past their expiry, so a user's erasure still finds the ones that user made.
-ClickHouse-only reads and writes those tables in ClickHouse as before.
+a week past their expiry, so a user's erasure still finds the ones that user made. Every
+unexpired revocation is copied, its text stored escaped so none is skipped, and the boot
+stops if a page's revocations did not all land. OAuth clients registered within 90 days,
+unexpired refresh grants and owed revocations are copied, then ClickHouse's partition of
+refresh grants is dropped, so no identity provider token sealed under a root a later reseal
+retires stays in ClickHouse. ClickHouse-only reads and writes those tables in ClickHouse as
+before.
 
 ## The rules
 
@@ -5344,26 +5349,23 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      rollback leaves the columns, which N-1 ignores.
 
 273. **Settling an edge's upstream note, and a decision's dependencies** (`reaffirm` and
-     `successor_key` of `memory.link`, `depends_on` of `decision.record`, the dependency
-     edges `decision.chain` walks): nothing is gated, nothing new is stored and no
-     migration runs. N-1 names `reaffirm` and `successor_key` in `ignored_args` and stores
-     the call as a plain link at `to_key`: the edge's explanation, evidence and confidence
-     become the call's, which a re-affirm leaves empty, and its author becomes the caller.
-     The new write time still settles the note. N-1 names `depends_on` in `ignored_args`
-     and records the decision without those edges. `APPLIED_FIELDS` names the three
-     fields, so the Python and TypeScript SDKs raise `NotAppliedError` when the call set
-     one. A `keep_call` sent through MCP `loom_op` passes no SDK: the caller reads
-     `ignored_args` in the answer, and sends a re-point again, which N moves to the
-     successor with the fields N-1 stored. A `decision.record` sent again restates the
-     decision and writes the edges. N-1 answers none of the new answer fields
-     (`watches_upstream`, `notes_settled`, `upstream_not_live`, `upstream_unknown`,
-     `repointed_to`, `kept_old_edge`, `depends_on_linked`, `depends_on_unknown`), and a
-     client reads an absent field as not served. N-1's `decision.chain` walks a
-     `derived_from` edge with its `from_key` upstream and skips `depends_on` edges; N walks
-     both from the key that rests on them to its upstream. N-1 still folds the relation
-     `from` onto `derived_from`, an edge N watches; N stores `from` as its own verb. A
-     rollback leaves the edges, which N-1 reads as before; the mixed-version gate does
-     not check this rule.
+     `successor_key` of `memory.link`, `depends_on` of `decision.record`): nothing is
+     gated, nothing new is stored and no migration runs. N-1 names `reaffirm` and
+     `successor_key` in `ignored_args` and stores the call as a plain link at `to_key`:
+     the edge's explanation, evidence and confidence become the call's, which a
+     re-affirm leaves empty, and its author becomes the caller. The new write time still
+     settles the note. N-1 names `depends_on` in `ignored_args` and records the decision
+     without those edges. `APPLIED_FIELDS` names the three fields, so the Python and
+     TypeScript SDKs raise `NotAppliedError` when the call set one. A `keep_call` sent
+     through MCP `loom_op` passes no SDK: the caller reads `ignored_args` in the answer,
+     and sends a re-point again, which N moves to the successor with the fields N-1
+     stored. A `decision.record` sent again restates the decision and writes the edges.
+     N-1 answers none of the new answer fields (`watches_upstream`, `notes_settled`,
+     `upstream_not_live`, `upstream_unknown`, `repointed_to`, `kept_old_edge`,
+     `depends_on_linked`, `depends_on_unknown`), and a client reads an absent field as
+     not served. N-1 still folds the relation `from` onto `derived_from`, an edge N
+     watches; N stores `from` as its own verb. A rollback leaves the edges, which N-1
+     reads as before; the mixed-version gate does not check this rule.
 
 274. **A person's review of hidden passages, and the recheck of earlier documents**
      (`loom.documents.hidden_visible`, `hidden_visible_by`, `hidden_visible_at`,
@@ -6010,10 +6012,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      its status and serves it again on `memory.restore`, and a memory that rests on it
      reads `superseded` naming the kept row when N settled the pair, `retired` when N-1
      did. A webhook receiver gets either event for a `revise` until every replica runs N.
-     A decision row N supersedes keeps its record, which `decision.chain` on either build
-     serves; N-1's `revise` retires it. N's `decision.outcome` answers not-found for a
-     decision row that either resolver superseded, and N-1's writes the outcome over it
-     and serves it again.
+     A decision row N supersedes keeps its record; N-1's `revise` retires it. N's
+     `decision.outcome` answers not-found for a decision row that either resolver
+     superseded, and N-1's writes the outcome over it and serves it again.
      `conflicts.bulk_accept` on either build answers a pair whose row an earlier pair
      superseded as `stale`. A rollback leaves the superseded peers, which N-1 serves as
      the conflict resolver's supersessions. `tests/unit/test_conflicts_resolve_writes.py`,
@@ -6059,9 +6060,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 312. **Decision trust fields are served by N only** (no migration): N serves a decision
      row's `origin`, `check_flags` (`[]`), and on `memory.get` and `memory.get_by_id` its
      `quote` (with `recording_file`, `recording_files` and `link_kind`) and `source_gone`,
-     and on `decision.precedents`, `decision.chain`, `run.get` and the linked runs of
-     `code.why` and `code.review_brief` its `quote` and the row's `memory_id`,
-     `content_sha256` and `version`; N-1 serves none of them, which the
+     and on `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and the
+     linked runs of `code.why` and `code.review_brief` its `quote` and the row's
+     `memory_id`, `content_sha256` and `version`; N-1 serves none of them, which the
      dashboard reads as no origin badge, no "Said by" line and no source-gone banner. A
      stored quote without the `recording_file` key reads 0 and prints no file; only N writes
      quotes located in turns, and fills it. N-1's extractor mines rows without `valid_at`,
@@ -6102,7 +6103,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 315. **Decision time on reads** (no migration): N serves a decision's `made_at` as its
      record's `valid_at`, else its `created_at`, on `decision.precedents`,
-     `decision.chain`, `run.get` and the linked runs of `code.why` and
+     `memory.chain`'s `seed_decision`, `run.get` and the linked runs of `code.why` and
      `code.review_brief`, and `context.pack` prints that date on a recorded decision's
      line; N-1 serves the `created_at`. The dashboard renders either answer the same way,
      so behind N-1 a decision mined from a meeting reads as said on the day it was mined.
@@ -6560,7 +6561,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-five steps:
+     the start runs them first. N names these twenty-eight steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6581,8 +6582,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
      the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
      the namespace registry into its Postgres head and keeps the ClickHouse table as the
-     head's mirror (rule 445), `heads_copied:conflict_allowlist`, which copies the live
-     conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     head's mirror (rule 445), `head_copied:code_repos`, which copies the repository
+     registry into its Postgres head and keeps the ClickHouse table as the head's mirror
+     without the sealed fetch tokens, `heads_copied:conflict_allowlist`, which copies the
+     live conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     `table_copied:revoked_tokens`, which copies every unexpired revocation,
+     `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
+     owed revocations and drops ClickHouse's partition of refresh grants,
      `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
      catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
@@ -8468,14 +8474,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      relation and serves each shown row's kind, status, label and assessments. N-1 answers
      it as an unknown operation, and a client that sends it succeeds on a retry that
      reaches N (N's callers: the memory drawer's Why section and those rule 449 names).
-     N walks `decision.chain` with the same walk over its four relations, as N-1 does
-     under one 200-key cap for both directions and reading on past a hop whose edges fill
-     a read, so its answer is the one N-1 serves.
-     Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
-     reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
-     by both builds. `tests/unit/test_memory_chain_walk.py`,
-     `tests/unit/test_decision_ops.py` and `tests/integration/test_memory_chain.py` check
-     N's side; the mixed-version gate does not check this rule.
+     It reads `loom.operator_edges` through the sort key and the `to_key` index N-1 reads,
+     and writes nothing. **Rollback**: nothing to undo; N-1 serves `decision.chain`, which
+     N does not (rule 453). `tests/unit/test_memory_chain_walk.py` and
+     `tests/integration/test_memory_chain.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 428. **Tasks live in Postgres** (`loom.tasks`, `loom.task_counts` and `loom.task_outbox`,
      Postgres migrations `075_tasks.sql`, `076_task_outbox.sql` and
@@ -9112,7 +9115,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      - `loom review correct` from N's SDK against an N-1 server prints each current field
        as `(could not be read)`, and `loom memory chain` exits 1 with the server's
        refusal.
-     - N-1's dashboard and SDK read `decision.chain`, which both builds serve.
+     - N-1's callers that read `decision.chain` get the unknown-operation answer from N
+       (rule 453).
 
      N's callers read no record at a key that holds no served row of type `decision`,
      where `decision.chain` served the active record: `memory.chain` answers 404
@@ -9177,6 +9181,42 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      rollback leaves the edges and kinds a person accepted, as ordinary data.
      `tests/integration/test_suggestion_decide.py` checks N's side; the mixed-version
      gate does not check this rule.
+
+452. **A first write's namespace row names a person as owner, or nobody** (no migration, no
+     stored form): N's auto-registration names nobody for a service-account token, a
+     trusted caller acting for a bot or one of its agents (`sa:`) or a token pinned to one
+     end user's rows (`namespace_autoregister.row_owner`), where N-1 names the token's
+     subject, or the `sa:` subject acted for. A delegated token's first write names nobody
+     on both builds: its creator's grant on the name, through which the gate admits it,
+     puts the name in use. While both builds serve, a first write that N-1 answers for such
+     a token names it as owner, which may then complete the registration while nobody else
+     holds a live grant there. N reads that row as N-1 does, and nothing rewrites it, nor a
+     row N-1 wrote before the upgrade: such a row is tagged `auto-registered` and names a
+     service account's subject in `owner_email`, and an admin of the namespace re-registers
+     it with the `owner_email` it should name (`''` for none). A row N writes is one N-1
+     also writes (an owner, or none on a name in use), so a rollback needs no step.
+     `tests/unit/test_namespace_autoregister.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+453. **`decision.chain` is removed** (no migration, no stored form): N serves no
+     `decision.chain`; `memory.chain` (rule 427) is the one chain read. N answers a
+     `decision.chain` call as an unknown operation, 404 on `/v1/decision.chain` and the
+     unknown-operation catalog through `loom_op`; the Python and TypeScript SDKs raise
+     `NotFound`. An N-1 dashboard tab that reads a decision's record through
+     `decision.chain`, and an SDK from an earlier release that calls `decision.chain`
+     (`DecisionClient.chain` in Python, the generated `decision.chain` method in every
+     SDK), get that answer from an N replica. Such a tab shows a question's panel with
+     the answer's label alone, and its **Edit and confirm** says "Couldn't read this
+     decision's record. Reload to try again."; a reload that loads N's dashboard reads
+     the record. `loom review correct` from an SDK that reads the record through
+     `decision.chain` prints each current field as `(could not be read)` against N, and
+     sends the correction once the person confirms it. N's dashboard, CLI and SDKs call
+     `memory.chain` (rule 449). An SDK from an earlier release gets the unknown-operation
+     answer from N for good, not only while both builds serve: move its callers to N's
+     SDK and `memory.chain`. Nothing is stored, so a rollback leaves nothing behind, and
+     N-1 serves `decision.chain` again.
+     `tests/unit/test_sdk_surface_contract.py` checks that N's Python SDK has no
+     `decision.chain` method; the mixed-version gate does not check this rule.
 
 ## What checks them
 

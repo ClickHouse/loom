@@ -169,7 +169,6 @@ OpName = Literal[
     "cost.summary",
     "curator.opinions_request",
     "curator.status",
-    "decision.chain",
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
@@ -721,7 +720,6 @@ OP_NAMES: tuple[str, ...] = (
     "cost.summary",
     "curator.opinions_request",
     "curator.status",
-    "decision.chain",
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
@@ -2618,18 +2616,6 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         False,
-    ),
-    "decision.chain": OpSpec(
-        "decision.chain",
-        "DecisionChainInput",
-        "DecisionChainBody",
-        "DecisionChainOutput",
-        True,
-        "viewer",
-        "experimental",
-        500,
-        False,
-        True,
     ),
     "decision.outcome": OpSpec(
         "decision.outcome",
@@ -14599,37 +14585,6 @@ class CuratorDraftEvidence(TypedDict, total=False):
     reason: NotRequired[str]
     passage: NotRequired[str]
     quote_spans: NotRequired[list[list[int]]]
-
-
-class DecisionChainInput(TypedDict, total=False):
-    org: Required[str]
-    namespace: Required[str]
-    memory_key: Required[str]
-    direction: NotRequired[Literal["upstream", "downstream", "both"]]
-    max_hops: NotRequired[int]
-
-
-class DecisionChainBody(TypedDict, total=False):
-    org: NotRequired[str]
-    namespace: NotRequired[str]
-    memory_key: Required[str]
-    direction: NotRequired[Literal["upstream", "downstream", "both"]]
-    max_hops: NotRequired[int]
-
-
-class DecisionChainOutput(TypedDict, total=False):
-    seed: Required[str]
-    seed_decision: NotRequired[Optional["DecisionRow"]]
-    nodes: Required[list["ChainNodeRow"]]
-
-
-class ChainNodeRow(TypedDict, total=False):
-    memory_key: Required[str]
-    hop: Required[int]
-    relation: Required[str]
-    direction: Required[str]
-    via: Required[str]
-    decision: NotRequired[Optional["DecisionRow"]]
 
 
 class DecisionOutcomeInput(TypedDict, total=False):
