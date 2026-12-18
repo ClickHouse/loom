@@ -1286,9 +1286,9 @@ async def slack_team_ids(
     are the namespace's source heads and the copies its heads of loom.cursors."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
-        heads = await pg_sources.in_namespaces(org, [namespace], active=False)
+        configs = await pg_sources.configs(org, namespace)
         details = await pg_cursors.details(SYNC_STATE_CONSUMER, org, namespace)
-        teams = {_team(json_object(r["config_json"])) for r in heads}
+        teams = {_team(json_object(c)) for c in configs}
         teams.update(_team(json_object(d).get("slack_config")) for d in details)
     else:
         rows = await (ch or _default_client()).query_all(

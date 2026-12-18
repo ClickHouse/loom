@@ -318,16 +318,16 @@ async def test_in_postgres_mode_the_source_rows_and_sync_state_copies_are_read_f
     async def done(record: str) -> None:
         return None
 
-    async def heads(org: str, namespaces: list[str], *, active: bool) -> list[dict[str, Any]]:
-        assert (org, namespaces, active) == (ORG, [NS], False)
-        return [{"config_json": f'{{"team_id": "{TEAM}"}}'}, {"config_json": "{}"}]
+    async def configs(org: str, namespace: str) -> list[str]:
+        assert (org, namespace) == (ORG, NS)
+        return [f'{{"team_id": "{TEAM}"}}', "{}", "not json"]
 
     async def details(consumer: str, org: str, namespace: str) -> list[str]:
         assert (consumer, org, namespace) == ("knowledge_source", ORG, NS)
         return ['{"slack_config": {"team_id": "T0999WXYZ"}}', "{}", "not json"]
 
     monkeypatch.setattr(pg_cursors, "require_done", done)
-    monkeypatch.setattr(pg_sources, "in_namespaces", heads)
+    monkeypatch.setattr(pg_sources, "configs", configs)
     monkeypatch.setattr(pg_cursors, "details", details)
     fake = RecordingCH()
     assert await sources_store.slack_team_ids(ORG, NS, ch=fake) == (TEAM, "T0999WXYZ")
