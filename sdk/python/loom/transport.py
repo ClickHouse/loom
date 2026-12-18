@@ -11,9 +11,10 @@ and hands back the response metadata (`CallResult`) when a caller asks for it.
 It is built only on an http(s) address with a host that holds no `@`, and no `%40` in
 its host part (`loom._address.sendable`). Before anything is sent it refuses a route
 that is not a path on its server (`ValueError`) and a header of a call or of a stream
-that a request cannot carry (`check_headers`): a name that is not an HTTP token, or a
-value that is not printable ASCII text with no space at either end. The HTTP library
-is never handed such a header, so the refusal is the same on every HTTP version.
+that a request cannot carry (`check_headers`): a name that is not an HTTP token, a name
+the HTTP library keeps for itself (`_LIBRARY_HEADERS`), or a value that is not printable
+ASCII text with no space at either end. The HTTP library is never handed such a header,
+so the refusal is the same on every HTTP version.
 
 It follows no redirect, and an answer with a redirect status is raised as an error,
 never read as the op's answer (`_is_error`), whatever its `Location` holds
@@ -25,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import logging
 import os
 import platform
@@ -231,15 +233,15 @@ _REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def _request_id_to_send(op_path: str, request_id: str | None) -> str:
-    """The caller's id when the server keeps it as sent, else a new uuid (with a
-    warning when the caller's id is replaced)."""
+    """The caller's id when the server keeps it as sent, else a new uuid, with a
+    warning when the caller's id is replaced. The warning holds no part of the id: the
+    caller holds the value it passed."""
     if request_id and _REQUEST_ID.fullmatch(request_id):
         return request_id
     if request_id:
         logger.warning(
-            "%s request_id %r is not 1-64 letters, digits, '.', '_' or '-'; sending a generated id",
+            "%s request_id is not 1-64 letters, digits, '.', '_' or '-'; sending a generated id",
             op_path,
-            request_id,
         )
     return str(uuid.uuid4())
 
@@ -350,6 +352,23 @@ def unreachable_error(
 # refusal of one names that argument.
 _ARGUMENT_HEADERS = {"Idempotency-Key": "idempotency_key", "X-Loom-Namespace": "namespace"}
 
+# The header names the HTTP library reads or writes itself, as a refusal lists them: a
+# caller's header of one of these names is refused, in any letter case, so the library
+# alone sets them on every HTTP version. The SDK writes none of them.
+_LIBRARY_HEADERS = (
+    "Connection",
+    "Content-Length",
+    "Expect",
+    "Host",
+    "Keep-Alive",
+    "Proxy-Connection",
+    "TE",
+    "Transfer-Encoding",
+    "Upgrade",
+)
+_LIBRARY_HEADERS_LOWER = frozenset(name.lower() for name in _LIBRARY_HEADERS)
+_LIBRARY_HEADERS_SAID = f"{', '.join(_LIBRARY_HEADERS[:-1])} or {_LIBRARY_HEADERS[-1]}"
+
 
 def _is_header_value(value: object) -> bool:
     """Whether `value` is a header value a request can carry: printable ASCII text with no
@@ -378,17 +397,48 @@ def check_header_value(where: str, value: object, argument: str) -> None:
         )
 
 
+def replay_key(where: str, value: object, argument: str) -> str:
+    """The idempotency key of a call to `where` that names `value`, an id the caller
+    passed as `argument` and the body carries as given: the id itself when a header can
+    carry it, else `sha256-` and the hex SHA-256 of its UTF-8 bytes, so a repeat of the
+    call sends the same key. Raises for a value that is not `str`, and for text UTF-8
+    cannot encode (a lone surrogate), which no JSON body carries; the refusal names
+    `argument` and holds no part of the value."""
+    if not isinstance(value, str):
+        raise _not_sent(where, f"{argument} must be text")
+    if _is_header_value(value):
+        return value
+    encoded: bytes | None
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = None
+    # Raised outside the handler, so the refusal has no context: the codec's error holds
+    # the text.
+    if encoded is None:
+        raise _not_sent(where, f"{argument} must be text UTF-8 can encode")
+    return "sha256-" + hashlib.sha256(encoded).hexdigest()
+
+
 def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
     """Raise for the first of `headers` that the request to `where` cannot carry: a name
-    that is not an HTTP token, or a value that is not printable ASCII text with no space
-    at either end. `source` is what the caller passed them as. The refusal names it, or
-    the argument a header of the SDK's own is built from, and holds no header name and
-    no value: a name a caller wrote is caller text as much as a value is. Asked before
-    the HTTP library is handed a header, so the answer is the same on every HTTP
-    version."""
+    that is not an HTTP token, a name the HTTP library keeps for itself in any letter
+    case (`_LIBRARY_HEADERS`), or a value that is not printable ASCII text with no space
+    at either end, tested in that order. `source` is what the caller passed them as. The
+    refusal names it, or the argument a header of the SDK's own is built from, and holds
+    no value and no header name but the fixed list of the kept ones: a name a caller
+    wrote is caller text as much as a value is. Asked before the HTTP library is handed a
+    header, so the answer is the same on every HTTP version."""
     for name, value in headers.items():
         if not is_header_name(name):
             raise _not_sent(where, f"a header name of {source} is not an HTTP token")
+        text = name.decode("latin-1") if isinstance(name, bytes) else name
+        if text.lower() in _LIBRARY_HEADERS_LOWER:
+            raise _not_sent(
+                where,
+                f"a header name of {source} is one the HTTP library keeps for itself: "
+                f"{_LIBRARY_HEADERS_SAID}",
+            )
         argument = _ARGUMENT_HEADERS.get(name, f"a header value of {source}")
         check_header_value(where, value, argument)
 
@@ -915,7 +965,9 @@ class Transport:
             extra_headers: More request headers for this call, for example
                 `X-Loom-Run-Id`, which labels the call with a run. Each name is
                 an HTTP token and each value printable ASCII text with no space
-                at either end, in `str` or in `bytes`.
+                at either end, in `str` or in `bytes`. No name is one the HTTP
+                library keeps for itself (`Host`, `Connection`, `Content-Length`
+                and the rest of `_LIBRARY_HEADERS`), in any letter case.
 
         Returns:
             A `CallResult`: the decoded JSON body plus the request id, the
@@ -931,7 +983,8 @@ class Transport:
                 cannot carry is refused before the `before_post` hook runs and
                 before anything is sent, and a header the hook returns when it
                 returns (`check_headers`): `input`, not retryable, naming the
-                argument to fix and holding no header name and no value.
+                argument to fix and holding no header name a caller wrote and no
+                value.
         """
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)

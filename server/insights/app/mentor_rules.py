@@ -1099,9 +1099,12 @@ CALL_RULES: tuple[Callable[..., _Call], ...] = (
 )
 # Per-call hint codes and the ops that count as following them (the profile
 # codes carry their own `ops`); read by mentor.brief's adoption, and by `call_hint`
-# for a call narrowed to one user or session: an entry lists every op a sentence of
-# its code names that the read scope list refuses to a token narrowed to one user or
-# session (`honours_read_scope`).
+# for a call narrowed to one user or session, which is told a code only when each op of
+# its entry is served to it. Such a call is handed no profile fact, and an entry lists
+# every op the sentence its code tells with no profile fact names, since the caller is
+# asked about each: one the read scope list refuses to a token narrowed to one user or
+# session (`honours_read_scope`), or one the caller's own scope does not complete on,
+# holds the hint back.
 CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     "get_miss": ("memory.search", "memory.list", "search.query"),
     "search_identifier_query": ("code.symbol", "code.callers", "code.grep", "code.search"),
@@ -1131,6 +1134,10 @@ CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# The per-call codes whose advice moves the call's text to where every reader of the
+# namespace reads it. `call_hint` tells one to no call narrowed to one user or session.
+NAMESPACE_WIDE_ADVICE = frozenset({"set_large_value"})
+
 # The hint codes a rule tells only on a repository count above none. `mentor.brief` lists
 # one among the codes shown to the agent only for a caller whose own count is above none.
 REPO_COUNT_CODES = frozenset(
@@ -1142,6 +1149,7 @@ __all__ = [
     "CALL_HINT_OPS",
     "CALL_RULES",
     "HINT_CHARS",
+    "NAMESPACE_WIDE_ADVICE",
     "PLANES",
     "REPO_COUNT_CODES",
     "Hint",
