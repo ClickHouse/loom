@@ -24,7 +24,7 @@ name (`tests/unit/test_extraction_literals.py`).
 | `applies_to`     | The item kinds, fields (`title`, `body`), sections and authors the rule reads; the caller applies it                                                                 |
 | `address`        | `template` with `{field}` placeholders (at most 512 characters), `context` (`container` or `none`) and `lower`, the fields lower-cased before the template is filled |
 | `validators`     | Up to 8 checks of one capture each: `known_set`, `range` or `checksum` (`luhn`, `mod97`, `mod11`)                                                                    |
-| `exclusions`     | `fenced_code`, `quotes`, `negation_window`, `negative_patterns` and `line_start`                                                                                     |
+| `exclusions`     | `fenced_code`, `html_comments`, `quotes`, `negation_window`, `negative_patterns` and `line_start`                                                                    |
 | `output`         | Up to 4 outputs: `link` (a relation), `mention` (an entity kind and a capture) or `key` (a key kind and a capture)                                                   |
 
 Alternatives that capture one field name their groups `name`, `name_1` … `name_9`; the
@@ -38,14 +38,18 @@ example), and the match is bare.
 template. Every refusal is a `ValidationError` (422) whose `detail.reason` says why and
 whose `detail.field` names the rule's part:
 
-| `reason`            | When                                                                                                                                                                                                                                         |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), a group name starts `loom_`, or a group name opens two groups. RE2's refusal sets `refused` to the fragment and `position` to where it stands in the rule's pattern |
-| `pattern_too_large` | The pattern compiles to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split it into two rules                                                                                                                          |
-| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name, or a placeholder, a `lower` entry or a validator or output capture is neither a group nor a container field               |
+| `reason`            | When                                                                                                                                                                                                                                                                         |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), a group name starts `loom_`, a group name opens two groups, or the pattern matches empty text. RE2's refusal sets `refused` to the fragment and `position` to where it stands in the rule's pattern |
+| `pattern_too_large` | The pattern compiles to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split it into two rules                                                                                                                                                          |
+| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name, or a placeholder, a `lower` entry or a validator or output capture is neither a group nor a container field                                               |
 
-With `line_start`, the pattern is wrapped so the reference starts its line, after blanks
-or a list bullet; a reported position still counts in the rule's own pattern.
+The rule's own pattern compiles first, so a refusal is RE2's over the rule's text. With
+`line_start`, the pattern is then wrapped so the reference starts its line, after blanks
+or a list bullet. A pattern that matches empty text anywhere, such as `x*` or `\b`, is
+refused: an empty match names nothing, and one at every position would spend the item's
+scan budget.
+
 `compile_pattern` is the one entry for any other RE2 pattern a source profile carries.
 `compiled_json` caches compiled rules by their canonical JSON (`canonical_json`), and
 the 16-hex `digest` names that JSON.
@@ -61,11 +65,11 @@ context, budget)` then takes each candidate in text order:
    read.
 3. Its groups are read over the candidate alone, with one character of context each
    side, so `^`, `$` and `\b` at its ends hold as they did in the whole text.
-4. Exclusions, the first that applies: past a structure scan's bound
-   (`excluded_saturated`), in fenced or inline code (`excluded_code`), on a line starting
-   with `>` (`excluded_quote`), a negation term in the window before the reference
-   (`excluded_negation`), or a negative pattern on the reference's line, at most 200
-   characters each side (`excluded_pattern`).
+4. Exclusions, the first that applies: past the bound of a scan of a structure the rule
+   excludes (`excluded_saturated`), in fenced or inline code (`excluded_code`), in an HTML
+   comment (`excluded_comment`), on a line starting with `>` (`excluded_quote`), a
+   negation term in the window before the reference (`excluded_negation`), or a negative
+   pattern on the reference's line, at most 200 characters each side (`excluded_pattern`).
 5. Each placeholder takes its capture, else the item's container field; one with
    neither drops the match as `unknown_container`. The `lower` fields are lower-cased.
 6. Validators run in order and the first failure wins: a value outside the known set or
@@ -85,23 +89,25 @@ reference.
 
 The negation window ends at the reference and starts at its line or `window_chars`
 back (24 by default). A term matches as a whole word, so `cannot` and `notably` hold no
-`not`.
+`not`, also where the window starts inside the word. A negative pattern is searched as
+in the whole text: where its reach cuts a line, `^`, `$` and `\b` see the characters
+past the cut, and `^` matches at a line start only under `(?m)`.
 
 ### Drop reasons
 
-| Counter              | Meaning                                                                  | Counts as a drop |
-| -------------------- | ------------------------------------------------------------------------ | ---------------- |
-| `matched`            | A distinct accepted match                                                | no               |
-| `repeated`           | A repeat of an accepted match                                            | no               |
-| `range_unchecked`    | An accepted match whose range check abstained                            | no               |
-| `excluded_*`         | Text the rule is set to skip: code, quotes, negations, negative patterns | no               |
-| `excluded_saturated` | Text past the point a structure scan stopped at its bound                | no               |
-| `too_long`           | A candidate longer than 2,048 characters                                 | yes              |
-| `invalid`            | A validator refused the value                                            | yes              |
-| `out_of_range`       | A number above the container's highest known number plus the margin      | yes              |
-| `unknown_container`  | A placeholder with no capture and no container field                     | yes              |
-| `template_invalid`   | A value the address cannot hold, or an address past the bound            | yes              |
-| `capped`             | A distinct match past the item's limit                                   | yes              |
+| Counter              | Meaning                                                                            | Counts as a drop |
+| -------------------- | ---------------------------------------------------------------------------------- | ---------------- |
+| `matched`            | A distinct accepted match                                                          | no               |
+| `repeated`           | A repeat of an accepted match                                                      | no               |
+| `range_unchecked`    | An accepted match whose range check abstained                                      | no               |
+| `excluded_*`         | Text the rule is set to skip: code, comments, quotes, negations, negative patterns | no               |
+| `excluded_saturated` | Text past the point a scan of a structure the rule excludes stopped at its bound   | no               |
+| `too_long`           | A candidate longer than 2,048 characters                                           | yes              |
+| `invalid`            | A validator refused the value                                                      | yes              |
+| `out_of_range`       | A number above the container's highest known number plus the margin                | yes              |
+| `unknown_container`  | A placeholder with no capture and no container field                               | yes              |
+| `template_invalid`   | A value the address cannot hold, or an address past the bound                      | yes              |
+| `capped`             | A distinct match past the item's limit                                             | yes              |
 
 `MatchResult.dropped` sums the drops; `sample` keeps the first 20 candidates that were
 not accepted, for a preview.
@@ -114,14 +120,18 @@ not accepted, for a preview.
   of the same character, at least as long, with nothing after it, closes it. An
   unclosed fence runs to the end of the text.
 - Inline code: a backtick span on one line, outside fenced blocks.
+- HTML comments: from a `<!--` outside code to what ends it, as HTML ends it
+  (`server/core/html_comments.py`). A `<!--` that nothing ends hides nothing, as for
+  every Loom reader of such text.
 - Quotes: lines starting with `>`.
 - Sections (`section_spans`): an ATX heading's body runs to the next heading of the same
   or a higher level. A heading inside a fenced block is none. The caller passes a
   section's span as the match context's `within`.
 
-Each scan reads at most 10,000 matches. Past that point the text's structure is
-unknown, and every candidate there is `excluded_saturated`: no link comes from text
-whose structure was not read.
+Each scan reads at most 10,000 matches, and the comment scan reads no further than the
+code scan did. Past that point the structure is unknown: a candidate there of a rule
+that excludes that structure (`fenced_code`, `html_comments` or `quotes`) is
+`excluded_saturated`, and a rule that does not exclude it reads on.
 
 ### Linear time
 
@@ -151,17 +161,18 @@ loaded by `default_rules()` and `default_rule(id)` through the same model:
 | `url_references`     | An issue URL                                                                                        | `github://{owner}/{repo}/issues/{number}` | `references` |
 | `commit_references`  | A full 40-character commit hash, bare, as `owner/repo@hash` or as its URL                           | `github://{owner}/{repo}/commit/{sha}`    | `references` |
 
-`closing_references` skips code and quotes, and its negation window holds `not`,
-`never`, `no longer` and the negative contractions, so `does not close #12` links
-nothing even in a copy of the rule without line anchoring. `fixture #12` names no
+`closing_references` skips code, HTML comments and quotes, and its negation window
+holds `not`, `never`, `no longer` and the negative contractions, so `does not close #12`
+links nothing even in a copy of the rule without line anchoring. `fixture #12` names no
 keyword. A short commit hash names no stored address, so only full hashes match.
 
 ## Source entry points
 
 - `server/knowledge/domain/reference_rules.py`: `ReferenceRule` and its parts,
   `compile`, `compile_pattern`, `compiled_json`, `canonical_json`, `prepare`,
-  `code_spans`, `quote_spans`, `section_spans`, `match`, `MatchContext`, `Budget`,
-  `MatchResult`, `REASONS`, `DROPS`, `default_rules`, `default_rule`.
+  `code_spans`, `comment_spans`, `quote_spans`, `section_spans`, `match`,
+  `MatchContext`, `Budget`, `MatchResult`, `REASONS`, `DROPS`, `default_rules`,
+  `default_rule`.
 - `server/knowledge/domain/reference_rules_defaults.json`: the shipped rules.
 - `server/core/caller_regex.py` (`compile_caller_regex`): RE2 with the refused fragment
   and its position on every refusal.
@@ -171,7 +182,8 @@ keyword. A short commit hash names no stored address, so only full hashes match.
 - A rule compiles to RE2 or is refused; no construct is emulated.
 - Every candidate the scan reads is accepted, counted as a repeat, or counted under one
   reason.
-- No link comes from text past a structure scan's bound.
+- A rule that excludes a structure takes no link from text past the bound of that
+  structure's scan.
 - A rule's code holds no host, template or organisation name; those are data.
 
 ## Related

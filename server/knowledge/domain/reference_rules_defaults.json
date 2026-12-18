@@ -13,6 +13,7 @@
       "validators": [{ "type": "range", "capture": "number", "margin": 500 }],
       "exclusions": {
         "fenced_code": true,
+        "html_comments": true,
         "quotes": true,
         "line_start": true,
         "negation_window": {

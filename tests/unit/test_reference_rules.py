@@ -16,7 +16,6 @@ from server.knowledge.domain import reference_rules as rr
 SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "links" / "profile_samples"
 CONTAINER = rr.MatchContext(container={"owner": "o", "repo": "r"})
 FIELDS = frozenset({"owner", "repo"})
-SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
 def rule(pattern: str, template: str = "ref://{value}", **body: Any) -> rr.ReferenceRule:
@@ -97,6 +96,7 @@ def test_a_url_form_gives_the_same_address() -> None:
     ("text", "counts"),
     [
         ("```\ncloses #12\n```", {"excluded_code": 1}),
+        ("<!--\nCloses #12\n-->", {"excluded_comment": 1}),
         # Line anchoring leaves no candidate in these: the reference does not start its line.
         ("see `closes #12`", {}),
         ("> closes #12", {}),
@@ -119,6 +119,9 @@ def test_the_shipped_rule_links_nothing_from_code_quotes_negations_or_other_word
         ("> closes #12", "excluded_quote"),
         ("does not close #12", "excluded_negation"),
         ("it never closes #12", "excluded_negation"),
+        ("not closes #12", "excluded_negation"),
+        ("ok\nnever closes #12", "excluded_negation"),
+        ("a <!-- fixes #12 --> b", "excluded_comment"),
         ("this doesn't fix #12", "excluded_negation"),
     ],
 )
@@ -154,6 +157,38 @@ def test_a_window_cut_inside_a_word_takes_no_term_from_its_tail() -> None:
     ]
     # At the same cut, a "not" after a blank starts a word.
     assert run(c, "x" * 10 + " not" + " " * 21 + "closes #12").matches == []
+    # The window starts at the "o": the character before it bounds a term and starts none.
+    for text in ("x" * 10 + "xnot" + " " * 22, "cannot" + " " * 22):
+        assert addresses(run(c, text + "closes #12")) == ["github://o/r/issues/12"]
+
+
+def test_a_negative_pattern_cut_inside_a_word_sees_no_word_boundary() -> None:
+    c = rr.compile(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": [r"\bfixit\b"]}))
+    # 200 characters back the reach starts after "y"; 200 on it ends before "x".
+    for text in ("yfixit" + " " * 195 + "#1", "#1" + " " * 195 + "fixitx"):
+        assert addresses(run(c, text)) == ["ref://1"]
+    for text in (" fixit" + " " * 195 + "#1", "#1" + " " * 195 + "fixit "):
+        assert dict(run(c, text).counts) == {"excluded_pattern": 1}
+
+
+def test_an_html_comment_hides_its_references_and_ends_as_html_ends_it() -> None:
+    c = closing(line_start=False)
+    res = run(c, "Closes #1 <!-- Fixes #2\n--> resolves #3")
+    assert addresses(res) == ["github://o/r/issues/1", "github://o/r/issues/3"]
+    assert res.counts["excluded_comment"] == 1
+    assert len(run(closing(html_comments=False), "<!--\nCloses #12\n-->").matches) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<!--\nCloses #12",  # nothing ends the comment
+        "`<!--`\nCloses #12\n-->",
+        "```\n<!--\n```\nCloses #12\n-->",
+    ],
+)
+def test_an_unended_comment_or_one_opened_in_code_hides_nothing(text: str) -> None:
+    assert addresses(run(closing(), text)) == ["github://o/r/issues/12"]
 
 
 def test_an_unclosed_fence_excludes_to_the_end_of_the_text() -> None:
@@ -441,16 +476,35 @@ def test_past_the_quote_scan_bound_every_candidate_is_excluded() -> None:
     assert res.counts["excluded_saturated"] == 1
 
 
+def test_past_the_comment_scan_bound_every_candidate_is_excluded() -> None:
+    comments = "<!---->" * (rr.EXCLUSION_SPANS_MAX + 1)
+    text = "Closes #1\n" + comments + "\nCloses #2"
+    res = run(closing(), text)
+    assert addresses(res) == ["github://o/r/issues/1"]
+    assert res.counts["excluded_saturated"] == 1
+    assert len(run(closing(html_comments=False), text).matches) == 2
+
+
+def test_the_comment_scan_reads_no_further_than_the_code_scan() -> None:
+    spans = "`x` " * rr.EXCLUSION_SPANS_MAX
+    text = "Closes #1\n" + spans + "\nCloses #2\n" + "`y`\nCloses #3"
+    res = run(closing(fenced_code=False), text)
+    assert len(res.matches) == 2
+    assert res.counts["excluded_saturated"] == 1
+    assert len(run(closing(fenced_code=False, html_comments=False), text).matches) == 3
+
+
 def test_a_rule_without_structure_exclusions_reads_past_the_bound() -> None:
     quotes = "> q\n" * (rr.EXCLUSION_SPANS_MAX + 1)
     res = run(closing(quotes=False), "Closes #1\n" + quotes + "Closes #2")
     assert len(res.matches) == 2
 
 
-def test_code_and_quote_spans() -> None:
+def test_code_comment_and_quote_spans() -> None:
     p = rr.prepare("a `b` c\n```\nd\n```\n> e\n`f`")
     assert rr.code_spans(p) == [(2, 5), (8, 17), (22, 25)]
     assert rr.quote_spans(p) == [(18, 21)]
+    assert rr.comment_spans(rr.prepare("a <!-- b --> `<!--` <!--> <!-- c")) == [(2, 12), (20, 25)]
 
 
 def test_section_spans_run_to_the_next_heading_of_the_same_or_a_higher_level() -> None:
@@ -505,6 +559,29 @@ def test_a_fragment_the_line_start_prefix_also_holds_is_placed_in_the_callers_pa
     # The prefix holds a `*` of its own; the position is the caller's.
     detail = refusal(rule("x|*a", "ref://x", exclusions={"line_start": True}))
     assert (detail["position"], detail["refused"]) == (2, "*")
+
+
+@pytest.mark.parametrize("line_start", [False, True])
+def test_a_pattern_re2_refuses_alone_is_refused_whatever_wraps_it(line_start: bool) -> None:
+    # Wrapped for line anchoring, `x)|(y` would compile, its `(y)` unanchored; `x\` would
+    # escape the wrapper's closing parenthesis.
+    detail = refusal(rule("x)|(y", "ref://x", exclusions={"line_start": line_start}))
+    assert (detail["reason"], detail["refused"], detail["position"]) == (
+        "pattern_invalid",
+        "x)|(y",
+        0,
+    )
+    assert "(unexpected ): x)|(y)" in detail["message"]
+    detail = refusal(rule("x\\", "ref://x", exclusions={"line_start": line_start}))
+    assert detail["reason"] == "pattern_invalid"
+    assert "(trailing \\)" in detail["message"]
+
+
+@pytest.mark.parametrize("pattern", [r"(?P<value>x*)", r"\b", r"\B", r"(?m)^", "x|"])
+def test_a_pattern_that_matches_empty_text_is_refused(pattern: str) -> None:
+    detail = refusal(rule(pattern, "ref://x"))
+    assert detail["reason"] == "pattern_invalid"
+    assert "matches empty text" in detail["message"]
 
 
 def test_a_pattern_past_the_memory_bound_is_too_large() -> None:

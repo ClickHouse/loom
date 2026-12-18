@@ -64,8 +64,10 @@ dependencies = [
   "snowballstemmer>=2.2",
   # RE2 (linear-time, no backtracking) for caller-supplied regexes matched in
   # Python: code.grep's line step and context.fetch. Same engine as ClickHouse's
-  # match(), so a pattern means the same thing in both places.
-  "google-re2>=1.1",
+  # match(), so a pattern means the same thing in both places. Bounded to the release
+  # line whose private binding (`re2._re2`, read by server/knowledge/domain/
+  # reference_rules.py) was checked: a later line may change it.
+  "google-re2>=1.1,<1.2",
   # Postgres for the Postgres storage profile (LOOM_STORAGE_AUTHORITY=postgres): the async
   # driver and its pool. Imported only when that profile is configured.
   "asyncpg>=0.30",

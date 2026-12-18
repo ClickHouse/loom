@@ -24,6 +24,8 @@ def inputs() -> dict[str, str]:
         "bare_numbers": _repeat("#1 "),
         "fences": _repeat("```\n"),
         "quoted_numbers": _repeat("> #1\n"),
+        # Comments past the comment scan's bound, each opened beside an inline code span.
+        "comments": _repeat("<!-- #1 --> `<!--` #2 "),
         # One line with no newline, dense with every default form: a window that looks
         # back for the line start must stop at its bound.
         "one_line": _repeat(

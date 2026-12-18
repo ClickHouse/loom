@@ -5,11 +5,11 @@ rule file, no settings, no logging.
 A rule compiles to RE2, so a scan is linear in the text whatever the pattern, and a
 construct RE2 lacks (a backreference, lookaround) is refused with its position, never
 emulated. `prepare` reads one text's structure once for every rule of its item (fenced
-and inline code, quoted lines, sections), and `match` runs one compiled rule over it:
-excluded spans first, then the captures fill the address template, from the item's
-container when a reference is bare, the validators accept or drop each match, and each
-accepted match yields its outputs. Every candidate that is not accepted is counted by
-its reason.
+and inline code, HTML comments, quoted lines, sections), and `match` runs one compiled
+rule over it: excluded spans first, then the captures fill the address template, from
+the item's container when a reference is bare, the validators accept or drop each
+match, and each accepted match yields its outputs. Every candidate that is not accepted
+is counted by its reason.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from pydantic import Field
 
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
+from server.core.html_comments import OPEN, comment_close
 from server.core.input_bounds import ClosedModel
 
 RULE_ID: Final = r"^[a-z][a-z0-9_]{0,47}$"
@@ -53,6 +54,7 @@ SAMPLE_MAX: Final = 20  # not a setting: matches kept that were not accepted, fo
 REASONS: Final = frozenset(
     {
         "excluded_code",
+        "excluded_comment",
         "excluded_quote",
         "excluded_negation",
         "excluded_pattern",
@@ -73,6 +75,11 @@ DROPS: Final = frozenset(
 _DEFAULTS_FILE: Final = Path(__file__).with_name("reference_rules_defaults.json")
 # The reference starts its line, after blanks or a list bullet; group 1 is the reference.
 _LINE_START: Final = r"(?m:^)[ \t]*(?:[-*+][ \t]+)?("
+# An empty match names nothing, and a pattern that matches empty text somewhere spends the
+# item's scan budget at every such place. RE2's assertions read at most one character
+# each side, so an empty match between each pair of these sides finds every pattern that
+# can: the text's end, a newline, a word character and any other.
+_SIDES: Final = ("", "\n", "a", " ")
 _GROUP_SUFFIXES: Final = tuple(f"_{n}" for n in range(1, SUFFIXES + 1))
 _NEGATIVE_REACH: Final = 200  # not a setting: characters a negative pattern reads each side
 # The binding under the `re2` wrapper. Its `Match` answers every group's byte span in one
@@ -146,6 +153,7 @@ class NegationWindow(ClosedModel):
 
 class Exclusions(ClosedModel):
     fenced_code: bool = True  # fenced blocks and inline code spans
+    html_comments: bool = True  # from "<!--" to what ends it, outside code
     quotes: bool = True  # lines starting with ">"
     negation_window: NegationWindow | None = None
     negative_patterns: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
@@ -211,8 +219,17 @@ def _binding(regex: Any) -> Any:
     return _BINDING(regex.pattern.encode(), regex.options)
 
 
-def _found(binding: Any, data: bytes) -> bool:
-    return bool(binding.Match(_UNANCHORED, data, 0, len(data))[0][0] >= 0)
+def _found(binding: Any, data: bytes, pos: int, endpos: int) -> bool:
+    return bool(binding.Match(_UNANCHORED, data, pos, endpos)[0][0] >= 0)
+
+
+def _context(text: str, start: int, stop: int) -> tuple[bytes, int, int]:
+    r"""`text[start:stop]` as UTF-8 with one character of context each side, and the byte
+    span it holds there: a search over that span sees `^`, `$` and `\b` at its ends as
+    in the whole text."""
+    head = text[start - 1 : start].encode() if start else b""
+    body = text[start:stop].encode()
+    return head + body + text[stop : stop + 1].encode(), len(head), len(head) + len(body)
 
 
 def _refused(where: str, message: str, reason: str) -> ValidationError:
@@ -220,27 +237,18 @@ def _refused(where: str, message: str, reason: str) -> ValidationError:
 
 
 def compile_pattern(
-    pattern: str,
-    *,
-    where: str,
-    case_sensitive: bool = True,
-    match_only: bool = False,
-    offset: int = 0,
+    pattern: str, *, where: str, case_sensitive: bool = True, match_only: bool = False
 ) -> Any:
     """The RE2 program of a pattern a profile carries, or ValidationError (422) that
-    names `where`, RE2's refused fragment and its position in the caller's text, with
-    `reason` `pattern_too_large` past the memory bound and `pattern_invalid` otherwise.
-    `offset` is the length of a prefix Loom put before that text: the position counts
-    from its end, and a fragment only the prefix holds has none."""
+    names `where`, RE2's refused fragment and its position in the pattern, with `reason`
+    `pattern_too_large` past the memory bound and `pattern_invalid` otherwise."""
     try:
         return compile_caller_regex(
             pattern, case_sensitive=case_sensitive, match_only=match_only, max_mem=PATTERN_MEM_MAX
         )
     except ValidationError as e:
-        refused = e.extra.get("refused")
-        at = pattern.find(refused, offset) if refused else -1
-        extra = {"refused": refused, "position": at - offset} if at >= 0 else {}
-        suffix = f" at position {at - offset}" if at >= 0 else ""
+        extra = {k: e.extra[k] for k in ("refused", "position") if k in e.extra}
+        suffix = f" at position {extra['position']}" if "position" in extra else ""
         reason = "pattern_too_large" if "(pattern too large" in e.message else "pattern_invalid"
         raise ValidationError(
             f"{where}: {e.message}{suffix}", reason=reason, field=where, **extra
@@ -254,10 +262,15 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     example); a bare reference takes them when its template context is `container`."""
     name = f"extractor {rule.id!r}"
     where = f"{name} pattern"
-    prefix = _LINE_START if rule.exclusions.line_start else ""
-    source = f"{prefix}{rule.pattern})" if prefix else rule.pattern
-    regex = compile_pattern(
-        source, where=where, case_sensitive=rule.case_sensitive, offset=len(prefix)
+    # The rule's own pattern compiles first, so a refusal is RE2's over the caller's text;
+    # the line-start wrapper then closes only its own parenthesis.
+    plain = compile_pattern(rule.pattern, where=where, case_sensitive=rule.case_sensitive)
+    line_start = rule.exclusions.line_start
+    source = f"{_LINE_START}{rule.pattern})" if line_start else rule.pattern
+    regex = (
+        compile_pattern(source, where=where, case_sensitive=rule.case_sensitive)
+        if line_start
+        else plain
     )
     index: dict[str, int] = regex.groupindex
     names = frozenset(index)
@@ -273,6 +286,10 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
             f"group name {twice[0]} appears twice; name the alternatives "
             f"{twice[0]}_1 to {twice[0]}_{SUFFIXES}",
             "pattern_invalid",
+        )
+    if any(plain.fullmatch(a + b, len(a), len(a)) for a in _SIDES for b in _SIDES):
+        raise _refused(
+            where, "matches empty text; a reference holds at least one character", "pattern_invalid"
         )
     if regex.programsize > PROGRAM_SIZE_MAX:
         raise _refused(
@@ -303,7 +320,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     if (window := rule.exclusions.negation_window) is not None:
         terms = "|".join(re2.escape(term) for term in window.terms)
         negation = compile_pattern(
-            rf"(?i)(?:^|[^\pL\pN_])(?:{terms})(?:[^\pL\pN_]|$)",
+            rf"(?i)[^\pL\pN_](?:{terms})(?:[^\pL\pN_]|$)",
             where=f"{name} negation window",
             match_only=True,
         )
@@ -330,9 +347,9 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     return Compiled(
         rule=rule,
         regex=regex,
-        finder=_finder(source, names, rule.case_sensitive) or regex,
+        finder=_finder(source, names, rule.case_sensitive),
         reader=_binding(regex),
-        ref_group=1 if prefix else 0,
+        ref_group=1 if line_start else 0,
         groups=groups,
         folds=folds,
         fields=fields,
@@ -396,22 +413,17 @@ def _template(
     return tuple(fields), tuple(literals)
 
 
-def _finder(source: str, names: frozenset[str], case_sensitive: bool) -> Any | None:
+def _finder(source: str, names: frozenset[str], case_sensitive: bool) -> Any:
     """The pattern with its named groups made non-capturing, compiled to keep no group:
     RE2 then finds a match's span by DFA alone, where any group makes it read the whole
     span again to place the groups, at a cost of the span times the program. Each group
-    name opens one group (`compile` refuses a second), so the rewrite keeps the language;
-    None, and the capturing pattern finds, if the text left does not compile without
-    groups."""
+    name's opener stands once in the text (`compile` refuses a second), so the rewrite
+    keeps the language and compiles."""
     for group in names:
         source = source.replace(f"(?P<{group}>", "(?:").replace(f"(?<{group}>", "(?:")
-    try:
-        finder = compile_caller_regex(
-            source, case_sensitive=case_sensitive, match_only=True, max_mem=PATTERN_MEM_MAX
-        )
-    except ValidationError:
-        return None
-    return finder if finder.groups == 0 else None
+    return compile_caller_regex(
+        source, case_sensitive=case_sensitive, match_only=True, max_mem=PATTERN_MEM_MAX
+    )
 
 
 def canonical_json(rule: ReferenceRule) -> str:
@@ -453,6 +465,7 @@ class Prepared:
     text: str
     _blocks: _Spans | None = field(default=None, init=False, repr=False)
     _code: _Spans | None = field(default=None, init=False, repr=False)
+    _comments: _Spans | None = field(default=None, init=False, repr=False)
     _quotes: _Spans | None = field(default=None, init=False, repr=False)
     # (casefolded heading, body start, body end), by body start
     _sections: list[tuple[str, int, int]] | None = field(default=None, init=False, repr=False)
@@ -465,6 +478,11 @@ def prepare(text: str) -> Prepared:
 def code_spans(p: Prepared) -> list[tuple[int, int]]:
     """Fenced blocks and inline code spans, sorted."""
     return _code(p).spans
+
+
+def comment_spans(p: Prepared) -> list[tuple[int, int]]:
+    """HTML comments outside code, sorted."""
+    return _comments(p).spans
 
 
 def quote_spans(p: Prepared) -> list[tuple[int, int]]:
@@ -541,6 +559,34 @@ def _code(p: Prepared) -> _Spans:
             inline.append((start, stop))
     p._code = _Spans(sorted(blocks + inline), end)
     return p._code
+
+
+def _comments(p: Prepared) -> _Spans:
+    """HTML comments, each from its `<!--` to what ends it (`server.core.html_comments`).
+    A `<!--` inside code opens none, and one that nothing ends hides nothing, so the scan
+    stops there: no later `<!--` has an end either. Past the code scan's bound no `<!--`
+    is read, since which of them are code is unknown there."""
+    if p._comments is not None:
+        return p._comments
+    text = p.text
+    code, end = _code(p)
+    stop = len(text) if end is None else end
+    spans: list[tuple[int, int]] = []
+    at = text.find(OPEN, 0, stop)
+    while at >= 0:
+        i = bisect_right(code, (at, sys.maxsize)) - 1
+        if i >= 0 and at < code[i][1]:
+            at = text.find(OPEN, code[i][1], stop)
+            continue
+        if len(spans) == EXCLUSION_SPANS_MAX:
+            end = at
+            break
+        if (close := comment_close(text, at)) is None:
+            break
+        spans.append((at, close.end))
+        at = text.find(OPEN, close.end, stop)
+    p._comments = _Spans(spans, end)
+    return p._comments
 
 
 def _quotes(p: Prepared) -> _Spans:
@@ -681,10 +727,8 @@ def match(c: Compiled, p: Prepared, ctx: MatchContext, budget: Budget) -> MatchR
         if end - start > MATCH_CHARS_MAX:
             note("too_long", (start, end), {}, _NONE)
             continue
-        read = _read(c, text, start, end)
-        if read is None:  # a guard: the finder and `regex` read one language
-            continue
-        span, caps = (read[0], end), read[1]
+        ref, caps = _read(c, text, start, end)
+        span = (ref, end)
         if scans is None:
             scans = _scans(c.rule.exclusions, p)
         if reason := _excluded(c, text, span, scans):
@@ -759,18 +803,13 @@ def _match_of(
     )
 
 
-def _read(c: Compiled, text: str, start: int, end: int) -> tuple[int, dict[str, str]] | None:
+def _read(c: Compiled, text: str, start: int, end: int) -> tuple[int, dict[str, str]]:
     """Where the reference in the candidate `text[start:end]` starts, and each folded
     name's first non-empty group (a name with none is left out). The groups are read over
-    the candidate's UTF-8 bytes with one character of context each side, so `^`, `$` and
-    `\b` at its ends hold as they did in the whole text, and the binding converts no
-    offset. None when the candidate does not match there."""
-    head = text[start - 1 : start].encode() if start else b""
-    body = text[start:end].encode()
-    window = head + body + text[end : end + 1].encode()
-    spans = c.reader.Match(_ANCHOR_BOTH, window, len(head), len(head) + len(body))
-    if spans[0][0] < 0:
-        return None
+    the candidate's UTF-8 bytes in context (`_context`), so the binding converts no
+    offset; the finder and `regex` read one language, so the candidate matches there."""
+    window, lo, hi = _context(text, start, end)
+    spans = c.reader.Match(_ANCHOR_BOTH, window, lo, hi)
     caps: dict[str, str] = {}
     for stem, indexes in c.folds:
         for i in indexes:
@@ -779,7 +818,7 @@ def _read(c: Compiled, text: str, start: int, end: int) -> tuple[int, dict[str, 
                 caps[stem] = window[a:b].decode()
                 break
     # The line-start prefix is blanks and a bullet: its bytes are its characters.
-    return (start + spans[1][0] - len(head) if c.ref_group else start), caps
+    return (start + spans[1][0] - lo if c.ref_group else start), caps
 
 
 def _fields(
@@ -799,6 +838,8 @@ def _scans(exclusions: Exclusions, p: Prepared) -> list[tuple[_Spans, str]]:
     scans = []
     if exclusions.fenced_code:
         scans.append((_code(p), "excluded_code"))
+    if exclusions.html_comments:
+        scans.append((_comments(p), "excluded_comment"))
     if exclusions.quotes:
         scans.append((_quotes(p), "excluded_quote"))
     return scans
@@ -816,21 +857,27 @@ def _excluded(
     for spans, reason in scans:
         if _inside(spans.spans, s):
             return reason
+    # Each search reads a bounded slice, so a text of one long line costs no more.
     window = c.rule.exclusions.negation_window
     if c.negation is not None and window is not None:
         # The window ends at the reference and starts at its line or `window_chars` back.
-        # A window cut inside a line keeps the character before it, so a term must start
-        # a word there. Each search reads a bounded slice: a one-line text costs no more.
+        # The slice adds the character before it, which a term's leading boundary may take
+        # but no term may start at: the newline that starts the line, one put before the
+        # text's start, or the character before a cut inside a line.
         floor = max(0, s - window.window_chars)
         line = text.rfind("\n", floor, s)
-        if _found(c.negation, text[line + 1 if line >= 0 else max(0, floor - 1) : s].encode()):
+        cut = line if line >= 0 else floor - 1
+        data = text[cut:s].encode() if cut >= 0 else b"\n" + text[:s].encode()
+        if _found(c.negation, data, 0, len(data)):
             return "excluded_negation"
     if c.negative is not None:
+        # The reference's line, at most `_NEGATIVE_REACH` characters each side, searched
+        # in context, so a cut inside a word leaves no word boundary there.
         floor = max(0, s - _NEGATIVE_REACH)
         line = text.rfind("\n", floor, s)
         stop = text.find("\n", e, e + _NEGATIVE_REACH)
         stop = stop if stop >= 0 else e + _NEGATIVE_REACH
-        if _found(c.negative, text[line + 1 if line >= 0 else floor : stop].encode()):
+        if _found(c.negative, *_context(text, line + 1 if line >= 0 else floor, stop)):
             return "excluded_pattern"
     return ""
 
