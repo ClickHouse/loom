@@ -685,9 +685,10 @@ text is read as written. A value is refused when, after its leading scheme with 
 remote-helper prefixes, or after the prefixes alone when it starts with no scheme, the
 value read holds an `@` and either `://` or a `:` followed by an `@` with no `/`, `\`
 or `:` between them: the rule cannot tell where a user info in it would end. Write a
-value without a scheme as a URL that starts with its scheme, or as `login@host:path`; a
-`host:path` whose path starts with a part that holds an `@` (`host:name@v2`) is written
-as a URL (`ssh://host/name@v2`). A URL that starts with its scheme is refused when,
+refused value that starts with no scheme as a URL that starts with its scheme, or as
+`login@host:path`; a `host:path` whose path starts with a part that holds an `@`
+(`host:name@v2`) is written as a URL (`ssh://host/name@v2`). A URL that starts with its
+scheme is refused when,
 with the user info after that scheme cut, it holds an `@` and a second `://`
 (`https://proxy.example/https://git.example/acme/api@v2`), or a `:` before an `@` in one
 part of its path, in its query or in its fragment (`https://git.example/acme/api:v1@v2`,

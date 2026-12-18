@@ -8269,8 +8269,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      N answers a stored value its wire type refuses as an empty text, whichever build
      stored the row: `session.brief_get` leaves it out of `repos`, and `repo` of
      `session.brief_list`, a skill's `origin.source.repo` and an instruction ref's
-     `repo_name` are `""`. N-1 answers a stored value that may still hold user info as
-     read as written. `session.brief_list`'s `repo` filter matches what
+     `repo_name` are `""`. N-1 answers as written a stored value that may still hold
+     user info as read. `session.brief_list`'s `repo` filter matches what
      the row stores and takes no such value, so a revision that stores one matches no
      `repo` filter: a brief whose newest revision stores one is listed without the
      filter until a save names a repository. A brief's next save that sends no `repo`,

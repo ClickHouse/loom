@@ -90,7 +90,8 @@ REFUSED_PAST_THE_SCHEME = [
     "file:///srv/git/ci:x@corp/api.git",
     "https://git.example:8443/api:x@v2",
 ]
-# Values with an `@`, or without a scheme, that the type reads as the rule does.
+# Values the type reads as the rule does: with an `@`, without a scheme, or with a second
+# `://` and no `@`.
 KEPT = [
     "git@git.example:acme/api.git",
     "git@git.example:2222/acme/api.git",
