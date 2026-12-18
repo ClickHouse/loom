@@ -11580,7 +11580,7 @@ type LegCoverage struct {
 	Leg            string                `json:"leg"`
 	State          string                `json:"state"`
 	Reason         Optional[string]      `json:"reason,omitempty"`
-	Hits           *int64                `json:"hits,omitempty"`
+	Hits           Optional[int64]       `json:"hits,omitempty"`
 	Ms             Optional[int64]       `json:"ms,omitempty"`
 	Namespaces     Optional[[]string]    `json:"namespaces,omitempty"`
 	NamespacesMore Optional[int64]       `json:"namespaces_more,omitempty"`

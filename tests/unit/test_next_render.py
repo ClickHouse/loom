@@ -3,6 +3,9 @@ listed tool or `loom_op` on MCP, and nothing for a call the connection cannot re
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from server.core.read_envelope import NextCall
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -20,12 +23,12 @@ def test_http_names_the_op() -> None:
 
 
 def test_a_listed_tool_is_named_from_the_registry() -> None:
-    """The tool comes from the op, never from the call: a call naming another tool
-    still renders the op's own."""
+    """The tool comes from the op: a call cannot name one."""
     assert "loom_search" in CORE.tools
-    forged = SEARCH.model_copy(update={"tool": "loom_memory_delete"})
     expected = {"tool": "loom_search", "arguments": {"page": "page/abc@20"}}
-    assert render_next(SEARCH, CORE) == render_next(forged, CORE) == expected
+    assert render_next(SEARCH, CORE) == expected
+    with pytest.raises(ValidationError):
+        NextCall.model_validate({"tool": "loom_memory_delete", "op": "search.query"})
 
 
 def test_an_unlisted_op_routes_through_loom_op() -> None:

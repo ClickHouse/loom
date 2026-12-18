@@ -73,7 +73,7 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `live` or `live:<name>`. |
 | `state`                      | The leg state below.                                                                              |
 | `reason`                     | A leg reason below, or the error code of a leg that failed.                                       |
-| `hits`                       | Hits the leg returned.                                                                            |
+| `hits`                       | Hits the leg returned, when it reports them.                                                      |
 | `ms`                         | Milliseconds the leg took.                                                                        |
 | `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                        |
 | `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                    |
@@ -82,7 +82,7 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                   |
 | `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                 |
 
-A leg or a source carries only the fields it sets.
+A leg or a source leaves out its null fields.
 
 | State          | Meaning                                         |
 | -------------- | ----------------------------------------------- |
@@ -170,11 +170,15 @@ lists only the sources that are not current and counts the rest in `sources_curr
 drops the `vector` entries that used the configured method and were not skipped. While the
 block is too long it then cuts, in order: each leg's `namespaces` to one name, `sources`
 to five and then one, each source to `name`, `kind` and `state`, each `vector` list to its
-skipped entries, and finally every remaining name, counting what it cut in
-`namespaces_more` and `sources_more`. No cut drops a leg or shortens the summary. The
-bound holds for a search over 100 sources whose memory, document and conversation legs
-each stop at the fan-out limit over 200 namespaces; a block with many legs that were not
-searched can stay above it. The full view lists everything.
+skipped entries, each leg to `leg`, `state`, `reason` and its names, and finally every
+remaining name, counting what it cut in `namespaces_more` and `sources_more`. The full
+view lists everything.
+
+The bound holds for eight legs over 100 sources, three of them not current, where the
+memory, document and conversation legs each stop at the fan-out limit over 200
+namespaces and the other five legs were searched. No cut drops a leg or shortens the
+summary, which names every leg and every source that is not current, so more legs, legs
+that were not searched or long source names can keep a block above 1,000 characters.
 
 ## Continuation
 
@@ -182,15 +186,17 @@ searched can stay above it. The full view lists everything.
 (`NextCall`). `server.transport.next_render.render_next` renders it for the connection
 that asks:
 
-| Connection                                               | Rendered as                                                            |
-| -------------------------------------------------------- | ---------------------------------------------------------------------- |
-| HTTP                                                     | `{"op": "<op>", "arguments": {...}}`                                   |
-| MCP, the op's tool listed                                | `{"tool": "<the op's tool>", "arguments": {...}}`                      |
-| MCP, the op routed through `loom_op`                     | `{"tool": "loom_op", "arguments": {"op": "<op>", "arguments": {...}}}` |
-| MCP, the op hidden, or a write on a read-only connection | absent: the cut keeps its counts                                       |
+| Connection                           | Rendered as                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------- |
+| HTTP                                 | `{"op": "<op>", "arguments": {...}}`                                   |
+| MCP, the op's tool listed            | `{"tool": "<the op's tool>", "arguments": {...}}`                      |
+| MCP, the op routed through `loom_op` | `{"tool": "loom_op", "arguments": {"op": "<op>", "arguments": {...}}}` |
+| Anything else                        | absent: the cut keeps its counts                                       |
 
-The tool comes from the operation registry: a `tool` the stored call names is ignored, so
-a continuation names only what the connection can call.
+Anything else is an op the server does not know or, on MCP, an op hidden from MCP, a write
+on a read-only connection, or a listing that carries neither the op's tool nor `loom_op`.
+The call names no tool: the tool comes from the operation registry, so a continuation
+names only what the connection can call.
 
 ## Related
 

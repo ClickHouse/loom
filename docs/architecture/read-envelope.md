@@ -55,35 +55,44 @@ test with no fake.
 
 ## Continuations
 
-`NextCall` is a call: an op and its arguments. `render_next`
+`NextCall` is a call: an op and its arguments, with no tool. `render_next`
 (`server/transport/next_render.py`) renders it for the connection that asks, resolving the
-MCP tool from the operation registry and ignoring any tool the call names. An op the
-connection cannot reach, hidden from MCP or a write on a read-only connection, renders as
-nothing, so a rendered reply never names a call that would be refused.
+MCP tool from the operation registry. An op the connection cannot reach (hidden from MCP,
+a write on a read-only connection, a listing with neither the op's tool nor `loom_op`)
+renders as nothing, so a rendered reply never names a call that would be refused.
 
 ## Who asks
 
 `principal_set_digest` hashes the canonical JSON of a caller's org, subject, acting
 party, audience and `(namespace, role)` reach pairs, sorted and deduplicated, and its read
 claims when it has any, to 32 hex characters. `server.auth.context.principal_of` is its
-one caller-side builder. It reads the token alone, synchronously and with no query, so a
-synchronous caller can afford it on every request:
+one caller-side builder. It reads the token, the request's host and the auth setting,
+synchronously and with no query, so a synchronous caller can afford it on every request:
 
 - the acting party names each party under its claim: a delegated token's creator, the
   bearer acting on behalf of another subject, the agent an end-user token names;
 - the reach pairs are the token's per-namespace roles, or else its namespaces;
-- the read claims are the claims beside the reach pairs that change which rows the token
-  reads: a flat token's roles, which hold on every namespace it names, `read_scope` and
-  `read_user_id`. Tokens one subject mints per end user therefore hash apart.
+- the read claims are what else in the token changes which rows it reads: the roles it
+  wields (`wielded_roles`, so a `platform_admin` a third-party client's session holds
+  counts as `writer`, and on an org host as `org_admin`), whether its principal uses it
+  itself (`principal_own`, which an org admin's reach past its claim needs), the person
+  it reads mirrored documents as (`reader_identity.reader_subject`: a personal token's
+  creator, a sign-in session's subject), an answer token's mirror admission,
+  `read_scope` and `read_user_id`. Tokens one subject mints per end user therefore hash
+  apart.
 
-A claim the token leaves unset adds nothing, so a token that sets none of them hashes the
-five parts alone. The org is the token's own: a `*` token may act in more than one org
-and hashes alike in each, so a store that keeps content under a digest also keys it by
-the org the request acts in, as the identity tuple of every row does.
+Each part is keyed by its claim, so one value under two claims never hashes alike. A
+part the token leaves unset adds nothing, and a part a later version adds the same way
+leaves the digest of a token that does not set it unchanged. The org is the token's own:
+a `*` token may act in more than one org and hashes alike in each, so a store that keeps
+content under a digest also keys it by the org the request acts in, as the identity tuple
+of every row does.
 
 The digest binds who asked, never what they may read now: a grant removed after a page
-was stored leaves the digest unchanged. Whatever serves stored content under a digest
-checks each item against the caller's current access when it serves it.
+was stored leaves the digest unchanged. Nor does it hold what the request declares
+beside the token, such as the session protection header. Whatever serves stored content
+under a digest checks each item against the caller's current access, and the request's
+declarations, when it serves it.
 
 ## Invariants
 

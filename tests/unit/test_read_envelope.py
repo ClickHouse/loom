@@ -222,11 +222,16 @@ def test_the_sentence_names_no_namespace_outside_the_legs() -> None:
     assert shown not in finished.summary
 
 
+def _timed(leg: LegCoverage) -> LegCoverage:
+    """`leg` with the counts and timings a search reports."""
+    return leg.model_copy(update={"hits": 250, "ms": 1500, "lexical": "bm25", "tier": "hot"})
+
+
 def _fanned_out(name: str) -> LegCoverage:
     """A leg the fan-out limit cut, naming 200 namespaces of 63 characters."""
     names = [f"{name}-{i:03d}-".ljust(63, "n") for i in range(200)]
     vectors = [VectorLeg(namespace=n, method="hnsw") for n in names]
-    return _leg(name, "partial", "fanout_limit").model_copy(
+    return _timed(_leg(name, "partial", "fanout_limit")).model_copy(
         update={"namespaces": names, "vector": vectors}
     )
 
@@ -237,28 +242,36 @@ def _sources_three_not_current() -> list[SourceCoverage]:
 
 
 def _search_legs_worst_case() -> Coverage:
-    """Every corpus a search reads, the three read per namespace cut by the fan-out
-    limit over 200 namespaces, and 100 sources of which 3 are not current."""
+    """The bound's case (`SUMMARY_VIEW_MAX_CHARS`): eight legs with their counts and
+    timings, the three read per namespace cut by the fan-out limit over 200 namespaces,
+    and 100 sources of which 3 are not current."""
     legs = [_fanned_out(name) for name in ("memory", "knowledge", "conversations")]
-    legs += [_leg("profile"), _leg("tracker"), _leg("catalog")]
+    searched = ("profile", "tracker", "catalog", "live", "live:status-page")
+    legs += [_timed(_leg(name)) for name in searched]
     return _block(legs, sources=_sources_three_not_current())
 
 
-def test_the_summary_view_fits_its_bound() -> None:
-    """The summary view of the search legs' worst block holds `SUMMARY_VIEW_MAX_CHARS`
-    while every name it leaves out is counted; the full view keeps every name."""
+@pytest.mark.parametrize("empty", [False, True])
+def test_the_summary_view_fits_its_bound(empty: bool) -> None:
+    """The summary view of the bound's case holds `SUMMARY_VIEW_MAX_CHARS` while every
+    name it leaves out is counted and every leg keeps its state and reason; the full view
+    keeps every name, count and timing."""
     cov = _search_legs_worst_case()
-    short = finish_coverage(cov, empty=False, view="summary", vector_method="hnsw")
+    short = finish_coverage(cov, empty=empty, view="summary", vector_method="hnsw")
     assert len(json.dumps(short.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
     assert short.sources_current == 97
     assert short.sources_current + len(short.sources) + (short.sources_more or 0) == 100
+    assert [(leg.leg, leg.state, leg.reason) for leg in short.legs] == [
+        (leg.leg, leg.state, leg.reason) for leg in cov.legs
+    ]
     for leg in short.legs[:3]:
         assert len(leg.namespaces or []) + (leg.namespaces_more or 0) == 200
         assert leg.vector is None
-    full = finish_coverage(cov, empty=False, view="full", vector_method="hnsw")
+    full = finish_coverage(cov, empty=empty, view="full", vector_method="hnsw")
     assert len(full.sources) == 100 and full.sources_current is None
     assert sum(len(leg.namespaces or []) for leg in full.legs) == 600
     assert sum(len(leg.vector or []) for leg in full.legs) == 600
+    assert all(leg.hits == 250 and leg.ms == 1500 for leg in full.legs)
     assert full.summary == short.summary
 
 
@@ -266,12 +279,13 @@ def test_the_summary_view_cuts_end_with_every_name_counted() -> None:
     """With more legs not searched than the bound holds, the cuts still end, keep every
     leg and the summary, and count every name they leave out."""
     cov = _search_legs_worst_case()
-    cov.legs += [
+    cov.legs[-2:] = [
         _leg("live", "skipped", "not_configured"),
         _leg("live:build-farm", "unavailable", "BACKEND_UNAVAILABLE"),
         _leg("live:status-page", "rate_limited", "breaker_open"),
     ]
     short = finish_coverage(cov, empty=True, view="summary")
+    assert len(json.dumps(short.model_dump(mode="json"))) > SUMMARY_VIEW_MAX_CHARS
     assert len(short.legs) == 9
     assert short.summary == finish_coverage(cov, empty=True, view="full").summary
     assert short.sources == [] and short.sources_current == 97 and short.sources_more == 3
@@ -371,7 +385,9 @@ def test_the_present_time_block_has_no_past_time_key() -> None:
     dumped = finished.model_dump(mode="json")
     assert not PAST_KEYS & set(dumped)
     assert list(dumped) == ["complete", "legs", "sources", "withheld", "trimmed", "summary"]
-    assert dumped["legs"] == [{"leg": "memory", "state": "searched", "hits": 0}]
+    assert dumped["legs"] == [{"leg": "memory", "state": "searched"}]
+    counted = _block([_leg("memory").model_copy(update={"hits": 0})])
+    assert _finish(counted).model_dump(mode="json")["legs"][0]["hits"] == 0
     finished.facet_counts_scope = "page"
     assert "facet_counts_scope" in finished.model_dump()
 

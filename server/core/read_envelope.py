@@ -60,7 +60,11 @@ HeldBackReason = Literal[
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
 
-# not a setting: clients budget the summary view by it, so every deployment has one value
+# The bound holds for eight legs, three cut by the fan-out limit over 200 namespaces and
+# five searched, over 100 sources with three not current. No cut shortens the summary
+# sentence or drops a leg, so more legs, legs not searched or long source names can
+# exceed it.
+# not a setting: the size the summary view cuts a block to, the same on every deployment
 SUMMARY_VIEW_MAX_CHARS = 1_000
 # not a setting: the summary sentence is fixed wording, the same on every deployment
 SUMMARY_NAMES_MAX = 5
@@ -137,14 +141,12 @@ _ONE_WORDS: Final = {"unverified_copy": "unverified copy", "stale_copy": "stale 
 class NextCall(BaseModel):
     """The one call that continues or completes a read.
 
-    `server.transport.next_render.render_next` renders it for the connection that asks.
+    It names no tool: `server.transport.next_render.render_next` takes the tool from the
+    registry for the connection that asks.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    # The MCP tool its builder names, or empty. Rendering ignores it: `render_next` takes
-    # the tool from the registry for the connection that asks.
-    tool: str = ""
     # The op to call.
     op: str = Field(min_length=1, max_length=64)
     # The arguments to call it with.
@@ -183,7 +185,7 @@ class Cut(BaseModel):
 
 
 class _SetFieldsOnly(BaseModel):
-    """A part of the coverage block that dumps only the fields it sets.
+    """A part of the coverage block that leaves out its null fields.
 
     A leg or a source then carries no list of nulls.
     """
@@ -225,7 +227,8 @@ class LegCoverage(_SetFieldsOnly):
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.
     reason: str | None = None
-    hits: int = Field(default=0, ge=0)
+    # Hits the leg returned, when it reports them.
+    hits: int | None = Field(default=None, ge=0)
     # Milliseconds the leg took.
     ms: int | None = Field(default=None, ge=0)
     # Namespaces the reason concerns, readable ones only (a fan-out or scope limit).
@@ -409,9 +412,9 @@ def finish_coverage(
     makes it incomplete. `empty` says the answer holds no item. The summary view lists
     only the sources that are not current, counting the rest in `sources_current`,
     drops the vector entries that used `vector_method` (the configured method) and were
-    not skipped, then moves trailing names into the `*_more` counts until the block
-    fits. No cut drops a leg or the summary, so a block with many legs that were not
-    searched can stay above the bound."""
+    not skipped, then cuts names into the `*_more` counts and sources and legs to their
+    codes until the block fits (`_FITTING`). No cut drops a leg or the summary, so a
+    block can stay above the bound (`SUMMARY_VIEW_MAX_CHARS` says for which)."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
@@ -478,14 +481,29 @@ def _skipped_vectors_only(cov: Coverage) -> None:
             leg.vector = [v for v in leg.vector if v.skipped] or None
 
 
+def _bare_legs(cov: Coverage) -> None:
+    cov.legs = [
+        LegCoverage(
+            leg=leg.leg,
+            state=leg.state,
+            reason=leg.reason,
+            namespaces=leg.namespaces,
+            namespaces_more=leg.namespaces_more,
+        )
+        for leg in cov.legs
+    ]
+
+
 # The cuts that fit the summary view, in the order they apply while it is too long. The
-# last two leave every name to the counts; no cut drops a leg or the summary.
+# last three leave each leg its state, its reason and its names, then every name to the
+# counts; no cut drops a leg or the summary.
 _FITTING: Final = (
     _keep_namespaces(1),
     _keep_sources(SUMMARY_NAMES_MAX),
     _keep_sources(1),
     _bare_sources,
     _skipped_vectors_only,
+    _bare_legs,
     _keep_namespaces(0),
     _keep_sources(0),
 )
@@ -580,10 +598,10 @@ def principal_set_digest(
 ) -> str:
     """Who asks, as 32 hex characters: the sha256 of the canonical JSON of the caller's
     org, subject, acting party, audience and `(namespace, role)` reach pairs, the pairs
-    sorted and deduplicated, and of `read_claims` (the claims beside the reach pairs that
-    change which rows it reads) when there are any. A stored continuation bound to it is
-    served to the same principal set only. It reads no live grant: what the caller may
-    read is checked again where content is served."""
+    sorted and deduplicated, and of `read_claims` (what else in the token changes which
+    rows it reads) when there are any. A stored continuation bound to it is served to
+    the same principal set only. It reads no live grant: what the caller may read is
+    checked again where content is served."""
     who: dict[str, Any] = {
         "org": org,
         "subject": subject,

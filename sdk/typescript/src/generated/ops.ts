@@ -5745,7 +5745,7 @@ export interface LegCoverage {
   leg: string;
   state: "searched" | "partial" | "cut_off" | "rate_limited" | "unavailable" | "skipped" | "refused" | "not_found";
   reason?: string | null;
-  hits?: number;
+  hits?: number | null;
   ms?: number | null;
   namespaces?: string[] | null;
   namespaces_more?: number | null;

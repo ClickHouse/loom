@@ -14,8 +14,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
+from server.auth.reader_identity import reader_subject
 from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
@@ -75,11 +77,13 @@ def principal_of(auth: AuthInfo | None) -> str:
     """The digest of the principal set a token asks as (`principal_set_digest`): its
     org, its subject, the parties acting for it (a delegated token's creator, the bearer
     acting on behalf of the subject, the agent an end-user token names), its reach claim
-    (the per-namespace roles, or else the namespaces) and the claims beside it that change
-    which rows it reads (a flat token's roles, `read_scope`, `read_user_id`). A claim the
-    token leaves unset adds nothing. It reads the token alone, with no grant and no query,
-    so a stored continuation binds who asked and the content it serves is checked against
-    the caller's grants when served. Every value is empty with no caller.
+    (the per-namespace roles, or else the namespaces) and what else in the token changes
+    which rows it reads: the roles it wields, whether its principal uses it itself, the
+    person it reads mirrored documents as, an answer token's mirror admission,
+    `read_scope` and `read_user_id`. A part the token leaves unset adds nothing. It reads
+    the token, the request's host and the auth setting, with no grant and no query, so a
+    stored continuation binds who asked and the content it serves is checked against the
+    caller's grants when served. Every value is empty with no caller.
 
     The org is the token's: a `*` token, which may act in more than one org, hashes alike
     in each. A store that keeps content under the digest also keys it by the org the
@@ -97,15 +101,29 @@ def principal_of(auth: AuthInfo | None) -> str:
         audience="",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
         read_claims=_tagged(
-            # a scoped token's roles are its `ns_roles`; a flat token's hold on every namespace
-            roles="" if auth.ns_roles else ",".join(sorted({r.name.lower() for r in auth.roles})),
+            # what every check counts: a platform_admin the principal does not wield itself
+            # counts as writer, and as org_admin on an org host
+            roles=",".join(sorted({r.name.lower() for r in auth.wielded_roles})),
+            # an org admin reaches past its claim only on a token its principal uses itself
+            principal_own=auth.principal_own,
+            reader=reader_subject(auth),
+            answer_mirrors=_answer_mirrors(auth),
             read_scope=auth.read_scope,
             read_user_id=auth.read_user_id,
         ),
     )
 
 
-def _tagged(**claims: str) -> str:
+def _answer_mirrors(auth: AuthInfo) -> str:
+    """Whether an answer token reads mirrored documents: only when its caller's session
+    protection and its own mirror admission both hold (`source_access.prepare`); '' for
+    any other token."""
+    if not is_answer_token(auth):
+        return ""
+    return "admitted" if auth.session_protection and auth.answer_mirrors else "refused"
+
+
+def _tagged(**claims: str | bool) -> str:
     """The claims that are set, as canonical JSON keyed by claim, so one value under two
     claims never hashes alike; '' when none is set."""
     held = {name: value for name, value in claims.items() if value}
