@@ -543,7 +543,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     auth = auth_context.current_auth()
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).
-    readable_collections: set[str] | None = None
+    readable_collections: list[str] | None = None
     if auth is not None:
         if input.scope_type == "namespace":
             try:
@@ -556,8 +556,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                 # The org's own audit rows hold the erasures that span namespaces, shown as
                 # an org-wide read shows them (`erasure_audit.erasure_rows_shown`).
                 hidden = set(await auth_context.org_wide_read_hidden(input.org))
-                readable = await auth_context.readable_collections(input.org)
-                readable_collections = None if readable is None else set(readable)
+                readable_collections = await auth_context.readable_collections(input.org)
         else:
             if not authz.org_wide_admin(auth, input.org):
                 raise AuthInsufficientError(
@@ -575,17 +574,19 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                     "namespaces this caller may read; retry",
                     **unverified_class("AUTH_INSUFFICIENT", True),
                 )
-            if not authz.is_platform_admin(auth):
-                readable_collections = set(await sharing.readable(auth, input.org))
-                if input.scope_type == "user_id":
-                    # The subject's own collection is theirs to have exported.
-                    readable_collections.add(personal_name(input.org, "user:" + input.scope_value))
+            readable_collections = await auth_context.readable_collections(input.org)
+            if readable_collections is not None and input.scope_type == "user_id":
+                # The subject's own collection is theirs to have exported.
+                personal = personal_name(input.org, "user:" + input.scope_value)
+                readable_collections = [*readable_collections, personal]
 
     # Applied in each read, before its LIMIT: a hidden row never takes the
     # place of one the caller may see.
     shown = erasure_exports.Shown(
         hidden=tuple(sorted(hidden)),
-        collections=None if readable_collections is None else tuple(sorted(readable_collections)),
+        collections=None
+        if readable_collections is None
+        else tuple(sorted(set(readable_collections))),
     )
     mem_rows, mem_count, mem_trunc = await _export_memory(
         input.org,

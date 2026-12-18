@@ -262,11 +262,12 @@ An erasure that spans namespaces (a namespace list, a speaker or a user) files i
 hides a restricted namespace or a repository does not see there, reading the org or `-`:
 the rows of a saga that names a namespace hidden from it, a speaker request or preview that
 names one, the record of a namespace-list export that names one, or any other erasure row
-filed there, such as a namespace or namespace-list request or export or a status read,
-which keeps its scope only as a hash or names a saga's id. A speaker saga, request or
-preview that names a collection the caller cannot read is left out too, as `erasure.list`
-leaves it out. A user's request, export and export record, and the record of an export of
-`-`, stay. While Loom cannot tell what to hide, no erasure row under `-` is shown. The
+filed there, such as a namespace or namespace-list request or export, which keeps its scope
+only as a hash. A speaker saga, request or preview that names a collection the caller
+cannot read is left out too, as `erasure.list` leaves it out. A user's request, export and
+export record, and the record of an export of `-`, stay. The rows of a saga that names only
+mirrors and code stores name none of them and stay, though `erasure.list` shows such a saga
+to a platform admin alone. While Loom cannot tell what to hide, no erasure row under `-` is shown. The
 audit section of `erasure.export` follows the same rule.
 
 ```bash

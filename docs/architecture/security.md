@@ -514,13 +514,15 @@ rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
 `erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none; a speaker saga's, request's or preview's row also needs every
-collection it names to be one the caller reads, as `erasure.list` decides a speaker saga. A
-user's request, export and export record, and the record of an export of `-`, name no
-namespace and show. Any other `erasure.*` row under `-`, such as a namespace or
+subject names none (an export's record keeps the one name the export read, or a list sent
+as an array or an object); a speaker saga's, request's or preview's row also needs every
+collection it names to be one the caller reads, as `erasure.list` decides a speaker saga.
+A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
+to a platform admin alone, while its audit rows, which name none of them, show to an org
+admin too. A user's request, export and export record, and the record of an export of `-`,
+name no namespace and show. Any other `erasure.*` row under `-`, such as a namespace or
 namespace-list request whose subject keeps the scope as a hash that a short list of names
-would reverse, or a status read naming a saga's id, shows only to a caller the reach leaves
-nothing out of. None shows when what the reach leaves out cannot be told. A rollup whose
+would reverse, shows only to a caller the reach leaves nothing out of. None shows when what the reach leaves out cannot be told. A rollup whose
 repository registry cannot be read answers nothing. `ops.incidents`, and `ops.health` with
 no namespace, read only the whole org, since a caller that reads part of it could subtract
 the namespaces it reads from the org's counts: they answer `not_permitted` where a

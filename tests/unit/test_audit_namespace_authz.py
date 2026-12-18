@@ -495,10 +495,10 @@ def _erasure_rows() -> list[tuple[str, str, str, str, str]]:
       user's saga.
     - The transport rows of a speaker request (`speaker_saga.request_audit_subject`) and
       of a speaker preview (`speaker_preview.preview_audit_subject`) naming each set.
-    - The transport rows of a namespace-list and a user request, of a user export and of
-      an export of `-` (`audit.input_subject`), and of a status read.
+    - The transport rows of a namespace-list and a user request, and of a user export and
+      an export of `-` (`audit.input_subject`).
     - The handler's records of a user export, an export of `-`, and namespace-list exports
-      sent as an array and as an object (`handlers.handle_erasure_export`).
+      sent as a name, an array and an object (`handlers.handle_erasure_export`).
     - A row of another op under `-`."""
     import json
 
@@ -584,10 +584,10 @@ def _erasure_rows() -> list[tuple[str, str, str, str, str]]:
             org="dev", scope_type=scope_type, scope_value=value, requester=ops
         )
         rows.append(("erasure.export", "-", json.dumps(input_subject(export)), rid, by))
-    rows.append(("erasure.status", "-", json.dumps({"erasure_id": "e-hidden"}), "q-status", "any"))
     for rid, scope_type, value, by in (
         ("x-user", "user_id", "ana@example.com", ""),
         ("x-dash", "namespace", "-", ""),
+        ("x-name", "namespace_list", "vault", "vault"),
         ("x-array", "namespace_list", json.dumps(["mine", "vault"]), "vault"),
         ("x-object", "namespace_list", json.dumps({"namespaces": ["mine"]}), ""),
         ("x-col", "namespace_list", json.dumps(["mine", "col-secret"]), ""),
