@@ -5,6 +5,7 @@ configured (404), as code.refresh does."""
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,7 @@ from server.code.app import admin
 from server.core.errors import NotFoundError
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
+from tests.unit.head_rows import head_rows
 
 HEAD, BEFORE = "a" * 40, "b" * 40
 
@@ -74,10 +76,10 @@ def test_a_watermark_move_during_a_seed_is_refused(
         ]
 
     class _State:
-        async def state_versions(
-            self, pairs: list[tuple[str, str]], keys: list[str]
-        ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:
-            return {(o, n): {} for o, n in pairs}  # no watermark: the HEAL holds rows back
+        async def state_rows_for_keys(
+            self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+        ) -> tuple[dict[str, dict[tuple[str, str], Any]], int]:
+            return head_rows({}, keys)  # no watermark: the HEAL holds rows back
 
     monkeypatch.setattr(seed_state, "read_many", read_many)
     monkeypatch.setattr(store_mod, "CodeRepo", lambda: _State())

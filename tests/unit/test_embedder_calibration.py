@@ -386,8 +386,8 @@ async def test_an_unfinished_branch_writes_no_calibration(monkeypatch, seed_cont
     control_state().seed("org", "team", phase="heal", base="code-main")
 
     class _NoHead:
-        async def state_versions(self, pairs, keys):
-            return {pair: {k: ("", 0) for k in keys} for pair in pairs}
+        async def state_rows_for_keys(self, keys, pairs=None):
+            return {k: {} for k in keys}, 0
 
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda *a, **k: _NoHead())
     monkeypatch.setattr(admin, "require_code_intel", lambda: None)

@@ -75,19 +75,6 @@ def remember(org: str, ns: str, seed: str) -> None:
         _SEEDS.pop((org, ns), None)
 
 
-async def _head_details(
-    repo: Any, docs: dict[tuple[str, str], Any], heads: dict[tuple[str, str], str]
-) -> dict[tuple[str, str], str]:
-    """Each namespace's `git_head` detail for the seed documents that name a head: the
-    detail says whether a build or a manual writer moved it (`common._BUILD_HEAD_DETAILS`)."""
-    pairs = [pair for pair in docs if heads.get(pair)]
-    state_details = getattr(repo, "state_details", None)
-    if not pairs or state_details is None:
-        return {}
-    found = await state_details(pairs, ["git_head"])
-    return {pair: str(found.get(pair, {}).get("git_head", "")) for pair in pairs}
-
-
 async def refresh(repo: Any) -> None:
     """Load every namespace's seed in one read of the seed documents, with the heads that
     say whether the seed is still the build's. A namespace whose document is gone (its
@@ -118,8 +105,10 @@ async def refresh(repo: Any) -> None:
         async with _refresh_lock():
             try:
                 docs = await seed_state.read_all_versioned()
-                heads = (await repo.state_values_for_keys(["git_head"]))["git_head"]
-                details = await _head_details(repo, docs, heads)
+                # The head and the detail that says whether a build or a manual writer
+                # moved it are one row version, read in one statement: two reads could
+                # pair a head of one version with the detail of the next.
+                head_rows = (await repo.state_rows_for_keys(["git_head"]))[0]["git_head"]
                 fresh = {
                     key: str(doc.body["chunk_id_seed"])
                     for key, doc in docs.items()
@@ -131,11 +120,16 @@ async def refresh(repo: Any) -> None:
                 for (org, ns), doc in docs.items():
                     body = doc.body
                     phase = body.get("phase")
-                    head = str(heads.get((org, ns)) or "")
+                    head_row = head_rows.get((org, ns))
+                    head = str(head_row.get("value") or "") if head_row is not None else ""
                     # A head under an open phase is a publication only when a build wrote
                     # it (`common._BUILD_HEAD_DETAILS`); an operator's `code.reindex`
                     # detail keeps the seed open, as `common._publication` reads it.
-                    published = bool(head) and details.get((org, ns), "") in _BUILD_HEAD_DETAILS
+                    published = (
+                        bool(head)
+                        and head_row is not None
+                        and str(head_row.get("detail") or "") in _BUILD_HEAD_DETAILS
+                    )
                     if phase == seed_state.FINISH:
                         if not published or head != str(body.get("head") or ""):
                             continue

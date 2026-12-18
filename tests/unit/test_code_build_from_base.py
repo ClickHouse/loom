@@ -17,6 +17,7 @@ import pytest
 
 from server.code.app.index import seed, seed_access, seed_state
 from tests.unit.code_fixtures import repo_config
+from tests.unit.head_rows import head_rows
 
 pytestmark = pytest.mark.asyncio
 
@@ -2285,16 +2286,22 @@ async def test_a_seeded_rewind_clears_the_watermark_and_readers_wait(
         return 1
 
     class _Gate:
-        async def state_versions(
-            self, pairs: list[tuple[str, str]], keys: list[str]
-        ) -> dict[Any, dict[str, tuple[str, int]]]:
-            return {
-                (o, n): {
-                    k: (str((repo.state.get(n, {}).get(k) or {}).get("value") or ""), 0)
-                    for k in keys
-                }
-                for o, n in pairs
-            }
+        async def state_rows_for_keys(
+            self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+        ) -> tuple[dict[str, dict[Any, Any]], int]:
+            return head_rows(
+                {
+                    (o, n): {
+                        k: (
+                            str((repo.state.get(n, {}).get(k) or {}).get("value") or ""),
+                            str((repo.state.get(n, {}).get(k) or {}).get("detail") or ""),
+                        )
+                        for k in keys
+                    }
+                    for o, n in pairs or []
+                },
+                keys,
+            )
 
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
     monkeypatch.setattr(seed, "_heal_phase", keep_in_heal)
@@ -2545,27 +2552,24 @@ async def test_a_give_up_under_a_running_full_build_discards_and_resets_the_curs
 
 
 class _StateRepo(_Repo):
-    """The state rows read the way `state_values_for_keys` reads them: every namespace's
-    row for each key asked, as one table; `state_details` answers the rows' details."""
+    """The state rows read the way `state_rows_for_keys` reads them: every namespace's
+    row for each key asked, with its value and detail, as one table."""
 
-    async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[tuple[str, str], str]]:
-        out: dict[str, dict[tuple[str, str], str]] = {k: {} for k in keys}
-        for ns, rows in self.state.items():
-            for key in keys:
-                if key in rows:
-                    out[key][(_ORG, ns)] = str((rows[key] or {}).get("value") or "")
-        return out
-
-    async def state_details(
-        self, pairs: list[tuple[str, str]], keys: list[str]
-    ) -> dict[tuple[str, str], dict[str, str]]:
-        out: dict[tuple[str, str], dict[str, str]] = {pair: {} for pair in pairs}
-        for org, ns in pairs:
-            rows = self.state.get(ns, {})
-            for key in keys:
-                if key in rows:
-                    out[(org, ns)][key] = str((rows[key] or {}).get("detail") or "")
-        return out
+    async def state_rows_for_keys(
+        self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+    ) -> tuple[dict[str, dict[Any, Any]], int]:
+        table = {
+            (_ORG, ns): {
+                k: (
+                    str((rows[k] or {}).get("value") or ""),
+                    str((rows[k] or {}).get("detail") or ""),
+                )
+                for k in keys
+                if k in rows
+            }
+            for ns, rows in self.state.items()
+        }
+        return head_rows(table, keys, pairs)
 
 
 async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
@@ -2967,7 +2971,7 @@ async def test_a_seed_read_that_fails_clears_nothing_and_does_not_fail_the_pass(
     from server.code.app.index import id_seed
 
     class _Down:
-        async def state_values_for_keys(self, keys: Any) -> Any:
+        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
             raise RuntimeError("ch down")
 
     id_seed.reset()
@@ -2984,8 +2988,8 @@ async def test_a_seed_read_that_fails_after_it_began_keeps_the_seeds_loaded(
     from server.code.app.index import id_seed
 
     class _Heads:
-        async def state_values_for_keys(self, keys: Any) -> Any:
-            return {key: {} for key in keys}
+        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
+            return {key: {} for key in keys}, 0
 
     seed_control.seed("o", "code-a", phase="done", chunk_id_seed="base")
     seed_control.seed("o", "code-b", phase="done", chunk_id_seed="base2")
@@ -3004,14 +3008,14 @@ async def test_a_seed_read_that_fails_after_it_began_keeps_the_seeds_loaded(
 
 
 class _Seeds:
-    """The seed rows as `CodeRepo.state_values_for_keys` reads them; `down` fails the read."""
+    """The seed rows as `CodeRepo.state_rows_for_keys` reads them; `down` fails the read."""
 
     down = True
 
-    async def state_values_for_keys(self, keys: Any) -> Any:
+    async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
         if _Seeds.down:
             raise RuntimeError("ch down")
-        return {key: {} for key in keys}
+        return {key: {} for key in keys}, 0
 
 
 async def _pass(monkeypatch: pytest.MonkeyPatch, repo: Any = _Seeds) -> tuple[list[str], Any]:
@@ -3147,16 +3151,22 @@ async def test_a_refresh_leaves_a_live_rewind_unsettled_and_readers_refused(
     repo = _StateRepo({"code-feat": {"git_head": {"value": old_head}}})
 
     class _Gate:
-        async def state_versions(
-            self, pairs: list[tuple[str, str]], keys: list[str]
-        ) -> dict[Any, dict[str, tuple[str, int]]]:
-            return {
-                (o, n): {
-                    k: (str((repo.state.get(n, {}).get(k) or {}).get("value") or ""), 0)
-                    for k in keys
-                }
-                for o, n in pairs
-            }
+        async def state_rows_for_keys(
+            self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+        ) -> tuple[dict[str, dict[Any, Any]], int]:
+            return head_rows(
+                {
+                    (o, n): {
+                        k: (
+                            str((repo.state.get(n, {}).get(k) or {}).get("value") or ""),
+                            str((repo.state.get(n, {}).get(k) or {}).get("detail") or ""),
+                        )
+                        for k in keys
+                    }
+                    for o, n in pairs or []
+                },
+                keys,
+            )
 
     monkeypatch.setattr(store, "CodeRepo", lambda *a, **kw: _Gate())
     id_seed.reset()
@@ -3416,12 +3426,16 @@ class _Watched(_Repo):
         repo = self
 
         class _Gate:
-            async def state_versions(
-                self, pairs: list[tuple[str, str]], keys: list[str]
-            ) -> dict[Any, dict[str, tuple[str, int]]]:
-                return {
-                    (o, n): {k: (await repo.get_state(o, n, k), 0) for k in keys} for o, n in pairs
-                }
+            async def state_rows_for_keys(
+                self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+            ) -> tuple[dict[str, dict[Any, Any]], int]:
+                return head_rows(
+                    {
+                        (o, n): {k: (await repo.get_state(o, n, k), "") for k in keys}
+                        for o, n in pairs or []
+                    },
+                    keys,
+                )
 
         monkeypatch.setattr(store, "CodeRepo", _Gate)
 
@@ -3985,8 +3999,8 @@ async def test_a_refresh_keeps_a_seed_remembered_while_it_awaited(
         return {}
 
     class _Repo:
-        async def state_values_for_keys(self, keys: list[str]) -> Any:
-            return {"git_head": {}}
+        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
+            return {"git_head": {}}, 0
 
     monkeypatch.setattr(seed_state, "read_all_versioned", read_all_versioned)
     task = asyncio.create_task(id_seed.refresh(_Repo()))
@@ -4227,8 +4241,8 @@ async def test_overlapping_refreshes_keep_a_seed_remembered_between_them(
         return {}
 
     class _Repo:
-        async def state_values_for_keys(self, keys: list[str]) -> Any:
-            return {"git_head": {}}
+        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
+            return {"git_head": {}}, 0
 
     monkeypatch.setattr(seed_state, "read_all_versioned", read_all_versioned)
     first = asyncio.create_task(id_seed.refresh(_Repo()))
@@ -4512,9 +4526,9 @@ async def test_a_refresh_does_not_clear_a_seed_that_published_while_it_read(
     _hold(seed.HEAL, base="code-main", chunk_id_seed="code-main", carried_from="code-main")
 
     class _Publishing(_StateRepo):
-        async def state_values_for_keys(self, keys: list[str]) -> Any:
+        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
             await seed_state.complete(_ORG, "code-feat", built_from="code-main")
-            return await super().state_values_for_keys(keys)
+            return await super().state_rows_for_keys(keys, pairs)
 
     repo = _Publishing({"code-feat": {"git_head": {"value": "c" * 40}}})
     id_seed.reset()
@@ -4705,6 +4719,49 @@ async def test_a_refresh_leaves_a_seed_whose_head_a_manual_reindex_moved(
     await id_seed.refresh(repo)
     assert _doc()["phase"] == phase, "the manual watermark did not settle the seed"
     assert _doc()["chunk_id_seed"] == "code-main", "the inherited seed was not discarded"
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    id_seed.reset()
+
+
+async def test_a_refresh_reads_the_head_and_its_detail_from_one_row_version(
+    seed_control: Any,
+) -> None:
+    """Review 4975310250: the refresh read the head, then its detail. The heal's
+    stale-head repair ran between the two and cleared both at the next version: the old head
+    beside the new empty detail read as a legacy publication, HEAL became done and the
+    inherited seed went. The head and detail are one statement now: the refresh sees the
+    row as it was (a manual reindex's head, no publication) and, whatever the repair does
+    after, never pairs it with a detail of another version."""
+    from server.code.app.index import id_seed
+
+    head = "c" * 40
+    _hold(seed.HEAL, base="code-main", chunk_id_seed="code-main", head=head)
+    reads: list[str] = []
+
+    class _Repairing(_StateRepo):
+        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
+            reads.append("rows")
+            rows = await super().state_rows_for_keys(keys, pairs)
+            # the repair lands once the read is out: the next version has no head, no detail
+            self.state["code-feat"]["git_head"] = {"value": "", "detail": ""}
+            return rows
+
+        async def state_values_for_keys(self, keys: Any) -> Any:
+            reads.append("values")
+            raise AssertionError("a second statement reads the head")
+
+        async def state_details(self, pairs: Any, keys: Any) -> Any:
+            reads.append("details")
+            raise AssertionError("a second statement reads the detail")
+
+    repo = _Repairing(
+        {"code-feat": {"git_head": {"value": head, "detail": "code.reindex (was bbbbbbbbbbbb)"}}}
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+    assert reads == ["rows"], "head and detail come from one statement"
+    assert _doc()["phase"] == seed.HEAL, "no legacy publication was read from a split row"
+    assert _doc()["chunk_id_seed"] == "code-main"
     assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
     id_seed.reset()
 

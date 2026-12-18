@@ -321,24 +321,24 @@ async def _publication(
         generations[pair] = seed_state.generation(doc)
         if doc.body.get("phase") in seed_state.UNPUBLISHED:
             open_.append(pair)
-    states: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
+    # The head's value and its detail come from one row version, in one statement: a
+    # writer that moves the head between two reads (the heal's stale-head repair clears
+    # both) must not leave a value of one version beside a detail of another, which reads
+    # as a legacy publication (the empty detail is in the allowlist below).
+    rows: dict[tuple[str, str], Any] = {}
     if open_:
-        states = await CodeRepo().state_versions(open_, ["git_head"])
+        entries, _now = await CodeRepo().state_rows_for_keys(["git_head"], pairs=open_)
+        rows = entries["git_head"]
     # A head row under an open phase is a publication only when a build published it:
     # the allowlist below names every detail a build's own publication writes (plus the
     # legacy empty detail). Every other writer moves the watermark without reconciling
     # the copied rows — `code.reindex (was …)` (admin), `watermark reset` (ingest_pass's
     # non-ancestor reset), `base <sha>` (pass_stream's advance), `backfill`
-    # (code_backfill) — and none of them may make the branch readable mid-seed. Only a
-    # namespace that holds a head needs its detail read.
-    with_head = [pair for pair in open_ if states.get(pair, {}).get("git_head", ("", 0))[0]]
-    details: dict[tuple[str, str], dict[str, str]] = {}
-    if with_head:
-        details = await CodeRepo().state_details(with_head, ["git_head"])
+    # (code_backfill) — and none of them may make the branch readable mid-seed.
     held: set[tuple[str, str]] = set()
     for pair in open_:
-        head = states.get(pair, {}).get("git_head", ("", 0))[0]
-        if not head or details.get(pair, {}).get("git_head", "") not in _BUILD_HEAD_DETAILS:
+        row = rows.get(pair)
+        if row is None or not row.get("value") or row.get("detail", "") not in _BUILD_HEAD_DETAILS:
             held.add(pair)
     return [pair for pair in unique if pair in held], generations
 

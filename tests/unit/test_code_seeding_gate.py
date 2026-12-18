@@ -13,6 +13,7 @@ import pytest
 from server.code.app import common
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.transport import gates
+from tests.unit.head_rows import head_rows
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.seeding_read]
 
@@ -36,28 +37,20 @@ class _Repo:
         self.reads.append("all_state_many")
         return {(o, n): self._of(n) for o, n in pairs}
 
-    async def state_details(
-        self, pairs: list[tuple[str, str]], keys: list[str]
-    ) -> dict[Any, dict[str, str]]:
-        self.reads.append("state_details")
-        return {
-            (o, n): {k: str(self._of(n)[k].get("detail", "")) for k in keys if k in self._of(n)}
-            for o, n in pairs
-        }
-
-    async def state_versions(
-        self, pairs: list[tuple[str, str]], keys: list[str]
-    ) -> dict[Any, dict[str, tuple[str, int]]]:
-        self.reads.append("state_versions")
+    async def state_rows_for_keys(
+        self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+    ) -> tuple[dict[str, dict[Any, Any]], int]:
+        self.reads.append("state_rows_for_keys")
         self.version_keys.append(list(keys))
-        return {
+        table = {
             (o, n): {
-                k: (str(self._of(n)[k].get("value") or ""), int(self._of(n)[k].get("version", 0)))
+                k: (str(self._of(n)[k].get("value") or ""), str(self._of(n)[k].get("detail", "")))
                 for k in keys
                 if k in self._of(n)
             }
-            for o, n in pairs
+            for o, n in pairs or []
         }
+        return head_rows(table, keys)
 
 
 def _world(
@@ -173,7 +166,7 @@ async def test_every_namespace_of_a_fan_out_is_checked(monkeypatch: pytest.Monke
     inp = SimpleNamespace(org="o", namespace="", namespaces=["code-main", "code-feat"])
     with pytest.raises(BackendUnavailableError, match="code-feat"):
         await gates.refuse_unpublished(_op("code.search"), inp)
-    assert repo.reads == ["state_versions"]  # one statement for the whole fan-out
+    assert repo.reads == ["state_rows_for_keys"]  # one statement for the whole fan-out
 
 
 @pytest.mark.parametrize(
@@ -309,7 +302,7 @@ async def test_require_published_refuses_the_first_seeding_namespace_in_one_read
     )
     with pytest.raises(BackendUnavailableError, match="code-b"):
         await common.require_published("o", ["code-a", "code-b", "code-c"])
-    assert repo.reads == ["state_versions"]
+    assert repo.reads == ["state_rows_for_keys"]
     await common.require_published("o", ["code-a"])
     await common.require_published("o", [])
 
@@ -478,7 +471,7 @@ async def test_the_gate_leaves_a_fan_out_naming_an_unreadable_namespace_to_its_h
     _unreadable(monkeypatch, set())
     with pytest.raises(BackendUnavailableError, match="code-feat"):
         await gates.refuse_unpublished(_op("code.search"), inp)
-    assert repo.reads == ["state_versions"]
+    assert repo.reads == ["state_rows_for_keys"]
 
 
 async def test_the_gate_leaves_a_group_call_to_the_group_handler(

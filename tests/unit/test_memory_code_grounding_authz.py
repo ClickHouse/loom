@@ -16,6 +16,7 @@ from server.auth.jwt import AuthInfo
 from server.memory.app import code_grounding as g
 from server.operations.base import Role
 from server.settings import Settings, settings
+from tests.unit.head_rows import head_rows
 
 ORG, CODE_NS = "o", "code-x"
 
@@ -66,8 +67,11 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
         async def get_states(self, org, ns, keys):
             return {k: _STATE[k] for k in keys if k in _STATE}
 
-        async def state_versions(self, pairs, keys):
-            return {(o, n): {k: (_STATE[k], 0) for k in keys if k in _STATE} for o, n in pairs}
+        async def state_rows_for_keys(self, keys, pairs=None):
+            return head_rows(
+                {pair: {k: (_STATE[k], "") for k in keys if k in _STATE} for pair in pairs or []},
+                keys,
+            )
 
         async def prs_by_number(self, org, ns, numbers):
             calls["prs"] += 1

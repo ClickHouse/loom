@@ -12,6 +12,7 @@ import pytest
 
 from server.code.domain.index import citations as cit
 from server.settings import settings
+from tests.unit.head_rows import head_rows
 
 BODY = """### Root cause
 
@@ -213,15 +214,18 @@ class _StateRepo:
     async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, dict[str, Any]]:
         return {(o, n): self._of(n) for o, n in pairs}
 
-    async def state_versions(
-        self, pairs: list[tuple[str, str]], keys: list[str]
-    ) -> dict[Any, dict[str, tuple[str, int]]]:
-        return {
+    async def state_rows_for_keys(
+        self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+    ) -> tuple[dict[str, dict[Any, Any]], int]:
+        table = {
             (o, n): {
-                k: (str(self._of(n)[k].get("value") or ""), 0) for k in keys if k in self._of(n)
+                k: (str(self._of(n)[k].get("value") or ""), str(self._of(n)[k].get("detail", "")))
+                for k in keys
+                if k in self._of(n)
             }
-            for o, n in pairs
+            for o, n in pairs or []
         }
+        return head_rows(table, keys)
 
 
 _SEEDING: set[str] = set()

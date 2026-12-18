@@ -19,6 +19,7 @@ from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.knowledge.app import code_drafts
 from server.knowledge.app.code_drafts import CodeDraftState
 from server.operations.base import Role
+from tests.unit.head_rows import head_rows
 
 RID = "a1b2c3d4e5"
 TRUNK = "code-shop"
@@ -118,13 +119,16 @@ async def test_a_trunk_under_a_seed_is_refused_before_its_counts_are_read(
         ]
 
     class _State:
-        async def state_versions(
-            self, pairs: list[tuple[str, str]], keys: list[str]
-        ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:
-            return {
-                (o, n): ({"git_head": ("b" * 40, 4)} if phase["v"] == "done" else {})
-                for o, n in pairs
-            }
+        async def state_rows_for_keys(
+            self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+        ) -> tuple[dict[str, dict[tuple[str, str], Any]], int]:
+            return head_rows(
+                {
+                    (o, n): ({"git_head": ("b" * 40, "seeded")} if phase["v"] == "done" else {})
+                    for o, n in pairs or []
+                },
+                keys,
+            )
 
     monkeypatch.setattr(seed_state, "read_many", read_many)
     monkeypatch.setattr(store_mod, "CodeRepo", lambda: _State())
