@@ -132,6 +132,7 @@ def as_dict(result: ReplayResult) -> dict[str, Any]:
         "format": FORMAT,
         "complete": result.complete,
         "phase": result.phase,
+        "finished": result.finished,
         "inputs": result.inputs,
         "principals": result.principals,
         "phase1": [
@@ -186,7 +187,11 @@ def to_markdown(result: ReplayResult) -> str:
     d = as_dict(result)
     i = d["inputs"]
     k = i["k"]
-    stopped = "" if d["complete"] else f", interrupted in phase {d['phase']}"
+    stopped = (
+        ""
+        if d["complete"]
+        else f", interrupted in phase {d['phase']} after {d['finished']} queries"
+    )
     classes = ", ".join(i["classes"])
     lines = [
         f"# Parity replay: {d['verdict']}",
@@ -205,6 +210,8 @@ def to_markdown(result: ReplayResult) -> str:
             "hits": "Hits",
             "present": "Present",
             "missing": "Missing",
+            "reasons": "Map reasons",
+            "not_found_gaps": "Not found with a gap",
             "unmapped": "Unmapped",
             "deleted_upstream": "Deleted upstream",
             "map_stale": "Map stale",
@@ -223,6 +230,7 @@ def to_markdown(result: ReplayResult) -> str:
             "overlap": f"overlap@{k}",
             "rbo": "RBO",
             "unmapped_found_by_link": "Unmapped found by link",
+            "gaps": "Gaps",
         },
     )
     query = {"query_id": "Query", "principal": "Principal", "rank": "Rank", "address": "Address"}

@@ -51,8 +51,9 @@ verdict:
   calibration set's own sampling variance (delta method), so the gate uses a
   variance-corrected threshold.
 * `parity_thresholds` — the parity replay's coverage and retrieval thresholds,
-  which live in the SDK package (`loom.parity.thresholds`) so the harness and
-  the SDK gate on the same numbers.
+  which live in the SDK package (`loom.parity.thresholds`), for a bench that
+  gates on them itself; `baseline_replay` gates through `loom.parity.report`,
+  which reads the same module.
 * `judged_set_size` — the questions a gate at a margin needs under a judge of
   Youden's J, `ceil(12250 / (margin_pp² · J²))`: 250 at a 7-point margin and
   490 at 5 with a perfect judge. No gate runs under a judge below
@@ -588,8 +589,10 @@ def verdict_for(
 
 def parity_thresholds() -> ModuleType:
     """The parity replay's coverage and retrieval thresholds, which live in the SDK package
-    (`loom.parity.thresholds`), so the harness and the SDK gate on the same numbers.
-    Imported on first use, so a bench that never asks imports no SDK."""
+    (`loom.parity.thresholds`), for a bench that gates on them itself: the replay harness
+    gates through `loom.parity.report`, which reads the same module, so every gate on a
+    replay uses one copy. Imported on first use, so a bench that never asks imports no
+    SDK."""
     try:
         from loom.parity import thresholds
     except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed

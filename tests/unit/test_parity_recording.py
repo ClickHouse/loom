@@ -3,6 +3,7 @@ field, never query text; unknown keys are ignored so a newer recorder's file sti
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -161,6 +162,14 @@ def test_the_map_reads_each_row_and_an_empty_state_is_mapped(tmp_path: Path) -> 
 def test_a_map_saved_with_a_byte_order_mark_reads(tmp_path: Path) -> None:
     path = write_map(tmp_path, "a,doc:a,,,", header="\ufeff" + HEADER)
     assert read_id_map(path).entries["a"].address == "doc:a"
+
+
+def test_the_map_hash_is_of_every_byte_parsed_in_one_read(tmp_path: Path) -> None:
+    rows = [f"id-{i},doc:{i},,," for i in range(5000)]  # past the reader's buffer
+    path = write_map(tmp_path, *rows, header="\ufeff" + HEADER)
+    id_map = read_id_map(path)
+    assert len(id_map.entries) == 5000
+    assert id_map.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize(

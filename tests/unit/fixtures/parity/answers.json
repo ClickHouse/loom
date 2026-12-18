@@ -314,6 +314,16 @@
           ]
         },
         "what happens when a backup fails overnight": {
+          "coverage": {
+            "clock": "record",
+            "complete": false,
+            "gaps": [
+              {
+                "kind": "documents",
+                "reason": "retention_window"
+              }
+            ]
+          },
           "results": [
             {
               "content": "Passage a for what happens when a backup fails overnight.",

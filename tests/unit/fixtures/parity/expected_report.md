@@ -19,7 +19,7 @@ digest, the phase, the label and the key).
 | Query | Set-up                                                                          | Loom's documents      |
 | ----- | ------------------------------------------------------------------------------- | --------------------- |
 | s1    | `a` answers two passages                                                        | [a, b, c] once folded |
-| s2    | `c` is `excluded` in the map and not found                                      | [a, x, b]             |
+| s2    | `c` is `excluded`, reason `policy`, and not found; a `retention_window` gap     | [a, x, b]             |
 | i2    | identifier `x-ab-12`; `z`'s passage holds `x-ab-123`                            | [a, b, z]             |
 | m1    | identifier `svc:alpha-7`; `d`'s passage holds `svc:alpha-7.5`                   | [a, b, d]             |
 | m3    | `c` is waived and not found                                                     | [a, b]                |
@@ -34,11 +34,13 @@ digest, the phase, the label and the key).
 
 A hit is `present` when its token reads it, else `excluded` (map state), `waived`,
 `not_readable` (only the reference token reads it), or `not_found`; `deleted_upstream` and
-`unmapped` are never read.
+`unmapped` are never read. A hit not present whose map row names a reason is counted under
+`reasons` as `<state>/<reason>`: `excluded/policy` 1 in bot / semantic, and none elsewhere.
+No read names a gap, so every `not_found_gaps` is empty.
 
 | Cell                             | Hits      | Present   | Other                             |
 | -------------------------------- | --------- | --------- | --------------------------------- |
-| bot / semantic                   | 3 + 3 = 6 | 3 + 2 = 5 | s2-c excluded                     |
+| bot / semantic                   | 3 + 3 = 6 | 3 + 2 = 5 | s2-c excluded, reason `policy`    |
 | person / semantic                | 6         | 6         |                                   |
 | bot / identifier_only            | 6         | 6         |                                   |
 | person / identifier_only         | 6         | 6         |                                   |
@@ -55,7 +57,8 @@ A hit is `present` when its token reads it, else `excluded` (map state), `waived
 
 E is the query's first three hits that are present, not found or not readable; L is
 Loom's first three documents. recall = |E ∩ L| / |E|, overlap = |E ∩ L[:|E|]| / |E|, and
-RBO is the extrapolated rank-biased overlap at p = 0.9.
+RBO is the extrapolated rank-biased overlap at p = 0.9. A gap a search's coverage block
+names is counted under the cell's `gaps` and changes no measure.
 
 | Query     | E         | L         | recall       | overlap      | RBO   |
 | --------- | --------- | --------- | ------------ | ------------ | ----- |
@@ -83,15 +86,15 @@ RBO, p = 0.9, X_d the overlap at depth d, s and l the shorter and longer lengths
   2 · 1/6 · 0.729) + (0 + 1) · 0.729 = 0.271 + 0.729 = 1.0.
 - m1, [a, b] against [a, b, d]: the same arithmetic as f4, 1.0.
 
-| Cell                          | Measured | recall                 | overlap              | RBO                      | Also                                      |
-| ----------------------------- | -------- | ---------------------- | -------------------- | ------------------------ | ----------------------------------------- |
-| bot / semantic                | 2        | (1 + 1) / 2 = 1.0      | (1 + 0.5) / 2 = 0.75 | (1 + 0.82) / 2 = 0.91    |                                           |
-| bot / identifier_only         | 2        | (1 + 2/3) / 2 = 0.8333 | 0.8333               | (1 + 0.73) / 2 = 0.865   | miss i2-c at rank 3, decoy i2-z at rank 3 |
-| bot / identifier_with_meaning | 2        | 1.0                    | 1.0                  | 1.0                      | decoy m1-d at rank 3                      |
-| bot / filter_heavy            | 1        | 1.0                    | 1.0                  | 1.0                      | f1 not comparable; f2-c found by link     |
-| person / filter_heavy         | 1        | 0.6667                 | 0.6667               | 1.0                      | f3 not comparable                         |
-| bot / chat_history            | 2        | 1.0                    | 1.0                  | (1 + 0.955) / 2 = 0.9775 |                                           |
-| every other cell              | 2        | 1.0                    | 1.0                  | 1.0                      |                                           |
+| Cell                          | Measured | recall                 | overlap              | RBO                      | Also                                       |
+| ----------------------------- | -------- | ---------------------- | -------------------- | ------------------------ | ------------------------------------------ |
+| bot / semantic                | 2        | (1 + 1) / 2 = 1.0      | (1 + 0.5) / 2 = 0.75 | (1 + 0.82) / 2 = 0.91    | s2's search names a `retention_window` gap |
+| bot / identifier_only         | 2        | (1 + 2/3) / 2 = 0.8333 | 0.8333               | (1 + 0.73) / 2 = 0.865   | miss i2-c at rank 3, decoy i2-z at rank 3  |
+| bot / identifier_with_meaning | 2        | 1.0                    | 1.0                  | 1.0                      | decoy m1-d at rank 3                       |
+| bot / filter_heavy            | 1        | 1.0                    | 1.0                  | 1.0                      | f1 not comparable; f2-c found by link      |
+| person / filter_heavy         | 1        | 0.6667                 | 0.6667               | 1.0                      | f3 not comparable                          |
+| bot / chat_history            | 2        | 1.0                    | 1.0                  | (1 + 0.955) / 2 = 0.9775 |                                            |
+| every other cell              | 2        | 1.0                    | 1.0                  | 1.0                      |                                            |
 
 ## Gates
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -32,7 +33,11 @@ LINK_MAX_CHARS: Final = 2_048
 ADDRESS_MAX_CHARS: Final = 2_048
 NAMESPACE_MAX_CHARS: Final = 256
 # Labels the token mapping keeps for itself: the default token and the reference token.
-RESERVED_LABELS: Final = frozenset({"default", "reference"})
+DEFAULT_LABEL: Final = "default"
+REFERENCE_LABEL: Final = "reference"
+RESERVED_LABELS: Final = frozenset({DEFAULT_LABEL, REFERENCE_LABEL})
+# A principal's token label, in a recording and on the command line.
+LABEL: Final = re.compile(r"[A-Za-z0-9._-]{1,64}")
 MAP_STATES: Final = (
     "mapped",
     "deleted_upstream",
@@ -46,14 +51,12 @@ GOVERNED: Final = ("excluded", "pending_notice", "out_of_scope", "filtered")
 MAP_HEADER: Final = ("baseline_id", "address", "namespace", "state", "reason")
 
 _QUERY_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
-_LABEL = re.compile(r"[A-Za-z0-9._-]{0,64}")
 _CODE = re.compile(r"[A-Za-z0-9._:-]{0,64}")
-_CHUNK = 1 << 20
 T = TypeVar("T")
 
 
 class _Digest(Protocol):
-    def update(self, data: bytes, /) -> None: ...
+    def update(self, data: bytes | memoryview, /) -> None: ...
 
 
 class RecordingError(ValueError):
@@ -101,6 +104,7 @@ class MapEntry:
     # '' to look the address up in the query's namespaces, in order.
     namespace: str
     state: str
+    # A code: the report counts each document not present by its state and this.
     reason: str
 
 
@@ -143,12 +147,29 @@ class _Line:
         return value
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
+class _Hashing(io.RawIOBase):
+    """An unbuffered file that puts every byte read through it into `digest`, so a parser
+    that reads to the end hashes the bytes it parsed, in one pass."""
+
+    def __init__(self, f: io.RawIOBase, digest: _Digest) -> None:
+        self._f, self._digest = f, digest
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        n = self._f.readinto(buffer) or 0
+        self._digest.update(memoryview(buffer)[:n])
+        return n
+
+
+def aware_time(value: object) -> datetime | None:
+    """`value` in UTC when it is an ISO 8601 time with an offset, else None."""
+    try:
+        at = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return at.astimezone(UTC) if at is not None and at.utcoffset() is not None else None
 
 
 def _opened(path: Path, read: Callable[[Path], T]) -> T:
@@ -195,14 +216,9 @@ def _namespaces(line: _Line) -> tuple[str, ...]:
 
 
 def _recorded_at(line: _Line) -> datetime:
-    value = line.obj.get("recorded_at")
-    try:
-        at = datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        at = None
-    if at is None or at.utcoffset() is None:
+    if (at := aware_time(line.obj.get("recorded_at"))) is None:
         raise line.refuse("recorded_at must be an ISO 8601 time with an offset")
-    return at.astimezone(UTC)
+    return at
 
 
 def _ranked(line: _Line) -> tuple[BaselineHit, ...]:
@@ -241,7 +257,7 @@ def _query(path: Path, n: int, obj: dict[str, Any], seen: dict[str, int]) -> Rec
     if cls not in CLASSES:
         named = f" '{cls}'" if isinstance(cls, str) and _CODE.fullmatch(cls) else ""
         raise line.refuse(f"class{named} is not one of {', '.join(CLASSES)}")
-    principal = line.code("principal", _LABEL, default="")
+    principal = "" if obj.get("principal", "") == "" else line.code("principal", LABEL)
     if principal in RESERVED_LABELS:
         raise line.refuse(f"principal '{principal}' is a label the token mapping keeps")
     filters = obj.get("filters", {})
@@ -306,8 +322,14 @@ def read_id_map(path: Path) -> IdMap:
     repeated id, an unknown state, or a mapped row with no address."""
 
     def read(p: Path) -> IdMap:
+        digest = hashlib.sha256()
         entries: dict[str, MapEntry] = {}
-        with p.open(encoding="utf-8-sig", newline="") as f:
+        with (
+            p.open("rb", buffering=0) as raw,
+            io.TextIOWrapper(
+                io.BufferedReader(_Hashing(raw, digest)), encoding="utf-8-sig", newline=""
+            ) as f,
+        ):
             rows = csv.reader(f, strict=True)
             try:
                 if tuple(next(rows, ())) != MAP_HEADER:
@@ -324,6 +346,6 @@ def read_id_map(path: Path) -> IdMap:
                     entries[baseline_id] = entry
             except (csv.Error, UnicodeDecodeError) as e:
                 raise RecordingError(p, rows.line_num, "the row is not CSV in UTF-8") from e
-        return IdMap(entries, _sha256(p))
+        return IdMap(entries, digest.hexdigest())
 
     return _opened(path, read)

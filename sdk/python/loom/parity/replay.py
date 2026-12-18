@@ -4,14 +4,18 @@ recorded, under tokens checked read-only.
 Phase 1 (coverage) reads each mapped baseline document with `knowledge.get`, once per
 token, namespace, address and time. Phase 2 (retrieval) runs each query with
 `knowledge.search` once per namespace (a search at a past time reads one), folds the hits
-to documents and compares Loom's first k with the baseline's. Every request carries
-`known_as_of`, the consumer `parity-replay` and a request id derived from the inputs, so a
-second run of the same inputs sends the same requests. At most `IN_FLIGHT` requests of a
-run are in flight. No clock is read and every result is gathered under a deterministic
-key, so the report's bytes depend only on the inputs and the answers.
+to documents and compares Loom's first k with the baseline's. Each cell counts, by reason,
+the gaps the answers' coverage blocks named (a retention window, history not yet
+retained), so a document Loom lacks reads apart from one the server said it may have left
+out. Every request carries `known_as_of`, the consumer `parity-replay` and a request id
+derived from the inputs, so a second run of the same inputs sends the same requests. At
+most `IN_FLIGHT` requests of a run are in flight. No clock is read and every result is
+gathered under a deterministic key, so the report's bytes depend only on the inputs and
+the answers.
 
 Exit codes of `run`: 0 every gate passed; 1 a gate failed, or the run was refused or not
-answered; 2 bad flags or input; 130 interrupted, with the report so far written.
+answered; 2 bad flags or input, an `--out` the report cannot be written to among them;
+130 interrupted, with the report so far written.
 """
 
 from __future__ import annotations
@@ -45,17 +49,22 @@ from loom.errors import (
     PastTimeNotAnswered,
     ValidationError,
 )
+from loom.ops import PAST_TIME_OPS
 from loom.parity import report
 from loom.parity.identifiers import IdentifierCase, identifier_case
 from loom.parity.measures import mean, overlap_at_k, rbo, recall_at_k
 from loom.parity.readonly import RefusedToken, require_read_only
 from loom.parity.recording import (
+    DEFAULT_LABEL,
     GOVERNED,
+    LABEL,
+    REFERENCE_LABEL,
     IdMap,
     MapEntry,
     RecordedQuery,
     Recording,
     RecordingError,
+    aware_time,
     read_id_map,
     read_recording,
 )
@@ -92,13 +101,14 @@ FILTER_FIELDS: Final = frozenset(
 )
 # The fields every search sends; a server that does not apply one stops the run.
 CORE_FIELDS: Final = ("namespace", "namespace_scope", "query", "top_k", "known_as_of", "rerank")
-DEFAULT: Final = "default"
-REFERENCE: Final = "reference"
 # Coverage states whose documents a search should rank as the baseline did.
 COMPARED: Final = frozenset({"present", "not_found", "not_readable"})
 # Coverage states of a document still upstream that the query's principal cannot read.
 MISSING: Final = (*GOVERNED, "waived", "not_readable", "not_found")
-_LABEL = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# Gap reasons that say nothing of which documents an answer holds: today's title and tags
+# stand in for those of then.
+CONTENT_GAPS: Final = frozenset({"todays"})
+_NO_GAPS: Final = frozenset[str]()
 _VAR = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 T = TypeVar("T")
 
@@ -169,8 +179,21 @@ class _Hit:
 
 
 @dataclass(frozen=True, slots=True)
+class _Read:
+    """One token's `knowledge.get` of an address: whether it found it, and the gaps the
+    answer's coverage block named."""
+
+    found: bool
+    gaps: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class _Coverage:
     counts: Counter[str]
+    # "<state>/<reason>" of each document not present whose map row names a reason.
+    reasons: Counter[str]
+    # The gaps the principal's reads named, once per document not found.
+    gaps: Counter[str]
     top: tuple[_Hit, ...]
     lost: tuple[str, ...]
 
@@ -184,6 +207,8 @@ class _Retrieval:
     rbo: float | None = None
     by_link: int = 0
     case: IdentifierCase | None = None
+    # The gaps the searches' coverage blocks named.
+    gaps: frozenset[str] = _NO_GAPS
 
 
 @dataclass(slots=True)
@@ -195,7 +220,7 @@ class _Doc:
 
 def label_of(q: RecordedQuery) -> str:
     """The token label a query replays under: its principal, or `default`."""
-    return q.principal or DEFAULT
+    return q.principal or DEFAULT_LABEL
 
 
 def select(queries: Sequence[RecordedQuery], options: ReplayOptions) -> list[RecordedQuery]:
@@ -242,6 +267,24 @@ def _not_applied_line(fields: Iterable[str]) -> str:
     from loom.cli_output import not_applied_line
 
     return not_applied_line(list(fields))
+
+
+def _gaps(op: str, answer: Mapping[str, Any] | None) -> frozenset[str]:
+    """The reasons the answer's coverage block gives for documents it may leave out
+    (`retention_window`, `before_retained_history`, `pending`, `cut` and the rest)."""
+    block = answer.get(PAST_TIME_OPS[op][1]) if answer else None
+    gaps = block.get("gaps") if isinstance(block, dict) else None
+    if not isinstance(gaps, list):
+        return _NO_GAPS
+    reasons = (g.get("reason") for g in gaps if isinstance(g, dict))
+    return frozenset(r for r in reasons if isinstance(r, str) and r not in CONTENT_GAPS)
+
+
+def _total(counters: Iterable[Counter[str]]) -> Counter[str]:
+    total: Counter[str] = Counter()
+    for counter in counters:
+        total.update(counter)
+    return total
 
 
 def _documents(results: object) -> list[_Doc]:
@@ -315,7 +358,13 @@ class _Run:
             f"{recording.sha256}|{id_map.sha256}|{_canonical(options)}".encode()
         ).hexdigest()
         self.top_k = min(TOP_K_MAX, CHUNK_FACTOR * options.k)
-        self.reads: dict[tuple[str, str, str, str], asyncio.Future[bool]] = {}
+        # Labels that share a token read through the first of them in sorted order, so
+        # each token reads an address once.
+        first: dict[int, str] = {}
+        self.readers = {
+            label: first.setdefault(id(t), label) for label, t in sorted(transports.items())
+        }
+        self.reads: dict[tuple[str, str, str, str], asyncio.Future[_Read]] = {}
         self.coverage: dict[int, _Coverage] = {}
         self.retrieval: dict[int, _Retrieval] = {}
 
@@ -361,71 +410,90 @@ class _Run:
 
     async def _reads(
         self, label: str, namespace: str, address: str, as_of: str, query_id: str
-    ) -> bool:
-        """Whether `label`'s token reads the address in the namespace at `as_of`: one
-        `knowledge.get` per key, which every query asking it awaits."""
-        key = (label, namespace, address, as_of)
+    ) -> _Read:
+        """What `label`'s token reads of the address in the namespace at `as_of`: one
+        `knowledge.get` per token and key, sent under the token's reader label, which every
+        query asking it awaits."""
+        reader = self.readers[label]
+        key = (reader, namespace, address, as_of)
         if (known := self.reads.get(key)) is not None:
             return await known
         future = self.reads[key] = asyncio.get_running_loop().create_future()
         future.add_done_callback(_retrieved)
         body = {"namespace": namespace, "source_uri": address, "known_as_of": as_of}
-        rid = request_id(self.digest, "get", label, f"{namespace}|{address}|{as_of}")
+        rid = request_id(self.digest, "get", reader, f"{namespace}|{address}|{as_of}")
         try:
-            answer, _ = await self._call(label, "knowledge.get", body, rid, query_id)
+            answer, _ = await self._call(reader, "knowledge.get", body, rid, query_id)
         except Exception as e:
             future.set_exception(e)
             raise
         except BaseException:
             future.cancel()
             raise
-        found = answer is not None and answer.get("found") is True
-        future.set_result(found)
-        return found
+        read = _Read(
+            answer is not None and answer.get("found") is True, _gaps("knowledge.get", answer)
+        )
+        future.set_result(read)
+        return read
 
-    async def _present(self, label: str, entry: MapEntry, q: RecordedQuery, as_of: str) -> bool:
-        """The map's namespace for the address, else the query's namespaces in order."""
+    async def _present(self, label: str, entry: MapEntry, q: RecordedQuery, as_of: str) -> _Read:
+        """The first read that finds the address in the map's namespace, else in the
+        query's namespaces in order; else not found, with every read's gaps."""
+        gaps: set[str] = set()
         for namespace in (entry.namespace,) if entry.namespace else q.namespaces:
-            if await self._reads(label, namespace, entry.address, as_of, q.query_id):
-                return True
-        return False
+            read = await self._reads(label, namespace, entry.address, as_of, q.query_id)
+            if read.found:
+                return read
+            gaps |= read.gaps
+        return _Read(False, frozenset(gaps))
 
-    async def _state(self, q: RecordedQuery, hit_id: str, exists: bool | None) -> str:
+    async def _state(
+        self, q: RecordedQuery, hit_id: str, exists: bool | None
+    ) -> tuple[str, frozenset[str]]:
+        """The document's coverage state, and for one not found the gaps the principal's
+        reads named."""
         entry = self.id_map.entries.get(hit_id)
         if exists is False or (entry is not None and entry.state == "deleted_upstream"):
-            return "deleted_upstream"
+            return "deleted_upstream", _NO_GAPS
         if entry is None:
-            return "unmapped"
+            return "unmapped", _NO_GAPS
         if not entry.address:
-            return entry.state
+            return entry.state, _NO_GAPS
         as_of = self.as_of(q)
-        if await self._present(label_of(q), entry, q, as_of):
-            return "present"
+        read = await self._present(label_of(q), entry, q, as_of)
+        if read.found:
+            return "present", _NO_GAPS
         if entry.state in GOVERNED:
-            return entry.state
+            return entry.state, _NO_GAPS
         if hit_id in q.waived:
-            return "waived"
-        if REFERENCE in self.transports and await self._present(REFERENCE, entry, q, as_of):
-            return "not_readable"
-        return "not_found"
+            return "waived", _NO_GAPS
+        reference = REFERENCE_LABEL in self.transports
+        if reference and (await self._present(REFERENCE_LABEL, entry, q, as_of)).found:
+            return "not_readable", _NO_GAPS
+        return "not_found", read.gaps
 
     async def cover(self, i: int, q: RecordedQuery) -> None:
         """Phase 1: the coverage state of every document the baseline ranked for `q`."""
         counts: Counter[str] = Counter()
+        reasons: Counter[str] = Counter()
+        gaps: Counter[str] = Counter()
         top: list[_Hit] = []
         lost: list[str] = []
         for rank, hit in enumerate(q.ranked):
-            state = await self._state(q, hit.id, hit.exists)
+            state, read_gaps = await self._state(q, hit.id, hit.exists)
             entry = self.id_map.entries.get(hit.id)
             address = entry.address if entry is not None else ""
             counts[state] += 1
+            gaps.update(read_gaps)
+            if state != "present" and entry is not None and entry.reason:
+                reasons[f"{state}/{entry.reason}"] += 1
             if state == "present" and entry is not None and entry.state != "mapped":
                 counts["map_stale"] += 1
             if state == "not_readable":
                 lost.append(address)
             if rank < self.options.k:
                 top.append(_Hit(state, address, hit.link))
-        self.coverage[i] = _Coverage(counts, tuple(top), tuple(lost))
+        self.coverage[i] = _Coverage(counts, reasons, gaps, tuple(top), tuple(lost))
 
     def _body(self, q: RecordedQuery, namespace: str, as_of: str) -> dict[str, Any]:
         # Every recorded filter is on the allow-list here; the core fields come last.
@@ -447,6 +515,7 @@ class _Run:
         label, as_of = label_of(q), self.as_of(q)
         lists: list[list[_Doc]] = []
         ids: list[str] = []
+        gaps: set[str] = set()
         for namespace in q.namespaces:
             ids.append(request_id(self.digest, "search", label, f"{q.query_id}|{namespace}"))
             body = self._body(q, namespace, as_of)
@@ -460,6 +529,7 @@ class _Run:
                 raise ReplayStopped(
                     f"query {q.query_id}: the server reranked though the replay sent rerank none"
                 )
+            gaps |= _gaps("knowledge.search", answer)
             lists.append(_documents(answer.get("results")))
         k = self.options.k
         docs = _interleave(lists)[:k]
@@ -482,6 +552,7 @@ class _Run:
             )
             if q.cls in IDENTIFIER_CLASSES
             else None,
+            frozenset(gaps),
         )
 
     def _counted(
@@ -500,9 +571,10 @@ class _Run:
 
         return counted
 
-    async def phases(self, selected: Sequence[RecordedQuery]) -> tuple[bool, int]:
-        """Both phases; (complete, the phase reached). An interrupt stops the requests in
-        flight and keeps what finished."""
+    async def phases(self, selected: Sequence[RecordedQuery], *, partial: bool) -> tuple[bool, int]:
+        """Both phases; (complete, the phase reached). With `partial`, an interrupt or a
+        cancellation stops the requests in flight and keeps what finished; without it,
+        either propagates, an interrupt as `KeyboardInterrupt`."""
         phase = 1
         try:
             await _each(selected, self._counted(1, len(selected), self.cover))
@@ -510,7 +582,16 @@ class _Run:
             phase = 2
             await _each(selected, self._counted(2, len(selected), self.retrieve))
             logger.info("phase 2: %d queries", len(selected))
-        except (_Interrupted, asyncio.CancelledError):
+        except _Interrupted as e:
+            if not partial:
+                raise KeyboardInterrupt from e
+            return False, phase
+        except asyncio.CancelledError:
+            if not partial:
+                raise
+            # The cancellation ends here, in the report of what finished.
+            if (task := asyncio.current_task()) is not None:
+                task.uncancel()
             return False, phase
         return True, phase
 
@@ -536,7 +617,7 @@ class _Run:
         phase: int,
     ) -> ReplayResult:
         """The per-query results folded into cells, in file order."""
-        counts: defaultdict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+        covered: defaultdict[tuple[str, str], list[_Coverage]] = defaultdict(list)
         rows: defaultdict[tuple[str, str], list[_Retrieval]] = defaultdict(list)
         cases: defaultdict[str, list[IdentifierCase]] = defaultdict(list)
         reach: dict[tuple[str, str], list[str]] = {}
@@ -544,7 +625,7 @@ class _Run:
         for i, q in enumerate(selected):
             cell = (label_of(q), q.cls)
             if (cov := self.coverage.get(i)) is not None:
-                counts[cell].update(cov.counts)
+                covered[cell].append(cov)
                 if cov.lost:
                     reach.setdefault(cell, []).extend(cov.lost)
             if (r := self.retrieval.get(i)) is not None:
@@ -567,11 +648,11 @@ class _Run:
                 "seed": options.seed,
                 "identifier_gate": options.identifier_gate,
                 "show_queries": options.show_queries,
-                "reach_measured": REFERENCE in self.transports,
+                "reach_measured": REFERENCE_LABEL in self.transports,
                 "single_principal": len({label_of(q) for q in selected}) == 1,
             },
             principals=principals,
-            phase1={cell: _coverage_cell(c) for cell, c in counts.items()},
+            phase1={cell: _coverage_cell(c) for cell, c in covered.items()},
             phase2={cell: _retrieval_cell(r) for cell, r in rows.items()},
             identifier_cases=dict(cases),
             reach=reach,
@@ -583,11 +664,14 @@ class _Run:
         )
 
 
-def _coverage_cell(counts: Counter[str]) -> dict[str, Any]:
+def _coverage_cell(rows: Sequence[_Coverage]) -> dict[str, Any]:
+    counts = _total(r.counts for r in rows)
     return {
         "hits": counts.total() - counts["map_stale"],
         "present": counts["present"],
         "missing": {state: counts[state] for state in MISSING if counts[state]},
+        "reasons": dict(_total(r.reasons for r in rows)),
+        "not_found_gaps": dict(_total(r.gaps for r in rows)),
         "unmapped": counts["unmapped"],
         "deleted_upstream": counts["deleted_upstream"],
         "map_stale": counts["map_stale"],
@@ -607,6 +691,7 @@ def _retrieval_cell(rows: Sequence[_Retrieval]) -> dict[str, Any]:
         "overlap": mean(r.overlap for r in measured),
         "rbo": mean(r.rbo for r in measured),
         "unmapped_found_by_link": sum(r.by_link for r in rows),
+        "gaps": dict(_total(Counter(r.gaps) for r in rows)),
     }
 
 
@@ -628,30 +713,38 @@ async def replay(
     tokens: Mapping[str, str],
     default_token: str | None,
     options: ReplayOptions,
+    partial: bool = False,
 ) -> ReplayResult:
     """Replay the selected queries. Every token is checked read-only before any query: each
     mapped label's in sorted order, then the default token when a label replays under it.
     `tokens` maps a principal label (or `reference`) to its token; a label it does not map
-    replays under `default_token`. Raises `InputError`, `RefusedToken` or `ReplayStopped`."""
+    replays under `default_token`. Raises `InputError`, `RefusedToken` or `ReplayStopped`.
+    A cancellation or an interrupt propagates, unless `partial` asks for what finished in
+    its place, marked incomplete (`run` does)."""
     selected = select(recording.queries, options)
     if not selected:
         raise InputError("no recorded query is in the classes asked")
-    labels = sorted({label_of(q) for q in selected} | ({REFERENCE} & set(tokens)))
+    try:
+        server = checked_base_url(base_url)
+    except LoomError as e:
+        raise InputError(f"the server: {e}") from e
+    labels = sorted({label_of(q) for q in selected} | ({REFERENCE_LABEL} & set(tokens)))
     token_of = {label: _token(label, tokens, default_token) for label in labels}
     checks = [(label, tokens[label]) for label in labels if label in tokens]
     if default_token and len(checks) < len(labels):
-        checks.append((DEFAULT, default_token))
+        checks.append((DEFAULT_LABEL, default_token))
     for label, token in checks:
-        await require_read_only(base_url, label, token)
+        await require_read_only(server, label, token)
     async with contextlib.AsyncExitStack() as stack:
         made: dict[str, Transport] = {}
         for token in dict.fromkeys(token_of.values()):
-            made[token] = Transport(base_url, token, consumer=CONSUMER)
+            made[token] = Transport(server, token, consumer=CONSUMER)
             stack.push_async_callback(made[token].close)
         run = _Run(recording, id_map, options, {label: made[t] for label, t in token_of.items()})
-        complete, phase = await run.phases(selected)
+        complete, phase = await run.phases(selected, partial=partial)
     principals = [
-        {"label": label, "token": "mapped" if label in tokens else DEFAULT} for label in labels
+        {"label": label, "token": "mapped" if label in tokens else DEFAULT_LABEL}
+        for label in labels
     ]
     return run.result(recording, selected, principals, complete=complete, phase=phase)
 
@@ -679,13 +772,9 @@ def _classes(value: str) -> frozenset[str]:
 
 
 def _aware(value: str) -> datetime:
-    try:
-        at = datetime.fromisoformat(value)
-    except ValueError:
-        at = None
-    if at is None or at.utcoffset() is None:
+    if (at := aware_time(value)) is None:
         raise argparse.ArgumentTypeError("takes an ISO 8601 time with an offset")
-    return at.astimezone(UTC)
+    return at
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -752,13 +841,14 @@ def tokens_from(specs: Sequence[str], environ: Mapping[str, str]) -> dict[str, s
     and an unset or empty variable."""
     tokens: dict[str, str] = {}
     for spec in specs:
-        label, _, source = spec.partition("=")
+        label, sep, source = spec.partition("=")
         var = source.removeprefix("env:")
-        named = label if _LABEL.fullmatch(label) else "LABEL"
-        if not _LABEL.fullmatch(label) or source == var or not _VAR.fullmatch(var):
+        # A spec with no `=` may be the token itself: it is never echoed.
+        labelled = bool(sep) and LABEL.fullmatch(label) is not None
+        if not labelled or source == var or not _VAR.fullmatch(var):
             raise InputError(
-                f"--principal-token {named}=...: give the label and the variable holding its "
-                "token as LABEL=env:VAR, never the token itself"
+                f"--principal-token {label if labelled else 'LABEL'}=...: give the label and the "
+                "variable holding its token as LABEL=env:VAR, never the token itself"
             )
         if label in tokens:
             raise InputError(f"--principal-token names '{label}' twice")
@@ -769,26 +859,35 @@ def tokens_from(specs: Sequence[str], environ: Mapping[str, str]) -> dict[str, s
     return tokens
 
 
+def _writable(out: Path) -> Path:
+    """`out`, refused unless the report can be written there: the folder, or its nearest
+    parent that exists, is a directory this process may write. Nothing is created yet, so
+    a refused run leaves no folder."""
+    held = next((p for p in (out, *out.parents) if p.exists()), None)
+    if held is None or not held.is_dir() or not os.access(held, os.W_OK | os.X_OK):
+        raise InputError(f"--out {out}: the report cannot be written there")
+    return out
+
+
 async def run(args: argparse.Namespace, *, base_url: str, default_token: str | None) -> int:
     """Read the inputs, replay, write the report and print its summary (or, with `--json`,
-    the report); the exit code. A refusal or a stop prints one line on standard error and
-    writes no file; an interrupt writes the report so far, marked incomplete."""
+    the report); the exit code. `--out` is checked before the first request. A refusal or
+    a stop prints one line on standard error and writes no file; an interrupt or a
+    cancellation ends here, in the report so far, marked incomplete."""
     try:
         recording = read_recording(args.recording)
         id_map = read_id_map(args.map)
         tokens = tokens_from(args.principal_token, os.environ)
-        default = tokens.pop(DEFAULT, None) or default_token
-        try:
-            server = checked_base_url(base_url)
-        except LoomError as e:
-            raise InputError(f"the server: {e}") from e
+        default = tokens.pop(DEFAULT_LABEL, None) or default_token
+        out = _writable(Path(args.out))
         result = await replay(
             recording,
             id_map,
-            base_url=server,
+            base_url=base_url,
             tokens=tokens,
             default_token=default,
             options=options_from(args),
+            partial=True,
         )
     except RecordingError as e:
         print(f"parity: {e}", file=sys.stderr)
@@ -799,8 +898,12 @@ async def run(args: argparse.Namespace, *, base_url: str, default_token: str | N
     except (RefusedToken, ReplayStopped) as e:
         print(e, file=sys.stderr)
         return 1
-    out = Path(args.out)
-    paths = report.write(result, out)
+    try:
+        paths = report.write(result, out)
+    except OSError as e:
+        why = e.strerror or type(e).__name__
+        print(f"parity: the report cannot be written to {out} ({why})", file=sys.stderr)
+        return 2
     verdict = report.verdict(result)
     if args.json:
         sys.stdout.write(report.to_json(result))

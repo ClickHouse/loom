@@ -4,7 +4,7 @@ s1-b,doc:s1-b,,,
 s1-c,doc:s1-c,,,
 s2-a,doc:s2-a,,,
 s2-b,doc:s2-b,,,
-s2-c,doc:s2-c,,excluded,
+s2-c,doc:s2-c,,excluded,policy
 s3-a,doc:s3-a,,,
 s3-b,doc:s3-b,,,
 s3-c,doc:s3-c,,,

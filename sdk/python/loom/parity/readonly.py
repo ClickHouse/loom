@@ -7,9 +7,10 @@ is sent. A scoped token's per-namespace roles are read from both the answer and 
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Final
 
-from loom.errors import LoomError
+from loom.errors import LoomError, RateLimited
 from loom.token import ROLE_RANK, decode_token_claims
 from loom.transport import Transport
 
@@ -32,24 +33,43 @@ def _above_viewer(role: object) -> bool:
     return ROLE_RANK.get(str(role).lower(), _VIEWER + 1) > _VIEWER
 
 
-def _scoped_roles(me: dict[str, Any], token: str) -> list[tuple[str, str]]:
+def _scoped_roles(label: str, me: dict[str, Any], token: str) -> list[tuple[str, str]]:
     """(namespace, role) of the answer's `ns_roles` and of the token's own claim."""
-    answered = me.get("ns_roles")
-    pairs = [(str(ns), str(r)) for ns, r in answered.items()] if isinstance(answered, dict) else []
-    claims = decode_token_claims(token)  # unverified; whoami verified the token above
-    return pairs + list(claims.ns_roles if claims else ())
+    answered = me.get("ns_roles") or {}
+    if not isinstance(answered, dict):
+        raise RefusedToken(label, "/v1/whoami answered ns_roles that is not an object")
+    claims = decode_token_claims(token)  # unverified; whoami verified the token
+    return [(str(ns), str(r)) for ns, r in answered.items()] + list(
+        claims.ns_roles if claims else ()
+    )
+
+
+async def _whoami(t: Transport) -> dict[str, Any]:
+    """`/v1/whoami`, sent again after a failure the SDK classes retryable (a 503 while the
+    server cannot verify tokens yet, a refused connection) within the transport's retry
+    policy: `request` resends only after a 429, and a GET changes nothing. A 429 the
+    transport waited out to its budget is not sent again."""
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return await t.request_json("GET", "/v1/whoami")
+        except LoomError as e:
+            if attempt >= t.retry.max_attempts or not e.retryable or isinstance(e, RateLimited):
+                raise
+        await asyncio.sleep(t.retry.backoff_for(attempt))
 
 
 async def require_read_only(base_url: str, label: str, token: str) -> None:
     """Raise `RefusedToken` unless `/v1/whoami` accepts `token` and every role it holds,
-    flat or per namespace, is viewer."""
+    flat or per namespace, is viewer. `base_url` is one `checked_base_url` accepted."""
     try:
         t = Transport(base_url, token)
     except LoomError as e:  # a token no request can carry; the text holds none of it
         raise RefusedToken(label, str(e)) from e
     try:
-        me = await t.request_json("GET", "/v1/whoami")
-    except LoomError as e:  # 5xx after retries, 429, unreachable
+        me = await _whoami(t)
+    except LoomError as e:  # a 5xx or no answer after the retries, a 429 past its budget
         raise RefusedToken(
             label,
             f"/v1/whoami could not be read ({type(e).__name__}); the replay runs only under "
@@ -66,7 +86,7 @@ async def require_read_only(base_url: str, label: str, token: str) -> None:
         if held := next((r for r in roles if _above_viewer(r)), None):
             role = str(held).lower()
             raise RefusedToken(label, f"it holds the {role} role; the replay needs a viewer token")
-    for ns, role in _scoped_roles(me, token):
+    for ns, role in _scoped_roles(label, me, token):
         if _above_viewer(role):
             raise RefusedToken(
                 label,

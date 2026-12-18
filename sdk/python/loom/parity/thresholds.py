@@ -1,5 +1,6 @@
 """The parity replay's query classes and its coverage and retrieval thresholds: the one
-copy every gate on a replay reads (`bench/_gate.py` reads them here)."""
+copy every gate on a replay reads. `loom.parity.report` judges a replay on them, and
+`bench/_gate.parity_thresholds` returns them to a bench that gates on them itself."""
 
 from __future__ import annotations
 

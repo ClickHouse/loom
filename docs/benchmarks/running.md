@@ -1308,10 +1308,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
   --principal-token reference=env:REFERENCE_TOKEN --out /tmp/parity
 ```
 
-| Phase       | Calls                                                                                   | Reports                                                                                            |
-| ----------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time     | per principal and class: present, missing by reason, unmapped, deleted upstream, stale map rows    |
-| 2 retrieval | `knowledge.search` of each query, once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss |
+| Phase       | Calls                                                                                   | Reports                                                                                                                         |
+| ----------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time     | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
+| 2 retrieval | `knowledge.search` of each query, once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
 
 **Recording.** JSONL, one recorded query a line; unknown keys are ignored. At most 100,000
 queries, and 1 MiB a line.
@@ -1333,12 +1333,16 @@ queries, and 1 MiB a line.
 `mapped` (the default when `address` is set), `deleted_upstream`, `excluded`,
 `pending_notice`, `out_of_scope` or `filtered`; any state but `mapped` may leave `address`
 empty. An empty `namespace` looks the address up in the query's namespaces, in order.
-`reason` is a code of at most 64 characters. A refusal of either file names the line and
-the field, never the text.
+`reason` is a code of at most 64 characters: the report counts each document that is not
+present by its state and reason (`reasons`, such as `excluded/policy`). A refusal of either
+file names the line and the field, never the text.
 
 **Tokens.** Every token must be a viewer: `/v1/whoami` must accept it, and every role it
 holds, flat or on a namespace, must be `viewer`, else the run stops before any query with
-the command that makes one (`loom token create --namespace-role <namespace>=viewer`).
+the command that makes one (`loom token create --namespace-role <namespace>=viewer`). A
+`/v1/whoami` that fails in a way the SDK classes retryable, such as a 503 while the server
+cannot verify tokens yet, is sent again within the SDK's retry policy before the run stops.
+Labels that share a token read each address once.
 Mint a dedicated viewer service-account token: a person's viewer token can act on grants a
 client cannot see. `--principal-token LABEL=env:VAR` names the variable that holds the
 token of a recording's principal, never the token itself; a label it does not map replays
@@ -1353,6 +1357,14 @@ Loom. A search at a past time reads one namespace, so a query over several sends
 search per namespace with `namespace_scope: "this"` and merges the answers by rank. A
 server that does not apply `known_as_of`, or any other field every search sends, stops the
 run.
+
+**Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
+leave out: a retention window removed content, the time is before retained history, writes
+near it may still arrive, the answer was cut at its bound. Phase 1 counts each document
+not found by the gaps its principal's reads named (`not_found_gaps`), and phase 2 each query
+by the gaps its searches named (`gaps`), so a document Loom lacks reads apart from one the
+server said it may have left out. `todays`, today's title and tags standing in for those
+of then, is not counted. Gaps change no measure and no gate.
 
 **What it never sends.** Every search sends `rerank: "none"`, whatever the deployment's
 default reranker, and none of `narrow_spans`, `glossary`, `live_sources` or a synthesis
@@ -1390,8 +1402,11 @@ addresses, baseline ids, counts and request ids; `--show-queries` adds the query
 document text is never written. `--json` prints the JSON report in place of the summary;
 progress goes to standard error. The exit code is 0 when every gate passes; 1 when a gate
 fails, or when the run was refused or not answered, which writes no report; 2 for bad flags
-or input; and 130 on an interrupt, which writes the report so far marked incomplete, with no
-gate judged.
+or input, an `--out` the report cannot be written to among them, which is checked before
+the first request; and 130 on an interrupt, which writes the report so far marked
+incomplete, with the phase it reached and the queries that phase finished, and no gate
+judged. `loom.parity.replay.run` treats a cancellation as an interrupt;
+`loom.parity.replay.replay` lets a cancellation propagate.
 
 **Determinism.** No clock is read. `--sample N --seed S` draws N queries per class with a
 generator seeded by S and the class. Each request's `X-Request-Id` is derived from the

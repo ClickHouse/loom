@@ -1,12 +1,14 @@
 """The parity replay against a fake server: the hand-computed report for the shared fixture,
 the recorded time on every read, read-only tokens before any query, no text in the report,
-identical bytes for identical inputs, read ops alone with no model option, and every stop,
-refusal and interrupt with its exit code."""
+identical bytes for identical inputs, read ops alone with no model option, the map states
+and coverage gaps a cell counts, and every stop, refusal, interrupt and cancellation with
+its exit code."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import json
 import subprocess
 import sys
@@ -17,8 +19,9 @@ from typing import Any
 import httpx
 import pytest
 from loom.parity import replay
+from loom.parity.recording import read_id_map, read_recording
 
-from tests.unit.parity_fake import FIXTURES, TOKENS, ParityServer
+from tests.unit.parity_fake import COVERAGE, FIXTURES, TOKENS, ParityServer
 
 BASE = "http://loom.example.test"
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +38,9 @@ S3_RECORDED = datetime(2026, 10, 1, 8, 30, tzinfo=UTC)
 SEARCH, GET, WHOAMI = "/v1/knowledge.search", "/v1/knowledge.get", "/v1/whoami"
 
 
-def parse(tmp_path: Path, *extra: str, recording: Path | None = None) -> argparse.Namespace:
+def parse(
+    tmp_path: Path, *extra: str, recording: Path | None = None, id_map: Path | None = None
+) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     replay.add_arguments(ap)
     return ap.parse_args(
@@ -43,7 +48,7 @@ def parse(tmp_path: Path, *extra: str, recording: Path | None = None) -> argpars
             "--recording",
             str(recording or FIXTURES / "recording.jsonl"),
             "--map",
-            str(FIXTURES / "idmap.csv"),
+            str(id_map or FIXTURES / "idmap.csv"),
             "--k",
             "3",
             "--out",
@@ -54,9 +59,13 @@ def parse(tmp_path: Path, *extra: str, recording: Path | None = None) -> argpars
 
 
 async def run(
-    tmp_path: Path, *extra: str, default_token: str | None = None, mapped: bool = True
+    tmp_path: Path,
+    *extra: str,
+    default_token: str | None = None,
+    mapped: bool = True,
+    id_map: Path | None = None,
 ) -> int:
-    args = parse(tmp_path, *(MAPPED if mapped else ()), *extra)
+    args = parse(tmp_path, *(MAPPED if mapped else ()), *extra, id_map=id_map)
     return await replay.run(args, base_url=BASE, default_token=default_token)
 
 
@@ -75,6 +84,36 @@ def srv(monkeypatch: pytest.MonkeyPatch) -> ParityServer:
 def queries() -> list[dict[str, Any]]:
     lines = (FIXTURES / "recording.jsonl").read_text().splitlines()
     return [json.loads(line) for line in lines]
+
+
+def cell(report: dict[str, Any], phase: str, principal: str, cls: str) -> dict[str, Any]:
+    return next(c for c in report[phase] if (c["principal"], c["class"]) == (principal, cls))
+
+
+def id_map_with(tmp_path: Path, **rows: str) -> Path:
+    """The fixture's id map with the rows of the baseline ids named replaced."""
+    lines = (FIXTURES / "idmap.csv").read_text().splitlines()
+    path = tmp_path / "idmap.csv"
+    changed = [rows.get(line.split(",", 1)[0].replace("-", "_"), line) for line in lines]
+    path.write_text("\n".join(changed) + "\n")
+    return path
+
+
+def cancelling_at_search(srv: ParityServer, n: int) -> list[asyncio.Task[Any]]:
+    """An override that cancels the task put in the list it returns when the `n`th search
+    arrives."""
+    target: list[asyncio.Task[Any]] = []
+    searches = 0
+
+    def cancel(path: str, body: dict[str, Any], token: str) -> httpx.Response | None:
+        nonlocal searches
+        searches += path == SEARCH
+        if path == SEARCH and searches == n:
+            target[0].cancel()
+        return None
+
+    srv.override = cancel
+    return target
 
 
 async def test_the_full_fixture_gives_the_hand_computed_report(
@@ -304,6 +343,7 @@ async def test_a_search_no_namespace_answers_is_measured_empty(
         ("--principal-token", "bot=bot-viewer-token"),
         ("--principal-token", "bot=env:UNSET_PARITY_TOKEN"),
         ("--principal-token", "bot=env:BOT_TOKEN", "--principal-token", "bot=env:BOT_TOKEN"),
+        ("--principal-token", "bot-viewer-token"),
     ],
 )
 async def test_a_bad_token_mapping_exits_2_before_any_request(
@@ -431,3 +471,139 @@ async def test_an_interrupt_writes_the_report_so_far(
     assert (
         f"the report so far is in {tmp_path / 'out'}, marked incomplete" in capsys.readouterr().err
     )
+
+
+async def test_a_selection_of_no_recorded_query_exits_2_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, srv = unlabelled(tmp_path, "default-viewer-token")
+    srv.install(monkeypatch)
+    args = parse(tmp_path, "--classes", "chat_history", recording=path)
+    assert await replay.run(args, base_url=BASE, default_token="default-viewer-token") == 2
+    assert srv.requests == []
+    assert "no recorded query is in the classes asked" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+async def test_map_states_count_without_a_read_or_as_stale(
+    srv: ParityServer, tmp_path: Path
+) -> None:
+    id_map = id_map_with(
+        tmp_path, s1_a="s1-a,,,excluded,policy", s1_b="s1-b,doc:s1-b,,pending_notice,"
+    )
+    await run(tmp_path, id_map=id_map)
+    phase1 = cell(json.loads(written(tmp_path)[0]), "phase1", "bot", "semantic")
+    assert (phase1["hits"], phase1["present"], phase1["map_stale"]) == (6, 4, 1)
+    assert phase1["missing"] == {"excluded": 2}
+    assert phase1["reasons"] == {"excluded/policy": 2}
+    assert "doc:s1-a" not in {b["source_uri"] for b in srv.sent(GET)}
+
+
+async def test_a_document_no_token_reads_fails_the_not_found_gate_with_its_gaps(
+    srv: ParityServer, tmp_path: Path
+) -> None:
+    gaps = [
+        {"kind": "documents", "reason": "retention_window"},
+        {"kind": "documents", "reason": "todays", "count": 1},
+    ]
+
+    def gapped(path: str, body: dict[str, Any], token: str) -> httpx.Response | None:
+        if path != GET or body["source_uri"] != "doc:f4-c":
+            return None
+        coverage = {**COVERAGE, "complete": False, "gaps": gaps}
+        answer = {"found": False, "source_uri": "doc:f4-c", "history_coverage": coverage}
+        return httpx.Response(200, json=answer)
+
+    srv.override = gapped
+    assert await run(tmp_path, *MAPPED[:4], mapped=False) == 1
+    d = json.loads(written(tmp_path)[0])
+    phase1 = cell(d, "phase1", "person", "filter_heavy")
+    assert phase1["missing"] == {"not_found": 1}
+    assert phase1["not_found_gaps"] == {"retention_window": 1}
+    gates = {g["gate"]: g for g in d["gates"]}
+    assert (gates["not_found"]["value"], gates["not_found"]["verdict"]) == (1, "fail")
+    assert "reach_loss" not in gates
+
+
+async def test_labels_that_share_a_token_read_each_address_once(
+    srv: ParityServer, tmp_path: Path
+) -> None:
+    shared = (*MAPPED[:4], "--principal-token", "reference=env:PERSON_TOKEN")
+    assert await run(tmp_path, *shared, mapped=False) == 1
+    reads = [(b["namespace"], b["source_uri"], b["known_as_of"]) for b in srv.sent(GET)]
+    assert len(reads) == len(set(reads))
+    phase1 = cell(json.loads(written(tmp_path)[0]), "phase1", "person", "filter_heavy")
+    assert phase1["missing"] == {"not_found": 1}
+
+
+async def test_a_cancelled_run_writes_the_report_so_far(
+    srv: ParityServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = cancelling_at_search(srv, 10)
+    task = asyncio.ensure_future(run(tmp_path))
+    target.append(task)
+    assert await task == 130
+    assert task.cancelling() == 0
+    d = json.loads(written(tmp_path)[0])
+    assert (d["complete"], d["phase"], d["verdict"], d["gates"]) == (False, 2, "incomplete", [])
+    assert d["finished"] == len(d["queries"]) < 24
+    assert f"interrupted after {d['finished']} of 24 queries" in capsys.readouterr().err
+
+
+async def test_a_cancelled_replay_raises_the_cancellation(srv: ParityServer) -> None:
+    target = cancelling_at_search(srv, 10)
+    task = asyncio.ensure_future(
+        replay.replay(
+            read_recording(FIXTURES / "recording.jsonl"),
+            read_id_map(FIXTURES / "idmap.csv"),
+            base_url=BASE,
+            tokens={"bot": TOKENS["BOT_TOKEN"], "person": TOKENS["PERSON_TOKEN"]},
+            default_token=None,
+            options=replay.ReplayOptions(k=3),
+        )
+    )
+    target.append(task)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
+
+
+async def test_an_out_folder_that_cannot_be_written_exits_2_before_any_request(
+    srv: ParityServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "file").write_text("")
+    assert await run(tmp_path, "--out", str(tmp_path / "file" / "out")) == 2
+    assert srv.requests == []
+    assert "the report cannot be written there" in capsys.readouterr().err
+
+
+async def test_a_report_that_cannot_be_written_says_so_in_one_line(
+    srv: ParityServer,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def full(*args: Any) -> Any:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(replay.report, "write", full)
+    assert await run(tmp_path) == 2
+    err = capsys.readouterr().err.splitlines()
+    assert err[-1] == (
+        f"parity: the report cannot be written to {tmp_path / 'out'} (No space left on device)"
+    )
+
+
+async def test_a_server_address_no_request_can_go_to_is_an_input_error(
+    srv: ParityServer,
+) -> None:
+    with pytest.raises(replay.InputError, match="the server: .* must be an http"):
+        await replay.replay(
+            read_recording(FIXTURES / "recording.jsonl"),
+            read_id_map(FIXTURES / "idmap.csv"),
+            base_url="loom.example.test",
+            tokens={"bot": TOKENS["BOT_TOKEN"], "person": TOKENS["PERSON_TOKEN"]},
+            default_token=None,
+            options=replay.ReplayOptions(k=3),
+        )
+    assert srv.requests == []

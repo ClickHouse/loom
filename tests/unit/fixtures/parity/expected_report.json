@@ -1,5 +1,6 @@
 {
   "complete": true,
+  "finished": 24,
   "format": "loom-parity-report/1",
   "gates": [
     {
@@ -139,7 +140,7 @@
     ],
     "identifier_gate": false,
     "k": 3,
-    "map_sha256": "1486de724f891bf1a58c6a6f3093a7c28bff381916cf10a7671697ec6814ca72",
+    "map_sha256": "b56abcdbfcbbb22d561816ff16187b0f0d1a756dc33c1e086dbf9034f6f9286b",
     "queries": 24,
     "reach_measured": true,
     "recording_sha256": "2149592525693ecb78c17b7bdb1ffeee71db077f4e44d2cf9f01b0ff3493149f",
@@ -157,8 +158,10 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 5,
       "principal": "bot",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -167,8 +170,10 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 6,
       "principal": "bot",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -177,8 +182,10 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 5,
       "principal": "bot",
+      "reasons": {},
       "unmapped": 1
     },
     {
@@ -187,8 +194,10 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 6,
       "principal": "bot",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -197,8 +206,10 @@
       "hits": 5,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 5,
       "principal": "bot",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -209,8 +220,12 @@
       "missing": {
         "excluded": 1
       },
+      "not_found_gaps": {},
       "present": 5,
       "principal": "bot",
+      "reasons": {
+        "excluded/policy": 1
+      },
       "unmapped": 0
     },
     {
@@ -219,8 +234,10 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 6,
       "principal": "person",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -229,8 +246,10 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 6,
       "principal": "person",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -241,8 +260,10 @@
       "missing": {
         "not_readable": 1
       },
+      "not_found_gaps": {},
       "present": 5,
       "principal": "person",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -251,8 +272,10 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 6,
       "principal": "person",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -263,8 +286,10 @@
       "missing": {
         "waived": 1
       },
+      "not_found_gaps": {},
       "present": 5,
       "principal": "person",
+      "reasons": {},
       "unmapped": 0
     },
     {
@@ -273,14 +298,17 @@
       "hits": 6,
       "map_stale": 0,
       "missing": {},
+      "not_found_gaps": {},
       "present": 6,
       "principal": "person",
+      "reasons": {},
       "unmapped": 0
     }
   ],
   "phase2": [
     {
       "class": "all_words",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -294,6 +322,7 @@
     },
     {
       "class": "chat_history",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -307,6 +336,7 @@
     },
     {
       "class": "filter_heavy",
+      "gaps": {},
       "measured": 1,
       "no_expected": 0,
       "not_comparable": 1,
@@ -320,6 +350,7 @@
     },
     {
       "class": "identifier_only",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -333,6 +364,7 @@
     },
     {
       "class": "identifier_with_meaning",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -346,6 +378,9 @@
     },
     {
       "class": "semantic",
+      "gaps": {
+        "retention_window": 1
+      },
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -359,6 +394,7 @@
     },
     {
       "class": "all_words",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -372,6 +408,7 @@
     },
     {
       "class": "chat_history",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -385,6 +422,7 @@
     },
     {
       "class": "filter_heavy",
+      "gaps": {},
       "measured": 1,
       "no_expected": 0,
       "not_comparable": 1,
@@ -398,6 +436,7 @@
     },
     {
       "class": "identifier_only",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -411,6 +450,7 @@
     },
     {
       "class": "identifier_with_meaning",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -424,6 +464,7 @@
     },
     {
       "class": "semantic",
+      "gaps": {},
       "measured": 2,
       "no_expected": 0,
       "not_comparable": 0,
@@ -457,7 +498,7 @@
       "principal": "bot",
       "query_id": "s1",
       "request_ids": [
-        "parity-46a7a24fe49411502034c8e7"
+        "parity-bc1c2492f172135046b2c993"
       ]
     },
     {
@@ -466,7 +507,7 @@
       "principal": "bot",
       "query_id": "s2",
       "request_ids": [
-        "parity-776e518d7348de17b00ffa47"
+        "parity-6a93912f46d16a51e82d5ff4"
       ]
     },
     {
@@ -475,7 +516,7 @@
       "principal": "person",
       "query_id": "s3",
       "request_ids": [
-        "parity-3e11beff327724dc62634b3d"
+        "parity-a05e8c7d09d22168c013fdf2"
       ]
     },
     {
@@ -484,7 +525,7 @@
       "principal": "person",
       "query_id": "s4",
       "request_ids": [
-        "parity-dcef2039ec149c39f7417449"
+        "parity-e161b73e5eb7492cbc4c6e20"
       ]
     },
     {
@@ -493,7 +534,7 @@
       "principal": "bot",
       "query_id": "i1",
       "request_ids": [
-        "parity-19b6a59ab8f0a1f44f7bc200"
+        "parity-b4dfd5ed25f385514a2c603c"
       ]
     },
     {
@@ -502,7 +543,7 @@
       "principal": "bot",
       "query_id": "i2",
       "request_ids": [
-        "parity-1356a4ed8ce9bf2e89386ec6"
+        "parity-9f4f90a64f6d2715811ca215"
       ]
     },
     {
@@ -511,7 +552,7 @@
       "principal": "person",
       "query_id": "i3",
       "request_ids": [
-        "parity-30c634ff49e17b864beca836"
+        "parity-f35acfef7389dd2e749f0987"
       ]
     },
     {
@@ -520,7 +561,7 @@
       "principal": "person",
       "query_id": "i4",
       "request_ids": [
-        "parity-ee4c1f93ea1d99c04082feaa"
+        "parity-e5d6d9c08a84ad2b628524a1"
       ]
     },
     {
@@ -529,7 +570,7 @@
       "principal": "bot",
       "query_id": "m1",
       "request_ids": [
-        "parity-bc32d97e00551e63000a3aea"
+        "parity-06e6f8065545c6cb170d16e4"
       ]
     },
     {
@@ -538,7 +579,7 @@
       "principal": "bot",
       "query_id": "m2",
       "request_ids": [
-        "parity-09414faacbc015a7fe0039e5"
+        "parity-80e3bc7ba56c57a01bc2f075"
       ]
     },
     {
@@ -547,7 +588,7 @@
       "principal": "person",
       "query_id": "m3",
       "request_ids": [
-        "parity-5f19bc181d8d3f39559459c2"
+        "parity-14386b2c44a4a856dfa5aeb3"
       ]
     },
     {
@@ -556,7 +597,7 @@
       "principal": "person",
       "query_id": "m4",
       "request_ids": [
-        "parity-c0a5ee7afaaf0b3387ec62df"
+        "parity-256dc14c3520897f35c06f4b"
       ]
     },
     {
@@ -565,7 +606,7 @@
       "principal": "bot",
       "query_id": "w1",
       "request_ids": [
-        "parity-b4a5015238a513965816d757"
+        "parity-d1ea895154999bdc83b90c11"
       ]
     },
     {
@@ -574,7 +615,7 @@
       "principal": "bot",
       "query_id": "w2",
       "request_ids": [
-        "parity-62e2c2d73808826433d67586"
+        "parity-96403b018a94db44c200d492"
       ]
     },
     {
@@ -583,7 +624,7 @@
       "principal": "person",
       "query_id": "w3",
       "request_ids": [
-        "parity-adb61e49fdf631c213d6ec68"
+        "parity-f3745dcff5680e0f46792a0d"
       ]
     },
     {
@@ -592,7 +633,7 @@
       "principal": "person",
       "query_id": "w4",
       "request_ids": [
-        "parity-387161064203f312d4dee797"
+        "parity-0884f89d99dc382888269f66"
       ]
     },
     {
@@ -601,7 +642,7 @@
       "principal": "bot",
       "query_id": "f1",
       "request_ids": [
-        "parity-1cecd3d48f82b2326c3e3832"
+        "parity-1d3f5721381818abbe9b729e"
       ]
     },
     {
@@ -610,7 +651,7 @@
       "principal": "bot",
       "query_id": "f2",
       "request_ids": [
-        "parity-1235d6092993ff6881f67ed9"
+        "parity-488b85aa04e957d2f97e0d04"
       ]
     },
     {
@@ -626,7 +667,7 @@
       "principal": "person",
       "query_id": "f4",
       "request_ids": [
-        "parity-25f5ccad6a1eea283f7a64aa"
+        "parity-4ccfea193e55cd5e86d7e3e0"
       ]
     },
     {
@@ -635,7 +676,7 @@
       "principal": "bot",
       "query_id": "c1",
       "request_ids": [
-        "parity-a6ba57a531b17ec7ad085c06"
+        "parity-5f7bf01d31546e198f089112"
       ]
     },
     {
@@ -644,8 +685,8 @@
       "principal": "bot",
       "query_id": "c2",
       "request_ids": [
-        "parity-088447bf22539664ac8e8f2d",
-        "parity-ed83cca288912d9a9ffac5fd"
+        "parity-752d1f728e9efd955ee51b28",
+        "parity-74da3af6cda269730775826b"
       ]
     },
     {
@@ -654,7 +695,7 @@
       "principal": "person",
       "query_id": "c3",
       "request_ids": [
-        "parity-4f2c4ea55b2c9f89cdd8f6e1"
+        "parity-47d6bf60162ce0cf4bb5dfe5"
       ]
     },
     {
@@ -663,7 +704,7 @@
       "principal": "person",
       "query_id": "c4",
       "request_ids": [
-        "parity-28b97534947658a95582a6aa"
+        "parity-08b0b5c13a331ba9daca1c29"
       ]
     }
   ],
