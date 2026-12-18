@@ -2719,7 +2719,7 @@ channels to add, needs `members_notified: true`, the caller's statement that the
 `notice_text` builds was posted in each channel; without it the call answers the notice
 (`detail.notice`) and writes nothing, even when every channel it names is already held,
 so the dashboard's check can carry the mining switch the notice describes. MCP serves no
-`knowledge.source.add`, since its input carries a credential, and refuses an update's
+`knowledge.source.add`, since its input can carry a credential, and refuses an update's
 `members_notified: true` before any handler runs (`Operation.person_fields`), so every
 recorded statement came over HTTP; the audit row records it with the SHA-256 of the
 notice, never the text. A confirmed call whose notice cannot be built, because the

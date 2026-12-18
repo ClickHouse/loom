@@ -1219,8 +1219,7 @@ class KnowledgeSourceAddInput(BaseModel):
         False,
         description="slack only: true says the person adding the source posted the notice (the "
         "dry run's `notice`) in each channel; required for a slack source unless dry_run, "
-        "recorded in the audit log with the caller and time, and refused on MCP: a person "
-        "gives it.",
+        "recorded in the audit log with the caller and time.",
     )
     backfill_days: int | None = Field(
         None,

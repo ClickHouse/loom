@@ -2459,7 +2459,7 @@ notice as `notice`. It names the namespace's title and the window, and says whet
 language model reads the messages. The audit row records the statement and the notice's
 SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
 and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves no
-`knowledge.source.add`, since its input carries a credential, and refuses
+`knowledge.source.add`, since its input can carry a credential, and refuses
 `members_notified: true` on `update` with `OP_NOT_ON_MCP`, so an agent never confirms for
 a person.
 

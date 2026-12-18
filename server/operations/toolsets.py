@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from server.operations.base import Operation
 
-# Their input carries an upstream credential, which never passes through a chat: the
+# Their input can carry an upstream credential, which never passes through a chat: the
 # person sets it in the dashboard, with the CLI or through the API
 # (tests/unit/test_mcp_credential_ops_hidden.py). `code.repo.add` and
 # `code.repo.remote_branches` carry one too and are hidden for the clone they start.
@@ -35,8 +35,8 @@ CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
 # callable via /v1/* HTTP and the SDKs; the tools/call block is the
 # `is not available` path in _call_tool. Use sparingly — every entry is a
 # divergence between the registry and what clients see. Decision rule:
-# would a typical end user (not an operator) reach for this in chat? Every op that takes
-# a credential is one.
+# would a typical end user (not an operator) reach for this in chat? An op that takes
+# a credential is hidden whatever the answer (CREDENTIAL_INPUT_OPS).
 _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
     {
         # Org-wide list grows unbounded (162 KB at 245 namespaces) and the

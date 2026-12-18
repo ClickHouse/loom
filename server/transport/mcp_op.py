@@ -291,7 +291,7 @@ def catalog(
 
 _NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
 
-# The opening of the refusal of an op whose input carries an upstream credential: no
+# The opening of the refusal of an op whose input can carry an upstream credential: no
 # route takes a secret from a chat. Each op's row goes on with where the user sets it.
 _CREDENTIAL_INPUT = (
     "this operation takes a credential (a password, token or secret), and a credential "

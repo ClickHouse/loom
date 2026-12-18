@@ -1,26 +1,24 @@
 """Every request field that carries an upstream credential is marked `CREDENTIAL`, and no
 op whose input holds a marked field is served over MCP. A field whose wire name reads as a
-credential (the rule that masks one in an example, `server.observability.audit.is_credential`
-over the name's words, on a type that is no Literal or Enum) is marked or reviewed below."""
+credential (`tests/unit/_credential_fields.py`) is marked or reviewed below."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
-from typing import Any, Literal, get_args
+from collections.abc import Iterable
+from typing import Any, Literal
 
 import pytest
-from pydantic import BaseModel, Field, create_model
+from pydantic import Field, create_model
 from pydantic.fields import FieldInfo
 
 from server.knowledge.api.models_sources import (
     KnowledgeSourceRotateInput,
     KnowledgeSourceRotateOutput,
 )
-from server.observability.audit import is_vocabulary
 from server.operations.base import CREDENTIAL, Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import CREDENTIAL_INPUT_OPS, MCP_ASSISTANT_OPS, hidden_from_mcp
-from server.transport.arg_feedback import _marks_credential
+from tests.unit._credential_fields import input_fields, marked, reads_as_credential
 from tests.unit.nesting_transports import probe
 
 # Reviewed names that read as a credential and carry none, with why.
@@ -30,39 +28,6 @@ _NOT_AN_UPSTREAM_CREDENTIAL: dict[tuple[str, str], str] = {
         "upstream service"
     ),
 }
-
-
-def _models_in(annotation: Any) -> Iterator[type[BaseModel]]:
-    """The models `annotation` holds: itself, or inside a list, tuple, dict value, Optional
-    or union, at any depth."""
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        yield annotation
-        return
-    for arg in get_args(annotation):
-        yield from _models_in(arg)
-
-
-def _fields(
-    model: type[BaseModel], prefix: str = "", above: frozenset[type[BaseModel]] = frozenset()
-) -> Iterator[tuple[str, FieldInfo]]:
-    """(dotted wire path, field) for every field of `model` and of each nested model it
-    holds; a model already on the path is not walked again."""
-    above = above | {model}
-    for name, info in model.model_fields.items():
-        path = f"{prefix}{info.alias or name}"
-        yield path, info
-        for sub in _models_in(info.annotation):
-            if sub not in above:
-                yield from _fields(sub, f"{path}.", above)
-
-
-def _marked(info: FieldInfo) -> bool:
-    extra = info.json_schema_extra
-    return isinstance(extra, dict) and extra.get("x-loom-credential") is True
-
-
-def _reads_as_credential(path: str, info: FieldInfo) -> bool:
-    return _marks_credential(path.rsplit(".", 1)[-1]) and not is_vocabulary(info.annotation)
 
 
 def _on_mcp(op: Operation) -> bool:
@@ -78,8 +43,8 @@ def offenders(ops: Iterable[Operation]) -> list[str]:
         f"{op.name}: {path}"
         for op in ops
         if _on_mcp(op)
-        for path, info in _fields(op.input_model)
-        if _marked(info)
+        for path, info in input_fields(op.input_model)
+        if marked(info)
     ]
 
 
@@ -89,9 +54,9 @@ def unreviewed(ops: Iterable[Operation]) -> list[str]:
     return [
         f"{op.name}: {path}"
         for op in ops
-        for path, info in _fields(op.input_model)
-        if _reads_as_credential(path, info)
-        and not _marked(info)
+        for path, info in input_fields(op.input_model)
+        if reads_as_credential(path, info)
+        and not marked(info)
         and (op.name, path) not in _NOT_AN_UPSTREAM_CREDENTIAL
     ]
 
@@ -117,19 +82,19 @@ def test_every_field_named_as_a_credential_is_marked_or_reviewed() -> None:
     )
 
 
-def test_each_credential_op_carries_a_marked_field() -> None:
+@pytest.mark.parametrize("name", sorted(CREDENTIAL_INPUT_OPS))
+def test_each_credential_op_carries_a_marked_field(name: str) -> None:
     """Fails when an op on the credential list no longer takes a credential."""
-    for name in sorted(CREDENTIAL_INPUT_OPS):
-        assert any(_marked(info) for _, info in _fields(OPERATIONS_BY_NAME[name].input_model))
+    assert any(marked(info) for _, info in input_fields(OPERATIONS_BY_NAME[name].input_model))
 
 
 @pytest.mark.parametrize(("op", "path"), sorted(_NOT_AN_UPSTREAM_CREDENTIAL))
 def test_each_reviewed_field_exists_reads_as_a_credential_and_is_unmarked(
     op: str, path: str
 ) -> None:
-    fields = dict(_fields(OPERATIONS_BY_NAME[op].input_model))
+    fields = dict(input_fields(OPERATIONS_BY_NAME[op].input_model))
     assert path in fields
-    assert _reads_as_credential(path, fields[path]) and not _marked(fields[path])
+    assert reads_as_credential(path, fields[path]) and not marked(fields[path])
 
 
 @pytest.mark.parametrize(
@@ -150,12 +115,12 @@ def test_each_reviewed_field_exists_reads_as_a_credential_and_is_unmarked(
     ],
 )
 def test_the_name_rule(name: str, expected: bool) -> None:
-    assert _reads_as_credential(name, FieldInfo.from_annotation(str)) is expected
+    assert reads_as_credential(name, FieldInfo.from_annotation(str)) is expected
 
 
 def test_a_literal_named_as_a_credential_reads_as_none() -> None:
     mode = FieldInfo.from_annotation(Literal["service", "connected"])
-    assert not _reads_as_credential("credential_mode", mode)
+    assert not reads_as_credential("credential_mode", mode)
 
 
 def test_a_marked_field_on_a_listed_op_fails() -> None:

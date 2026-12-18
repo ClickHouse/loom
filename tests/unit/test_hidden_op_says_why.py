@@ -398,9 +398,10 @@ def test_an_op_whose_input_carries_a_credential_is_refused_on_mcp_and_served_ove
     res = _call(name, {"org": "acme", "namespace": "team", "name": "eng"})
     body = res["structuredContent"]
     assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
-    opening, ending = f"{mcp_op._CREDENTIAL_INPUT}; ", mcp_op._NO_WORKAROUND
+    opening = f"{mcp_op._CREDENTIAL_INPUT}; "
+    ending = f". Tell the user. {mcp_op._NO_WORKAROUND}"
     assert body["instead"].startswith(opening) and body["instead"].endswith(ending)
-    assert len(body["instead"]) > len(opening) + len(ending) + len(". Tell the user. ")
+    assert body["instead"].removeprefix(opening).removesuffix(ending)  # where the user sets it
     direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
     assert direct["result"]["structuredContent"]["instead"] == body["instead"]
     listed = mcp_op.catalog(name.replace(".", " "), limit=500)["ops"]

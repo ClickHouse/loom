@@ -548,16 +548,17 @@ listed nor callable over MCP: `memory.search`, which `loom_search`
 replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
-code index and setting who reads it, and the ops whose input carries an upstream
-credential (`CREDENTIAL_INPUT_OPS`): adding or rotating a document or tracker source's
-credential, a query-history connection's password, a push source's signing secret and an
-org's sign-in secret. A call to one answers `isError` with code `OP_NOT_ON_MCP` and what
-to use instead; for a credential op, where the user sets the credential. They stay
-reachable over HTTP and the SDKs. On the `assistant` toolset
-`memory.search` is listed and callable, and a call to any
-other hidden op answers `UNKNOWN_OP`. The rule for hiding an op: would a typical end
-user, not an operator, reach for it in chat? An op whose input carries a credential is
-hidden whatever the user: an input field marked `CREDENTIAL` keeps its op off MCP
+code index and setting who reads it, and the ops whose input can carry an upstream
+credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever its credential
+mode, adding a tracker source, rotating a document or tracker source's credential,
+inspecting a tracker database, registering a query-history connection, confirming a push
+source's setup and setting an org's sign-in connection. A call to one answers `isError`
+with code `OP_NOT_ON_MCP` and what to use instead; for a credential op, where the user
+sets the credential. They stay reachable over HTTP and the SDKs. On the `assistant`
+toolset `memory.search` is listed and callable, and a call to any other hidden op answers
+`UNKNOWN_OP`. The rule for hiding an op: would a typical end user, not an operator, reach
+for it in chat? An op whose input can carry a credential is hidden whatever the answer:
+an input field marked `CREDENTIAL` keeps its op off MCP
 (`tests/unit/test_mcp_credential_ops_hidden.py`). A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
