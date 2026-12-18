@@ -143,6 +143,12 @@ def _kind(op: Operation) -> str:
     return "idempotent" if op.replays else NO_REPLAY_KIND
 
 
+def contract_words(contract: int, maturity: str) -> str:
+    """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
+    it is 0, which pins no schema. `loom.cli` holds the same function for its offline help."""
+    return f"contract {contract} ({maturity})" if contract >= 1 else maturity
+
+
 def _op_groups() -> dict[str, list[Operation]]:
     """The registry's ops by group (the part of the name before the first dot), groups and
     their ops sorted by name."""
@@ -400,8 +406,10 @@ def render_group(group: str, ops: list[Operation]) -> str:
         "its namespace and agent; see "
         "[identities and namespaces](../../concepts/identities-and-namespaces.md). The "
         "[operations index](../operations.md) explains role, kind and the MCP `all` "
-        "listing. Unknown input fields are served and named in `ignored_args`, and a "
-        "response served from a fallback or a partial read names it in `degraded` "
+        "listing; an op's line ends with its maturity, written `contract <n> (<maturity>)` "
+        "once the op's schema is pinned under a contract number. Unknown input fields are "
+        "served and named in `ignored_args`, and a response served from a fallback or a "
+        "partial read names it in `degraded` "
         "([degraded answers](../http-api.md#degraded-answers)).\n",
         "<!-- prettier-ignore-start -->\n",
     ]
@@ -417,7 +425,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"
         out.append(
             f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
-            f"{_kind(op)}{audited}{unlisted}\n"
+            f"{_kind(op)}{audited}{unlisted} · {contract_words(op.contract, op.maturity)}\n"
         )
         out.append("| Input field | Type | Default | Meaning |")
         out.append("| --- | --- | --- | --- |")

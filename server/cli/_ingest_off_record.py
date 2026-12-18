@@ -25,12 +25,19 @@ from server.cli.client_state import (
     turn_ms,
 )
 from server.cli.doctor_client import intended_namespace
+from server.core.listed_names import quoted_name
 from server.core.naming import NAMESPACE_MAX_LEN, slugify
 
 UNREADABLE_RECORD = "its off-the-record record under ~/.loom/state cannot be read ({reason})"
 NOT_DURABLE = "Loom could not record its off-the-record span durably"
 LEDGER_ONLY = "the run ledger marks it off the record and this machine holds no span record for it"
-LEDGER_UNREADABLE = "the run ledger could not be read to check for off-the-record marks"
+LEDGER_UNREADABLE = (
+    "the run ledger of namespace {namespace} could not be read to check for off-the-record marks"
+)
+LEDGER_UNNAMED = (
+    "the plugin names its run ledger after the session's project folder, which the session "
+    "does not record, so its off-the-record marks could not be checked"
+)
 # The plugin's CLOSE_SKEW_MS: how far a switch turn's time and the span edge its prompt
 # hook wrote may lie apart.
 _CLOSE_SKEW_MS: Final = 120_000  # not a setting: the plugin's constant, which this mirrors
@@ -40,6 +47,21 @@ _CLOSE_SKEW_MS: Final = 120_000  # not a setting: the plugin's constant, which t
 class LedgerMark:
     off: bool  # some run of the session carries the plugin's off mark
     spans: int  # the most off spans a run counts
+
+
+@dataclass(frozen=True)
+class LedgerUnread:
+    namespace: str  # whose run ledger could not be read; "" when it could not be named
+
+
+# A session's off mark across the ledgers an import reads, or the one it could not read.
+LedgerRead = Callable[[str], LedgerMark | LedgerUnread]
+
+
+def unread_reason(unread: LedgerUnread) -> str:
+    if not unread.namespace:
+        return LEDGER_UNNAMED
+    return LEDGER_UNREADABLE.format(namespace=quoted_name(unread.namespace))
 
 
 @dataclass(frozen=True)
@@ -54,10 +76,11 @@ def off_view(
     *,
     home: Path,
     tmp: Path,
-    ledger: Callable[[str], LedgerMark | None] | None,
+    ledger: LedgerRead | None,
 ) -> OffView:
     """How to import one plugin session: whole, by its spans, or not at all. `ledger`
-    None (no token) checks the local record only."""
+    None (no token) checks the local record only; a ledger it could not read skips the
+    session, naming that ledger's namespace."""
     rec = session_record(session_id, home=home)
     if isinstance(rec, Unreadable):
         return OffView(skip_reason=UNREADABLE_RECORD.format(reason=rec.reason))
@@ -67,8 +90,8 @@ def off_view(
     if ledger is None:
         return OffView(record=record, ledger_checked=False)
     mark = ledger(session_id)
-    if mark is None:
-        return OffView(skip_reason=LEDGER_UNREADABLE)
+    if isinstance(mark, LedgerUnread):
+        return OffView(skip_reason=unread_reason(mark))
     if mark.off and (record is None or not record.ever_off or mark.spans > len(record.spans)):
         return OffView(skip_reason=LEDGER_ONLY)
     return OffView(record=record)

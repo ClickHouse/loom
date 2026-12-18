@@ -15,6 +15,7 @@ from typing import Any
 
 from server.core import mode_steps, pg
 from server.core.errors import ValidationError
+from server.core.grant_sql import LIVE_GRANT
 
 log = logging.getLogger(__name__)
 
@@ -262,21 +263,6 @@ async def name_holder(org: str, name: str) -> str | None:
     return None if holder is None else str(holder)
 
 
-async def made_by_person(org: str, person: str) -> bool:
-    """Whether `person` (lower-cased) made an unrevoked token in `org`."""
-    await mode_steps.ready(STEP)
-    if pg.unstorable([org, person]):
-        return False
-    return bool(
-        await pg.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.service_accounts WHERE org = $1 "
-            "AND lower(created_by) = $2 AND revoked_at IS NULL)",
-            org,
-            person,
-        )
-    )
-
-
 async def unrevoked_of(org: str, subjects: list[str]) -> list[str]:
     """The subjects of the unrevoked tokens of `org` that any of `subjects` (lower-cased)
     made."""
@@ -293,11 +279,10 @@ async def unrevoked_of(org: str, subjects: list[str]) -> list[str]:
     return [str(r["sa_subject"]) for r in rows]
 
 
-async def listed_for(
-    org: str, subs: list[str], admin: list[str], limit: int
-) -> list[dict[str, Any]]:
+async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
     """The newest `limit` tokens of `org` made by any of `subs` (lower-cased) or naming a
-    namespace of `admin`."""
+    namespace where one of them holds a live admin grant, in one statement over both
+    heads."""
     await mode_steps.ready(STEP)
     if pg.unstorable(org):
         return []
@@ -305,11 +290,12 @@ async def listed_for(
         "SELECT name, sa_subject, namespaces, roles, ttl_days, created_by, created_at, "
         "expires_at, revoked_at, revoked_by, kind, client, ns_roles, saves_to "
         "FROM loom.service_accounts WHERE org = $1 "
-        "AND (lower(created_by) = ANY($2::text[]) OR namespaces && $3::text[]) "
-        "ORDER BY created_at DESC LIMIT $4",
+        "AND (lower(created_by) = ANY($2::text[]) OR namespaces && ARRAY("
+        "SELECT namespace FROM loom.namespace_grants WHERE org = $1 "
+        f"AND lower(subject) = ANY($2::text[]) AND role = 'admin' AND {LIVE_GRANT})) "
+        "ORDER BY created_at DESC LIMIT $3",
         org,
         pg.storable(subs),
-        pg.storable(admin),
         limit,
     )
     return [_naive(r) for r in rows]

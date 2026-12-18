@@ -93,6 +93,9 @@ Then it writes from each build and reads from the other, and checks:
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
+- a long document each build adds is cut into that build's windows (N-1's by its own
+  settings, N's in the embedder's tokens), and a lexical `knowledge.search` on either
+  build finds the passage near the end of both;
 - a namespace whose `method` row says `ivf`, and that holds an `ivf` row of another
   class's slot, as a later build that serves `ivf` writes them, is searched by each
   build as a search that asks for brute force is; each build answers its status, N
@@ -112,6 +115,10 @@ Then it writes from each build and reads from the other, and checks:
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
   once in `total_ops`; a base build reads that row too and counts it once;
+- `cost.summary` grouped by `prompt_id` on N reads the row of an op N-1 served, which
+  declared no turn, as the undeclared group `''`, and N lists the turn values in
+  `group_by_values`; N-1 refuses the value with a 422 and its answers list none (skipped
+  where N-1 serves the turn groupings);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -599,12 +606,14 @@ class Scenario:
         self.guarded_writes_across()
         self.publication_across()
         self.stored_length_across()
+        self.windows_across()
         self.vector_methods_across()
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
+        self.cost_turns_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -1758,6 +1767,40 @@ class Scenario:
         served = [hit.get("source_uri") for hit in out.get("results") or []]
         self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
 
+    def windows_across(self) -> None:
+        """A long document N-1 adds and one N adds, each cut into its own build's windows,
+        in a namespace of their own: a lexical search on either build finds the passage at
+        the end of both, so neither build's windows hide text from the other's reads."""
+        scope = {"org": self.org, "namespace": "mixed-windows"}
+        token = mint(self.org, scope["namespace"])
+        filler = "The ferry timetable lists a departure for every pier on the harbour. " * 60
+        docs = {
+            "gate://windows-base": ("N-1", "The lantern room logs the fog signal."),
+            "gate://windows-head": ("N", "The beacon room logs the fog signal."),
+        }
+        search = {
+            **scope,
+            "query": "logs fog signal",
+            "search_mode": "lexical",
+            "namespace_scope": "this",
+            "top_k": 10,
+        }
+        found: dict[str, set[Any]] = {}
+        try:
+            for uri, (label, tail) in docs.items():
+                body = {**scope, "source_uri": uri, "content": filler + tail}
+                self.call(label, "knowledge.add", body, token)
+            for label in ("N-1", "N"):
+                out = self.call(label, "knowledge.search", search, token)
+                found[label] = {hit.get("source_uri") for hit in out.get("results") or []}
+        except AssertionError as e:
+            print(f"  {e}")
+        for label in ("N-1", "N"):
+            self.check(
+                found.get(label) == set(docs),
+                f"{label} finds the end of a long document each build windowed",
+            )
+
     def vector_methods_across(self) -> None:
         """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it, as
         a later build that serves `ivf` writes them, in an org of its own so that no
@@ -2540,6 +2583,45 @@ class Scenario:
         self.check(
             "partial" not in old_status and "over_cap" in old_status,
             f"N-1 answers the budget without partial, read as absent ({old_status})",
+        )
+
+    def cost_turns_across(self) -> None:
+        """A turn grouping is N's: N reads the op N-1 served as the undeclared group and
+        lists the values it accepts; N-1 refuses the value and lists none, so the dashboard
+        N serves offers none against it."""
+        today = datetime.now(UTC).date()
+        agent = "turns_" + uuid.uuid4().hex
+        written = {**self.ident, "agent": agent, "memory_key": "turns/n1", "value": "v"}
+        self.call("N-1", "memory.set", written)
+        # The summaries' own rows carry the same agent and no turn: the operation filter
+        # leaves them out of the undeclared group.
+        body = {
+            **self.ident,
+            "agent": agent,
+            "operation": "memory.set",
+            "from_date": (today - timedelta(days=1)).isoformat(),
+            "to_date": today.isoformat(),
+        }
+        old = self.call("N-1", "cost.summary", {**body, "group_by": ["operation"]})
+        if "prompt_id" in old.get("group_by_values", []):
+            print("  skip  a turn grouping on N-1: N-1 serves it")
+        else:
+            self.check(
+                "group_by_values" not in old,
+                f"N-1's summary lists no group_by values ({sorted(old)})",
+            )
+            refused = self.refusal("N-1", "cost.summary", {**body, "group_by": ["prompt_id"]})
+            self.check(refused[0] == 422, f"N-1 refuses a turn grouping with a 422 ({refused})")
+        deadline = time.monotonic() + SETTLE_S
+        while True:
+            out = self.call("N", "cost.summary", {**body, "group_by": ["prompt_id"]})
+            if out["rows"] or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        groups = [(r["prompt_id"], r["calls"]) for r in out["rows"]]
+        self.check(
+            groups == [("", 1)] and "prompt_id" in out["group_by_values"],
+            f"N reads the op N-1 served as the undeclared turn and lists the values ({groups})",
         )
 
     def newer_ledger_warns(self) -> None:

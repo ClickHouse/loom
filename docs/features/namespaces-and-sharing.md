@@ -229,7 +229,7 @@ document, in front of more agents:
 | ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
 | Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
+| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
 | Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
 | Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
 
@@ -261,7 +261,7 @@ shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 | Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                               |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                                                                                                                    |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                           |
 | `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
 | `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                                                                                                                          |
 
@@ -312,10 +312,12 @@ halfway leaves the source intact and the target without the row. The learnings q
 
 ### Copy rules
 
-A copy rule is a namespace's saved criteria for copying memories into it from another
-namespace of the same org. It is stored in the namespace it writes into, so that
-namespace's viewers see what feeds it and its administrators can delete it. A stored rule
-copies nothing: it records a source, conditions and an owner. A preview shows what it
+A copy rule is a namespace's saved criteria for proposing memories to it from another
+namespace of the same org: each new memory a run selects becomes a proposal for review,
+never a live copy. One live copy now is `memory.copy_to` (the memory drawer's
+**Copy live to namespace…**, or `loom memory copy`). It is stored in the namespace it writes into, so
+that namespace's viewers see what feeds it and its administrators can delete it. A stored
+rule copies nothing: it records a source, conditions and an owner. A preview shows what it
 would propose, and its owner runs it to propose each new match for another administrator
 to decide.
 
@@ -465,7 +467,9 @@ $ loom copy-rule run runbooks --namespace team-support
 $ loom copy-rule run runbooks --namespace team-support --limit 20
 ```
 
-`loom copy-rule run` prints the counts, one line a memory and the rule's `revision`.
+`loom copy-rule run` prints the counts, the rule's `revision` and one line a memory: its
+key, then its status and reason in words (`runbook/old: skipped, its copy was deleted here`).
+With `--json` it prints the codes above.
 
 #### Run a rule
 
@@ -1678,7 +1682,9 @@ row names them. Under each memory a `settle:` line is its entry's `keep_call` as
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
 tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given.
+`--server` and `--profile` given. Without `--json`, a last line counts the join requests
+of the org that wait for you to decide them, with `loom namespace requests`, which lists
+them.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
@@ -1970,29 +1976,27 @@ The settings that cut and extract documents are the deployment's, the only place
 live: a document draft's `scope` is every namespace of the deployment, its evidence is
 this namespace's, and its `apply` names how the setting is changed (`via`).
 
-- **Chunk size and stride** (`settings.knowledge_chunking`): up to
+- **Document window** (`settings.knowledge_chunking`): up to
   `namespace_tune_document_sample` live documents (default 50, picked by a hash of their
-  `source_uri`) are cut again in process at the current `knowledge_chunk_size` and
-  `knowledge_chunk_stride`, each by the chunker its write path uses: a text document's
-  text, an ingested document's stored artifact, until 8 MiB of text and artifact is
-  loaded; a document past that, a text over 2,000,000 characters or an artifact over 8
-  MiB counts as `unread`, and `load_cap` states the total. Nothing is written, no model
-  is called and no text is returned. `chunking` reports the cut: chunk count, characters
-  per chunk, the sections the size cuts into more chunks than their structure makes
-  (`sections_cut`), the largest embedding input in the embedder's own tokens and how
-  many inputs are over its limit (null when the deployment states none). A size is
-  drafted when an input is over the limit (the largest smaller size that fits, down to
-  200), or when more than a quarter of the sampled sections are cut over at least five
-  documents and the limit is known (the smallest larger size, up to four times the
-  current, that keeps three quarters whole within it); each candidate size is tried
-  once, nearest first, and the stride keeps its ratio to the size. `preview` holds the
-  sample cut at both values. `apply` is `settings.set` (`POST /v1/admin/settings.set`, a
-  platform admin) with `expected`, and `apply_also` sets the stride. A sample that
-  breaks neither rule drafts nothing, and stands as the evidence. So does a
-  `knowledge_chunk_size` of 0 or less, which cuts no window (a text document is one
-  chunk, an ingested one a chunk per block), and a `knowledge_chunk_stride` of 0 or
-  less, which windows no section or block longer than the size: no size is drafted for
-  either.
+  `source_uri`) are classed as their write path classes them and cut again in process at
+  their class's `knowledge_window_tokens_<class>` and `knowledge_window_stride_share`, in
+  the serving embedder's tokens, each by the chunker its write path uses: a text
+  document's text, an ingested document's stored artifact, until 1 MiB of text and
+  artifact is loaded; a document past that, or one over a fifth of it (a text over
+  209,715 characters or an artifact over 209,715 bytes, so the five documents the rule
+  needs always fit), counts as `unread`, and `load_cap` states the total. Nothing is written, no model is called and no text is returned.
+  `chunking` counts the sampled documents of each content class (`classes`) and reports
+  the cut of the class with the most: its window, chunk count, characters per chunk, the
+  sections the window cuts into more chunks than the largest window the embedder allows
+  would (`sections_cut`) and the largest window in the embedder's own tokens. A larger
+  window is drafted when more than a quarter of that class's sampled sections are cut
+  over at least five documents and the embedder's limit is known: the smallest larger
+  window, up to four times the current and at most the embedder's limit less 10%, that
+  keeps three quarters whole; each candidate is tried once, nearest first, in steps of 16
+  tokens. `preview` holds the sample cut at both values. `apply` is `settings.set`
+  (`POST /v1/admin/settings.set`, a platform admin) of the class's setting with
+  `expected`. A sample that does not break the rule drafts nothing, and stands as the
+  evidence ([chunking](../architecture/chunking.md)).
 - **Extractor routes** (`settings.document_extractors_json`): a format whose sources'
   current job failed `format_unavailable`, or whose published extractions are
   incomplete, is routed to a configured extractor that declares it in its capabilities.

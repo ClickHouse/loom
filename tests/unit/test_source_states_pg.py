@@ -303,7 +303,7 @@ _FRESH = {
     ("app.connected_sources", "_add"),
     ("app.crawl_sources", "_commit"),
     ("app.mcp_worker_setup_register", "_write"),
-    ("app.sources", "handle_knowledge_source_add"),
+    ("app.sources", "_add_shared"),
     ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.

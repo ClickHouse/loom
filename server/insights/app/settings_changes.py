@@ -34,12 +34,15 @@ async def change(
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`settings_overrides.change`, audited; returns the setting's row after and the
     warnings of the change. A value that waits for the fleet is refused first, with
-    nothing stored or audited (`setting_gates.refuse_early`). A warning never refuses or
-    fails a change: the advice runs after the value is stored and audited, and advice
-    that cannot be computed is the warning `advice_unavailable`."""
-    from server.knowledge.app import copy_bounds
+    nothing stored or audited (`setting_gates.refuse_early`), and so is a window setting
+    past the serving embedder's limit (`window_settings.refuse_past_limit`). A warning
+    never refuses or fails a change: the advice runs after the value is stored and
+    audited, and advice that cannot be computed is the warning `advice_unavailable`."""
+    from server.knowledge.app import copy_bounds, window_settings
 
     await setting_gates.refuse_early(name, value, clear=clear, ch=ch)
+    if not clear and name in window_settings.WINDOW_SETTINGS:
+        window_settings.refuse_past_limit(name, settings_overrides.check_field(name, value))
     before, row = await settings_overrides.change(
         name, value, clear=clear, expected=expected, ch=ch
     )

@@ -3034,14 +3034,27 @@ class KnowledgeSettings(BaseModel):
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
 
     # ---- chunking ----
-    # Sliding-window chunking on knowledge.add/upsert, in characters.
-    # chunk_size 0 = one chunk per doc (hurts long-form retrieval). Smaller
-    # chunks mean more embed calls; 1500/1230 stays well under the
-    # text-embedding-3 context.
-    knowledge_chunk_size: Annotated[int, LIVE] = 1500
-    # Characters between chunk starts: below chunk_size the chunks overlap; above it
-    # the step is chunk_size, so no text falls between chunks.
-    knowledge_chunk_stride: Annotated[int, LIVE] = 1230
+    # Tokens of the serving embedder in one window of a prose document, context included;
+    # at most the embedder's limit less 10% (docs/architecture/chunking.md).
+    knowledge_window_tokens_prose: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of source code, SQL or a configuration file, context included;
+    # at most the embedder's limit less 10%.
+    knowledge_window_tokens_code: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table rows),
+    # context included; at most the embedder's limit less 10%.
+    knowledge_window_tokens_tables: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of a chat thread, context included; at most the embedder's
+    # limit less 10%.
+    knowledge_window_tokens_chat: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of a meeting transcript, context included; at most the
+    # embedder's limit less 10%.
+    knowledge_window_tokens_transcript: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of text whose letters are 30% or more Chinese, Japanese or
+    # Korean, context included; at most the embedder's limit less 10%.
+    knowledge_window_tokens_cjk: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Share of a window's length from its start to the next window's start: 1.0 leaves no
+    # overlap, 0.82 overlaps by 18%.
+    knowledge_window_stride_share: Annotated[float, LIVE] = Field(default=0.82, ge=0.5, le=1.0)
     # Seconds a no-row source's chunks must have aged before a delete retires them (a first
     # write's are younger); never less than an ingest pass plus 5 minutes of clock skew.
     knowledge_orphan_chunk_min_age_seconds: int = Field(default=3600, ge=60)
@@ -5319,8 +5332,9 @@ class NamespaceSettings(BaseModel):
     # Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and
     # curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash.
     namespace_report_hash_max_bytes: Annotated[int, LIVE] = Field(default=65536, ge=0, le=2**32 - 1)
-    # Most live documents namespace.tune re-chunks in process to judge the chunk size and
-    # stride, picked by a hash of their source_uri; the report states the cap.
+    # Most live documents namespace.tune re-chunks in process to judge the window of the
+    # documents' main content class, picked by a hash of their source_uri; the report
+    # states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
     # Seconds namespace.tune waits for the model that drafts entity types
     # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
@@ -9092,6 +9106,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.import": {"rewrite": 180},
     "conversation.save_message": {"rewrite": 350},
+    # "turns": cost.summary grouped by prompt_id, run_id or session_id: one events scan over
+    # at most 31 days, grouped by the id with an op map per group, at most 5,000 groups.
+    # 420 calls over 31 days of 10,000 request rows a day (62,000 turns, so every answer
+    # held 5,000 groups) measured p50 356 ms and p99 542 ms, the statement's p99 357 ms.
+    "cost.summary": {"turns": 1000},
     # "namespaces": precedents of named namespaces too, one more search a namespace, run
     # side by side. Not measured.
     "decision.precedents": {"namespaces": 1200},

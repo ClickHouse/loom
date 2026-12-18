@@ -5,9 +5,9 @@ import {
   attestationLabel,
   canReadAgain,
   channelStatusWords,
+  rateLimitLine,
   slackErrorShown,
   slackFollowLine,
-  slackLimitLine,
   syncBadge,
   type KnowledgeSourceSync,
   channelPhrase,
@@ -297,17 +297,19 @@ describe("a slack source that follows Slack", () => {
 
   it("says when a rate-limited source continues, and keeps that time in the badge's tip", () => {
     const due = new Date(Date.now() + 12 * 60_000).toISOString();
-    const limited = sync({ status: "rate_limited", next_due_at: due });
-    expect(slackLimitLine(limited)).toMatch(
-      new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)} \\(in 1[12]m\\)\\.$`),
+    const limited = sync({ status: "rate_limited", paused_until: due });
+    expect(rateLimitLine(limited)).toMatch(
+      new RegExp(`^Rate limited; continues at ${listTimeTitle(due)} \\(in 1[12]m\\)\\.$`),
     );
     expect(syncBadge(limited).tip).toBe(`Stopped by the source's rate limit; continues at ${listTimeTitle(due)}.`);
-    const past = sync({ status: "rate_limited", next_due_at: "2026-12-15T11:00:00+00:00" });
-    expect(slackLimitLine(past, NOW)).toBe("");
+    const past = sync({ status: "rate_limited", paused_until: "2026-12-15T11:00:00+00:00" });
+    expect(rateLimitLine(past, NOW)).toBe("");
     expect(syncBadge(past, undefined, 0, "", NOW).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
-    expect(slackLimitLine(sync({ next_due_at: due }))).toBe("");
+    expect(rateLimitLine(sync({ paused_until: due }))).toBe("");
+    // The time an older server named in next_due_at is no pause.
+    expect(rateLimitLine(sync({ status: "rate_limited", next_due_at: due }))).toBe("");
   });
 
   it("leaves out the error a channel the app left failed the turn with, which the channel line says", () => {

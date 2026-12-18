@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date
-from typing import Literal
+from datetime import date, datetime
+from typing import Final, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # `memory_key` and `user_id` live only on loom.agent_events, not the MV grain —
 # grouping or filtering by either switches cost.summary to a direct
@@ -17,6 +17,9 @@ from pydantic import BaseModel, Field
 # token is `production` by class and a bench by label. Events-scan only.
 # `model` books each model an op called, an embedder included, its own spend: an op of
 # two models counts in both rows. Events-scan only.
+# `prompt_id`, `run_id` and `session_id` roll up a caller-declared turn (`x-loom-prompt-id`),
+# the server's run and the identity tuple's session: each is the summary's only dimension,
+# over at most `TURN_WINDOW_DAYS`. Events-scan only.
 GroupDim = Literal[
     "namespace",
     "agent",
@@ -28,7 +31,15 @@ GroupDim = Literal[
     "traffic_class",
     "instance_label",
     "build_commit",
+    "prompt_id",
+    "run_id",
+    "session_id",
 ]
+GROUP_BY_VALUES: Final = get_args(GroupDim)
+TURN_DIMS: Final = ("prompt_id", "run_id", "session_id")
+TOP_OPS: Final = 10  # not a setting: the length of a turn row's op list, a wire bound
+# not a setting: the turn scan's inclusive window in days, which the op's budget assumes
+TURN_WINDOW_DAYS: Final = 31
 
 
 def _default_group_by() -> list[GroupDim]:
@@ -70,6 +81,28 @@ class CostSummaryInput(BaseModel):
     # bounded statement over the window's memory.ask rows (the roll-up has no
     # args). Off, `cache_hits` / `cache_saved_usd` read 0 and nothing is read.
     include_cache: bool = True
+
+    @model_validator(mode="after")
+    def _turn_dims_alone(self) -> CostSummaryInput:
+        if not any(d in TURN_DIMS for d in self.group_by):
+            return self
+        if len(self.group_by) != 1:
+            raise ValueError(
+                "group_by: prompt_id, run_id and session_id roll up alone; "
+                "send one of them as the only dimension"
+            )
+        if (self.to_date - self.from_date).days + 1 > TURN_WINDOW_DAYS:
+            raise ValueError(
+                f"group_by: prompt_id, run_id and session_id cover at most {TURN_WINDOW_DAYS} "
+                "days; narrow from_date and to_date"
+            )
+        return self
+
+
+class OpCount(BaseModel):
+    op: str
+    # Calls of `op` in the row's group.
+    n: int
 
 
 class CostSummaryRow(BaseModel):
@@ -115,11 +148,34 @@ class CostSummaryRow(BaseModel):
     # had none. A marked request counts only for a platform admin. Rows written by builds
     # that do not count them read 0.
     unpriced_ops: int = 0
+    # The turn, run or session of a row grouped by one; '' is the undeclared group: rows
+    # written with no id, an older build's among them.
+    prompt_id: str | None = None
+    run_id: str | None = None
+    session_id: str | None = None
+    # When the group's first call started (its end less its latency). Turn rows only, as
+    # every field below.
+    started_at: datetime | None = None
+    # The group's request rows; `ops` also counts its worker rows.
+    calls: int | None = None
+    # Its search and fetch calls that returned no item or abstained.
+    calls_empty: int | None = None
+    # Over the group's calls, Loom time (latency less the waits on model providers) and
+    # those waits, in ms. A worker row records no wait, so it counts in neither.
+    loom_ms: int | None = None
+    provider_wait_ms: int | None = None
+    # From the start of the group's first call to the end of its first search or fetch
+    # call that returned at least one item: a trend figure. Null when none did, and on the
+    # undeclared group.
+    first_evidence_ms: int | None = None
+    # The group's ten most frequent ops, most calls first, ties by name.
+    top_ops: list[OpCount] | None = None
 
 
 class CostSummaryOutput(BaseModel):
-    # One row per distinct value of the `group_by` dimensions, most ops first, at most 5,000;
-    # empty when the caller can read no namespace in the org.
+    # One row per distinct value of the `group_by` dimensions, most ops first (by turn, run
+    # or session, the undeclared group first, then the most recently started), at most
+    # 5,000; empty when the caller can read no namespace in the org.
     rows: list[CostSummaryRow]
     # Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under
     # its costliest model.
@@ -139,6 +195,9 @@ class CostSummaryOutput(BaseModel):
     # USD the response-cache hits did not spend, rounded to 6 places; 0 when `include_cache`
     # is off or the filter excludes `memory.ask`.
     cache_saved_usd: float = 0.0
+    # The `group_by` values this build accepts: a client offers a value only when listed, so
+    # an answer without the field, from a build that lists none, offers none.
+    group_by_values: list[str] = Field(default_factory=list)
 
 
 # namespace=None returns an org-wide rollup across every namespace in the org.

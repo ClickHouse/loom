@@ -4,6 +4,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
+import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
@@ -27,7 +28,9 @@ import { invalidateShared, sharedBudgetStatus } from "../../lib/sharedReads";
 import { useGrantRows } from "../../lib/useGrantRows";
 import { Skeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
-import { ListToolbar } from "../../components/ui/ListToolbar";
+import { ListTime } from "../../components/ui/ListTime";
+import { ListToolbar, ListToolbarSearch } from "../../components/ui/ListToolbar";
+import { TipTarget } from "../../components/ui/TipTarget";
 import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
@@ -100,17 +103,34 @@ export function Spending() {
 // (namespace omitted → backend scopes by role); "user" / "model" route through
 // the per-event scan. operation is the default per-namespace breakdown. By model,
 // each row books that model's own cost, and an op of two models counts in both rows.
-type Breakdown = "operation" | "agent" | "user" | "model" | "namespace";
+// "turn", "run" and "session" roll up by a caller-declared id; a turn can span namespaces,
+// so they are org-wide for every role and the server sums each over the namespaces the
+// caller reads.
+type Breakdown = "operation" | "agent" | "user" | "model" | "namespace" | "turn" | "run" | "session";
 const BREAKDOWN_QUERY: Record<Breakdown, { groupBy: CostGroupDim[]; orgWide?: boolean }> = {
   operation: { groupBy: ["day", "agent", "operation"] },
   agent: { groupBy: ["day", "agent"] },
   user: { groupBy: ["day", "user_id"] },
   model: { groupBy: ["day", "model"] },
   namespace: { groupBy: ["day", "namespace"], orgWide: true },
+  turn: { groupBy: ["prompt_id"], orgWide: true },
+  run: { groupBy: ["run_id"], orgWide: true },
+  session: { groupBy: ["session_id"], orgWide: true },
 };
+
+// The breakdowns by a declared id, each with the id column its rows carry.
+const TURN_DIM = { turn: "prompt_id", run: "run_id", session: "session_id" } as const;
+type TurnBreakdown = keyof typeof TURN_DIM;
+// What the rows with no id (and an older server's) read as.
+const UNDECLARED = "undeclared";
+const ESTIMATED_TIP = "Estimated from the response bytes by content class, not the provider's token count.";
 
 function isBreakdown(v: string): v is Breakdown {
   return Object.hasOwn(BREAKDOWN_QUERY, v);
+}
+
+function isTurn(b: Breakdown): b is TurnBreakdown {
+  return Object.hasOwn(TURN_DIM, b);
 }
 
 function SpendTab() {
@@ -128,6 +148,11 @@ function SpendTab() {
   // The breakdown the rows on screen were read by: another one's rows are not drawn under
   // the toolbar, which stays (with its focused Select) while the new pivot reads.
   const [rowsBy, setRowsBy] = useState<Breakdown | null>(null);
+  // The group_by values the last answer listed: a turn, run or session breakdown is offered
+  // only when the server serves it.
+  const [served, setServed] = useState<string[]>([]);
+  // The turn table's id search, over the rows read.
+  const [find, setFind] = useState("");
   // Default OFF: read ops (memory.list, audit.list, conflicts.list) dominate
   // the row count but have $0 cost and no tokens, drowning the few rows that
   // actually matter for spend. Toggle exposes them for performance debugging.
@@ -141,11 +166,15 @@ function SpendTab() {
   // anyone below, resolve_org_scope narrows it to their own namespaces, so we
   // don't offer it.
   const isOrgAdmin = hasOrgAdminClaim(whoami);
+  // A picked turn breakdown the server no longer lists falls back to the default.
+  const picked: Breakdown =
+    isTurn(pickedBreakdown) && !served.includes(TURN_DIM[pickedBreakdown]) ? "operation" : pickedBreakdown;
   // With no namespace picked the org-wide breakdown is the only one with a scope, so an org
   // admin reads that and anyone else reads nothing.
-  const breakdown: Breakdown = identity.namespace ? pickedBreakdown : "namespace";
+  const breakdown: Breakdown = identity.namespace ? picked : "namespace";
+  const turnBy = isTurn(breakdown) ? breakdown : null;
   const readsUsage = !!identity.namespace || isOrgAdmin;
-  const where = BREAKDOWN_QUERY[breakdown].orgWide ? "the org" : "this namespace";
+  const where = turnBy ? "the namespaces you read" : BREAKDOWN_QUERY[breakdown].orgWide ? "the org" : "this namespace";
   // The cap editor round-trips namespace.register, whose update path needs ADMIN on the
   // namespace or the owner of an auto-registered row, and on a restricted row a named,
   // directly granted admin; the row says which (owner, tags, classification).
@@ -222,6 +251,7 @@ function SpendTab() {
             setRows(r.rows || []);
             setTotalOps(r.total_ops);
             setTotalUnpriced(r.total_unpriced_ops ?? 0);
+            setServed(r.group_by_values ?? []);
             setRowsBy(breakdown);
           }
         })
@@ -292,7 +322,11 @@ function SpendTab() {
               ]
             : [{ header: "Namespace", cell: (r) => <span className="font-mono text-xs">{r.namespace || "—"}</span> }];
 
-  const visibleRows = (rows || []).filter((r) => showAllOps || r.cost_usd > 0 || r.tokens > 0 || r.embed_tokens > 0);
+  // A turn with only free calls is still a turn: its rows skip the zero-cost filter, and the
+  // id search narrows them instead.
+  const visibleRows = turnBy
+    ? matching(rows || [], turnBy, find)
+    : (rows || []).filter((r) => showAllOps || r.cost_usd > 0 || r.tokens > 0 || r.embed_tokens > 0);
   const hiddenCount = (rows || []).length - visibleRows.length;
 
   // Aggregate by day from full row set so totals are accurate even when
@@ -410,6 +444,13 @@ function SpendTab() {
         ) : (
           <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>
         ))}
+      {/* A turn, run or session sums over every namespace the caller reads, not the picked one. */}
+      {!!identity.namespace && turnBy && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <ScopeBadge kind="org" value={identity.org} />
+          <span className="text-xs text-text-muted">namespaces you read</span>
+        </div>
+      )}
       {!!error && <ListState kind="error" things="usage" error={error} onRetry={() => setReload((n) => n + 1)} />}
       {!error && rows === null && readsUsage && (
         <LoadingSkeleton label="Loading usage">
@@ -446,7 +487,7 @@ function SpendTab() {
               </>
             }
           />
-          {rowsBy !== "model" && rowsBy !== "namespace" && (
+          {rowsBy !== null && rowsBy !== "model" && !BREAKDOWN_QUERY[rowsBy].orgWide && (
             <Button type="secondary" htmlType="button" className="mt-2" onClick={() => setPickedBreakdown("model")}>
               Show by model
             </Button>
@@ -527,7 +568,8 @@ function SpendTab() {
 
           <ListToolbar
             label="Usage breakdown"
-            search={false}
+            // A phone's search sits under the bar, so there the bar holds no search.
+            search={!!turnBy && !phone}
             count={
               rowsBy === breakdown
                 ? `${visibleRows.length.toLocaleString()} ${visibleRows.length === 1 ? "row" : "rows"}`
@@ -537,10 +579,12 @@ function SpendTab() {
             <Select
               value={breakdown}
               onSelect={(value) => {
-                if (isBreakdown(value)) setPickedBreakdown(value);
+                if (!isBreakdown(value)) return;
+                setPickedBreakdown(value);
+                setFind("");
               }}
               triggerProps={{ "aria-label": "Break down by" }}
-              className={phone ? "min-w-0 flex-1" : "w-60 shrink-0"}
+              className={phone ? "min-w-0 flex-1" : "w-80 shrink-0"}
             >
               {/* With no namespace picked only the org-wide breakdown has a scope to read. */}
               {!!identity.namespace && <Select.Item value="operation">By operation</Select.Item>}
@@ -548,17 +592,33 @@ function SpendTab() {
               {!!identity.namespace && <Select.Item value="user">By user</Select.Item>}
               {!!identity.namespace && <Select.Item value="model">By model</Select.Item>}
               {isOrgAdmin && <Select.Item value="namespace">By namespace (org-wide)</Select.Item>}
+              {!!identity.namespace &&
+                (Object.keys(TURN_DIM) as TurnBreakdown[]).map(
+                  (by) =>
+                    served.includes(TURN_DIM[by]) && (
+                      <Select.Item key={by} value={by}>
+                        {`By ${by} (all namespaces you read)`}
+                      </Select.Item>
+                    ),
+                )}
             </Select>
-            {!phone && allOps}
+            {!phone && (turnBy ? <TurnSearch by={turnBy} value={find} onChange={setFind} /> : allOps)}
           </ListToolbar>
-          {/* A phone's toolbar has room for the breakdown only; the switch sits under it. */}
-          {phone && <div className="-mt-1 mb-3">{allOps}</div>}
+          {/* A phone's toolbar has room for the breakdown only; the switch or search sits under it. */}
+          {phone && (
+            <div className="-mt-1 mb-3">
+              {turnBy ? <TurnSearch by={turnBy} value={find} onChange={setFind} /> : allOps}
+            </div>
+          )}
           {rowsBy !== breakdown && !error && (
             <LoadingSkeleton label="Loading usage">
               <Skeleton className="h-40 w-full" />
             </LoadingSkeleton>
           )}
-          {rowsBy === breakdown && visibleRows.length === 0 && (
+          {rowsBy === breakdown && visibleRows.length === 0 && turnBy && (
+            <ListState kind="filtered" things={`${turnBy}s`} filter={find} onClear={() => setFind("")} />
+          )}
+          {rowsBy === breakdown && visibleRows.length === 0 && !turnBy && (
             <ListState
               kind="filtered"
               // The filter in force is the hidden no-cost operations: Clear filters shows them.
@@ -567,7 +627,10 @@ function SpendTab() {
               onClear={() => setShowAllOps(true)}
             />
           )}
-          {rowsBy === breakdown && visibleRows.length > 0 && (
+          {rowsBy === breakdown && visibleRows.length > 0 && turnBy && (
+            <TurnTable rows={visibleRows} by={turnBy} phone={phone} />
+          )}
+          {rowsBy === breakdown && visibleRows.length > 0 && !turnBy && (
             <Table
               aria-label={`Usage by day and ${breakdown}`}
               size="sm"
@@ -625,6 +688,129 @@ function SpendTab() {
       {/* Keyed so one namespace's spend never paints under another's badge. */}
       {identity.namespace && <AgentSpend key={rowsKey} />}
     </>
+  );
+}
+
+/** A turn row's id for its breakdown; '' is the undeclared group. */
+function turnId(r: CostRow, by: TurnBreakdown): string {
+  return r[TURN_DIM[by]] ?? "";
+}
+
+/** The rows whose id holds `find`, in any case; "undeclared" finds the undeclared group. */
+function matching(rows: CostRow[], by: TurnBreakdown, find: string): CostRow[] {
+  const q = find.trim().toLowerCase();
+  return q ? rows.filter((r) => (turnId(r, by) || UNDECLARED).toLowerCase().includes(q)) : rows;
+}
+
+function TurnSearch({ by, value, onChange }: { by: TurnBreakdown; value: string; onChange: (v: string) => void }) {
+  return (
+    <ListToolbarSearch>
+      <SearchField aria-label={`Find a ${by}`} placeholder={`Find a ${by}`} value={value} onChange={onChange} />
+    </ListToolbarSearch>
+  );
+}
+
+function ms(n: number | null | undefined): string {
+  return n == null ? "—" : n.toLocaleString();
+}
+
+function topOpsText(ops: { op: string; n: number }[]): string {
+  return ops.map((o) => `${o.op} ×${o.n}`).join(", ");
+}
+
+/** The figures a phone's four columns leave out, said under the row's id. */
+function turnDetail(r: CostRow): string {
+  return [
+    `${r.calls_empty ?? 0} empty`,
+    `first evidence ${ms(r.first_evidence_ms)} ms`,
+    `Loom ${ms(r.loom_ms)} ms`,
+    `provider wait ${ms(r.provider_wait_ms)} ms`,
+    `${fmt(r.response_tokens ?? 0)} response tokens (estimated)`,
+    topOpsText(r.top_ops ?? []),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** One row per turn, run or session: when it started, its calls and the reads among them that
+ *  found nothing, the time to its first finding read, and where its time and money went. A
+ *  phone shows the id, Started, Calls and $, and says the rest under the id. */
+function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; phone: boolean }) {
+  const idCell = (r: CostRow) => {
+    const id = turnId(r, by);
+    return (
+      <span className="block min-w-0">
+        {id ? (
+          <span className="font-mono text-xs break-all">{id}</span>
+        ) : (
+          <span className="text-text-muted">{UNDECLARED}</span>
+        )}
+        {phone && <span className="block text-xs text-text-muted">{turnDetail(r)}</span>}
+      </span>
+    );
+  };
+  const columns: { label: ReactNode; width?: string; cell: (r: CostRow) => ReactNode; phone?: boolean }[] = [
+    { label: "Started", width: "110px", cell: (r) => <ListTime time={r.started_at} quiet />, phone: true },
+    { label: by[0].toUpperCase() + by.slice(1), cell: idCell, phone: true },
+    { label: "Calls", width: "70px", cell: (r) => <span className="tabular">{fmt(r.calls ?? 0)}</span>, phone: true },
+    { label: "Empty", width: "70px", cell: (r) => <span className="tabular">{fmt(r.calls_empty ?? 0)}</span> },
+    {
+      label: (
+        <TipTarget tip={ESTIMATED_TIP} underline>
+          Response tokens (estimated)
+        </TipTarget>
+      ),
+      cell: (r) => <span className="tabular text-xs">{fmt(r.response_tokens ?? 0)}</span>,
+    },
+    {
+      label: "First evidence ms",
+      cell: (r) => <span className="tabular text-xs">{ms(r.first_evidence_ms)}</span>,
+    },
+    { label: "Loom ms", cell: (r) => <span className="tabular text-xs">{ms(r.loom_ms)}</span> },
+    { label: "Provider wait ms", cell: (r) => <span className="tabular text-xs">{ms(r.provider_wait_ms)}</span> },
+    { label: "Top ops", cell: (r) => <TopOps ops={r.top_ops ?? []} /> },
+    {
+      label: "$",
+      width: "90px",
+      phone: true,
+      cell: (r) => (
+        <span className="inline-flex items-center gap-1.5">
+          {r.cost_usd > 0 ? (
+            <span className="tabular font-mono">${r.cost_usd.toFixed(4)}</span>
+          ) : (
+            <span className="text-text-muted">—</span>
+          )}
+          {(r.unpriced_ops ?? 0) > 0 && <Badge text="no price" state="warning" size="sm" />}
+        </span>
+      ),
+    },
+  ];
+  const shown = phone ? columns.filter((c) => c.phone) : columns;
+  return (
+    <Table
+      aria-label={`Usage by ${by}`}
+      size="sm"
+      headers={shown.map((c) => ({ label: c.label, width: c.width }))}
+      rows={rows.map((r, i) => ({ id: i, items: shown.map((c) => ({ label: c.cell(r) })) }))}
+    />
+  );
+}
+
+/** A turn's first three ops as `op ×n`, and the rest of its ten in a tooltip. */
+function TopOps({ ops }: { ops: { op: string; n: number }[] }) {
+  const rest = ops.length - 3;
+  return (
+    <span className="font-mono text-xs">
+      {topOpsText(ops.slice(0, 3))}
+      {rest > 0 && (
+        <>
+          {" "}
+          <TipTarget tip={topOpsText(ops)} underline>
+            +{rest}
+          </TipTarget>
+        </>
+      )}
+    </span>
   );
 }
 

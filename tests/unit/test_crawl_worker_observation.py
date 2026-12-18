@@ -18,7 +18,7 @@ from tests.unit.test_crawl_authority import account as account
 from tests.unit.test_crawl_authority import crawl_world as crawl_world
 from tests.unit.test_crawl_authority import key_view as key_view
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap]
+pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap, pytest.mark.usefixtures("draw_scope")]
 
 
 def _file(id: str = "file") -> dict[str, Any]:

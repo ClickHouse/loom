@@ -25,6 +25,10 @@ _OTHER_DOCUMENT = "42345678-1234-1234-1234-123456789abc"
 _URL = f"https://linear.app/workspace/document/plan-{_DOCUMENT}"
 
 
+# Each search runs in the draw scope `live_search` opens around it.
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
+
 def _source() -> KnowledgeSource:
     return KnowledgeSource(
         org="org",

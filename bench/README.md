@@ -279,8 +279,13 @@ External harnesses with loom plugged in live in their own folders:
   in each repository in the order of their base commits, with one memory namespace a repository;
   the rules and the predictions. `issue_fix_timeline/tasks.json` is the task list, and
   `issue_fix_timeline/preregistration-errata.txt` corrects sentences of the text and states where
-  the run applies a rule more weakly or more narrowly than the text reads, or adds to it. The
-  benchmark has not run yet.
+  the run applies a rule more weakly or more narrowly than the text reads, or adds to it.
+  `issue_fix_timeline/read.py` prints every figure and verdict from
+  `results/issue_fix_timeline_sessions.tsv`; its bytes are the ones whose SHA-256 the errata names.
+  `results/issue_fix_timeline_hook_text.tsv` counts what the plugin's hooks handed each Loom
+  session and when its hand-over was stored. `results/issue_fix_timeline.txt` is the result as the
+  run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
+  off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
@@ -327,6 +332,13 @@ External harnesses with loom plugged in live in their own folders:
   ledger rows before any number prints, then labels and rows in a run folder (dry
   unless `--paid`). Synthetic inputs in `fixtures/read_surface/`
   ([method](../docs/benchmarks/methodology.md#read-surface-against-per-system-tools)).
+- **`goal_report.py`** — the measured-goal report from stored records alone: a manifest
+  pins the decomposition, a `read_surface.py` run folder and the held-back window by
+  sha256, and the command writes `report.md` and `report.json` with each measure's paired
+  interval, the cost and time verdicts, the triggers and the lint that withholds a verdict
+  outside the decision rule. `--check` regenerates the report byte for byte and fails on
+  any difference. Synthetic records in `fixtures/goal_report/`
+  ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
 
 ## Workload
 

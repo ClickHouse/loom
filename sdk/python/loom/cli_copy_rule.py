@@ -1,6 +1,7 @@
 """`loom copy-rule save | pause | resume | delete | run | schedule | list | runs`: save,
 pause, resume and delete a namespace's copy rules, preview or run one, consent to its
-schedule, and list the rules and their past previews and runs.
+schedule, and list the rules and their past previews and runs. A rule proposes each new
+memory it selects to the namespace for review; `loom memory copy` writes one live copy now.
 
   loom copy-rule save --namespace team --from rule.json
   loom copy-rule save --namespace team --from rule.json --apply
@@ -40,8 +41,9 @@ proposed stay. The rule's owner or an administrator of the namespace deletes it.
 
 Without `--apply`, `run` previews the rule with `memory.copy_rule.run`: it prints the
 rule's revision, how many source memories the rule selects and what a run would do
-with them, then one line per memory with its status, the reason and its key. Nothing is
-written, and no memory's text is printed. `--limit` lists up to 1000 memories; the
+with them, then one line per memory: its key, then what a run does with it and why, in
+words (`skipped, its copy was deleted here`); `--json` keeps the status and reason codes.
+Nothing is written, and no memory's text is printed. `--limit` lists up to 1000 memories; the
 counts cover every memory either way.
 
 With `--apply` it runs the rule: each new match is written as a proposal under the
@@ -117,6 +119,35 @@ from loom.ops import MemoryCopyRuleSetBody
 _COUNTS = ("would_apply", "applied", "failed", "noop", "refused", "already_copied")
 # The counts that add up to the memories an answer's rows are drawn from.
 _LISTED = ("would_apply", "applied", "failed", "noop", "refused")
+# A row's status and reason codes in words, as the dashboard words them. `--json` keeps the
+# codes; a code a newer server sends is printed as sent.
+_STATUS_WORDS = {
+    "would_apply": "would be proposed",
+    "applied": "proposed",
+    "noop": "left as is",
+    "refused": "skipped",
+    "failed": "failed, the next run tries again",
+}
+_REASON_WORDS = {
+    "pending": "already proposed and undecided",
+    "deferred": "waits for room among the 25 undecided proposals",
+    "diverged": "the copy here and the source differ, the copy is kept",
+    "stopped_matching": "no longer selected, its copy stays",
+    "collision": "the key is used here by another memory",
+    "removed": "its copy was deleted here",
+    "rejected": "its copy was rejected here",
+    "pending_review": "awaiting review in the source",
+    "not_served": (
+        "not current in the source: superseded, conflicted, a duplicate, expired or ended there"
+    ),
+    "sensitive": "marked highly sensitive",
+    "redacted": "redacted",
+    "type_not_copied": "profiles and definitions are not copied",
+    "is_a_copy": "already a copy from another namespace",
+    "changed": "changed while the rule ran, the next run looks again",
+    "blacklisted": "blocked by a guardrail of this namespace",
+    "held": "the key here is locked",
+}
 # `--every`: a whole number of hours or days.
 _EVERY = re.compile(r"([1-9][0-9]*)([hd])")
 # What `list`, `schedule` and `resume` print while the deployment makes no unattended run.
@@ -245,7 +276,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "copy-rule",
         help="save, pause, resume, delete, preview, run and schedule a namespace's copy "
-        "rules, and list them and their past runs",
+        "rules, which propose memories for review, and list them and their past runs",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -323,6 +354,11 @@ def _line(text: object) -> str:
     """`text` on one terminal line: a key is its writer's text, so a line break or a
     control character in it is shown escaped."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+
+
+def _words(table: Mapping[str, str], code: object) -> str:
+    """A code in words, or as sent when this build does not know it."""
+    return table.get(code, _line(code)) if isinstance(code, str) else _line(code)
 
 
 def _source(name: object) -> str:
@@ -447,12 +483,17 @@ def render(answer: Mapping[str, Any]) -> str:
         out.append(f"outcome: {_line(outcome)}{why}")
     reasons = answer.get("reasons")
     if isinstance(reasons, Mapping) and reasons:
-        out.append("reasons: " + ", ".join(f"{_line(k)} {_line(v)}" for k, v in reasons.items()))
+        out.append(
+            "reasons: "
+            + "; ".join(f"{_line(v)} {_words(_REASON_WORDS, k)}" for k, v in reasons.items())
+        )
     rows = answer.get("rows") or []
     for row in rows:
         if isinstance(row, Mapping):
-            why = f" ({_line(row['reason'])})" if row.get("reason") else ""
-            out.append(f"  {_line(row.get('status'))}{why}: {_line(row.get('memory_key'))}")
+            why = f", {_words(_REASON_WORDS, row['reason'])}" if row.get("reason") else ""
+            out.append(
+                f"  {_line(row.get('memory_key'))}: {_words(_STATUS_WORDS, row.get('status'))}{why}"
+            )
     counted = sum(answer[name] for name in _LISTED if _whole(answer.get(name)))
     if not withheld and len(rows) < counted:
         out.append(f"  listed {len(rows)} of {counted}; --limit lists up to 1000")

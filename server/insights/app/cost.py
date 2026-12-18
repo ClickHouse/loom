@@ -18,6 +18,9 @@ from typing import Any
 from server.core.ch import CHClient, get_client
 from server.core.naming import named
 from server.insights.api.models_cost import (
+    GROUP_BY_VALUES,
+    TOP_OPS,
+    TURN_DIMS,
     BudgetStatusInput,
     BudgetStatusOutput,
     CostAgentSummaryInput,
@@ -30,6 +33,7 @@ from server.insights.api.models_cost import (
     CostSummaryRow,
 )
 from server.insights.store import cost as cost_store
+from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +79,8 @@ def _marked_costs_allowed(input: CostSummaryInput) -> bool:
     )
 
 
-def _summary_row(r: dict[str, Any], *, scan: bool) -> CostSummaryRow:
+def _summary_row(r: dict[str, Any], *, scan: bool, **fields: Any) -> CostSummaryRow:
+    """The row of `r`, with `fields` (a turn row's own) set beside its columns."""
     # A marked-only total has no ordinary latency samples.
     lat_q = [float(q) if math.isfinite(float(q)) else 0.0 for q in (r["lat_q"] or [])]
     dims: dict[str, Any] = {d: r.get(d) for d in _SCAN_DIMS} if scan else {}
@@ -97,6 +102,58 @@ def _summary_row(r: dict[str, Any], *, scan: bool) -> CostSummaryRow:
         cache_saved_usd=float(r.get("cache_saved_usd") or 0.0) if scan else 0.0,
         response_tokens=int(r.get("response_tokens") or 0) if scan else None,
         unpriced_ops=int(r["unpriced_ops"]),
+        **fields,
+    )
+
+
+def _turn_row(r: dict[str, Any], *, dim: str) -> CostSummaryRow:
+    """A `turn_rows` row: the summary's columns and the turn's own. The undeclared group
+    ('') is many turns, so it has no time to first evidence."""
+    key = str(r["turn_key"])
+    ops, counts = r["op_counts"]
+    top = sorted(zip(ops, counts, strict=True), key=lambda p: (-int(p[1]), p[0]))[:TOP_OPS]
+    start_ms = int(r["start_ms"])
+    evidence = key != "" and int(r["evidence_calls"]) > 0
+    return _summary_row(
+        r,
+        scan=True,
+        **{dim: key},
+        started_at=datetime.fromtimestamp(start_ms / 1000, UTC),
+        calls=int(r["calls"]),
+        calls_empty=int(r["calls_empty"]),
+        loom_ms=round(float(r["loom_ms"])),
+        provider_wait_ms=round(float(r["provider_wait_ms"])),
+        # minIf answers 0 when no read returned items: `evidence_calls` says whether one did.
+        first_evidence_ms=int(r["evidence_ms"]) - start_ms if evidence else None,
+        # Validated into OpCount with the row, in one pass.
+        top_ops=[{"op": str(op), "n": int(n)} for op, n in top],
+    )
+
+
+async def _turn_summary(
+    input: CostSummaryInput, dim: str, where: str, params: dict[str, Any], ch: CHClient
+) -> CostSummaryOutput:
+    """The summary by turn, run or session: one events scan, no roll-up, so the response
+    cache's totals come from its rows."""
+    note_budget_shape("turns")
+    raw = await cost_store.turn_rows(
+        where,
+        params,
+        dim=dim,
+        include_cache=input.include_cache,
+        include_marked=_marked_costs_allowed(input),
+        ch=ch,
+    )
+    rows = [_turn_row(r, dim=dim) for r in raw]
+    return CostSummaryOutput(
+        rows=rows,
+        total_ops=sum(r.ops for r in rows),
+        total_errors=sum(r.errors for r in rows),
+        total_unpriced_ops=sum(r.unpriced_ops for r in rows),
+        total_cost_usd=sum(r.cost_usd for r in rows),
+        cache_hits=sum(r.cache_hits for r in rows),
+        cache_saved_usd=round(sum(r.cache_saved_usd for r in rows), 6),
+        group_by_values=list(GROUP_BY_VALUES),
     )
 
 
@@ -139,7 +196,13 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
 
         scope = await resolve_org_scope(input.org)
         if not scope.accessible:
-            return CostSummaryOutput(rows=[], total_ops=0, total_errors=0, total_cost_usd=0.0)
+            return CostSummaryOutput(
+                rows=[],
+                total_ops=0,
+                total_errors=0,
+                total_cost_usd=0.0,
+                group_by_values=list(GROUP_BY_VALUES),
+            )
         scope_where, scope_params = scope.where, dict(scope.params)
     where, params = cost_store.summary_where(
         input.org,
@@ -156,6 +219,9 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             "instance_label": input.instance_label,
         },
     )
+    turn_dim = next((d for d in dim_cols if d in TURN_DIMS), None)
+    if turn_dim is not None:
+        return await _turn_summary(input, turn_dim, where, params, ch)
     summary = cost_store.summary_rows(
         where,
         params,
@@ -205,6 +271,7 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
         total_cost_usd=total_cost,
         cache_hits=cache_hits_total,
         cache_saved_usd=round(cache_saved_total, 6),
+        group_by_values=list(GROUP_BY_VALUES),
     )
 
 

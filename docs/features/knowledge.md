@@ -74,8 +74,10 @@ document quotation spans to `memory.evidence`.
    bucket ([where originals are stored](#where-originals-are-stored)), so a person can
    download exactly what they uploaded.
 2. **Chunks it on its structure.** The text is split on its headings and windowed
-   inside each section (`LOOM_KNOWLEDGE_CHUNK_SIZE` characters, stepping by
-   `LOOM_KNOWLEDGE_CHUNK_STRIDE`, so consecutive windows overlap). A document with no
+   inside each section. A window is sized in the serving embedder's tokens by the
+   document's content class (prose, code, tables, chat, transcript or CJK text), its
+   context included, so no window passes the embedder's input limit; consecutive
+   windows overlap ([Chunking](../architecture/chunking.md)). A document with no
    headings is windowed over its whole text. Headings follow CommonMark's block
    rules: `#` lines and a line over an underline of three or more `=` or `-` (a
    shorter one is text here), plus one-line `<h1>` to `<h6>`; a list item, a
@@ -200,6 +202,16 @@ namespace and plain search returns them, so a reader that needs whole sets appli
 rule to its hits. The Python and TypeScript SDKs do both sides
 ([Python](../reference/python-sdk.md#publications),
 [TypeScript](../reference/typescript-sdk.md#publications)). A changed set takes a new id.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
+  in the dashboard, a source's Privacy and retention… → Exclusion rules; `loom sources rules add`;
+  `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 
 ## Document sources
 
@@ -1705,6 +1717,20 @@ rest from where the previous pass stopped. A source whose namespace is inactive 
 skipped. Each turn holds a lease of its own, so two copies of the worker never sync one
 source at once.
 
+Every request a turn sends to the upstream draws from the source's
+[upstream budget](../architecture/upstream-budgets.md) first (a connected source's is its
+account connection's), which every process of the deployment shares, and the probes of
+`add`, `update`, `check` and `rotate`, a live search and a person erasure's lookup draw
+from the same budget. A turn waits out a refusal of at most 10 seconds that fits its
+pass; a longer one, or a `Retry-After` the upstream answers, ends the turn `rate_limited`
+with `sync.paused_until`, the time the budget lets the next request out, and the next
+turn sends nothing before it (a [Slack source](#a-slack-source)'s pause holds back only
+the method it names). When the budget store does not answer, the turn sends nothing more,
+charges no file a pass, and ends `upstream_budget_unavailable`; the source is not listed
+as failing, and the next pass tries again.
+`loom knowledge source list` prints `<name>: rate limited; continues at <time>.` on
+standard error while that time is ahead.
+
 A request does not wait for that pass. `sync_now`, an `update` that asks for a full
 sync and a verified [change notification](#change-notifications) leave a marker beside
 the request, and the `knowledge_source_requests` worker,
@@ -1883,9 +1909,11 @@ Trouble with one file is that file's:
 A `notion` source's turn follows the same rules, with pages for files. Its listing is
 each listed page, the pages of each listed database, read through the database's data
 sources (on an incremental turn, only the pages edited after the stamp), and each known
-child page. Within each server process, the requests of one integration are paced to the
-store's average of three a second; two integrations do not wait on each other, and a
-rate limit (`429`) ends the turn, which the next pass retries. A page's revision is its
+child page. Each request draws from the source's
+[upstream budget](../architecture/upstream-budgets.md), which every process of the
+deployment shares, at the store's documented average of three a second. A rate limit
+(`429`) ends the turn `rate_limited` and pauses the budget until its `Retry-After`
+passes, for every process; no turn sends a request before then. A page's revision is its
 last edit time and its address the page URL the store reports, so a renamed page moves
 to its new address and the document at the old one is retired. A page whose stored copy
 has the listed revision is skipped only when that copy was read 90 seconds or more after
@@ -2159,7 +2187,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `requested_at`           | A `sync_now` request no turn has finished yet; empty again once a turn finished it.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `last_synced_at`         | When the last turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                                                                                                                                                                                |
+| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it), `upstream_budget_unavailable` (the [upstream budget](../architecture/upstream-budgets.md) store did not answer, so nothing was sent; the next pass retries) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                   |
 | `documents_seen`         | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `changed`, `removed`     | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `unconverted`, `skipped` | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                   |
@@ -2585,13 +2613,16 @@ from now, with the threads of the source's `backfill_days`; the call checks the 
 first and refuses one still private, shared, deleted, archived or without the app. A
 removed channel's documents are retired, restorable.
 
-**Rate limits and bounds.** A `Retry-After` ends the turn `rate_limited` and sets
-`next_due_at` to the time the next request may go out; the next turn sends nothing before
-it. A Slack turn's calls take at most a quarter of the pass's 450-second start window,
-and each source on one app token turns after the other, so a deployment past about 5
-sources per token, or 80 in all, falls behind ([sizing](../guides/slack-channels.md#sizing)).
-Documents are written as the sync worker (`user_id` `-`), so erasing one user's data does
-not reach them; speaker erasure does.
+**Rate limits and bounds.** Each method draws from the source's budget at Slack's
+published tier for it. A `Retry-After` ends the turn `rate_limited` and pauses the
+method's budget for every process; `paused_until` is the time that method's next request
+may go out. Until then a turn sends the other methods' requests and ends `rate_limited`
+again at the paused method's first, which it does not send. A Slack turn's calls take at most a
+quarter of the pass's 450-second start window, and each source on one app token turns
+after the other, so a deployment past about 5 sources per token, or 80 in all, falls
+behind ([sizing](../guides/slack-channels.md#sizing)). Documents are written as the sync
+worker (`user_id` `-`), so erasing one user's data does not reach them; speaker erasure
+does.
 
 ### Syncing a project's documents
 
@@ -4137,12 +4168,13 @@ whole words.
   whose Markdown markup was dropped, or whose middle was replaced by an ellipsis reads
   `not_in_cited_revision`.
 
-Copy the quote from the hit's `content`, in whole words. A chunk of a long passage is cut
-at a number of characters, so its first or last word can be a piece of a word: a quote
-that takes in that piece is not found, with the reason `partial_word`, and the same
-quote without it is. The comparison is made on the whole document, so a quote that
-crosses two chunks is found. A quote must be at least 12 characters in its compared form
-and at most 2,000 as sent.
+Copy the quote from the hit's `content`, in whole words. A chunk of a long passage is a
+window of the embedder's tokens whose edges step to a space nearby, but where no space
+stands within reach its first or last word can be a piece of a word: a quote that takes
+in that piece is not found, with the reason `partial_word`, and the same quote without it
+is. The comparison is made on the whole document, so a quote that crosses two chunks is
+found. A quote must be at least 12 characters in its compared form and at most 2,000 as
+sent.
 
 **Measured misses.** The table counts spans of whole words, 12 to 200 characters long,
 sampled from the chunks of made-up files of every format an ingest reads and each looked
@@ -4151,16 +4183,16 @@ up in the document its chunk was cut from, and how many of them the check did no
 | Format     | Spans sampled | Spans missed |
 | ---------- | ------------- | ------------ |
 | `markdown` | 96            | 0            |
-| `html`     | 96            | 0            |
-| `text`     | 996           | 0            |
-| `sql`      | 456           | 0            |
-| `toml`     | 300           | 0            |
-| `csv`      | 1,272         | 0            |
-| `pdf`      | 504           | 0            |
+| `html`     | 132           | 0            |
+| `text`     | 804           | 0            |
+| `sql`      | 432           | 0            |
+| `toml`     | 312           | 0            |
+| `csv`      | 1,212         | 0            |
+| `pdf`      | 372           | 0            |
 | `docx`     | 564           | 0            |
-| `pptx`     | 516           | 0            |
+| `pptx`     | 420           | 0            |
 | `xlsx`     | 732           | 0            |
-| `parquet`  | 732           | 0            |
+| `parquet`  | 696           | 0            |
 
 A Markdown, HTML, text, SQL, TOML or CSV file is counted on both write paths, as text
 sent to `knowledge.add` and as an ingested file; a PDF, DOCX, PPTX, XLSX or Parquet file
@@ -5799,19 +5831,19 @@ a decision's **More** menu.
 
 ## Settings
 
-| Setting                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_CHUNK_SIZE`, `…_CHUNK_STRIDE`                                                                                                                                      | How documents are split ([Knowledge → Chunking](../reference/configuration.md#chunking)). `loom rechunk --org O --namespace N --apply` re-chunks existing documents after a change.                                                                                                   |
-| `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`                                                                                                                                               | Which namespace kinds an `all_mine` search spans ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                                                        |
-| `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`                                                                                                                                             | How many of the caller's namespaces an `all_mine` search reads besides the addressed one ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                |
-| `LOOM_KNOWLEDGE_NOISE_FILTER`                                                                                                                                                      | Whether [noise sections](#searching) rank below the hits close to the query and stay out of `context.pack` and `memory.stack` ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                 |
-| `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`                                                                                                                                    | The floor for knowledge hits in `loom_search` ([Mcp](../reference/configuration.md#mcp)).                                                                                                                                                                                             |
-| `LOOM_MEMORY_ASK_KNOWLEDGE_TOP_K`, `LOOM_MEMORY_ASK_SYNTHESIZE_ROUTE_MAX_DOCS`                                                                                                     | Whether and how `memory.ask` reads knowledge ([MemoryAsk](../reference/configuration.md#memoryask)).                                                                                                                                                                                  |
-| `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`, `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`                                                                                                | How many document sources one repository namespace may register, and how long a source's probe may take ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                       |
-| `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, `…_INTERVAL_SECONDS`, `…_IDLE_INTERVAL_SECONDS`, `…_MAX_PASS_SECONDS`, `…_DOCUMENTS_PER_PASS`, `…_FULL_INTERVAL_SECONDS`, `…_MAX_FILE_BYTES` | Whether and how often the sync worker pulls sources, how long it sleeps when there are none, how long one pass may run, how many documents a pass handles, how often a source is listed whole and the largest file it ingests ([Knowledge](../reference/configuration.md#knowledge)). |
-| `LOOM_KNOWLEDGE_GAPS_*`                                                                                                                                                            | Knowledge gaps: whether misses are recorded, the asker threshold and the daily grouping ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                       |
-| `LOOM_RETENTION_CHUNKS_DAYS`, `LOOM_RETENTION_DOCUMENTS_DAYS`                                                                                                                      | Opt-in table TTLs; 0 keeps rows forever ([Retention](../reference/configuration.md#retention)).                                                                                                                                                                                       |
-| `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS`                                                                             | How long a replaced version of a document of class `imported` is kept, and how soon the next purge pass follows one that stopped at a bound ([above](#how-long-a-replaced-version-is-kept)).                                                                                          |
+| Setting                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_<CLASS>`, `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE`                                                                                                       | How documents are split: the embedder's tokens in one window of each content class and the share of a window between window starts ([Chunking](../architecture/chunking.md), [Knowledge → Chunking](../reference/configuration.md#chunking)). `loom rechunk --org O --namespace N --apply` re-chunks existing documents after a change. |
+| `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`                                                                                                                                               | Which namespace kinds an `all_mine` search spans ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                                                                                                          |
+| `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`                                                                                                                                             | How many of the caller's namespaces an `all_mine` search reads besides the addressed one ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                                                                  |
+| `LOOM_KNOWLEDGE_NOISE_FILTER`                                                                                                                                                      | Whether [noise sections](#searching) rank below the hits close to the query and stay out of `context.pack` and `memory.stack` ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                                   |
+| `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`                                                                                                                                    | The floor for knowledge hits in `loom_search` ([Mcp](../reference/configuration.md#mcp)).                                                                                                                                                                                                                                               |
+| `LOOM_MEMORY_ASK_KNOWLEDGE_TOP_K`, `LOOM_MEMORY_ASK_SYNTHESIZE_ROUTE_MAX_DOCS`                                                                                                     | Whether and how `memory.ask` reads knowledge ([MemoryAsk](../reference/configuration.md#memoryask)).                                                                                                                                                                                                                                    |
+| `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`, `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`                                                                                                | How many document sources one repository namespace may register, and how long a source's probe may take ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                                                         |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, `…_INTERVAL_SECONDS`, `…_IDLE_INTERVAL_SECONDS`, `…_MAX_PASS_SECONDS`, `…_DOCUMENTS_PER_PASS`, `…_FULL_INTERVAL_SECONDS`, `…_MAX_FILE_BYTES` | Whether and how often the sync worker pulls sources, how long it sleeps when there are none, how long one pass may run, how many documents a pass handles, how often a source is listed whole and the largest file it ingests ([Knowledge](../reference/configuration.md#knowledge)).                                                   |
+| `LOOM_KNOWLEDGE_GAPS_*`                                                                                                                                                            | Knowledge gaps: whether misses are recorded, the asker threshold and the daily grouping ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                                                                         |
+| `LOOM_RETENTION_CHUNKS_DAYS`, `LOOM_RETENTION_DOCUMENTS_DAYS`                                                                                                                      | Opt-in table TTLs; 0 keeps rows forever ([Retention](../reference/configuration.md#retention)).                                                                                                                                                                                                                                         |
+| `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS`                                                                             | How long a replaced version of a document of class `imported` is kept, and how soon the next purge pass follows one that stopped at a bound ([above](#how-long-a-replaced-version-is-kept)).                                                                                                                                            |
 
 ## Limits
 

@@ -120,6 +120,7 @@ _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
 _listing_tokens: Any = None
+_knowledge_windows: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -184,6 +185,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
         _init_egress_instruments(meter)
@@ -688,6 +690,17 @@ def _init_embed_input_instruments(meter: Any) -> None:
     _embed_inputs_refused = meter.create_counter(
         name="loom.embed.inputs_refused",
         description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
+
+
+def _init_knowledge_window_instruments(meter: Any) -> None:
+    """How documents are cut: the windows of each stored document version, by the content
+    class they were sized by."""
+    global _knowledge_windows
+    _knowledge_windows = meter.create_counter(
+        name="loom.knowledge.windows",
+        description="Document windows of each stored document version, by content class",
         unit="1",
     )
 
@@ -1991,6 +2004,19 @@ def record_embed_input_cut(path: str) -> None:
         return
     try:
         _embed_inputs_cut.add(1, attributes={"path": path})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_knowledge_windows(content_class: str, n: int) -> None:
+    """`n` document windows of one stored document version, by the content class they were
+    sized by (one of `content_class.CONTENT_CLASSES`); nothing for a version that planned
+    none (no class, or no window)."""
+    if _knowledge_windows is None or not (content_class and n):
+        return
+    try:
+        _knowledge_windows.add(n, attributes={"content_class": content_class})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

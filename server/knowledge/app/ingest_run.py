@@ -87,6 +87,7 @@ from server.knowledge.app import (
     legal_holds,
     source_claims,
     suppression,
+    window_settings,
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.extractors import (
@@ -96,8 +97,18 @@ from server.knowledge.app.extractors import (
     extract,
 )
 from server.knowledge.domain import hidden_text, source_fields, transcript_upload
-from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
-from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
+from server.knowledge.domain.chunking import (
+    Chunk,
+    WindowSpec,
+    chunk_document,
+    embedding_text,
+)
+from server.knowledge.domain.discussion import (
+    DiscussionItem,
+    ItemMeta,
+    TurnMap,
+    section_map,
+)
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
 from server.knowledge.domain.extract.artifact import Artifact
@@ -118,6 +129,7 @@ from server.observability import metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.embedding import Embedder
     from server.knowledge.store.chunks import ChunkInsertRow
 
 log = logging.getLogger(__name__)
@@ -212,6 +224,8 @@ class Parsed:
     # and the meeting's start as the source date the caller gave none.
     title: str
     metadata: str
+    # The embedder the chunks were counted by, which embeds them (`_vectors`).
+    embedder: Embedder
     # A converted transcript's turn map, written beside its document row; None otherwise.
     turn_map: TurnMap | None = None
     # What the namespace's speaker suppression did to a converted transcript (`_suppressed`);
@@ -552,10 +566,30 @@ def _transcript_metadata(job: dict[str, Any], turn_map: TurnMap) -> str:
     return json.dumps(metadata, sort_keys=True)
 
 
+def _spec(
+    job: dict[str, Any], text: str, title: str, metadata: str, embedder: Embedder
+) -> WindowSpec:
+    """How the job's `text` is windowed, in `embedder`'s tokens: by the shape of the
+    document row it publishes (`window_settings.stored_shape`), with `title` and
+    `metadata`, the job's description, file name and media type."""
+    row = {
+        "source_uri": job["source_uri"],
+        "title": title,
+        "description": job["description"],
+        "blob_content_type": job["content_type"],
+        "original_filename": job["filename"],
+        "metadata": metadata,
+    }
+    return window_settings.window_spec(text, window_settings.stored_shape(row), embedder)
+
+
 async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     """A transcript upload converted by the server, never sent to an extractor: its text
     laid out as a Zoom recording's, chunked as one (`chunk_document`, whose chunks record
-    where they start in the text), with its turn map."""
+    where they start in the text), with its turn map. Its windows are planned in a worker
+    thread: counting tokens must not hold the event loop."""
+    from server.embedding import get_embedder
+
     data = await _original(job)
     c, title = await asyncio.to_thread(_converted, job, data)
     kept = await _suppressed(job, c, title)
@@ -569,8 +603,12 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     rendered = render_text(artifact)
     assert rendered.content == c.text, "a converted transcript's artifact renders its text"
     admission = await _admitted({**job, "title": title}, c.text)
-    size = settings.knowledge_chunk_size
-    chunks = chunk_document(c.text, size=size, stride=min(settings.knowledge_chunk_stride, size))
+    metadata = _transcript_metadata(job, c.turn_map)
+    embedder = get_embedder()
+    spec = _spec(job, c.text, title, metadata, embedder)
+    chunks = await asyncio.to_thread(
+        chunk_document, c.text, spec=spec, max_chunks=settings.knowledge_ingest_max_chunks
+    )
     parsed = Parsed(
         artifact=artifact,
         rendered=rendered,
@@ -578,7 +616,8 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
         original_size=len(data),
         admission=admission,
         title=title,
-        metadata=_transcript_metadata(job, c.turn_map),
+        metadata=metadata,
+        embedder=embedder,
         turn_map=c.turn_map,
         suppressed=kept,
     )
@@ -639,16 +678,14 @@ async def _suppression_unchanged(job: dict[str, Any], kept: Suppressed) -> None:
 async def _with_artifact(job: dict[str, Any], parsed: Parsed) -> Parsed:
     """`parsed` with its artifact stored as an original of its own (content-addressed,
     like the upload), once its chunks are known to fit: JobFailed `no_text` or
-    `too_large` otherwise."""
+    `too_large` otherwise (chunking stopped past the cap, so it names no count)."""
     from server.knowledge.store import blobs
 
     if not parsed.chunks:
         raise JobFailed("no_text", "the file holds no text to index")
-    if len(parsed.chunks) > settings.knowledge_ingest_max_chunks:
+    if len(parsed.chunks) > (cap := settings.knowledge_ingest_max_chunks):
         raise JobFailed(
-            "too_large",
-            f"{len(parsed.chunks)} chunks; this deployment publishes at most "
-            f"{settings.knowledge_ingest_max_chunks} per source",
+            "too_large", f"more than the {cap} chunks this deployment publishes per source"
         )
     await _current(job)  # an erased job stores no extracted text
     sha = await blobs.put(
@@ -661,6 +698,8 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     """The job's file as the document it publishes: converted by the server when it is
     a transcript (`_server_converts`), else extracted by the service its format is
     routed to."""
+    from server.embedding import get_embedder
+
     if _server_converts(job):
         return await _parse_transcript(job)
     artifact, size_bytes = await _extract(job)
@@ -672,8 +711,11 @@ async def _parse(job: dict[str, Any]) -> Parsed:
         )
     rendered = render_text(artifact)
     admission = await _admitted(job, rendered.content)
-    size = settings.knowledge_chunk_size
-    chunks = chunk_artifact(artifact, size=size, stride=min(settings.knowledge_chunk_stride, size))
+    embedder = get_embedder()
+    spec = _spec(job, rendered.content, job["title"], job["metadata"], embedder)
+    chunks = await asyncio.to_thread(
+        chunk_artifact, artifact, spec=spec, max_chunks=settings.knowledge_ingest_max_chunks
+    )
     parsed = Parsed(
         artifact=artifact,
         rendered=rendered,
@@ -682,6 +724,7 @@ async def _parse(job: dict[str, Any]) -> Parsed:
         admission=admission,
         title=job["title"],
         metadata=job["metadata"],
+        embedder=embedder,
     )
     return await _with_artifact(job, parsed)
 
@@ -702,34 +745,25 @@ async def _admitted(job: dict[str, Any], content: str) -> DocumentAdmission:
         ) from e
 
 
-async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[float]], int]:
-    """A vector per embedding input, and how many were reused: an input this
-    namespace already embedded under the live model keeps its stored vector."""
+async def _vectors(
+    job: dict[str, Any], inputs: list[str], embedder: Embedder
+) -> tuple[list[list[float]], int]:
+    """A vector per embedding input by `embedder`, the one that counted its windows, and
+    how many were reused: an input this namespace already embedded under that model keeps
+    its stored vector."""
     from server.core.vectors import codes_state
-    from server.embedding import get_embedder
-    from server.embedding.documents import fit_inputs
     from server.knowledge.store import chunks as chunks_repo
 
-    embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
     shas = [hashlib.sha256(i.encode()).hexdigest() for i in inputs]
     stored = await chunks_repo.vectors_by_input(
         job["org"], job["namespace"], embedder.model_name, embedder.dim, sorted(set(shas))
     )
     missing = sorted({i for i, sha in zip(inputs, shas, strict=True) if sha not in stored})
-    # Each cut to the embedder's limit (counted): a chunk is sized in characters, not in
-    # the embedder's tokens. The reuse key stays the whole input.
-    sent = await fit_inputs(embedder, missing, path="knowledge")
-    fresh = dict(zip(missing, await embedder.embed_many(sent), strict=True)) if missing else {}
+    # Each window fits the embedder's limit by its own count, so none is cut.
+    fresh = dict(zip(missing, await embedder.embed_many(missing), strict=True)) if missing else {}
     out = [stored[sha] if sha in stored else fresh[i] for i, sha in zip(inputs, shas, strict=True)]
     return out, len(inputs) - sum(1 for sha in shas if sha not in stored)
-
-
-def _context(job: dict[str, Any], chunk: Chunk | StructuralChunk) -> str:
-    """A chunk's context, as `knowledge.add` gives its chunks: the document's
-    title and description and the chunk's section breadcrumb, which both search
-    legs read."""
-    return chunk_context(job["title"], job["description"], chunk.breadcrumb)
 
 
 def _revision_for(job: dict[str, Any], prior: DocumentRow | None) -> int:
@@ -854,12 +888,11 @@ def _chunk_rows(
     now: datetime,
     visible: Sequence[str],
 ) -> list[Any]:
-    """The new version's chunk rows, embedded with the configured model; a chunk of a
-    passage a person shows to agents (`visible`, which the row keeps) is not hidden."""
-    from server.embedding import get_embedder
+    """The new version's chunk rows, embedded with the model that counted them; a chunk of
+    a passage a person shows to agents (`visible`, which the row keeps) is not hidden."""
     from server.knowledge.store import chunks as chunks_repo
 
-    embedder = get_embedder()
+    embedder = parsed.embedder
     marks = parsed.rendered.marks
     return chunks_repo.build_chunk_rows(
         org=job["org"],
@@ -873,7 +906,7 @@ def _chunk_rows(
             else hidden_text.VISIBLE  # a converted transcript hides nothing
             for c in parsed.chunks
         ],
-        contexts=[_context(job, c) for c in parsed.chunks],
+        contexts=[c.context for c in parsed.chunks],
         embeddings=vectors,
         tags=list(job["tags"]),
         metadata=job["metadata"],
@@ -890,8 +923,9 @@ def _chunk_rows(
 async def _publish(
     job: dict[str, Any], parsed: Parsed, vectors: list[list[float]], lease: Any
 ) -> tuple[dict[str, Any], int]:
-    """Insert the new version and switch the document to it; returns the job
-    row as saved and the revision."""
+    """Insert the new version and switch the document to it, its windows counted once
+    its row is in (`_with_artifact` refused a job with no chunks); returns the job row
+    as saved and the revision."""
     # not served: a write's prior row; the write serves no text
 
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
@@ -938,11 +972,13 @@ async def _publish(
                 landed = await _insert_document(row, prior, parsed.admission)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
+                metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
                 await discussion_writes.record_turn_map(row, parsed.turn_map)  # never raises
                 await _audit_suppressed(row, parsed)  # never raises
                 await document_effects.after_publish(effects)
                 raise  # `_AfterRow`: `_finish_published` writes a map that did not land
             in_flight, published = False, True
+            metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
             await _row_effects(row, parsed, effects, landed=landed, visible=visible)
     except asyncio.CancelledError:
         if in_flight:  # stopped (a pass deadline, a shutdown) with the insert in flight
@@ -1184,8 +1220,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
             coverage=json.dumps(parsed.artifact.coverage.to_dict(), sort_keys=True),
             warnings=list(parsed.artifact.warnings),
         )
-        inputs = [embedding_text(_context(job, c), c.text) for c in parsed.chunks]
-        vectors, reused = await _vectors(job, inputs)
+        inputs = [embedding_text(c.context, c.text) for c in parsed.chunks]
+        vectors, reused = await _vectors(job, inputs, parsed.embedder)
         job, revision = await _publish(job, parsed, vectors, lease)
     except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
         return await _after_failure(job, e)
@@ -1317,32 +1353,35 @@ async def _run_recheck(job: dict[str, Any], lease: Any) -> str:
     return "ready"
 
 
-async def _recut_rows(job: dict[str, Any], r: _Recheck, *, version: int) -> list[ChunkInsertRow]:
+async def _recut_rows(
+    job: dict[str, Any], r: _Recheck, *, version: int
+) -> tuple[list[ChunkInsertRow], str]:
     """A synced document's chunks cut again with its new hidden passages apart, so no
     context or section path names a heading the original hid: each one's stored vector
-    reused when its embedding input is unchanged, the rest embedded."""
+    reused when its embedding input is unchanged, the rest embedded. Returns the rows and
+    the content class their windows were sized by."""
     from server.embedding import get_embedder
-    from server.knowledge.app.writes import chunk_contexts, chunk_text, embedding_texts
+    from server.knowledge.app.writes import embedding_texts, plan_text
     from server.knowledge.store import chunks as chunks_repo
 
-    live = r.live
-    chunks = chunk_text(
+    live, embedder = r.live, get_embedder()
+    chunks = await plan_text(
         live.content,
         what="the document",
         marks=hidden_text.HiddenMarks(r.rendered.spans, r.checked),
+        shape=window_settings.stored_shape(dict(live)),
+        counter=embedder,
     )
-    contexts = chunk_contexts(chunks, live.title, live.description)
-    vectors, _ = await _vectors(job, embedding_texts(chunks, contexts))
+    vectors, _ = await _vectors(job, embedding_texts(chunks), embedder)
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
-    embedder = get_embedder()
-    return chunks_repo.build_chunk_rows(
+    rows = chunks_repo.build_chunk_rows(
         org=live.org,
         namespace=live.namespace,
         source_uri=live.source_uri,
         title=live.title,
         chunks=chunks,
         hidden=hidden_text.chunk_marks(ranges, r.rendered.spans, live.hidden_visible),
-        contexts=contexts,
+        contexts=[c.context for c in chunks],
         embeddings=vectors,
         tags=list(live.tags),
         metadata=live.metadata,
@@ -1354,13 +1393,17 @@ async def _recut_rows(job: dict[str, Any], r: _Recheck, *, version: int) -> list
         now=datetime.now(UTC).replace(tzinfo=None),
         author={c: str(getattr(live, c)) for c in datasets_repo.AUTHOR},
     )
+    return rows, chunks[0].content_class
 
 
-async def _rechunk_or_reflag(job: dict[str, Any], r: _Recheck, version: int) -> tuple[int, bool]:
+async def _rechunk_or_reflag(
+    job: dict[str, Any], r: _Recheck, version: int
+) -> tuple[int, bool, str]:
     """The revision's chunks for the recheck's row at `version`: cut again when the new
     passages change the section split of a synced document's text (`shape_changed`), else
     copied with their hidden flags set from the new passages when any changes. The chunk
-    count, and whether chunks were written at `version`."""
+    count, whether chunks were written at `version`, and the content class of the windows
+    cut again ('' when none was)."""
     from server.knowledge.store import chunks as chunks_repo
 
     # not served: the chunks' text is only located in the extracted text
@@ -1371,11 +1414,11 @@ async def _rechunk_or_reflag(job: dict[str, Any], r: _Recheck, version: int) -> 
     if not live.format and hidden_text.shape_changed(
         live.content, hidden_text.row_ranges(live), new_ranges
     ):
-        rows = await _recut_rows(job, r, version=version)
+        rows, recut = await _recut_rows(job, r, version=version)
         # Recorded before the insert, so a run that stops after it is retired.
         await _save(job, stage=ingestions.PUBLISH, doc_version=version)
         await chunk_writes.insert_chunks(rows)
-        return len(rows), True
+        return len(rows), True, recut
     stored = await chunks_repo.revision_chunks(
         org, ns, uri, revision=live.revision, upto_version=live.version, content=True
     )
@@ -1388,7 +1431,7 @@ async def _rechunk_or_reflag(job: dict[str, Any], r: _Recheck, version: int) -> 
         (m.reason, m.passage, m.hidden) == (c.reason, c.passage, c.hidden)
         for m, c in zip(marks, stored, strict=True)
     ):
-        return len(stored), False
+        return len(stored), False, ""
     flags = chunks_repo.ChunkFlags(
         idx=tuple(c.chunk_idx for c in stored),
         reason=tuple(m.reason for m in marks),
@@ -1410,7 +1453,7 @@ async def _rechunk_or_reflag(job: dict[str, Any], r: _Recheck, version: int) -> 
         raise BackendUnavailableError(
             "the re-marked chunks did not all land", operation="knowledge.ingest"
         )
-    return len(stored), True
+    return len(stored), True, ""
 
 
 def _recheck_row(
@@ -1468,7 +1511,7 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
     await _retire_unpublished(job)  # an earlier run's half-done publish
     live = r.live
     version = documents_repo.version_past(live.version)
-    chunks, rechunked = await _rechunk_or_reflag(job, r, version)
+    chunks, rechunked, recut = await _rechunk_or_reflag(job, r, version)
     if not lease.held:  # another worker may have taken the job: it publishes, not this run
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
     in_flight = published = carried = False
@@ -1492,9 +1535,11 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
                 landed = await _insert_document(row, head, admission, rechunked=rechunked)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
+                metrics.record_knowledge_windows(recut, chunks)
                 await document_effects.after_publish(effects)
                 raise
             in_flight, published = False, True
+            metrics.record_knowledge_windows(recut, chunks)
             if landed:
                 await document_effects.after_publish(effects)
     except asyncio.CancelledError:

@@ -55,6 +55,8 @@ class OpFacts:
     client_timeout_s: int
     # A read whose `agent` defaults to "*": a client sends "*" there, not its own agent.
     every_agent: bool
+    # `Operation.contract`: the op's contract number, 0 while its schema is not pinned.
+    contract: int
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
@@ -75,6 +77,7 @@ class OpFacts:
             and "memory_key" not in fields
             and agent is not None
             and agent.default == "*",
+            contract=op.contract,
         )
 
 
