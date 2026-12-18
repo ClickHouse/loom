@@ -308,6 +308,7 @@ describe("ReviewQueue", () => {
     resetReviewWork();
     window.history.replaceState(null, "", QUEUE);
     vi.mocked(listConflicts).mockReset();
+    vi.mocked(namespaceWorklist).mockClear();
     vi.mocked(countReview).mockReset();
     vi.mocked(countReview).mockResolvedValue({ total: 0 });
     vi.mocked(listAuditLog).mockReset();
@@ -991,6 +992,22 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("Nothing waits in Reports: it is under Browse.", {}, WAIT)).toBeInTheDocument();
     selected(/Reports/);
     expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
+    // A count cut short before it found any moves it back, as a queue that may hold some.
+    const cut = counted({});
+    cut.counts.report = { n: 0, capped: true, settleRole: "admin" };
+    vi.mocked(readReviewWork).mockResolvedValue(cut);
+    act(() => reviewDecided());
+    expect(
+      await screen.findByText("Reports may have something to decide: it is under To decide.", {}, WAIT),
+    ).toBeInTheDocument();
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    act(() => reviewDecided());
+    await screen.findByText("Nothing waits in Reports: it is under Browse.", {}, WAIT);
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ report: 1 }));
+    act(() => reviewDecided());
+    expect(
+      await screen.findByText("Reports has something to decide: it is under To decide.", {}, WAIT),
+    ).toBeInTheDocument();
   });
 
   // Fails if a namespace switch says the open tab moved while the new namespace is counted.
@@ -1094,6 +1111,58 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Upstream changes"]), WAIT);
     expect(screen.queryByText(/Nothing waits for a decision/)).toBeNull();
+  });
+
+  // Fails when a count cut short before it found any opens a panel that says nothing waits:
+  // the evidence check of a large namespace stops at its scan cap.
+  it("names on Other a kind whose count was cut short before it found any", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    const work = counted({});
+    work.counts.evidence_changed = { n: 0, capped: true, settleRole: "writer" };
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    vi.mocked(namespaceWorklist).mockResolvedValue({
+      org: ORG,
+      namespace: "ns-a",
+      computed_at: "2026-09-19T08:00:00",
+      window_days: 30,
+      kinds: [
+        {
+          kind: "evidence_changed",
+          total: 0,
+          capped: true,
+          truncated: false,
+          reason: "The document a fact cites changed or is gone.",
+          settle_op: "memory.update_by_id",
+          settle_role: "writer",
+        },
+      ],
+      items: [],
+      entries: [],
+      served_recorded: true,
+      served_covers: "",
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Other"]), WAIT);
+    selected(/Other/);
+    expect(
+      await screen.findByText("Evidence changed: the count was cut short before it found any.", {}, WAIT),
+    ).toBeVisible();
+    expect(screen.queryByText("Nothing else waits for a decision.")).toBeNull();
+  });
+
+  // Fails when a queue whose count is not known opens ahead of a later one where something
+  // is counted.
+  it("opens on the first queue where something is counted, ahead of one whose count is not known", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    const work = counted({ report: 1 });
+    delete work.counts.duplicate;
+    work.unknown = ["duplicate"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Duplicates", "Reports1"]), WAIT);
+    selected(/Reports/);
   });
 
   // Fails when a kind with no tab of its own waits unseen, or its rows do not say why they

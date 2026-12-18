@@ -441,10 +441,12 @@ export function ReviewQueue() {
     ),
     ...DECIDE.filter((d) => browses(d.tab) && !decide.some((x) => x.tab === d.tab)),
   ];
-  // The tab a page opens on: the first that holds something by the counts alone, so a
+  // The tab a page opens on: the first where something is counted, else the first whose
+  // count is not known (a count cut short before it found any is not known), so a
   // namespace switch does not keep the previous namespace's tab. It waits for the role, so
   // a queue whose count is not known is not opened for a role refused it.
-  const first = DECIDE.find(offered)?.tab ?? null;
+  const waits = (w: ReturnType<typeof tabWork> | undefined) => w !== null && typeof w === "object" && w.n > 0;
+  const first = (DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null;
   const counted = !wholeNamespace || readFor === scopeKey;
   useEffect(() => {
     if (!choose || work === null || !counted || queueRole.loading) return;
@@ -456,6 +458,7 @@ export function ReviewQueue() {
   // The open tab moving to the other group, as a decision or a later count moves it, is
   // said; where this visit's first count places it is not a move.
   const placed = useRef<{ tab: QueueTab | null; group: string; counted: boolean } | null>(null);
+  const openWaits = waits(decide.find((d) => d.tab === tab)?.work);
   useEffect(() => {
     const was = placed.current;
     const settled = !choose && counted;
@@ -464,9 +467,9 @@ export function ReviewQueue() {
     setMoved(
       group === "browse"
         ? `Nothing waits in ${QUEUE_TABS[tab]}: it is under Browse.`
-        : `${QUEUE_TABS[tab]} has something to decide: it is under To decide.`,
+        : `${QUEUE_TABS[tab]} ${openWaits ? "has" : "may have"} something to decide: it is under To decide.`,
     );
-  }, [tab, group, choose, counted]);
+  }, [tab, group, choose, counted, openWaits]);
   useEffect(() => {
     if (tab === "auto") setAutoOpened(true);
   }, [tab]);
