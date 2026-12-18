@@ -113,14 +113,14 @@ def resolve_identity(args: argparse.Namespace, token: str, base_url: str) -> tup
     answered = str(answer.get("org") or "") if status == 200 else ""
     if answered and switches:
         org = answered
+    if status not in (200, 403, 404):
+        return org, "", _explain_http(route, status, answer, base_url)
     if args.namespace:
         return org, args.namespace, ""
-    if status in (403, 404):
+    if status != 200:
         # 404: a server older than the route; 403: a token it does not serve (an end user's).
         why = "this server does not answer it" if status == 404 else "this token may not ask it"
         return org, "", f"{route}: {why} — pass --namespace."
-    if status != 200:
-        return org, "", _explain_http(route, status, answer, base_url)
     namespace = str(answer.get("namespace") or "") if answered == org else ""
     if not namespace:
         return org, "", f"this token has no default namespace in org {org} — pass --namespace."

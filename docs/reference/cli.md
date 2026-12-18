@@ -521,15 +521,16 @@ command names that org on standard error; so do the commands that share the sess
 `loom proposals` and `loom curator`, and `loom copy-rule`. Such a token's code op, and its
 tracker op whose org is optional, is sent with no org instead, so the server takes the
 code plane's (`LOOM_CODE_ORG`), as over MCP; `loom pointers`, `loom catch-up`, `loom why`,
-`loom docs from-code` and `loom repo-group` do the same. A token with no default
-namespace, a call in an org other than the one the route answers, a server that answers
-the route 404, or a token the route refuses 403 (an end user's) sends no namespace, and
-the command says on standard error to pass `--namespace`; any other refusal of the route
-fails the command. A name the installed SDK's
-op table lacks is refused (exit 2) with a line that names `loom call --list` and
-`loom call /v1/<name>`. A target that starts with `/` is sent as given, as a GET without a
-body and a POST with one: its `name=text` is sent as text and its `name:=json` as a JSON
-value, and nothing is typed, read from a file or checked.
+`loom docs from-code` and `loom repo-group` do the same, and so does the repository
+listing of `loom docs`, which then reads a repository's documents in the repository's org.
+With no token, each of these calls names org `dev`. A token with no default namespace, a
+call in an org other than the one the route answers, a server that answers the route 404,
+or a token the route refuses 403 (an end user's) sends no namespace, and the command says
+on standard error to pass `--namespace`; any other refusal of the route fails the command.
+A name the installed SDK's op table lacks is refused (exit 2) with a line that names
+`loom call --list` and `loom call /v1/<name>`. A target that starts with `/` is sent as
+given, as a GET without a body and a POST with one: its `name=text` is sent as text and
+its `name:=json` as a JSON value, and nothing is typed, read from a file or checked.
 
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints

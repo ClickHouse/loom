@@ -534,6 +534,7 @@ _NO_SESSION = {
     "cli_default_namespace.command_name": _SUBJECT,
     "cli_docs.<module>": _SENTENCE,
     "cli_docs.need_terminal": _SUBJECT,
+    "cli_docs.resolve_document": _SUBJECT,
     "cli_git_hook.<module>": _LOCAL,
     "cli_guardrails._name": _SUBJECT,
     "cli_guardrails._rules_text": _SENTENCE,

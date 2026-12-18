@@ -415,8 +415,12 @@ def _takes_default_namespace(op: str) -> bool:
 
 
 def _in_plane_org(op: str) -> bool:
-    """Whether `op` acts in its plane's org when the call names none, as MCP leaves it
-    (`mcp_identity.fills_caller_org`): a code op, and a tracker op whose org is optional."""
+    """Whether `op` acts in its plane's org when the call names none: a code op, and a
+    tracker op whose org is optional. MCP leaves the same ops unfilled
+    (`mcp_identity.fills_caller_org`), but on a server that sets neither LOOM_TRACKER_ORG
+    nor LOOM_CODE_ORG it fills a token's tracker op with the token's org, which this side
+    cannot see: there such a call from a `*` token names no org and is refused, and
+    --org names one."""
     if op.startswith("code."):
         return True
     return op.startswith("tracker.") and "org" not in getattr(ops, OPS[op].input).__required_keys__
@@ -565,13 +569,12 @@ shapes replaced by [redacted]; the server keeps that text in its search trace.
 
 
 async def _pointers(args: argparse.Namespace) -> str:
-    """`loom pointers`: the block for the prompt on standard input, or "". The org is the
-    code plane's rule (`cli_repo_groups._agent`): a `*` or org-less token's call names
-    none, and the server takes its code org."""
-    from loom.cli_repo_groups import _agent
+    """`loom pointers`: the block for the prompt on standard input, or "", in the code
+    plane's org (`cli_default_namespace.code_agent`)."""
+    from loom.cli_default_namespace import code_agent
 
     prompt = sys.stdin.read()
-    async with _agent(args, _server(args)) as agent:
+    async with code_agent(args, _server(args)) as agent:
         block: str = await agent.code.pointer_block(
             prompt, namespace=args.namespace, top_k=args.top_k, checkout_prefix=args.checkout_prefix
         )
@@ -586,7 +589,11 @@ def _pointers_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--namespace", required=True, help="the code namespace to search")
-    p.add_argument("--org", help="its org (default: the token's)")
+    p.add_argument(
+        "--org",
+        help="its org (default: the token's; for a * token, the server's code org; "
+        "with no token, dev)",
+    )
     p.add_argument("--top-k", type=int, default=3, choices=range(1, 6), help="most pointers listed")
     p.add_argument(
         "--checkout-prefix",

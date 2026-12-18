@@ -389,6 +389,18 @@ def test_a_star_org_token_takes_the_org_the_server_answers(
     assert (body["org"], body["namespace"]) == ("signups", namespace or "personal-ada")
 
 
+def test_a_star_tokens_named_namespace_still_fails_on_a_refused_route(
+    repo: Path, serve, capsys
+) -> None:
+    """Fails when a `*` token's demo with --namespace goes on in some org after the route
+    that names its org failed: only a 403 or 404 means no answer."""
+    tok = _jwt({"org": "*", "namespaces": ["*"]})
+    fake = serve(fake_llm=True, default=(503, {"detail": "busy"}))
+    assert demo._cmd_demo(_args(token=tok, namespace="b")) == 2
+    assert "HTTP 503" in capsys.readouterr().err
+    assert not fake.uploads and not fake.posts
+
+
 @pytest.mark.parametrize(
     ("default", "said"),
     [

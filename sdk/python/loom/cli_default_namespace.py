@@ -5,18 +5,24 @@ a claim's `*`. Every command that takes them from the token asks `take_identity`
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
-from collections.abc import Mapping
+import weakref
+from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from loom.errors import AuthInsufficient, NotFound
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+    from loom.token import TokenClaims
 
 # The namespace a call with no token names: the stock single-user one. A server whose
 # LOOM_DEFAULT_NAMESPACE names another serves its own there, which --namespace names.
 NO_TOKEN = "local"
+
+# The org each agent's code ops name (`code_org`), as `take_identity` resolved it.
+_CODE_ORGS: weakref.WeakKeyDictionary[Agent, str] = weakref.WeakKeyDictionary()
 
 
 async def take_identity(
@@ -33,12 +39,13 @@ async def take_identity(
     """Set `agent.org`, and `agent.namespace` where the command `cmd` defaults it, for a
     run that names `org` and `namespace` ('' for none).
 
-    The org is `org`, else the token's, else `fallback_org`. A `*` or org-less token
-    whose run names no org acts in the org the server answers for it, as MCP does,
-    whatever namespace the run names, so one token never acts in two orgs. A command
-    whose ops act in their plane's org (`plane`: a code op, or a tracker op whose org is
-    optional) sends such a token's call with no org instead, and the server takes the
-    plane's (`LOOM_CODE_ORG`), as MCP and `loom repo-group` do.
+    The org is `org`, else the token's, else with no token `fallback_org`. A `*` or
+    org-less token whose run names no org acts in the org the server answers for it, as
+    MCP does, whatever namespace the run names, so one token never acts in two orgs. A
+    command whose ops act in their plane's org (`plane`: a code op, or a tracker op whose
+    org is optional) sends such a token's call with no org instead, and the server takes
+    the plane's (`LOOM_CODE_ORG`), as MCP does; `code_org` names that org for a command
+    that also sends other ops.
 
     The namespace is `namespace`, else, when the command `defaults` one, the token's
     default: with no token `local`; with one, the namespace the server names for it in
@@ -52,16 +59,68 @@ async def take_identity(
     the server's answer moved the command to."""
     claims = agent.transport.token_claims()
     token_org = (claims.org if claims else None) or ""
-    if plane:
-        agent.org = org or ("" if token_org in ("", "*") else token_org)
-    else:
-        agent.org = org or token_org or fallback_org
-    asks = defaults and not namespace
+    _CODE_ORGS[agent] = code = _plane_org(claims, org, fallback_org)
+    agent.org = code if plane else (org or token_org or fallback_org)
+    switches = claims is not None and not (org or plane) and token_org in ("", "*")
+    await _take_default(
+        agent, cmd, claims, asks=defaults and not namespace, switches=switches, quiet=quiet
+    )
+
+
+async def take_default_namespace(agent: Agent, cmd: str) -> None:
+    """`agent.namespace` from the token's default in `agent.org`, and its line on standard
+    error, as `take_identity` takes it: for a command that asks only once it uses it."""
+    claims = agent.transport.token_claims()
+    await _take_default(agent, cmd, claims, asks=True, switches=False, quiet=False)
+
+
+def code_org(agent: Agent) -> str:
+    """The org `agent`'s code ops name: its own, but '' for a `*` or org-less token whose
+    run named no org, where its other calls act in the org the server answered for it
+    (`take_identity`)."""
+    return _CODE_ORGS.get(agent, agent.org)
+
+
+@contextlib.asynccontextmanager
+async def code_agent(args: argparse.Namespace, base_url: str | None) -> AsyncIterator[Agent]:
+    """An agent with the stored session for code ops: in `--org`, else the code plane's org
+    for the token (`take_identity` with `plane`), closed on the way out."""
+    from loom.agent import Agent
+    from loom.cli_declaration import agent_options
+
+    agent = Agent(
+        args.org or "", "", "loom-cli", base_url=base_url, profile=args.profile, **agent_options()
+    )
+    try:
+        await take_identity(agent, "", org=args.org or "", namespace="", defaults=False, plane=True)
+        yield agent
+    finally:
+        await agent.close()
+
+
+def _plane_org(claims: TokenClaims | None, org: str, fallback_org: str) -> str:
+    """The org a code op names, and a tracker op whose org is optional: `org`, else with no
+    token `fallback_org`, else the token's; '' for a `*` or org-less token, which the
+    server answers in the plane's org (`LOOM_CODE_ORG`), as over MCP."""
+    if org or claims is None:
+        return org or fallback_org
+    return "" if claims.org in (None, "", "*") else claims.org
+
+
+async def _take_default(
+    agent: Agent,
+    cmd: str,
+    claims: TokenClaims | None,
+    *,
+    asks: bool,
+    switches: bool,
+    quiet: bool,
+) -> None:
+    """`take_identity`'s namespace, and the org the server answers where it `switches`."""
     if claims is None:
         if asks:
             agent.namespace = NO_TOKEN
         return
-    switches = not (org or plane) and token_org in ("", "*")
     if not (asks or switches):
         return
     why = ""

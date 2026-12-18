@@ -585,7 +585,7 @@ def test_show_prints_what_the_namespace_token_names_before_the_text_that_holds_i
     assert "may not write to it" in answer.notice and "\n" not in answer.notice
 
 
-def test_show_of_a_builtin_asks_no_default_namespace(
+def test_show_of_a_builtin_reads_the_default_quietly(
     server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when `skill show --builtin`, which takes no --namespace, reads the skill in

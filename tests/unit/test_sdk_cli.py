@@ -336,6 +336,21 @@ def test_a_star_tokens_code_call_names_no_org_and_the_server_takes_its_code_org(
     assert wire.seen[1][2]["org"] == "signups"
 
 
+def test_a_code_call_with_no_token_is_sent_in_dev(wire, capsys, monkeypatch) -> None:
+    """Fails when a code call, `loom pointers` or a tracker op whose org is optional names
+    no org when run with no token: a single-user server that sets no LOOM_CODE_ORG refuses
+    it ("no code org given"), where the stock single-user org `dev` is read."""
+    monkeypatch.setattr("sys.stdin", io.StringIO("where is the retry loop in the uploader?"))
+    cli.main(["call", "code.search", "query=x"])
+    cli.main(["call", "tracker.flaky", "namespace=t", "test_name=x"])
+    cli.main(["pointers", "--namespace", "code-x"])
+    assert [(path, body["org"]) for _, path, body in wire.seen] == [
+        ("/v1/code.search", "dev"),
+        ("/v1/tracker.flaky", "dev"),
+        ("/v1/code.search", "dev"),
+    ]
+
+
 def test_a_run_that_names_its_org_asks_no_org_of_the_server(wire, capsys, monkeypatch) -> None:
     """Fails when a `--data` body's `org` counts for less than `--org`: the run names its
     org, so a `*` token's call keeps it and the token's default, in another org, is not
