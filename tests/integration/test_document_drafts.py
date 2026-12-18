@@ -1565,10 +1565,13 @@ async def test_a_publish_and_a_user_erasure_under_the_postgres_authority(
     assert (before["published_by"], before["protected_by"]) == (f"human:{subject}",) * 2
     # A re-verification's repair rewrites only what was published or protected before its cut.
     earlier = naive_utc_now() - timedelta(days=1)
-    assert await scrub_pg_document_people(ORG, [user_id], before=earlier) == 0
+    # The head is locked, and named to the caller, whatever the cut: nothing is rewritten.
+    rewritten, heads = await scrub_pg_document_people(ORG, [user_id], before=earlier)
+    assert rewritten == 0 and (ns, URI) in heads
     assert await head() == before
     later = naive_utc_now() + timedelta(minutes=1)
-    assert await scrub_pg_document_people(ORG, [user_id], before=later) >= 2
+    rewritten, heads = await scrub_pg_document_people(ORG, [user_id], before=later)
+    assert rewritten >= 2 and (ns, URI) in heads
     assert {k: v for k, v in (await head()).items() if k.endswith("_by")} == {
         "published_by": "<erased>",
         "protected_by": "<erased>",

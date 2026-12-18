@@ -14,18 +14,27 @@ from typing import Any
 import pytest
 
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
     KnowledgeDedupResolveInput,
     KnowledgeDeleteInput,
     KnowledgeUpdateMetadataInput,
 )
-from server.knowledge.app import datasets, dedup, document_gate, source_sync, source_sync_mirror
+from server.knowledge.app import (
+    datasets,
+    dedup,
+    document_gate,
+    document_rules,
+    source_sync,
+    source_sync_mirror,
+)
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
 from server.knowledge.domain import access_list
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import documents as documents_repo
 from tests.unit.test_knowledge_delete_looks_again import (
     OTHER,
     URI,
@@ -203,6 +212,105 @@ def test_write_after_a_moved_head_lands_above_it(
     assert own and {json.loads(c["chunk_metadata"])["revision"] for c in own} == {3}
     revision = out.outcomes[0].revision if write is _bulk_add else out.revision
     assert revision == 3
+
+
+ANA = "human:ana@example.com"
+PEOPLE = ("published_by", "protected_by", "hidden_visible_by")
+
+
+def _name_people(store: _Claimed, name: str, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
+    """The stored document names `name` in every person column, at the version it has:
+    a user erasure writes `<erased>` there in place. With `monkeypatch`, the writer is a
+    person, since an agent's write of a protected document is refused."""
+    held = store.documents[URI]
+    store.documents[URI] = held.model_copy(update=dict.fromkeys(PEOPLE, name))
+    if monkeypatch is not None:
+        monkeypatch.setattr(document_rules, "review_actor", lambda: "human:dana@example.com")
+
+
+def _people(store: _Claimed) -> dict[str, str]:
+    return {c: getattr(store.documents[URI], c) for c in PEOPLE}
+
+
+@pytest.mark.parametrize("write", [_add, _upsert, _bulk_add])
+def test_a_text_write_stores_no_name_an_erasure_replaced_while_it_embedded(
+    monkeypatch: pytest.MonkeyPatch, write: Any
+) -> None:
+    """Fails when a text write that read its source before a user erasure wrote
+    `<erased>` over the names in place, and took its claim after, stores the names it
+    read on its new version: the erasure's rewrite is over, so they would stay."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_bulk_add("first text"))
+    _name_people(store, ANA, monkeypatch)
+    read_at = store.documents[URI].version
+    embed_many = store.embedder.embed_many
+
+    async def erased_meanwhile(texts: list[str]) -> list[list[float]]:
+        _name_people(store, ERASED)  # once the write has read the source, before its claim
+        return await embed_many(texts)
+
+    monkeypatch.setattr(store.embedder, "embed_many", erased_meanwhile)
+    asyncio.run(write("second text"))
+    mine = store.documents[URI]
+    assert mine.version > read_at and mine.content == "second text"
+    # New text names no publisher; the protection and the hidden-text review are sticky.
+    assert _people(store) == {
+        "published_by": "",
+        "protected_by": ERASED,
+        "hidden_visible_by": ERASED,
+    }
+
+
+def test_a_metadata_edit_stores_and_answers_no_name_an_erasure_replaced_before_its_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a metadata edit that read its document before a user erasure wrote
+    `<erased>` over the names in place builds its row from that read, or answers the
+    protector it read."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_upsert("first text"))
+    _name_people(store, ANA, monkeypatch)
+    read_at = store.documents[URI].version
+    document_heads = store.document_heads
+
+    async def erased_before_the_claim(*args: Any, **kw: Any) -> Any:
+        if store.claims.held:  # the edit's read under its claim: the erasure ran before it
+            _name_people(store, ERASED)
+        return await document_heads(*args, **kw)
+
+    monkeypatch.setattr(documents_repo, "document_heads", erased_before_the_claim)
+    out = asyncio.run(_metadata(title="New"))
+    assert (out.outcome, store.documents[URI].title) == ("updated", "New")
+    assert store.documents[URI].version > read_at
+    assert _people(store) == dict.fromkeys(PEOPLE, ERASED)
+    assert out.protected_by == ERASED
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("route", ["add", "upsert", "bulk_add", "update_metadata"])
+def test_only_a_source_that_names_a_person_is_read_whole_under_the_claim(
+    monkeypatch: pytest.MonkeyPatch, route: str, named: bool
+) -> None:
+    """Fails when a write of a document that names no person reads its whole row under
+    the claim (every write would pay for the text again), or when one that names a person
+    does not: one read of the rows that name one, and none for the others."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_bulk_add("first text"))
+    if named:
+        _name_people(store, ANA, monkeypatch)
+    make, _uris = ROUTES[route]
+    write = make(store, monkeypatch)
+    whole: list[list[str]] = []
+    get_many_by_uris = store.get_many_by_uris
+
+    async def recorded(org: str, ns: str, uris: list[str], **kw: Any) -> Any:
+        if store.claims.held and uris:
+            whole.append(list(uris))
+        return await get_many_by_uris(org, ns, uris, **kw)
+
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", recorded)
+    asyncio.run(write())
+    assert whole == ([[URI]] if named else [])
 
 
 def _answer(out: Any) -> tuple[str, int, bool, bool]:

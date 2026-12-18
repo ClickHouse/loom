@@ -588,6 +588,13 @@ flowchart TD
   namespace it may reach. An erasure completed by a build without the table leaves the
   rows: `loom erasure-re-verify --completed-since <ISO timestamp>` counts those stamped
   before its census and, with `--resume`, deletes them.
+- **A person's name on documents other people wrote.** A user erasure writes `<erased>`
+  where another writer's document names the user as the person who published a revision
+  from a draft, protected it or reviewed its hidden passages. A document write that races
+  the erasure stores no erased name: the write reads those names again under its
+  document's claim, and the erasure's step waits for the writes in flight and rewrites
+  again until no version names the user
+  ([living documents](../../architecture/living-documents.md#review-drafts)).
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,

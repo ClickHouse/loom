@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -16,8 +17,9 @@ from typing import Any
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
-from server.core import grant_cache
+from server.core import grant_cache, leases
 from server.core.ch import sequential_reads
+from server.core.ch_params import chunks
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
@@ -31,6 +33,7 @@ from server.core.vectors.index.domain import (
     SEARCH_HOLD_SECONDS,
     IndexSpec,
 )
+from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import speaker_suppressions
@@ -51,8 +54,10 @@ from server.erasure.store.mutations import (
     namespaces_of,
     recorded,
     recorded_at,
+    step_scope,
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
+from server.knowledge.app import source_claims
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -508,18 +513,78 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
             return await principal_steps.forget_collection_owner_by_user(org, user_id)
 
 
-async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
-    """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
-    they wrote, then their name where another writer's document names them as its
+_Sleep = Callable[[float], Awaitable[None]]
+# The most rewrites of the names on other writers' documents one run of a user's documents
+# step makes: each one after the first answers a write that stored a name back.
+_PEOPLE_PASSES = 3  # not a setting: a run that still finds a name fails, and the saga retries
+# Past the source claim's TTL, what the store's clock and this process's may differ by.
+_CLAIM_MARGIN_S = 5.0  # not a setting: bounds a clock difference, not a workload
+_CLAIM_POLL_S = 1.0  # not a setting: paces the reads inside the claim's TTL
+
+
+async def _wait_out_writes(org: str, addresses: Collection[tuple[str, str]], sleep: _Sleep) -> None:
+    """Return once no document write that held the claim of one of `addresses`
+    (namespace, source_uri) when the call began still runs: such a write may have read
+    a row before the rewrite the caller just ended and store it after. The claims are
+    read a page of names at a time, and a page is done at the first read that finds none
+    of its claims live. Every page is done once the claim's TTL and a margin have passed:
+    a claim is never renewed, so one live then was taken after the rewrite, and its write
+    reads the row under it."""
+    from server.core import pg
+
+    names = sorted(source_claims.claim_name(org, ns, uri) for ns, uri in addresses)
+    if pg.enabled():  # a name Postgres cannot store is a claim no write holds there
+        names = [name for name in names if not pg.unstorable(name)]
+    pages = list(chunks(names))
+    deadline = time.monotonic() + source_claims.SOURCE_CLAIM_S + _CLAIM_MARGIN_S
+    while True:
+        pages = [page for page in pages if await leases.any_live(page) is not None]
+        if not pages or time.monotonic() > deadline:
+            return
+        await sleep(_CLAIM_POLL_S)
+
+
+async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sleep) -> int:
+    """ERASED in place of the user where another writer's document names them as its
     publisher from a draft, its protector or the reviewer of its hidden passages: in the
-    Postgres authority's heads and owed rows first, then on ClickHouse's versions."""
+    Postgres authority's heads and owed rows first, then on ClickHouse's versions, both
+    under the legal-hold filter (a held document keeps the names). The rewrite takes no
+    claim and moves no version, so a write that read a name before it may store it after:
+    the step waits out the writes of the addresses it rewrote (`_wait_out_writes`), looks
+    again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
+    when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
+    again. The versions rewritten."""
+    rewritten, step = 0, current_saga()[1]
+    for rewrites in range(_PEOPLE_PASSES + 1):
+        heads = await pg_steps.scrub_pg_document_people(org, spellings)
+        named = {*heads.addresses, *await living_steps.documents_naming(org, spellings)}
+        if not named:
+            return rewritten
+        if rewrites == _PEOPLE_PASSES:
+            break
+        # A later rewrite is the same statement again: under its own step name its
+        # mutation has its own tag, so the wait reads its state, not the finished one's.
+        with step_scope(f"{step}#{rewrites}" if rewrites else step):
+            rewritten += await living_steps.scrub_document_people(org, spellings)
+        await _wait_out_writes(org, named, sleep)
+    raise StepClaimBusy(
+        f"documents still name the user after {_PEOPLE_PASSES} rewrites: writes in flight"
+        " stored the name again; recovery retries",
+        holder=None,
+        saga=current_saga()[0],
+    )
+
+
+async def _step_delete_documents_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
+    they wrote, then their name on the documents of other writers
+    (`_erase_document_people`)."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
     n = await memory_steps.delete_documents_by_user(org, user_id)
-    spellings = await folded_spellings(org, user_id)
-    # Both scrubs carry the legal-hold filter: a held document keeps the names.
-    await pg_steps.scrub_pg_document_people(org, spellings)
-    return n + await living_steps.scrub_document_people(org, spellings)
+    return n + await _erase_document_people(org, await folded_spellings(org, user_id), sleep)
 
 
 async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
@@ -552,7 +617,6 @@ async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
 
 
 _INDEX_RESET_ACTOR = "process:erasure"
-_Sleep = Callable[[float], Awaitable[None]]
 
 
 async def _wait_out_fill(

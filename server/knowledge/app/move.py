@@ -389,6 +389,9 @@ async def _claimed(
         now_there
     ) != documents_repo.version_of(there):
         return "busy"
+    # The copy and the tombstone are built from the rows as the claims hold them: a user
+    # erasure writes ERASED over a name in place, which moves no version.
+    doc, there = now_doc, now_there
     for ns in (src, dst):
         if await documents_repo.publication_may_land(org, ns, uri):
             return "busy"

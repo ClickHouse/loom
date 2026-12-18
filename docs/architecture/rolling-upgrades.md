@@ -8627,6 +8627,24 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
      mixed-version gate does not check this rule.
 
+438. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+     `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
+     `knowledge.move`, an ingest's publication and a duplicate's resolution; no
+     migration, no stored form): N's write reads again, under its source's claim, a
+     document whose row names a person, and stores `<erased>` where a user erasure
+     wrote it. N's user erasure waits for the writes that held a claim when its
+     rewrite ended and rewrites again until no version names the user. An N-1 server's
+     write does not read the person columns under its claim, and stores a name it read
+     before the erasure's rewrite. Names an erasure rewrote while servers of both builds
+     ran are rewritten by
+     `loom erasure-re-verify --completed-since <start of the roll> --resume` once every
+     server runs N: for each user erasure completed since, it rewrites the names set
+     before the erasure's census. Both builds store rows of one form, and a rollback
+     needs no step. `tests/unit/test_knowledge_write_claims.py`,
+     `tests/unit/test_erasure_document_people_step.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

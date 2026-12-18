@@ -1,0 +1,265 @@
+"""A user erasure's documents step and the document writes it meets: the step rewrites
+the user's name on other writers' documents in place, waits out the writes that held a
+rewritten address's claim, looks again, and rewrites again until a read finds no name."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.core.errors import BackendUnavailableError
+from server.erasure.app import saga, saga_steps
+from server.erasure.app.saga_steps import ErasureStepError
+from server.erasure.domain.step_claims import StepClaimBusy
+from server.erasure.store import mutations
+from server.erasure.store.steps_pg import ScrubbedHeads
+from server.knowledge.app.source_claims import SOURCE_CLAIM_S, claim_name
+from tests.unit.clock_fake import ManualClock
+
+ORG = "acme"
+A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
+WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
+
+
+class _Stores:
+    """The stores the step reads and writes, scripted: what each read of ClickHouse and
+    each rewrite of the Postgres heads finds, in order (past a list, nothing), and the
+    claims live at each read of them. `log` holds what the step did, in order."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.found: list[list[tuple[str, str]]] = []
+        self.heads: list[list[tuple[str, str]]] = []
+        # Claim names live at each read of the claims, in order; past the list, none.
+        self.live: list[set[str]] = []
+        self.live_for_s = 0.0  # every claim asked for is live until this time
+        self.log: list[Any] = []
+        self.tags: list[str] = []  # the tag a mutation submitted by each rewrite carries
+        self.clock = ManualClock()
+        steps = saga_steps
+
+        async def nothing(org: str, user_id: str) -> int:
+            return 0
+
+        async def spellings(org: str, user_id: str) -> list[str]:
+            return [user_id]
+
+        async def pg_rewrite(org: str, names: list[str]) -> ScrubbedHeads:
+            heads = self.heads.pop(0) if self.heads else []
+            if heads:
+                self.log.append("heads rewritten")
+            return ScrubbedHeads(len(heads), heads)
+
+        async def read(org: str, names: list[str]) -> list[tuple[str, str]]:
+            self.log.append("read")
+            return self.found.pop(0) if self.found else []
+
+        async def rewrite(org: str, names: list[str]) -> int:
+            self.log.append("rewrite")
+            self.tags.append(mutations.mutation_tag("loom.documents", "UPDATE", "1", {}))
+            return 2
+
+        async def any_live(names: list[str]) -> str | None:
+            live = self.live.pop(0) if self.live else set()
+            if self.clock.monotonic() < self.live_for_s:
+                live = live | set(names)
+            held = sorted(live.intersection(names))
+            self.log.append(("claims", list(names), bool(held)))
+            return held[0] if held else None
+
+        for name in ("erase_blobs_by_user", "delete_ingestions_by_user"):
+            monkeypatch.setattr(steps.memory_steps, name, nothing)
+        monkeypatch.setattr(steps.memory_steps, "delete_documents_by_user", nothing)
+        monkeypatch.setattr(steps, "folded_spellings", spellings)
+        monkeypatch.setattr(steps.pg_steps, "scrub_pg_document_people", pg_rewrite)
+        monkeypatch.setattr(steps.living_steps, "documents_naming", read)
+        monkeypatch.setattr(steps.living_steps, "scrub_document_people", rewrite)
+        monkeypatch.setattr(steps.leases, "any_live", any_live)
+        monkeypatch.setattr(steps.time, "monotonic", self.clock.monotonic)
+
+    async def run(self) -> int:
+        return await saga_steps._step_delete_documents_by_user(
+            ORG, "ana", sleep=self.clock.async_sleep
+        )
+
+    def did(self) -> list[str]:
+        """The log with each read of the claims as `free` or `held`."""
+        return [e if isinstance(e, str) else ("held" if e[2] else "free") for e in self.log]
+
+
+def _claims(*addresses: tuple[str, str]) -> list[str]:
+    return sorted(claim_name(ORG, ns, uri) for ns, uri in addresses)
+
+
+async def test_a_user_no_document_names_costs_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an erasure of a user no document names rewrites, or reads a claim."""
+    stores = _Stores(monkeypatch)
+    assert await stores.run() == 0
+    assert stores.log == ["read"] and stores.clock.sleeps == []
+
+
+async def test_the_step_reads_rewrites_waits_and_reads_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step rewrites without looking again once the writes it met have
+    ended, or reads the claims of other addresses than the ones it rewrote."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A, B]]
+    assert await stores.run() == 2
+    assert stores.log == ["read", "rewrite", ("claims", _claims(A, B), False), "read"]
+    assert stores.clock.sleeps == []
+
+
+async def test_a_live_claim_of_a_rewritten_address_delays_the_next_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step looks again while a write that held a rewritten address's
+    claim at the rewrite still runs: that write may store the name after the look."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A, B]]
+    stores.live = [{claim_name(ORG, *A)}, {claim_name(ORG, *A)}]
+    assert await stores.run() == 2
+    assert stores.did() == ["read", "rewrite", "held", "held", "free", "read"]
+    assert stores.clock.sleeps == [1.0, 1.0]
+
+
+async def test_a_claim_live_past_its_ttl_is_not_waited_for_and_fails_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a claim still live once the claim's TTL and the margin have passed
+    since the rewrite keeps the step waiting, or fails it: that claim was taken after the
+    rewrite (a claim is never renewed), by a write that reads the row under it, and an
+    address that is written all the time always has one."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    stores.live_for_s = 10 * WAIT_S
+    assert await stores.run() == 2
+    did = stores.did()
+    assert did[:2] == ["read", "rewrite"] and did[-1] == "read"
+    assert set(did[2:-1]) == {"held"}
+    # The last read of the claims is the first one past the wait.
+    assert WAIT_S < stores.clock.monotonic() <= WAIT_S + 1.0
+
+
+async def test_a_name_found_by_the_second_read_is_rewritten_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step completes on a name a write in flight stored after the first
+    rewrite: the second read finds it, and only a read that finds none ends the step."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A, B], [B]]
+    assert await stores.run() == 4
+    assert stores.log == [
+        "read",
+        "rewrite",
+        ("claims", _claims(A, B), False),
+        "read",
+        "rewrite",
+        ("claims", _claims(B), False),
+        "read",
+    ]
+
+
+async def test_each_rewrite_of_a_run_tags_its_own_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later rewrite of one run carries the tag of the first: the wait for
+    a mutation reads the newest command with its tag, and one created in the same second
+    as the finished first would end the wait before the rewrite did. The first keeps the
+    step's own tag, which a run that is repeated finds its pending mutation by."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A], [A], [A]]
+    with mutations.saga_scope("e1"), mutations.step_scope("documents.tombstone"):
+        own = mutations.mutation_tag("loom.documents", "UPDATE", "1", {})
+        assert await stores.run() == 6
+        assert mutations.current_saga() == ("e1", "documents.tombstone")
+    assert stores.tags[0] == own and len(set(stores.tags)) == 3
+
+
+async def test_a_name_still_found_after_the_last_rewrite_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step completes with a name it found left in place, or rewrites
+    without bound: after its last rewrite a name still found fails it, as a busy claim
+    no erasure holds, so the saga counts the attempt and runs the step again."""
+    stores = _Stores(monkeypatch)
+    passes = saga_steps._PEOPLE_PASSES
+    stores.found = [[A]] * (passes + 1)
+    with mutations.saga_scope("e1"), pytest.raises(StepClaimBusy) as busy:
+        await stores.run()
+    assert stores.did() == ["read", "rewrite", "free"] * passes + ["read"]
+    assert isinstance(busy.value, BackendUnavailableError)  # transient: one warning line
+    assert (busy.value.by_erasure, busy.value.same_saga) == (False, False)
+    failed = ErasureStepError("documents.tombstone", busy.value)
+    assert not saga._gives_back_attempt(failed) and not saga._held_by_another_run(failed)
+    assert "acme" not in str(busy.value) and "ana" not in str(busy.value)
+
+
+async def test_each_page_of_claims_is_done_at_its_own_free_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the wait needs one read that finds every page of claims free together:
+    with a claim live in one page at each read, never the same page twice running, it
+    would last the whole TTL. A page is done at the first read that finds it free."""
+    stores = _Stores(monkeypatch)
+    # Two addresses whose claim names fill a parameter each: two pages.
+    long_a, long_b = ("docs", "kb://a/" + "a" * 40_000), ("docs", "kb://b/" + "b" * 40_000)
+    first, second = _claims(long_a, long_b)
+    stores.found = [[long_a, long_b]]
+    # Read by read: the first page held, the second free; then the first free.
+    stores.live = [{first}, set(), set()]
+    assert await stores.run() == 2
+    assert stores.log == [
+        "read",
+        "rewrite",
+        ("claims", [first], True),
+        ("claims", [second], False),
+        ("claims", [first], False),
+        "read",
+    ]
+    assert stores.clock.sleeps == [1.0]
+
+
+async def test_the_heads_postgres_rewrote_are_waited_for_and_looked_at_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under the Postgres authority, a head that named the user and has no
+    ClickHouse version yet (a row still owed) ends the step without a second look, or
+    its claim is not among the ones waited for."""
+    stores = _Stores(monkeypatch)
+    stores.heads = [[B]]
+    stores.found = [[A]]
+    assert await stores.run() == 2
+    assert stores.log == [
+        "heads rewritten",
+        "read",
+        "rewrite",
+        ("claims", _claims(A, B), False),
+        "read",
+    ]
+
+    again = _Stores(monkeypatch)
+    again.heads = [[B]]
+    assert await again.run() == 2
+    assert again.log == [
+        "heads rewritten",
+        "read",
+        "rewrite",
+        ("claims", _claims(B), False),
+        "read",
+    ]
+
+
+async def test_under_postgres_a_claim_it_cannot_store_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the wait asks Postgres for a claim name it cannot store (a NUL in an
+    address ClickHouse holds): the lease read refuses it, and the step would fail on a
+    claim no write can hold there."""
+    from server.core import pg
+
+    stores = _Stores(monkeypatch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    stores.found = [[A, ("docs", "kb://nul\x00.md")]]
+    assert await stores.run() == 2
+    assert stores.log == ["read", "rewrite", ("claims", _claims(A), False), "read"]
