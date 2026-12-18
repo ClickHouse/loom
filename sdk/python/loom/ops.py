@@ -28829,6 +28829,7 @@ class MemorySuggestionsInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     workstream: NotRequired[str]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 
@@ -28843,6 +28844,7 @@ class MemorySuggestionsBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     workstream: NotRequired[str]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 

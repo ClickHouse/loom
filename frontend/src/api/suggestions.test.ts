@@ -16,18 +16,19 @@ const sent = (fetchMock: ReturnType<typeof answer>) => {
 const SCOPE = { org: "acme", namespace: "team" };
 
 describe("listSuggestions", () => {
-  // Fails if a page drops the filter or the page size, or sends an empty cursor that a
-  // server would read as a position.
-  it("sends the filter and the page size, and the cursor only when set", async () => {
+  // Fails if a page drops the filter or the page size, sends an empty cursor that a server
+  // would read as a position, or a read after a decision is not fresh.
+  it("sends the filter and the page size, and the cursor and fresh only when set", async () => {
     const fetchMock = answer({ suggestions: [], next_cursor: "" });
     await listSuggestions(SCOPE, { mine: true, limit: 50 });
     const first = sent(fetchMock);
     expect(first.path).toBe("/v1/memory.suggestions");
     expect(first.body).toMatchObject({ org: "acme", namespace: "team", mine: true, limit: 50 });
     expect(first.body).not.toHaveProperty("cursor");
+    expect(first.body).not.toHaveProperty("fresh");
     fetchMock.mockClear();
-    await listSuggestions(SCOPE, { mine: false, limit: 50, cursor: "c-2" });
-    expect(sent(fetchMock).body).toMatchObject({ mine: false, limit: 50, cursor: "c-2" });
+    await listSuggestions(SCOPE, { mine: false, limit: 50, cursor: "c-2", fresh: true });
+    expect(sent(fetchMock).body).toMatchObject({ mine: false, limit: 50, cursor: "c-2", fresh: true });
   });
 });
 
@@ -59,12 +60,16 @@ describe("decideSuggestions", () => {
 });
 
 describe("countSuggestions", () => {
-  // Fails if the count reads a page, or a server a release behind, which has no such op,
-  // counts as a failure: it makes no suggestions.
+  // Fails if the count reads a page, a count after a decision is not fresh, or a server a
+  // release behind, which has no such op, counts as a failure: it makes no suggestions.
   it("asks for the count alone, and reads 0 from a server that does not serve it", async () => {
-    const fetchMock = answer({ total: 7, suggestions: [] });
+    let fetchMock = answer({ total: 7, suggestions: [] });
     expect(await countSuggestions(SCOPE)).toBe(7);
     expect(sent(fetchMock).body).toMatchObject({ org: "acme", namespace: "team", count_only: true });
+    expect(sent(fetchMock).body).not.toHaveProperty("fresh");
+    fetchMock = answer({ total: 6 });
+    expect(await countSuggestions(SCOPE, true)).toBe(6);
+    expect(sent(fetchMock).body).toMatchObject({ count_only: true, fresh: true });
     answer({ detail: { code: "UNKNOWN_OP", message: "unknown operation" } }, 404);
     expect(await countSuggestions(SCOPE)).toBe(0);
     answer({ detail: { code: "INTERNAL", message: "boom" } }, 500);

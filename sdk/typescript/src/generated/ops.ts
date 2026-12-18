@@ -15389,6 +15389,7 @@ export interface MemorySuggestionsInput {
   memory_keys?: string[];
   workstream?: string;
   count_only?: boolean;
+  fresh?: boolean;
   limit?: number;
   cursor?: string;
 }

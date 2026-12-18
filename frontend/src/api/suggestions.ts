@@ -1,7 +1,7 @@
 // The Review queue's Suggestions tab: the kinds and links Loom suggested from coding
-// sessions' captures, listed and decided by a person. The types mirror
-// `server/memory/api/models_suggestions.py`. Only the tab imports this module, so it loads
-// with the tab's chunk; the page's count is `api/suggestionCount.ts`.
+// sessions' captures, listed and decided by a person. The types hold the fields of
+// `server/memory/api/models_suggestions.py` the tab reads. Only the tab imports this module,
+// so it loads with the tab's chunk; the page's count is `api/suggestionCount.ts`.
 import { post, type RequestOpts } from "../api";
 
 type Scope = { org: string; namespace: string };
@@ -54,6 +54,9 @@ export interface SuggestionsPage {
 export interface SuggestionDecided {
   id: string;
   decided: boolean;
+  /** The suggestion's state after the call; "" when no suggestion the caller can see has
+   *  the id. */
+  state?: string;
   /** Why the id was left as it is; "" when decided. */
   code?: string;
 }
@@ -72,10 +75,11 @@ export const RELATION_WORDS: Record<string, string> = {
 };
 
 /** POST /v1/memory.suggestions: a page of the pending suggestions in the caller's read
- *  scope, from the caller's own sessions only with `mine`, after `cursor` when it is set. */
+ *  scope, from the caller's own sessions only with `mine`, after `cursor` when it is set,
+ *  read with sequential consistency with `fresh`, as a read after a decision asks. */
 export function listSuggestions(
   scope: Scope,
-  page: { mine: boolean; limit: number; cursor?: string },
+  page: { mine: boolean; limit: number; cursor?: string; fresh?: boolean },
   opts: RequestOpts = {},
 ): Promise<SuggestionsPage> {
   return post<SuggestionsPage>(
@@ -86,6 +90,7 @@ export function listSuggestions(
       mine: page.mine,
       limit: page.limit,
       ...(page.cursor ? { cursor: page.cursor } : {}),
+      ...(page.fresh ? { fresh: true } : {}),
     },
     opts.signal,
   );

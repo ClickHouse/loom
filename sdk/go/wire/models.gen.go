@@ -15101,6 +15101,7 @@ type MemorySuggestionsInput struct {
 	MemoryKeys *[]string        `json:"memory_keys,omitempty"`
 	Workstream *string          `json:"workstream,omitempty"`
 	CountOnly  *bool            `json:"count_only,omitempty"`
+	Fresh      *bool            `json:"fresh,omitempty"`
 	Limit      *int64           `json:"limit,omitempty"`
 	Cursor     *string          `json:"cursor,omitempty"`
 }

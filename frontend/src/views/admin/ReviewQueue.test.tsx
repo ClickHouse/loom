@@ -1154,7 +1154,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     const first = render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
-    expect(countSuggestions).toHaveBeenCalledWith(expect.objectContaining({ org: ORG, namespace: "ns-a" }));
+    expect(countSuggestions).toHaveBeenCalledWith(expect.objectContaining({ org: ORG, namespace: "ns-a" }), false);
     first.unmount();
     invalidateShared();
     vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1, proposal: 2 }));
@@ -1186,9 +1186,20 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(listSuggestions).toHaveBeenCalled(), WAIT);
   });
 
-  // Fails if a link to Suggestions lands elsewhere while none wait, or the tab leaves after
-  // the last decision in it while it is open.
-  it("opens Suggestions from a link though none wait, and keeps it open after the last decision", async () => {
+  // Fails if a link to Suggestions lands elsewhere while none wait.
+  it("opens Suggestions from a link though none wait", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=suggestions`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions"]), WAIT);
+    selected(/Suggestions/);
+  });
+
+  // Fails if the tab leaves after the last decision in it while it is open, or the count
+  // after a decision is read from a replica that may not hold it.
+  it("keeps Suggestions open after the last decision, and counts again fresh", async () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(countSuggestions).mockResolvedValue(1);
@@ -1201,7 +1212,7 @@ describe("ReviewQueue", () => {
     act(() => reviewDecided());
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions"]), WAIT);
     selected(/Suggestions/);
-    expect(countSuggestions).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(countSuggestions).mock.calls.map((c) => c[1])).toEqual([false, true]);
   });
 
   // Fails if a viewer, who decides no suggestion, is not told who does.

@@ -102,7 +102,13 @@ const page = (suggestions: Suggestion[], over: Partial<SuggestionsPage> = {}): S
   paused_reason: "",
   ...over,
 });
-const decided = (id: string, code = ""): SuggestionDecided => ({ id, decided: code === "", code });
+// A decided id is accepted; one left with a code stays pending unless `state` says otherwise.
+const decided = (id: string, code = "", state = code === "" ? "accepted" : "pending"): SuggestionDecided => ({
+  id,
+  decided: code === "",
+  state,
+  code,
+});
 const live = () => document.querySelector<HTMLElement>('[aria-live="polite"]')?.textContent?.trim();
 
 beforeEach(() => {
@@ -201,7 +207,8 @@ describe("the Suggestions tab", () => {
   });
 
   // Fails if an accept is not bound to the hash read, does not say what it did, does not
-  // move the review counts, or focus does not move to the row's next Accept.
+  // move the review counts, reads the list again from a replica that may not hold it, or
+  // focus does not move to the row's next Accept.
   it("accepts one, says so, and moves focus to the row's next Accept", async () => {
     const a = kind("k1", "decisions/db");
     const b = link("l1", "decisions/db");
@@ -219,6 +226,22 @@ describe("the Suggestions tab", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Accept 1: rests on assumption\/pg/ })).toHaveFocus(),
     );
+    expect(vi.mocked(listSuggestions).mock.calls[0][1]).not.toHaveProperty("fresh");
+    expect(vi.mocked(listSuggestions).mock.calls[1][1]).toMatchObject({ fresh: true });
+  });
+
+  // Fails if a decision that wrote a suggestion stale, which leaves the count, does not read
+  // the counts again.
+  it("reads the counts again when a decision leaves an id stale", async () => {
+    vi.mocked(listSuggestions)
+      .mockResolvedValueOnce(page([kind("k1", "decisions/db")]))
+      .mockResolvedValue(page([]));
+    vi.mocked(decideSuggestions).mockResolvedValue([decided("k1", "row_changed", "stale")]);
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept 1/ }));
+    expect(await screen.findByText(`decisions/db: decision (decided): ${CODE_WORDS.row_changed}`)).toBeVisible();
+    expect(useStore.getState().reviewDecisions).toBe(1);
   });
 
   // Fails if a link's accept leaves out the kind it needs when that kind is loaded, or does
@@ -298,6 +321,24 @@ describe("the Suggestions tab", () => {
     );
   });
 
+  // Fails if a decision can start while Load more reads: the decision's read of the first
+  // page would race the page after it and list a suggestion twice.
+  it("holds every decision while Load more reads", async () => {
+    let more: (p: SuggestionsPage) => void = () => {};
+    vi.mocked(listSuggestions)
+      .mockResolvedValueOnce(page([kind("k1", "decisions/db")], { next_cursor: "c-2" }))
+      .mockReturnValueOnce(new Promise((r) => (more = r)));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    for (const b of screen.getAllByRole("button", { name: /^(Accept|Reject)/ })) expect(b).toBeDisabled();
+    await act(async () => more(page([kind("k2", "decisions/cache")])));
+    await waitFor(() => {
+      for (const b of screen.getAllByRole("button", { name: /^(Accept|Reject)/ })) expect(b).toBeEnabled();
+    });
+    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(2);
+  });
+
   // Fails if a left id shows its code, or its words lose the memory and the suggestion it
   // names; a link refused to a narrowed token reads its own words.
   it("words each id a decision left, never its code", async () => {
@@ -331,6 +372,34 @@ describe("the Suggestions tab", () => {
     expect(live()).toMatch(/^Accepted 0 suggestions; 4 not applied: only its writer can set this kind, /);
     // Nothing was decided: the counts are not read again.
     expect(useStore.getState().reviewDecisions).toBe(0);
+  });
+
+  // Fails if a code shows in place of its words, in the not-applied list or the live line.
+  it.each(Object.entries(CODE_WORDS))("words %s, never the code", async (code, words) => {
+    vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")]));
+    vi.mocked(decideSuggestions).mockResolvedValue([decided("k1", code)]);
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept 1/ }));
+    expect(await screen.findByText(`decisions/db: decision (decided): ${words}`)).toBeVisible();
+    expect(live()).toBe(resultLine("accept", 0, [words]));
+  });
+
+  // Fails if a replica a release behind, met mid-upgrade by a decision or by the read after
+  // it, reads as a missing thing instead of the older server's line, or the list goes.
+  it("says the older server's line when a decision or its read meets one", async () => {
+    const older = new ApiError({ status: 404, code: "UNKNOWN_OP" });
+    vi.mocked(listSuggestions)
+      .mockResolvedValueOnce(page([kind("k1", "decisions/db")]))
+      .mockRejectedValue(older);
+    vi.mocked(decideSuggestions).mockRejectedValue(older);
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept 1/ }));
+    await waitFor(() => expect(screen.getAllByText(UNKNOWN)).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 3, name: /^decisions\/db/ })).toBeVisible();
+    expect(screen.queryByText(new RegExp(`^${NOT_READ}`))).toBeNull();
   });
 
   // Fails if focus is lost when a row's last suggestion leaves, or when the list empties.
@@ -410,7 +479,7 @@ describe("the Suggestions tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByRole("heading", { level: 3, name: /^decisions\/cache/ });
     expect(screen.getByRole("heading", { level: 3, name: /^decisions\/db/ })).toBeVisible();
-    expect(vi.mocked(listSuggestions).mock.calls[2][1]).toMatchObject({ cursor: "c-2" });
+    expect(vi.mocked(listSuggestions).mock.calls[2][1]).toMatchObject({ cursor: "c-2", fresh: false });
   });
 
   // Fails if why suggestions are paused is not said in the plugins' words, or an unknown

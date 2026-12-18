@@ -117,8 +117,8 @@ function saidBy(s: Suggestion): string {
   return s.said_by === "mixed" ? `(said by ${s.said_by_person} and the assistant)` : `(said by ${s.said_by_person})`;
 }
 
-function codeWords(code: string, s: Suggestion | undefined): string {
-  if (code === "not_permitted" && s?.type === "link")
+function codeWords(code: string, s: Suggestion): string {
+  if (code === "not_permitted" && s.type === "link")
     return s.relation === "supersedes" ? SUPERSEDE_NOT_PERMITTED : LINK_NOT_PERMITTED;
   return CODE_WORDS[code] ?? CODE_UNKNOWN;
 }
@@ -217,12 +217,17 @@ export function SuggestionsPanel() {
     [org, namespace, mine, reads],
   );
 
-  /** Reads the page after the list (`more`), or the first page in place of the list. */
+  /** Reads the page after the list (`more`), or the first page in place of the list. Only a
+   *  decision reads the first page again, so that read is fresh: a replica that has not seen
+   *  the decision would list what it decided. */
   const read = async (more: boolean, cursor = "") => {
     const asked = mine;
     setReading(true);
     try {
-      const page = await listSuggestions({ org, namespace }, { mine, limit: PAGE, ...(more ? { cursor } : {}) });
+      const page = await listSuggestions(
+        { org, namespace },
+        { mine, limit: PAGE, fresh: !more, ...(more ? { cursor } : {}) },
+      );
       if (mineNow.current !== asked) return;
       setLoaded((before) => loadedOf(page, more ? (before ?? undefined) : undefined));
       setUnread(null);
@@ -267,7 +272,7 @@ export function SuggestionsPanel() {
   /** Sends `sent` as one decision, at most `DECIDE_MAX` ids a call, then reads the list again
    *  and moves focus to `at`. A rejection holds with no time limit, so it asks first. */
   const decide = async (decision: "accept" | "reject", sent: Suggestion[], row: Row, at: FocusAt) => {
-    if (running || decideReason) return;
+    if (running || reading || decideReason) return;
     if (
       decision === "reject" &&
       !(await confirmAction({
@@ -282,31 +287,34 @@ export function SuggestionsPanel() {
     setNotApplied([]);
     setFailure("");
     const results: SuggestionDecided[] = [];
-    let failed: { error: unknown } | null = null;
-    for (let i = 0; i < sent.length && !failed; i += DECIDE_MAX) {
+    let why = "";
+    for (let i = 0; i < sent.length && !why; i += DECIDE_MAX) {
       try {
         results.push(...(await decideSuggestions({ org, namespace }, sent.slice(i, i + DECIDE_MAX), decision)));
       } catch (e) {
-        failed = { error: e };
+        // A replica a release behind, mid-upgrade, does not serve the op.
+        why = isOpAbsent(e) ? UNKNOWN : errorLine(e);
       }
     }
-    const of = new Map(sent.map((s) => [s.id, s]));
-    const left = results.filter((r) => !r.decided);
-    const words = left.map((r) => codeWords(r.code ?? "", of.get(r.id)));
-    setNotApplied(
-      left.map((r, i) => {
-        const s = of.get(r.id);
-        return s ? `${s.memory_key}: ${label(s)}: ${words[i]}` : `${r.id}: ${words[i]}`;
-      }),
+    const answered = new Map(results.map((r) => [r.id, r]));
+    const left = sent.flatMap((s) => {
+      const r = answered.get(s.id);
+      return r && !r.decided ? [{ s, words: codeWords(r.code ?? "", s) }] : [];
+    });
+    setNotApplied(left.map(({ s, words }) => `${s.memory_key}: ${label(s)}: ${words}`));
+    const line = resultLine(
+      decision,
+      results.filter((r) => r.decided).length,
+      left.map((l) => l.words),
     );
-    const done = new Set(results.filter((r) => r.decided).map((r) => r.id));
-    const line = resultLine(decision, done.size, words);
-    const why = failed ? errorLine(failed.error) : "";
     setFailure(why);
     announce(why ? `${line} ${why}` : line);
-    if (done.size > 0) reviewDecided();
-    // Until the list is read again, the decided ones leave at once.
-    setLoaded((before) => before && { ...before, items: before.items.filter((s) => !done.has(s.id)) });
+    // A decided id, and one the call found decided or wrote stale, leave the list and the
+    // count; one still pending stays in both.
+    const gone = new Set(results.filter((r) => r.state !== "pending").map((r) => r.id));
+    if (gone.size > 0) reviewDecided();
+    // Until the list is read again, they leave at once.
+    setLoaded((before) => before && { ...before, items: before.items.filter((s) => !gone.has(s.id)) });
     focusAt.current = at;
     await read(false);
     setRunning(null);
@@ -314,13 +322,14 @@ export function SuggestionsPanel() {
 
   if (absent) return <p className="m-0 text-sm text-text-muted">{UNKNOWN}</p>;
 
-  /** One decision's button, gated on the writer role and quiet while a decision runs. */
+  /** One decision's button, gated on the writer role and quiet while a decision or a read
+   *  runs: a decision's read of the first page would race a Load more. */
   const act = (text: string, name: string, onClick: () => void, focusTarget?: string) => (
     <Unavailable reason={decideReason}>
       <Button
         type="secondary"
         htmlType="button"
-        disabled={running !== null}
+        disabled={running !== null || reading}
         aria-label={name}
         data-focus-target={focusTarget}
         onClick={onClick}
@@ -449,7 +458,7 @@ export function SuggestionsPanel() {
           {unread && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="m-0 text-sm">
-                {NOT_READ} {errorLine(unread.error, { read: true })}
+                {isOpAbsent(unread.error) ? UNKNOWN : `${NOT_READ} ${errorLine(unread.error, { read: true })}`}
               </p>
               <Button
                 type="secondary"

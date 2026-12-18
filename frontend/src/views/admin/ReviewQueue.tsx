@@ -84,7 +84,7 @@ import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { forgetShared, shared } from "../../lib/sharedReads";
+import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
@@ -116,9 +116,11 @@ function sharedReviewCount(id: { org: string; namespace: string }, fresh = false
 
 /** The namespace's pending suggestions (`countSuggestions`), which the worklist does not
  *  count, once per 25 s for every asker. Its key starts as the worklist's does, so the
- *  decision that forgets those counts (`invalidateReviewWork`) forgets it too. */
+ *  decision that forgets those counts (`invalidateReviewWork`) forgets it too, and the
+ *  first count after it is fresh, as theirs is. */
 function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number> {
-  return shared(`review_work:suggestions:${id.org}/${id.namespace}`, 25_000, () => countSuggestions(id));
+  const key = `review_work:suggestions:${id.org}/${id.namespace}`;
+  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
 }
 
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));

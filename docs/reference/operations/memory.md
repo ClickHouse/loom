@@ -2877,6 +2877,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `memory_keys` | `list[str]` | *(computed)* | Only suggestions naming one of these keys at either end; empty (the default) filters no key. |
 | `workstream` | `str` | `''` | Only suggestions from captures on this workstream (the value of their `work:` tag); "" (the default) lists every workstream. |
 | `count_only` | `bool` | `False` | Answer `total` and `paused_reason` alone, with no suggestion read; default false. |
+| `fresh` | `bool` | `False` | Read with sequential consistency, so a list or count asked right after a decision holds it on whichever replica answers, as the dashboard asks after its own; default false. |
 | `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
 

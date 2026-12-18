@@ -2894,13 +2894,13 @@ counts come from one `namespace.worklist` read with `count_only`, the read the r
 badge sums, made again after each decision taken in the Review queue, a draft review or
 a skill's page with `fresh`, so the count holds that decision. The worklist does not
 count suggestions: the page reads their count with `memory.suggestions` and `count_only`,
-again after each decision, and the rail's badge leaves them out. Conflicts are counted as
-a person decides them: two memories that are flagged against each other are one
-conflict, not two. A queue whose count could not be read, was cut short before it found
-any, or whose kind a server a release behind does not know, shows with no count, unless
-the caller's role is known not to read it, and the page opens on it only when no queue
-has a count above 0. A queue of kinds the caller's role is not shown has no tab, and
-where the role reads a queue it does not decide, a line under the tabs names who does
+again after each decision with `fresh`, and the rail's badge leaves them out. Conflicts
+are counted as a person decides them: two memories that are flagged against each other
+are one conflict, not two. A queue whose count could not be read, was cut short before it
+found any, or whose kind a server a release behind does not know, shows with no count,
+unless the caller's role is known not to read it, and the page opens on it only when no
+queue has a count above 0. A queue of kinds the caller's role is not shown has no tab,
+and where the role reads a queue it does not decide, a line under the tabs names who does
 ("An admin of team decides these."), or who decides the rest where the role decides some
 of it: a writer its own captured sessions' proposals, an opener its correction, a
 participant a meeting's decisions ("An admin of team decides the rest."). The strip
