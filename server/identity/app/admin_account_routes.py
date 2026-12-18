@@ -175,8 +175,8 @@ async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
         "linked": {"org": input.org, "namespace": input.namespace},
         "was": was,
         "carried_revoked": carried,
-        # `was` is another account's verified email: its grants stay that
-        # account's, and `carried_revoked` names the ones capped for this one.
+        # `was` names another account (its verified email) or another principal: its
+        # grants stay theirs, and `carried_revoked` names the ones capped for this one.
         "elsewhere": elsewhere,
     }
 
