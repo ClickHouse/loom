@@ -301,6 +301,9 @@ def test_a_requested_run_proposes_under_the_postgres_authority(
         "copy_rule": "runbooks@1",
         "content_sha256": source["content_sha256"],
     }
+    # Its owner reads the source and is told it.
+    [mine] = ok(control_plane_url, rule.alice, "memory.proposals", rule.scope)["proposals"]
+    assert (mine["copied_from"], mine["copy_rule"]) == (rule.source, "runbooks@1")
     read = {"org": rule.org, "memory_id": written["target_memory_id"]}
     held = ok(control_plane_url, rule.bob, "memory.get_by_id", read)
     kept = ("found", "namespace", "memory_key", "actor", "source_class", "verified_by")
@@ -389,13 +392,30 @@ def test_a_person_who_is_not_the_owner_is_still_refused(
     manual = rule.ran(rule.alice, revision=1)
     assert (manual["applied"], manual["outcome"], manual["source_counts"]) == (1, None, "served")
     [owners] = rule.runs()
-    assert (owners["trigger"], owners["outcome"], owners["applied"]) == ("manual", "ran", 1)
+    started, finished = owners["started_at"], owners["finished_at"]
+    assert started <= finished
+    assert owners == {
+        "org": rule.org,
+        "namespace": rule.team,
+        "rule_id": "runbooks",
+        "from_namespace": rule.source,
+        "revision": 1,
+        "trigger": "manual",
+        "started_at": started,
+        "finished_at": finished,
+        "outcome": "ran",
+        "reason": "",
+        "applied": 1,
+        "failed": 0,
+        "pending": 1,
+        "version": owners["version"],
+    }
     [(actor, subject)] = rule.run_rows()
     assert (actor, subject["trigger"]) == ("alice", "manual")
     # The owner's run is the rule's last: nothing runs before one interval after it.
     held = rule.copies()
     detail = _detail(rule.request(rule.reader), 409, "PRECONDITION_FAILED")
-    assert utc(detail["next_due"]) == utc(owners["started_at"]) + timedelta(hours=24)
+    assert utc(detail["next_due"]) == utc(started) + timedelta(hours=24)
     assert (rule.runs(), rule.copies()) == ([owners], held)
 
 

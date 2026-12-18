@@ -134,7 +134,8 @@ def test_forker_cannot_publish_the_fork(pair: _Pair, ch_client: Any) -> None:
     sha = manifest_sha(files)
     assert original["content_sha256"] == sha
     forker = pair.token("ada@example.test", "admin", pair.both)
-    # Where the rule is off, an administrator publishes their own draft.
+    # On before the fork: where the rule is off, an administrator publishes their own
+    # draft and the fork's hint says so.
     require_independent_review(ch_client, pair.org, pair.target)
 
     forked = pair.fork(forker, note="for the apps team")

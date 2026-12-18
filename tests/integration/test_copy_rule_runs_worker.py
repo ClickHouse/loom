@@ -520,6 +520,9 @@ async def test_a_scheduled_pass_proposes_under_the_postgres_authority(
         "copy_rule": "runbooks@1",
         "content_sha256": source["content_sha256"],
     }
+    # Its owner reads the source and is told it.
+    [mine] = ok(control_plane_url, rule.alice, "memory.proposals", rule.scope)["proposals"]
+    assert (mine["copied_from"], mine["copy_rule"]) == (rule.source, "runbooks@1")
     [stored] = rule.runs()
     assert (stored["outcome"], stored["trigger"], stored["applied"], stored["pending"]) == (
         "ran",
