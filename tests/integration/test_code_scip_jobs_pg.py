@@ -773,6 +773,17 @@ async def test_parts_of_another_commit_than_the_job_names_fail_the_batch_applyin
     assert "bbbbbbbbbbbb" in status.error
 
 
+async def test_a_batch_whose_job_names_no_commit_fails_applying_nothing(ch: _ClickHouse) -> None:
+    """An upload may name no commit (`code.scip_ingest` takes an empty `commit_sha`), and
+    the batch's move would then clear its tier's watermark: it fails, naming that."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA, commit="")
+    assert (await _apply_pass()).batches_failed == 1
+    assert ch.states == []
+    status = await _status(batch)
+    assert status.status == "failed" and "names no commit_sha" in status.error, status.error
+
+
 async def test_a_batch_whose_order_cannot_be_read_runs_again_until_the_cap(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
 ) -> None:

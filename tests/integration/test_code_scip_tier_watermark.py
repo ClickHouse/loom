@@ -2541,7 +2541,7 @@ async def test_a_late_batch_applies_the_files_no_later_build_wrote(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("record", ["replaced", "kept"])
+@pytest.mark.parametrize("record", ["replaced", "kept", "unread"])
 async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_polled_commit(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, record: str
 ) -> None:
@@ -2550,7 +2550,8 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
     pending batch again. The parts are bound to the polled commit: none of `C1`'s files
     is written as `C2`'s and the watermark does not move. Where the upload's record of
     `C1` has landed too, the batch stays pending, and the next pass applies `C1`'s delta at
-    `C1`; where the record still names `C2`, the batch is recorded failed."""
+    `C1`; where the record still names `C2`, the batch is recorded failed, and where it
+    cannot be read again, the batch stays pending."""
     org, ns = unique_org("scip-ts-rebound"), "code-ts-rebound"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
@@ -2569,13 +2570,22 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
             await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
         return await read(self, *args)
 
+    async def unread(*_args: Any, **_kw: Any) -> None:
+        raise BackendUnavailableError("the record's read did not answer")
+
     result = scip_apply.CodeScipApplyResult()
     with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
         patch.setattr(CodeRepo, "scip_parts", replaced)
+        if record == "unread":
+            patch.setattr(CodeRepo, "get_scip_batch", unread)
         await scip_apply._run(result)
     assert await _names(repo, org, ns, TS) == set()
     assert await repo.get_state(org, ns, "scip_commit_ts") == ""
     status = await repo.get_scip_batch(org, ns, batch) or {}
+    if record == "unread":
+        assert (result.batches_held, result.batches_failed) == (1, 0)
+        assert status.get("status") == "pending"
+        return
     if record == "kept":
         assert result.batches_failed == 1
         assert status.get("status") == "failed"
@@ -3009,3 +3019,103 @@ async def test_a_late_batch_whose_read_of_the_later_rows_fails_waits(
     assert (await repo.get_scip_batch(org, ns, late) or {}).get("status") == "applied"
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_record_names_no_commit_is_refused_and_moves_nothing(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upload's record may name no commit (`code.scip_ingest` takes an empty
+    `commit_sha`), and the batch's move would then clear its tier's watermark: the batch
+    is recorded failed, naming that, and writes no row."""
+    org, ns = unique_org("scip-ts-uncommitted"), "code-ts-uncommitted"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
+    await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=C1, files=[_symbol_file(TS, "a")]),
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    delta = ScipDelta(commit=C2, files=[_symbol_file(TS, "b")])
+    payload = delta.model_dump_json()
+    batch = uuid.uuid4().hex
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
+    await repo.upsert_scip_batch(
+        org, ns, batch, commit_sha="", total_parts=1, producer="scip-typescript"
+    )
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org):
+        await scip_apply._run(result)
+    assert result.batches_failed == 1
+    status = await repo.get_scip_batch(org, ns, batch) or {}
+    assert status.get("status") == "failed"
+    assert "names no commit_sha" in str(status.get("error"))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C1
+    assert await _names(repo, org, ns, TS) == {"a"}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_base_no_mirror_here_holds_marks_no_window_and_applies(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The watermark is at `base` and a batch of `b` names a base the mirror here does not
+    hold: nothing reads the window between, the batch marks none of it, logged, and
+    applies."""
+    git_dir, c, _blobs = _history(tmp_path, [TS, "web/b.ts"])
+    org, ns = unique_org("scip-ts-unheld-base"), "code-ts-unheld-base"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, "web/b.ts"], _ago(180))
+    seeded = ScipDelta(
+        commit=c["base"], files=[_symbol_file(TS, "app"), _symbol_file("web/b.ts", "b")]
+    )
+    await _stage(repo, org, ns, seeded, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    later = ScipDelta(commit=c["b"], base="e" * 40, files=[_symbol_file("web/b.ts", "b.b")])
+    batch = await _stage(repo, org, ns, later, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+
+
+@pytest.mark.asyncio
+async def test_an_apply_whose_move_did_not_follow_leaves_every_file_it_listed_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch's first attempt lists `web/app.ts`, whose rows it finds unchanged, and its
+    move is held. The file holds a row of the attempt's commit, written again
+    (`_apply_file`), so the attempt of other parts under the same ID that moves the
+    watermark marks it stale, as it marks every file the first may have written."""
+    org, ns = unique_org("scip-ts-unmoved-same"), "code-ts-unmoved-same"
+    other = "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
+    await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=C1, files=[_symbol_file(TS, "app")]),
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    first = ScipDelta(commit=C2, files=[_symbol_file(TS, "app")])
+    batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+
+    async def held(*_args: Any, **_kw: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", held)
+        await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C1
+    second = ScipDelta(commit=C2, files=[_symbol_file(other, "b")])
+    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
+    await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C2
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}

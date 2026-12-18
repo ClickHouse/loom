@@ -2839,10 +2839,10 @@ watermark is no full commit id or where no mirror here holds the three commits (
 logged at info); one whose read of that window fails waits as above. Where a late
 batch's move kept a later commit, a file that commit's build wrote is read against that
 commit's bytes. A batch writes, retires and marks only the files of the tier it applies
-for, the one its producer names, or the C++ tier for a producer that names none. On a host whose mirror holds the batch's commit, a deletion of
-a file whose fast-tier row that commit did not compile, as when a later commit restored
-it, keeps the file's rows, marked stale at the batch's commit, until a build that compiled
-its bytes applies it. Parts sent again under a pending batch's ID make another batch to
+for, the one its producer names, or the C++ tier for a producer that names none. On a
+host whose mirror holds the batch's commit, a deletion of a file whose fast-tier row that
+commit did not compile, as when a later commit restored it, keeps the file's rows, marked
+stale at the batch's commit, until a build that compiled its bytes applies it. Parts sent again under a pending batch's ID make another batch to
 the apply: before it applies them, it marks stale the files an earlier attempt of the
 batch wrote. Parts that are a delta of another commit than the batch's record names apply
 nothing: the batch stays pending when the record has moved on to that commit, as the
@@ -2909,7 +2909,7 @@ tier applies it. Until a claim or a batch marks them, and while an apply the key
 under way, its files read stale: each file of the tier with a compiler row written or
 removed, or a mark of the tier ended, since the key named that attempt of the apply,
 from a minute before. That is every file the apply listed, as one that finds a file's
-rows unchanged writes one of them again at its commit (below), so after a full run whose
+rows unchanged writes one of them again at its commit (above), so after a full run whose
 move did not follow, the whole tier reads stale until a delta applies each file. A file
 another build wrote since is marked too, and every
 mark stands under a later move until a delta that applies the file ends it. A later batch

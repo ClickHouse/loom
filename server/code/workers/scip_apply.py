@@ -284,7 +284,7 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     short, full = sorted((named, commit), key=len)
     if not (short and full.startswith(short)):  # either may be an abbreviated id
         raise PartsOfAnotherCommit(
-            f"the batch's parts are a delta of {delta.commit[:12]}, not of the commit its"
+            f"the batch's parts are a delta of {named[:12] or 'none'}, not of the commit its"
             f" record names, {commit[:12]}"
         )
     delta.commit = full  # lower-cased, and whole where either spelling is
