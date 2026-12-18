@@ -8518,8 +8518,10 @@ before.
      both builds serve such a call is decided by one replica and refused by another, and
      a retry may land on either. The dashboard reads the rule and N's `self_publish`: a
      replica of N-1 that refuses an acceptance the dashboard offered is shown as a
-     namespace that requires independent review, and so is a skill draft an administrator
-     saved part of, which N-1 answers with no `self_publish`. N-1 does not know `dry_run`
+     namespace that requires independent review. A skill's page reads the rule from
+     `namespace.get`, which both builds answer, so it offers an administrator the publish
+     of a revision they saved part of where the rule is off, and a replica of N-1 refuses
+     that publish with 403. N-1 does not know `dry_run`
      and makes the decision a dry run asks it to judge. The Python SDK raises `NotAppliedError` on
      that answer (`skill.decide` in `APPLIED_FIELDS`), and `loom skill publish`,
      `reject` and `archive` without `--apply` say that a server of an older build made
