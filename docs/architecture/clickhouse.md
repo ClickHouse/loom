@@ -2632,9 +2632,9 @@ versions.
   are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
   Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
 - **Upstream budgets** (`loom.upstream_budgets_km`, KeeperMap) hold one key per budget
-  under the ClickHouse authority. A write is an `ALTER … UPDATE` under strict mode,
-  conditioned on the fencing token the writer read, then a read of the key for the write's
-  grant id, since the UPDATE reports no row count: a Keeper operation, not a MergeTree
+  under the ClickHouse authority. A write is an `ALTER … UPDATE` of the key under strict
+  mode whose `throwIf` raises unless the key still holds the fencing token the writer
+  read, so the statement answers whether it landed: a Keeper operation, not a MergeTree
   mutation. An org's deletion drops the org's keys. Under the Postgres authority the
   budgets are `loom.upstream_budgets` rows, and no statement reaches the KeeperMap
   ([upstream budgets](upstream-budgets.md)).

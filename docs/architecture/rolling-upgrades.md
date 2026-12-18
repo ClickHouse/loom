@@ -9737,7 +9737,9 @@ those tables in ClickHouse as before.
        wrote, and a restart loses no pause or learned rate.
      - The state's JSON (the KeeperMap `state` and the Postgres `shares`, `holds` and
        `throttled`) is read tolerantly: an unknown key is ignored and a value of the wrong
-       type reads as unset, so a later build may add a key.
+       type reads as unset. Every write rewrites the whole state with the keys its build
+       knows, so a key a later build adds must read as unset whenever an earlier build has
+       written the budget since.
 
      A rollback leaves both tables unread. `tests/unit/test_gcra.py` and
      `tests/unit/test_upstream_budget.py` check N's side, and

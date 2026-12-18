@@ -2,8 +2,10 @@
 database of each test's own (LOOM_PG_DSN), and KeeperMap keys under the ClickHouse authority
 (LOOM_CH_HOST). A budget outlives the process that wrote it, method classes draw apart, a
 pause refuses every draw and the learned rate climbs back a step a clean window, two
-principals share the rate, and processes drawing at three times the rate together never
-pass it (server/core/upstream_budget.py, docs/architecture/upstream-budgets.md)."""
+principals share the rate, and processes drawing at three times the rate together draw it
+and never pass it (server/core/upstream_budget.py, docs/architecture/upstream-budgets.md).
+The KeeperMap cases run in the ClickHouse integration job alone: the Postgres job's run
+(LOOM_STORAGE_AUTHORITY=postgres) takes the Postgres ones."""
 
 from __future__ import annotations
 
@@ -44,6 +46,8 @@ async def store_env(
                 await pg.close_pool()
         return
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    if os.environ.get("LOOM_STORAGE_AUTHORITY") == "postgres":
+        pytest.skip("the ClickHouse integration job runs the KeeperMap store's cases")
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     client = ch.get_client()
     await client.connect()
@@ -58,8 +62,9 @@ def _key(method_class: str = "search") -> BudgetKey:
 
 
 async def _state(key: BudgetKey) -> upstream_budget.BudgetState:
-    found = await upstream_budget.states_for(key.org, [(key.credential_id, key.upstream)])
-    [state] = [s for s in found[(key.credential_id, key.upstream)] if s.key == key]
+    named = [(key.credential_id, key.upstream, key.method_class)]
+    [state] = (await upstream_budget.states_for(key.org, named))[(key.credential_id, key.upstream)]
+    assert state.key == key
     return state
 
 
@@ -143,14 +148,14 @@ async def test_pause_then_additive_recovery(
 
 @pytest.mark.slow
 async def test_two_classes_fair_share(store_env: dict[str, str]) -> None:
-    # A KeeperMap grant is three Keeper round trips, and two writers of one key conflict
-    # (docs/architecture/upstream-budgets.md), so its case shares a lower rate.
-    rate = 10.0 if store_env["LOOM_STORAGE_AUTHORITY"] == "postgres" else 4.0
+    rate = 10.0
     key, limit = _key(), Declared(rate)
     grants: dict[str, list[float]] = {"live:a": [], "sync": []}
     end = time.time() + 120.0
 
     async def offer(principal: str, cls: Any) -> None:
+        # At most 30 draws a second: a draw that took longer is followed by the next at once.
+        due = time.monotonic()
         while time.time() < end:
             try:
                 got = await upstream_budget.acquire(
@@ -160,7 +165,9 @@ async def test_two_classes_fair_share(store_env: dict[str, str]) -> None:
                 got = None
             if isinstance(got, Grant):
                 grants[principal].append(got.at.timestamp())
-            await asyncio.sleep(1 / 30)
+            now = time.monotonic()
+            due = max(due + 1 / 30, now)
+            await asyncio.sleep(due - now)
 
     await asyncio.gather(offer("live:a", "live"), offer("sync", "sync"))
     start = min(min(ts) for ts in grants.values())
@@ -182,4 +189,8 @@ async def test_gcra_replay_holds(store_env: dict[str, str]) -> None:
     rate, burst = 10.0, 10
     for window_s in (1.0, 10.0, 60.0):
         assert result.most_in(window_s) <= rate * window_s + burst, (window_s, result.windows())
-    assert result.grants and len(result.arrivals) == len(result.grants)
+    # The fleet draws the budget, not just under it: nearly the whole rate over the minute,
+    # with the store answering all but a rare draw.
+    assert len(result.grants) >= 0.9 * rate * plan.seconds, result.windows(10.0)
+    assert result.unavailable <= len(result.grants) // 100, result.unavailable
+    assert len(result.arrivals) == len(result.grants)

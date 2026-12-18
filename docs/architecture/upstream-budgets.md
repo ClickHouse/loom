@@ -44,7 +44,7 @@ The budget's rate is the lowest limit it knows:
 | `reserve`    | a `Reservation`: a share of the rate a remote holder paces its own calls at, until its `until`; a renewal by the same holder replaces it                  |
 | `release`    | nothing: drops a holder's reservation, one attempt, never raised                                                                                          |
 | `report`     | what an upstream answer taught the budget: a throttle, a pause or a limit in its headers                                                                  |
-| `states_for` | the budgets under each (credential, upstream) pair of an org, as a surface shows them: rate, declared and learned rate, pause, throttles of 24 hours      |
+| `states_for` | an org's named budgets, each a point read of its (credential, upstream, method class): rate, declared and learned rate, pause, throttles of 24 hours      |
 
 ## Where a budget lives
 
@@ -66,14 +66,19 @@ What a draw costs:
   whose commit waits for the synchronous standbys. Draws on one key serialize on that
   row, so a key admits at most about one grant per commit latency, and concurrent draws
   on it retry their conflicts.
-- **KeeperMap.** A grant is a read, an `ALTER UPDATE` and a read-back, each a Keeper
-  round trip. It costs about 15 to 20 ms of ClickHouse CPU, most of it the
+- **KeeperMap.** A grant is two statements on one key, a read and an `ALTER UPDATE`,
+  each a Keeper round trip. It costs about 9 ms of ClickHouse CPU, two thirds of it the
   `ALTER UPDATE`: the sum of `ProfileEvents['OSCPUVirtualTimeMicroseconds']` over the
   statements tagged `upstream_budget.acquire` in `system.query_log`, divided by the
-  grants, while `tests/integration/test_upstream_budget_stores.py` runs. Concurrent
-  draws on one key conflict and run the statements again, so a key's grants a second
-  are bounded by those round trips: on one test machine, eight concurrent drawers on
-  one key were granted about a tenth as many calls a second as from Postgres.
+  grants, while `tests/integration/test_upstream_budget_stores.py` runs. Draws on one key
+  serialize on those two statements, three Keeper requests (the read, and the update's
+  own read and write), and concurrent draws retry their conflicts, so a key's grants a
+  second follow Keeper's request latency: on one loaded test machine whose Keeper
+  answered in 32 ms on average, one drawer was granted about 5 calls a second and two to
+  eight drawers about 7.5 together, against about 85 and 250 to 300 a second from
+  Postgres. A Keeper that answers in a few milliseconds admits tens of calls a second on
+  a key, and a budget whose rate is above its key's ceiling grants less than its rate,
+  never more.
 
 ## The decision
 
@@ -95,9 +100,10 @@ answer and the state to write out.
   other reservations leave, within its principal's share while another principal is
   active. A reservation lasts `LOOM_UPSTREAM_BUDGET_LEASE_SECONDS` unless renewed; during
   a pause, or past 64 holders, it grants 0.
-- **Learned rate.** A throttle halves the learned rate, at most once a second and never
-  below 5% of the cap. Each clean 60 s window after it adds one step of 5% of the cap, at
-  least one call a second; back at the cap the learned rate is unset again.
+- **Learned rate.** A throttle halves the rate in force, at most once a second and never
+  below 5% of the cap. A grant or a reservation outside a pause that comes after a clean
+  60 s window adds one step of 5% of the cap, at least one call a second, and starts the
+  next window; back at the cap the learned rate is unset again.
 - **Pauses.** A throttle's `Retry-After` (seconds, or an HTTP date read against the
   answer's `Date`) pauses the budget, at most an hour, and so does an answer that says no
   calls remain until its reset. A pause refuses every draw whatever the rate.
@@ -110,9 +116,12 @@ answer and the state to write out.
 
 A write is a compare-and-set on the row's `fencing_token`: it lands only on the token it
 read. In Postgres it is an `UPDATE … WHERE fencing_token = $n`; in KeeperMap an
-`ALTER UPDATE` under `keeper_map_strict_mode = 1`, which reports no row count, so the
-writer reads the key back for its grant id among the last 32. The first write of a key is
-an insert, of which one of two concurrent writers lands.
+`ALTER UPDATE` under `keeper_map_strict_mode = 1` whose `throwIf` raises when the key's
+token moved before the update read it, while strict mode's version check raises when it
+moved between that read and the Keeper write. Either way the statement answers whether it
+landed. The first write of a key is an insert, of which one of two concurrent writers
+lands. A write the driver sends again after it landed reads as a conflict, so the budget
+counts a grant nobody uses: a lost answer can only grant less.
 
 - A grant, a reservation and an observation that changes the state write durably: in
   Postgres the transaction keeps `synchronous_commit` on, so a grant survives a primary's
@@ -130,9 +139,11 @@ A store that fails or does not answer within a second refuses: `acquire`, `reser
 `states_for` raise `Unavailable`, which answers 503 `BACKEND_UNAVAILABLE`, and no upstream
 call is made. A caller's own deadline (`within_s`) shortens the wait, and none left sends
 no statement. `release` and `report` never raise: an unreleased reservation ends at its
-own `until`, and an unwritten observation costs only what it would have taught. The log
-line of a refusal names the call, the store, the upstream and the method class, never the
-credential's id.
+own `until`, and an unwritten observation costs only what it would have taught: it counts
+in `STATS["unwritten_reports"]` alone, apart from the draws' `contended` and
+`unavailable`. The log line of a refusal names the call, the store, the upstream and the
+method class, never the credential's id. Each call tags its ClickHouse statements
+`upstream_budget.<call>` for its own duration and leaves its caller's tag in place.
 
 ## Rolling upgrades and erasure
 
@@ -141,13 +152,19 @@ builds N-1 and N serve side by side with nothing replica-wide outside those stor
 as written ([rolling upgrades](rolling-upgrades.md)). Both tables belong to the build that
 draws from them: a build that does not draw keeps its own pacing, and its calls reach the
 budget only through the headers the drawing build sees. A rollback leaves the tables
-unread. A state's unknown JSON keys are ignored on read, so a later build may add keys.
+unread. A state's unknown JSON keys are ignored on read, and every write rewrites the
+state with the keys its build knows, so a key a later build adds must read as unset
+whenever an earlier build has written the budget since. Budgets start empty at the switch
+from the ClickHouse authority to the Postgres one: nothing copies the KeeperMap keys, which
+stay unread until their org's deletion.
 
 The rows hold ids, rates and times, never memory content
 ([storage layout](storage-layout.md)). An org deletion deletes the org's Postgres rows by
 key prefix and its KeeperMap keys by their `org` column. A token subject appears only as
-a share's key, which leaves the row two leases after its last draw. A removed source's
-budgets stay until the org is deleted; a credential used again reads them as its state.
+a share's key or a hold's principal: every write of the key drops a principal idle for
+two leases, and a key nobody writes again keeps it until the org's deletion. A removed
+source's budgets stay until the org is deleted; a credential used again reads them as its
+state.
 
 ## Settings
 

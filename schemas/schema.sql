@@ -6678,7 +6678,6 @@ CREATE TABLE IF NOT EXISTS loom.upstream_budgets_km
     `method_class` String,
     `fencing_token` UInt64,
     `state` String,
-    `grants` Array(String),
     `updated_at` DateTime64(3)
 )
 ENGINE = KeeperMap('/loom/upstream_budgets')

@@ -23,7 +23,6 @@ DenyReason = Literal["paused", "rate_limited", "contended"]
 
 MAX_SHARES = 64  # not a setting: bounds the row; idle shares leave first
 MAX_HOLDS = 64  # not a setting: bounds the row; a reserve past it grants 0
-GRANT_RING = 32  # not a setting: the grant ids a KeeperMap key keeps for its read-back
 AIMD_WINDOW_S = 60.0  # not a setting: the clean window before one additive step
 MAX_PAUSE_S = 3600.0  # not a setting: the longest pause one upstream answer can set
 MIN_WAIT_S = 0.005  # not a setting: the shortest retry a refusal names
@@ -165,6 +164,16 @@ def _active(
     return active
 
 
+def _kept_shares(
+    shares: Mapping[str, Share], holds: Mapping[str, Hold], now: float, policy: Policy
+) -> dict[str, Share]:
+    """`shares` less those idle for two leases whose principal holds no live reservation:
+    every write drops them, so a principal leaves the row at the key's next write."""
+    horizon = 2 * policy.lease_s
+    holding = {h.principal for h in holds.values()}
+    return {p: s for p, s in shares.items() if now - s.seen <= horizon or p in holding}
+
+
 def _put_share(
     shares: Mapping[str, Share],
     holds: Mapping[str, Hold],
@@ -173,15 +182,10 @@ def _put_share(
     now: float,
     policy: Policy,
 ) -> dict[str, Share]:
-    """`shares` with `principal`'s replaced, less those idle for two leases with no live
-    hold, and past `MAX_SHARES` less the least recently seen."""
-    horizon = 2 * policy.lease_s
-    holding = {h.principal for h in holds.values()}
-    kept = {
-        p: s
-        for p, s in shares.items()
-        if p != principal and (now - s.seen <= horizon or p in holding)
-    }
+    """`shares` with `principal`'s replaced, less the idle ones, and past `MAX_SHARES` less
+    the least recently seen."""
+    kept = _kept_shares(shares, holds, now, policy)
+    kept.pop(principal, None)
     if len(kept) >= MAX_SHARES:
         for p in sorted(kept, key=lambda p: kept[p].seen)[: len(kept) - MAX_SHARES + 1]:
             del kept[p]
@@ -197,14 +201,13 @@ def _seen(state: State, caller: Caller, now: float, policy: Policy) -> State | N
         return None
     share = Share(caller.weight, caller.cls, now, me.tat if me else now)
     holds = _live(state.holds, now)
-    return replace(
-        state, shares=_put_share(state.shares, holds, caller.principal, share, now, policy)
-    )
+    shares = _put_share(state.shares, holds, caller.principal, share, now, policy)
+    return replace(state, holds=holds, shares=shares)
 
 
 def _additive_step(state: State, now: float, policy: Policy) -> State:
-    """One additive step of the learned rate after a clean window; back at the cap it is
-    None again."""
+    """One additive step of the learned rate after a clean window, taken by a grant or a
+    reservation; back at the cap it is None again."""
     if state.learned_rps is None or now - state.clean_since < AIMD_WINDOW_S:
         return state
     c = cap(state, policy)
@@ -267,13 +270,16 @@ def reserve(
     """A remote holder's reservation: up to `want_rps` of the rate the other holds leave,
     within the caller's weighted share while another principal is active. Its calls are
     paced by the holder, not drawn here. A renewal by the same holder replaces its hold;
-    during a pause, or past `MAX_HOLDS` holders, it grants 0. Answers (rps, until, state)."""
+    during a pause, or past `MAX_HOLDS` holders, it grants 0. Outside a pause it steps the
+    learned rate as a grant does, so a budget only holders draw recovers from a throttle.
+    Answers (rps, until, state)."""
     holds = {k: h for k, h in _live(state.holds, now).items() if k != holder}
     me = state.shares.get(caller.principal)
     share = Share(caller.weight, caller.cls, now, me.tat if me else now)
     shares = _put_share(state.shares, holds, caller.principal, share, now, policy)
     if now < state.paused_until:
         return 0.0, state.paused_until, replace(state, holds=holds, shares=shares)
+    state = _additive_step(state, now, policy)
     if len(holds) >= MAX_HOLDS:
         return 0.0, now + policy.lease_s, replace(state, holds=holds, shares=shares)
     r = rate(state, policy)
@@ -290,20 +296,21 @@ def reserve(
     return rps, until, new
 
 
-def release(state: State, holder: str, now: float) -> State | None:
+def release(state: State, holder: str, now: float, policy: Policy) -> State | None:
     """The state without `holder`'s hold; None when it holds none."""
     if holder not in state.holds:
         return None
-    return replace(state, holds={k: h for k, h in _live(state.holds, now).items() if k != holder})
+    holds = {k: h for k, h in _live(state.holds, now).items() if k != holder}
+    return replace(state, holds=holds, shares=_kept_shares(state.shares, holds, now, policy))
 
 
 def observe(state: State, obs: Observation, now: float, policy: Policy) -> State | None:
     """What an upstream answer teaches the budget; None when it changes nothing.
 
     A limit in the headers sets `header_rps`. A throttle counts toward the last 24 hours,
-    restarts the clean window and halves the learned rate, at most once a second and never
-    below `FLOOR_SHARE` of the cap; its Retry-After pauses the budget. No calls remaining
-    pauses it until the reset."""
+    restarts the clean window and halves the rate, at most once a second and never below
+    `FLOOR_SHARE` of the cap; its Retry-After pauses the budget. No calls remaining pauses
+    it until the reset."""
     new = state
     if obs.limit_rps is not None and obs.limit_rps > 0 and obs.limit_rps != state.header_rps:
         new = replace(new, header_rps=obs.limit_rps)
@@ -314,7 +321,7 @@ def observe(state: State, obs: Observation, now: float, policy: Policy) -> State
         new = replace(new, throttled=tuple(sorted(counts.items())), clean_since=now)
         if now - new.last_decrease >= DECREASE_GAP_S:
             c = cap(new, policy)
-            learned = max((new.learned_rps or rate(new, policy)) / 2, FLOOR_SHARE * c)
+            learned = max(rate(new, policy) / 2, FLOOR_SHARE * c)
             new = replace(new, learned_rps=learned, last_decrease=now)
         if obs.retry_after_s is not None:
             until = now + min(obs.retry_after_s, MAX_PAUSE_S)
@@ -322,7 +329,10 @@ def observe(state: State, obs: Observation, now: float, policy: Policy) -> State
     if obs.remaining == 0 and obs.reset_s is not None and obs.reset_s > 0:
         until = now + min(obs.reset_s, MAX_PAUSE_S)
         new = replace(new, paused_until=max(new.paused_until, until))
-    return None if new == state else new
+    if new == state:
+        return None
+    holds = _live(new.holds, now)
+    return replace(new, holds=holds, shares=_kept_shares(new.shares, holds, now, policy))
 
 
 def _number(value: str | None) -> float | None:
@@ -575,8 +585,9 @@ def _throttled_in(v: Any) -> tuple[tuple[int, int], ...]:
 
 def from_json(token: int, data: Any) -> State:
     """`to_json`'s state back, at `token`. A field of the wrong type reads as `EMPTY`'s, a
-    malformed share, hold or count is left out, and an unknown key is ignored, so a later
-    build may add one."""
+    malformed share, hold or count is left out, and an unknown key is ignored: `to_json`
+    writes only the keys this build knows, so a key a later build adds reads as unset
+    once this build has written the state."""
     if not isinstance(data, Mapping):
         return replace(EMPTY, fencing_token=token)
     return State(

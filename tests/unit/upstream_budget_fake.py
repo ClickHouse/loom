@@ -55,15 +55,10 @@ class FakeBudgets:
         return True
 
     async def scan(
-        self, org: str, prefixes: Sequence[tuple[str, str]]
+        self, org: str, keys: Sequence[BudgetKey]
     ) -> list[tuple[BudgetKey, gcra.State, float]]:
         self._check()
-        wanted = set(prefixes)
-        return [
-            (key, state, self.now)
-            for key, state in self.rows.items()
-            if key.org == org and (key.credential_id, key.upstream) in wanted
-        ]
+        return [(key, self.rows[key], self.now) for key in keys if key in self.rows]
 
     def advance(self, seconds: float) -> None:
         self.now += seconds

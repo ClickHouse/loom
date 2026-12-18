@@ -1,9 +1,9 @@
 -- The upstream budgets under the ClickHouse authority: one KeeperMap key per (org,
 -- credential, upstream, method class), the state every process draws from
 -- (server/core/upstream_budget.py, docs/architecture/upstream-budgets.md). A write is an
--- ALTER UPDATE under keeper_map_strict_mode = 1 on the fencing token it read, then a read
--- of the key for its grant id, since the UPDATE reports no row count. Ids, rates and times:
--- no memory content. Under the Postgres authority the budgets are rows of Postgres
+-- ALTER UPDATE under keeper_map_strict_mode = 1 that raises unless the key still holds the
+-- fencing token it read, so it answers whether it landed. Ids, rates and times: no memory
+-- content. Under the Postgres authority the budgets are rows of Postgres
 -- loom.upstream_budgets, and no statement reaches this table.
 CREATE TABLE IF NOT EXISTS loom.upstream_budgets_km
 (
@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS loom.upstream_budgets_km
     `method_class` String,
     `fencing_token` UInt64,
     `state` String,                 -- the budget's state as JSON, the Postgres columns' names and times
-    `grants` Array(String),         -- the last 32 grant ids, which the read-back looks for
     `updated_at` DateTime64(3)
 )
 ENGINE = KeeperMap('/loom/upstream_budgets')

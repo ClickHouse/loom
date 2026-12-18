@@ -9,7 +9,8 @@ the new state by a compare-and-set on the budget's fencing token: a row of
 `CAS_ATTEMPTS` times with full jitter, then answered `contended`. A grant commits
 synchronously; a refusal writes at most the caller's seen mark, which is never retried. A
 store that does not answer grants nothing: `acquire`, `reserve` and `states_for` raise
-`Unavailable`, so no upstream call is made.
+`Unavailable`, so no upstream call is made. Each call tags its ClickHouse statements
+`upstream_budget.<call>` for its own duration, leaving the caller's tag in place after it.
 """
 
 from __future__ import annotations
@@ -21,14 +22,12 @@ import logging
 import math
 import random
 import time
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from server.core import ch, gcra, pg
-from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError
 from server.core.leases import key_exists
 from server.settings import settings
@@ -39,9 +38,8 @@ CAS_ATTEMPTS = 6  # not a setting: conflicts past it answer `contended`, which t
 BACKOFF_BASE_S = 0.005  # not a setting: the full-jitter base between two conflicting writes
 BACKOFF_CAP_S = 0.2  # not a setting: the full-jitter cap between two conflicting writes
 STORE_WAIT_S = 1.0  # not a setting: the longest a draw waits for the store before it refuses
-READ_BACK_ATTEMPTS = 3  # not a setting: a lagging Keeper read is read again this often
 MAX_DRAW = 100  # not a setting: the tokens one acquire may take
-MAX_PREFIXES = 1000  # not a setting: the (credential, upstream) pairs one states_for may name
+MAX_BUDGETS = 1000  # not a setting: the budgets one states_for may name
 MAX_WANT_RPS = 10_000.0  # not a setting: the largest reservation one holder may ask for
 # not a setting: a key part, principal or holder longer than this is refused
 MAX_PART = 256
@@ -142,7 +140,7 @@ class _Store(Protocol):
     ) -> bool: ...
 
     async def scan(
-        self, org: str, prefixes: Sequence[tuple[str, str]]
+        self, org: str, keys: Sequence[BudgetKey]
     ) -> list[tuple[BudgetKey, gcra.State, float]]: ...
 
 
@@ -192,30 +190,29 @@ _PG_SCAN = f"""
 SELECT credential_id, upstream, method_class, {_PG_COLUMNS},
        EXTRACT(EPOCH FROM clock_timestamp())::float8 AS now
 FROM loom.upstream_budgets
-WHERE org = $1 AND (credential_id, upstream) IN (SELECT * FROM unnest($2::text[], $3::text[]))
+WHERE org = $1 AND (credential_id, upstream, method_class) IN
+      (SELECT * FROM unnest($2::text[], $3::text[], $4::text[]))
 """
+
+
+_PG_STATE = (
+    "tat",
+    "declared_rps",
+    "header_rps",
+    "learned_rps",
+    "clean_since",
+    "last_decrease",
+    "paused_until",
+    "shares",
+    "holds",
+    "throttled",
+)
 
 
 def _pg_state(row: Mapping[str, Any]) -> gcra.State:
     """A row's state: its time columns are epoch seconds (`-inf` for '-infinity', None for
     an unset pause), its JSON columns decoded by the pool's codec."""
-
-    def decoded(v: Any) -> Any:
-        return json.loads(v) if isinstance(v, str) else v
-
-    data = {
-        "tat": row["tat"],
-        "declared_rps": row["declared_rps"],
-        "header_rps": row["header_rps"],
-        "learned_rps": row["learned_rps"],
-        "clean_since": row["clean_since"],
-        "last_decrease": row["last_decrease"],
-        "paused_until": row["paused_until"],
-        "shares": decoded(row["shares"]),
-        "holds": decoded(row["holds"]),
-        "throttled": decoded(row["throttled"]),
-    }
-    return gcra.from_json(int(row["fencing_token"]), data)
+    return gcra.from_json(int(row["fencing_token"]), {c: row[c] for c in _PG_STATE})
 
 
 def _pg_values(state: gcra.State) -> list[Any]:
@@ -259,9 +256,15 @@ class _PgBudgets:
         return row is not None and row["fencing_token"] is not None
 
     async def scan(
-        self, org: str, prefixes: Sequence[tuple[str, str]]
+        self, org: str, keys: Sequence[BudgetKey]
     ) -> list[tuple[BudgetKey, gcra.State, float]]:
-        rows = await pg.fetch(_PG_SCAN, org, [c for c, _ in prefixes], [u for _, u in prefixes])
+        rows = await pg.fetch(
+            _PG_SCAN,
+            org,
+            [k.credential_id for k in keys],
+            [k.upstream for k in keys],
+            [k.method_class for k in keys],
+        )
         return [
             (
                 BudgetKey(org, r["credential_id"], r["upstream"], r["method_class"]),
@@ -282,38 +285,36 @@ _KM_READ = (
 # Under strict mode one INSERT of a key lands; another reads "Node exists".
 _KM_CREATE = (
     "INSERT INTO loom.upstream_budgets_km "
-    "(budget_key, org, credential_id, upstream, method_class, fencing_token, state, grants, "
+    "(budget_key, org, credential_id, upstream, method_class, fencing_token, state, "
     f"updated_at) SETTINGS keeper_map_strict_mode = 1, {_BOUNDED} "
     "VALUES ({k:String}, {org:String}, {cred:String}, {up:String}, {mc:String}, 1, "
-    "{state:String}, [{grant:String}], now64(3))"
+    "{state:String}, now64(3))"
 )
-# Lands only on the token it read; ClickHouse reports no row count, so the writer reads its
-# grant id back from the ring of the last `gcra.GRANT_RING`.
+_STALE = "stale upstream budget token"
+# Lands only on the token it read, else raises: a token moved before the update read the
+# key fails its throwIf, and one moved between that read and the Keeper write fails strict
+# mode's version check ("Bad version"). So the statement answers whether it landed, with no
+# read-back. A key deleted with its org since the read takes no write and raises nothing.
 _KM_WRITE = (
-    "ALTER TABLE loom.upstream_budgets_km UPDATE fencing_token = {t1:UInt64}, "
-    "state = {state:String}, "
-    f"grants = arraySlice(arrayPushBack(grants, {{grant:String}}), -{gcra.GRANT_RING}), "
-    "updated_at = now64(3) "
-    "WHERE budget_key = {k:String} AND fencing_token = {t:UInt64} "
+    "ALTER TABLE loom.upstream_budgets_km UPDATE "
+    f"fencing_token = {{t1:UInt64}} + throwIf(fencing_token != {{t:UInt64}}, '{_STALE}'), "
+    "state = {state:String}, updated_at = now64(3) "
+    "WHERE budget_key = {k:String} "
     f"SETTINGS keeper_map_strict_mode = 1, {_BOUNDED}"
 )
-_KM_READ_BACK = (
-    "SELECT fencing_token, has(grants, {grant:String}) AS landed "
-    "FROM loom.upstream_budgets_km WHERE budget_key = {k:String}"
-)
-# The table holds a key per budget in use (hundreds), so a filtered scan.
+# Point reads of the named keys: a filter on any other column would read every key.
 _KM_SCAN = (
     "SELECT credential_id, upstream, method_class, fencing_token, state, "
     "toUnixTimestamp64Micro(now64(6)) AS now_us "
-    "FROM loom.upstream_budgets_km WHERE org = {org:String} "
-    "AND (credential_id, upstream) IN {pairs:Array(Tuple(String, String))}"
+    "FROM loom.upstream_budgets_km WHERE budget_key IN {keys:Array(String)} "
+    f"LIMIT {MAX_BUDGETS}"
 )
 
 
 def _keeper_conflict(e: BaseException) -> bool:
     """Another writer changed the key first. A Keeper connection loss is no conflict: it
     arrives as KEEPER_EXCEPTION too, and must refuse."""
-    return "Bad version" in str(e) or key_exists(e)
+    return _STALE in str(e) or "Bad version" in str(e) or key_exists(e)
 
 
 def _keeper_state(token: Any, state: Any) -> gcra.State:
@@ -346,54 +347,35 @@ class _KeeperBudgets:
     async def write(
         self, key: BudgetKey, read: gcra.State, new: gcra.State, *, durable: bool
     ) -> bool:
-        grant = uuid.uuid4().hex[:16]
+        """Whether the write landed. A write the driver sent again after it landed reads as
+        a conflict, so the budget counts a grant nobody uses: it can only grant less."""
         params: dict[str, Any] = {
             "k": key.keeper_key,
             "state": json.dumps(gcra.to_json(new), separators=(",", ":")),
-            "grant": grant,
         }
-        try:
-            if read.fencing_token == 0:
-                await self.ch.execute(
-                    _KM_CREATE,
-                    {
-                        **params,
-                        "org": key.org,
-                        "cred": key.credential_id,
-                        "up": key.upstream,
-                        "mc": key.method_class,
-                    },
-                )
-                return True
+        if read.fencing_token == 0:
+            sql = _KM_CREATE
+            params |= {
+                "org": key.org,
+                "cred": key.credential_id,
+                "up": key.upstream,
+                "mc": key.method_class,
+            }
+        else:
+            sql = _KM_WRITE
             params |= {"t": read.fencing_token, "t1": read.fencing_token + 1}
-            await self.ch.execute(_KM_WRITE, params)
-        except Exception as e:
+        try:
+            await self.ch.execute(sql, params)
+        except Exception as e:  # a conflict is an answer; any other error is raised
             if not _keeper_conflict(e):
                 raise
-            if read.fencing_token != 0:
-                return False
-            # A create the driver sent again after it landed reads "Node exists" too.
-        return await self._landed(key, read.fencing_token, grant)
-
-    async def _landed(self, key: BudgetKey, token: int, grant: str) -> bool:
-        """Whether the write of `grant` landed: its id in the ring. A key still at the token
-        read is a lagging Keeper read, read again; a newer token without the id is a
-        conflict. A write pushed out of the ring reads as lost, which only under-grants."""
-        for attempt in range(READ_BACK_ATTEMPTS):
-            row = await self.ch.query_one(_KM_READ_BACK, {"k": key.keeper_key, "grant": grant})
-            if row is None:
-                return False
-            if row["landed"]:
-                return True
-            if int(row["fencing_token"]) != token:
-                return False
-            await asyncio.sleep(0.05 * (attempt + 1))
-        return False
+            return False
+        return True
 
     async def scan(
-        self, org: str, prefixes: Sequence[tuple[str, str]]
+        self, org: str, keys: Sequence[BudgetKey]
     ) -> list[tuple[BudgetKey, gcra.State, float]]:
-        rows = await self.ch.query_all(_KM_SCAN, {"org": org, "pairs": list(prefixes)})
+        rows = await self.ch.query_all(_KM_SCAN, {"keys": [k.keeper_key for k in keys]})
         return [
             (
                 BudgetKey(org, r["credential_id"], r["upstream"], r["method_class"]),
@@ -438,13 +420,23 @@ def _paused(state: gcra.State, now: float) -> datetime | None:
     return _at(state.paused_until) if state.paused_until > now else None
 
 
+def _missed(op: str, outcome: str) -> None:
+    """Count a draw the store left undecided (`contended`, `unavailable`), or an observation
+    it left unwritten, which `report` counts apart."""
+    STATS["unwritten_reports" if op == "report" else outcome] += 1
+
+
 def _unavailable(
     op: str, store: _Store, upstream: str, method_class: str, e: BaseException
 ) -> Unavailable:
-    """Count and log a store failure, never naming the credential; a Postgres refusal is a
-    bug in the statement, logged as an error."""
-    STATS["unavailable"] += 1
-    level = logging.ERROR if isinstance(e, pg.PostgresRefusedError) else logging.WARNING
+    """Count and log a store failure, never naming the credential. A Postgres refusal is a
+    bug in the statement, logged as an error; an unwritten observation costs only learning,
+    logged as information."""
+    _missed(op, "unavailable")
+    if isinstance(e, pg.PostgresRefusedError):
+        level = logging.ERROR
+    else:
+        level = logging.INFO if op == "report" else logging.WARNING
     log.log(
         level,
         "upstream budget: the store failed: op=%s store=%s upstream=%s class=%s error=%s",
@@ -474,39 +466,28 @@ async def _decided[T](
         raise Unavailable("no time is left to ask the upstream budget store", operation=op)
     answered = False
     try:
-        async with asyncio.timeout(wait):
-            now = 0.0
-            for attempt in range(CAS_ATTEMPTS):
-                state, now = await store.read(key)
-                answered = True
-                answer, new, durable = decide(state, now)
-                if new is None or await store.write(key, state, new, durable=durable):
-                    return answer
-                if not durable:
-                    return answer  # a seen mark lost to another writer: that writer's counts
-                STATS["conflicts"] += 1
-                await asyncio.sleep(
-                    random.uniform(0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2**attempt))
-                )
-            STATS["contended"] += 1
-            return contended(now)
-    except TimeoutError:
+        with ch.query_tag(f"upstream_budget.{op}"):
+            async with asyncio.timeout(wait):
+                now = 0.0
+                for attempt in range(CAS_ATTEMPTS):
+                    state, now = await store.read(key)
+                    answered = True
+                    answer, new, durable = decide(state, now)
+                    if new is None or await store.write(key, state, new, durable=durable):
+                        return answer
+                    if not durable:
+                        return answer  # a seen mark lost to another writer: that writer's counts
+                    STATS["conflicts"] += 1
+                    await asyncio.sleep(
+                        random.uniform(0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2**attempt))
+                    )
+                _missed(op, "contended")
+                return contended(now)
+    except TimeoutError as e:
         if answered:
-            STATS["contended"] += 1
+            _missed(op, "contended")
             return contended(time.time())
-        STATS["unavailable"] += 1
-        log.warning(
-            "upstream budget: the store gave no answer in %.3fs: op=%s store=%s upstream=%s "
-            "class=%s",
-            wait,
-            op,
-            store.name,
-            key.upstream,
-            key.method_class,
-        )
-        raise Unavailable("the upstream budget store did not answer", operation=op) from None
-    except (ValueError, Unavailable):
-        raise
+        raise _unavailable(op, store, key.upstream, key.method_class, e) from None
     except Exception as e:  # any other store failure grants nothing: fails closed
         raise _unavailable(op, store, key.upstream, key.method_class, e) from e
 
@@ -523,7 +504,6 @@ async def acquire(
     """Draw `n` calls from the budget for `principal`: a Grant to send them before its
     `lease_until`, or a Deny naming the wait. Raises Unavailable when the store cannot
     answer within `min(within_s, STORE_WAIT_S)`."""
-    set_query_tag("upstream_budget.acquire")
     if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_DRAW:
         raise ValueError(f"an upstream budget draw takes 1 to {MAX_DRAW} calls")
     caller = _caller(principal, cls)
@@ -554,7 +534,6 @@ async def reserve(
 ) -> Reservation:
     """Reserve up to `want_rps` of the budget for a remote `holder` that paces its own
     calls, until the reservation's `until`; a renewal by the same holder replaces it."""
-    set_query_tag("upstream_budget.reserve")
     if not 0 < want_rps <= MAX_WANT_RPS:
         raise ValueError(f"a reservation asks for above 0 and at most {MAX_WANT_RPS:g} a second")
     _check_part("holder", holder)
@@ -574,14 +553,14 @@ async def reserve(
 async def release(key: BudgetKey, *, holder: str) -> None:
     """Drop `holder`'s reservation: one attempt, never raised. A hold left behind ends at
     its own `until`."""
-    set_query_tag("upstream_budget.release")
     try:
-        store = _store()
-        async with asyncio.timeout(STORE_WAIT_S):
-            state, now = await store.read(key)
-            new = gcra.release(state, holder, now)
-            if new is not None:
-                await store.write(key, state, new, durable=False)
+        pol, store = policy(None), _store()
+        with ch.query_tag("upstream_budget.release"):
+            async with asyncio.timeout(STORE_WAIT_S):
+                state, now = await store.read(key)
+                new = gcra.release(state, holder, now, pol)
+                if new is not None:
+                    await store.write(key, state, new, durable=False)
     except Exception as e:  # noqa: BLE001 — a hold not released ends at its own until
         log.info(
             "upstream budget: a hold was not released: upstream=%s class=%s error=%s",
@@ -600,54 +579,49 @@ async def report(
 ) -> gcra.Observation:
     """Teach the budget what an upstream answer says about its limit: a throttle, a pause or
     a limit in its headers. Writes only when that changes the state, durably, so a pause
-    outlives the process; never raised. Answers what it read, `unparsed` included."""
-    set_query_tag("upstream_budget.report")
+    outlives the process; never raised. Answers what it read, `unparsed` included. An
+    observation the store does not take counts in `STATS["unwritten_reports"]` alone."""
     obs = gcra.parse_headers(status, headers, now=time.time())
     if obs.empty:
         return obs
+    pol = policy(declared)
+
+    def decide(state: gcra.State, now: float) -> tuple[gcra.Observation, gcra.State | None, bool]:
+        return obs, gcra.observe(state, obs, now, pol), True
+
     try:
-        pol = policy(declared)
-
-        def decide(
-            state: gcra.State, now: float
-        ) -> tuple[gcra.Observation, gcra.State | None, bool]:
-            return obs, gcra.observe(state, obs, now, pol), True
-
         return await _decided(key, "report", decide, lambda _now: obs, within_s=None)
-    except Exception as e:  # noqa: BLE001 — an unwritten observation costs only learning
-        STATS["unwritten_reports"] += 1
-        log.info(
-            "upstream budget: an observation was not written: upstream=%s class=%s error=%s",
-            key.upstream,
-            key.method_class,
-            type(e).__name__,
-        )
+    except Unavailable:  # counted and logged: an unwritten observation costs only learning
         return obs
 
 
 async def states_for(
-    org: str, prefixes: Sequence[tuple[str, str]]
+    org: str, budgets: Sequence[tuple[str, str, str]]
 ) -> dict[tuple[str, str], list[BudgetState]]:
-    """Every budget of `org` under each (credential id, upstream), one per method class, as
-    the surfaces show it; a pair with no budget maps to an empty list."""
-    set_query_tag("upstream_budget.states_for")
+    """The named budgets of `org`, each a (credential id, upstream, method class), as the
+    surfaces show them, grouped under their (credential id, upstream) by method class; a
+    pair none of whose budgets exists maps to an empty list. Each budget is a point read,
+    so the cost follows the names, never the store's size."""
     _check_part("org", org)
-    pairs = list(dict.fromkeys((str(c), str(u)) for c, u in prefixes))
-    if len(pairs) > MAX_PREFIXES:
-        raise ValueError(f"states_for reads at most {MAX_PREFIXES} (credential, upstream) pairs")
-    found: dict[tuple[str, str], list[BudgetState]] = {p: [] for p in pairs}
-    if not pairs:
+    keys = list(dict.fromkeys(BudgetKey(org, c, u, m) for c, u, m in budgets))
+    if len(keys) > MAX_BUDGETS:
+        raise ValueError(f"states_for reads at most {MAX_BUDGETS} budgets")
+    found: dict[tuple[str, str], list[BudgetState]] = {
+        (k.credential_id, k.upstream): [] for k in keys
+    }
+    if not keys:
         return found
     store = _store()
     try:
-        async with asyncio.timeout(STORE_WAIT_S):
-            rows = await store.scan(org, pairs)
+        with ch.query_tag("upstream_budget.states_for"):
+            async with asyncio.timeout(STORE_WAIT_S):
+                rows = await store.scan(org, keys)
     except Exception as e:  # a store failure is no answer: fails closed
         raise _unavailable("states_for", store, "*", "*", e) from e
     lease_s = float(settings.upstream_budget_lease_seconds)
     for key, state, now in rows:
         pol = replace(policy(None), declared_rps=state.declared_rps)
-        found.setdefault((key.credential_id, key.upstream), []).append(
+        found[(key.credential_id, key.upstream)].append(
             BudgetState(
                 key=key,
                 rate_rps=gcra.rate(state, pol),

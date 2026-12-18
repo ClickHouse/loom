@@ -266,8 +266,8 @@ async def _state(key: Key) -> dict[str, Any]:
     from server.core import upstream_budget
 
     org, credential, upstream, method_class = key
-    found = await upstream_budget.states_for(org, [(credential, upstream)])
-    [state] = [s for s in found[(credential, upstream)] if s.key.method_class == method_class]
+    found = await upstream_budget.states_for(org, [(credential, upstream, method_class)])
+    [state] = found[(credential, upstream)]
     return {
         "rate_rps": state.rate_rps,
         "declared_rps": state.declared_rps,

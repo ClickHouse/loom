@@ -1,7 +1,8 @@
 """The upstream budget broker (server/core/upstream_budget.py) on fakes: the store each mode
 picks, what each operation writes and how durably, conflicts and their backoff, the store
-failures that refuse, the KeeperMap read-back, and the surfaces' reading. The statements run
-against both real stores in tests/integration/test_upstream_budget_stores.py."""
+failures that refuse, the KeeperMap compare-and-set, the query tag, and the surfaces'
+reading. The statements run against both real stores in
+tests/integration/test_upstream_budget_stores.py."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.core import gcra, pg, upstream_budget
+from server.core import ch, gcra, pg, upstream_budget
 from server.core.upstream_budget import (
     STATS,
     BudgetKey,
@@ -33,6 +34,10 @@ NOW = 1_700_000_000.0
 KEEPER_LOSS = "Code: 999. Coordination error: connection loss (KEEPER_EXCEPTION)"
 NODE_EXISTS = "Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)"
 BAD_VERSION = "Code: 999. Transaction failed (Bad version). (KEEPER_EXCEPTION)"
+STALE = (
+    "Code: 395. DB::Exception: stale upstream budget token: while executing 'FUNCTION "
+    "throwIf(...)'. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +111,40 @@ async def test_a_grant_writes_durably(budgets: FakeBudgets) -> None:
     [(key, _, after, durable)] = budgets.log
     assert key == KEY and durable and after.fencing_token == 1
     assert budgets.grants(KEY) == 1 and set(budgets.shares(KEY)) == {"live:a"}
+
+
+async def test_each_call_tags_its_statements_and_leaves_the_callers_tag(
+    budgets: FakeBudgets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tags: list[str] = []
+    read, write = budgets.read, budgets.write
+
+    async def tagged_read(key: BudgetKey) -> Any:
+        tags.append(ch.current_query_tag())
+        return await read(key)
+
+    async def tagged_write(*args: Any, **kwargs: Any) -> bool:
+        tags.append(ch.current_query_tag())
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(budgets, "read", tagged_read)
+    monkeypatch.setattr(budgets, "write", tagged_write)
+    ch.set_query_tag("knowledge.source.list req-1")
+    await upstream_budget.acquire(KEY, 1, "live", principal="a")
+    await upstream_budget.reserve(KEY, "sync", principal="sync", holder="h", want_rps=1.0)
+    await upstream_budget.release(KEY, holder="h")
+    await upstream_budget.report(KEY, 429, {"Retry-After": "1"})
+    assert ch.current_query_tag() == "knowledge.source.list req-1"
+    assert tags == [
+        "upstream_budget.acquire",
+        "upstream_budget.acquire",
+        "upstream_budget.reserve",
+        "upstream_budget.reserve",
+        "upstream_budget.release",
+        "upstream_budget.release",
+        "upstream_budget.report",
+        "upstream_budget.report",
+    ]
 
 
 async def test_a_refusal_writes_nothing_or_a_stale_seen_mark(budgets: FakeBudgets) -> None:
@@ -286,11 +325,30 @@ async def test_a_throttle_is_written_durably(budgets: FakeBudgets) -> None:
     assert budgets.paused(KEY) == 30.0
 
 
-async def test_an_unwritten_observation_is_counted_not_raised(budgets: FakeBudgets) -> None:
+async def test_an_unwritten_observation_is_counted_not_raised(
+    budgets: FakeBudgets, caplog: pytest.LogCaptureFixture
+) -> None:
     budgets.down = True
-    obs = await upstream_budget.report(KEY, 429, {"Retry-After": "30", "RateLimit": "junk"})
+    with caplog.at_level("INFO", logger=upstream_budget.log.name):
+        obs = await upstream_budget.report(KEY, 429, {"Retry-After": "30", "RateLimit": "junk"})
     assert obs.throttled and obs.unparsed == ("ratelimit",)
-    assert _stats()["unwritten_reports"] == 1
+    assert _stats() == {"conflicts": 0, "contended": 0, "unavailable": 0, "unwritten_reports": 1}
+    [record] = [r for r in caplog.records if r.name == upstream_budget.log.name]
+    assert record.levelname == "INFO" and "op=report" in record.getMessage()
+
+
+async def test_a_contended_observation_counts_as_unwritten(
+    budgets: FakeBudgets, sleeps: list[float]
+) -> None:
+    budgets.conflicts = upstream_budget.CAS_ATTEMPTS
+    obs = await upstream_budget.report(KEY, 429, {"Retry-After": "30"})
+    assert obs.throttled and not budgets.log
+    assert _stats() == {
+        "conflicts": upstream_budget.CAS_ATTEMPTS,
+        "contended": 0,
+        "unavailable": 0,
+        "unwritten_reports": 1,
+    }
 
 
 async def test_release_swallows_a_store_error(budgets: FakeBudgets) -> None:
@@ -313,7 +371,10 @@ async def test_states_for_reads_what_the_surfaces_show(budgets: FakeBudgets) -> 
     other = BudgetKey("acme", "cred-1", "docs", "default")
     budgets.rows[other] = replace(gcra.EMPTY, fencing_token=1, paused_until=NOW - 1)
     budgets.rows[BudgetKey("globex", "cred-1", "docs")] = replace(gcra.EMPTY, fencing_token=1)
-    found = await upstream_budget.states_for("acme", [("cred-1", "docs"), ("cred-2", "docs")])
+    budgets.rows[BudgetKey("acme", "cred-1", "docs", "bulk")] = replace(gcra.EMPTY, fencing_token=1)
+    named = [("cred-1", "docs", "search"), ("cred-1", "docs", "default"), ("cred-2", "docs", "x")]
+    found = await upstream_budget.states_for("acme", named)
+    assert set(found) == {("cred-1", "docs"), ("cred-2", "docs")}
     assert found[("cred-2", "docs")] == []
     passed, paused = found[("cred-1", "docs")]
     assert passed.key == other and passed.paused_until is None and passed.rate_rps == 5.0
@@ -322,11 +383,22 @@ async def test_states_for_reads_what_the_surfaces_show(budgets: FakeBudgets) -> 
     assert paused.throttled_24h == 3 and paused.principals == 2
 
 
-async def test_states_for_refuses_too_many_prefixes(budgets: FakeBudgets) -> None:
-    pairs = [(f"cred-{i}", "docs") for i in range(upstream_budget.MAX_PREFIXES + 1)]
+async def test_states_for_refuses_too_many_budgets(budgets: FakeBudgets) -> None:
+    named = [(f"cred-{i}", "docs", "default") for i in range(upstream_budget.MAX_BUDGETS + 1)]
     with pytest.raises(ValueError):
-        await upstream_budget.states_for("acme", pairs)
+        await upstream_budget.states_for("acme", named)
     assert await upstream_budget.states_for("acme", []) == {}
+
+
+@pytest.mark.parametrize(
+    "named", [[("cred\x00", "docs", "default")], [("cred", "", "default")], [("cred", "docs")]]
+)
+async def test_states_for_refuses_a_bad_name_before_any_statement(
+    budgets: FakeBudgets, named: list[tuple[str, ...]]
+) -> None:
+    budgets.down = True  # a statement would raise ConnectionError
+    with pytest.raises(ValueError):
+        await upstream_budget.states_for("acme", named)  # type: ignore[arg-type]
 
 
 # -- the Postgres store ----------------------------------------------------------------------
@@ -385,12 +457,12 @@ class _Rows:
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         self.sent.append(sql)
         assert sql == upstream_budget._PG_SCAN
-        org, creds, ups = args
-        pairs = set(zip(creds, ups, strict=True))
+        org, creds, ups, classes = args
+        named = set(zip(creds, ups, classes, strict=True))
         return [
             {"credential_id": k[1], "upstream": k[2], "method_class": k[3], **row, "now": NOW}
             for k, row in self.rows.items()
-            if k[0] == org and (k[1], k[2]) in pairs
+            if k[0] == org and k[1:] in named
         ]
 
 
@@ -421,7 +493,7 @@ async def test_postgres_creates_then_updates_on_the_token_it_read(pg_rows: _Rows
     deny = await upstream_budget.acquire(KEY, 1, "sync", principal="sync")
     assert isinstance(deny, Deny) and deny.reason == "paused"
     assert pg_rows.durable == [True, False]  # the seen mark skips the flush
-    found = await upstream_budget.states_for("acme", [("cred-1", "docs")])
+    found = await upstream_budget.states_for("acme", [("cred-1", "docs", "search")])
     [state] = found[("cred-1", "docs")]
     assert state.learned_rps == 2.5 and state.principals == 2
 
@@ -433,6 +505,13 @@ async def test_postgres_a_stale_token_is_a_conflict(pg_rows: _Rows, sleeps: list
     assert await store.write(KEY, state, state, durable=True)
     assert not await store.write(KEY, state, state, durable=True)  # its token moved on
     assert not await store.write(KEY, gcra.EMPTY, state, durable=True)  # the row exists
+
+
+async def test_postgres_a_bad_row_refuses(pg_rows: _Rows) -> None:
+    await upstream_budget.acquire(KEY, 1, "live", principal="a")
+    pg_rows.rows[("acme", "cred-1", "docs", "search")]["fencing_token"] = "junk"
+    with pytest.raises(Unavailable):
+        await upstream_budget.acquire(KEY, 1, "live", principal="a")
 
 
 @pytest.mark.parametrize(
@@ -456,31 +535,23 @@ async def test_postgres_failures_refuse(
 
 class _Keeper:
     """`loom.upstream_budgets_km` in memory: a strict-mode create fails "Node exists" on a
-    key that exists, an UPDATE lands only on the token it names, and the read-back can lag
-    `lag` reads behind or fail with `fail`."""
+    key that exists, an UPDATE of a key whose token moved fails its throwIf, and `fail` or
+    `raise_on_write` make the reads or the writes raise."""
 
     def __init__(self) -> None:
         self.keys: dict[str, dict[str, Any]] = {}
         self.sent: list[str] = []
         self.fail: str | None = None
-        self.lag = 0
         self.raise_on_write: str | None = None
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
         self.sent.append(sql)
         if self.fail:
             raise RuntimeError(self.fail)
+        assert sql == upstream_budget._KM_READ
         row = self.keys.get(params["k"])
-        if sql == upstream_budget._KM_READ:
-            found = [(row["fencing_token"], row["state"])] if row else []
-            return {"now_us": int(NOW * 1e6), "found": found}
-        assert sql == upstream_budget._KM_READ_BACK
-        if row is None:
-            return None
-        if self.lag:
-            self.lag -= 1
-            return {"fencing_token": row["fencing_token"] - 1, "landed": False}
-        return {"fencing_token": row["fencing_token"], "landed": params["grant"] in row["grants"]}
+        found = [(row["fencing_token"], row["state"])] if row else []
+        return {"now_us": int(NOW * 1e6), "found": found}
 
     async def execute(self, sql: str, params: dict[str, Any]) -> None:
         self.sent.append(sql)
@@ -493,7 +564,6 @@ class _Keeper:
             self.keys[key] = {
                 "fencing_token": 1,
                 "state": params["state"],
-                "grants": [params["grant"]],
                 "org": params["org"],
                 "credential_id": params["cred"],
                 "upstream": params["up"],
@@ -502,21 +572,17 @@ class _Keeper:
             return
         assert sql == upstream_budget._KM_WRITE
         row = self.keys.get(key)
-        if row is not None and row["fencing_token"] == params["t"]:
-            row |= {
-                "fencing_token": params["t1"],
-                "state": params["state"],
-                "grants": [*row["grants"], params["grant"]][-gcra.GRANT_RING :],
-            }
+        if row is None:
+            return
+        if row["fencing_token"] != params["t"]:
+            raise RuntimeError(STALE)
+        row |= {"fencing_token": params["t1"], "state": params["state"]}
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
         self.sent.append(sql)
         assert sql == upstream_budget._KM_SCAN
         return [
-            {**row, "now_us": int(NOW * 1e6)}
-            for row in self.keys.values()
-            if row["org"] == params["org"]
-            and (row["credential_id"], row["upstream"]) in set(params["pairs"])
+            {**self.keys[k], "now_us": int(NOW * 1e6)} for k in params["keys"] if k in self.keys
         ]
 
 
@@ -528,45 +594,44 @@ def keeper(monkeypatch: pytest.MonkeyPatch) -> _Keeper:
     return keys
 
 
-async def test_keeper_creates_updates_and_reads_its_grant_back(keeper: _Keeper) -> None:
+async def test_keeper_creates_then_updates_in_two_statements_a_grant(keeper: _Keeper) -> None:
     assert isinstance(await upstream_budget.acquire(KEY, 1, "live", principal="a"), Grant)
     assert keeper.sent == [upstream_budget._KM_READ, upstream_budget._KM_CREATE]
     keeper.sent.clear()
     assert isinstance(await upstream_budget.acquire(KEY, 1, "live", principal="a"), Grant)
-    assert keeper.sent == [
-        upstream_budget._KM_READ,
-        upstream_budget._KM_WRITE,
-        upstream_budget._KM_READ_BACK,
-    ]
+    assert keeper.sent == [upstream_budget._KM_READ, upstream_budget._KM_WRITE]
     [row] = keeper.keys.values()
-    assert row["fencing_token"] == 2 and len(row["grants"]) == 2
+    assert row["fencing_token"] == 2
     assert json.loads(row["state"])["shares"]["a"]["cls"] == "live"
-    [state] = (await upstream_budget.states_for("acme", [("cred-1", "docs")]))[("cred-1", "docs")]
+    keeper.sent.clear()
+    found = await upstream_budget.states_for("acme", [("cred-1", "docs", "search")])
+    [state] = found[("cred-1", "docs")]
     assert state.key == KEY and state.principals == 1
+    assert keeper.sent == [upstream_budget._KM_SCAN]
 
 
-async def test_keeper_a_lagging_read_back_is_read_again(
-    keeper: _Keeper, sleeps: list[float]
-) -> None:
-    await upstream_budget.acquire(KEY, 1, "live", principal="a")
-    keeper.lag = 2
-    assert isinstance(await upstream_budget.acquire(KEY, 1, "live", principal="a"), Grant)
-    assert sleeps == [0.05, 0.1]
+def test_keeper_update_raises_unless_the_token_is_the_one_read() -> None:
+    # The statement answers whether it landed: a moved token fails its throwIf, read by
+    # `_keeper_conflict` as a conflict.
+    sql = upstream_budget._KM_WRITE
+    assert "throwIf(fencing_token != {t:UInt64}" in sql and "keeper_map_strict_mode = 1" in sql
+    assert upstream_budget._STALE in sql and upstream_budget._keeper_conflict(RuntimeError(STALE))
 
 
-async def test_keeper_a_write_another_writer_beat_is_lost(
-    keeper: _Keeper, sleeps: list[float]
-) -> None:
+def test_keeper_states_for_reads_the_named_keys_alone() -> None:
+    assert "WHERE budget_key IN {keys:Array(String)}" in upstream_budget._KM_SCAN
+    assert f"LIMIT {upstream_budget.MAX_BUDGETS}" in upstream_budget._KM_SCAN
+
+
+async def test_keeper_a_write_another_writer_beat_is_lost(keeper: _Keeper) -> None:
     await upstream_budget.acquire(KEY, 1, "live", principal="a")
     store = upstream_budget._KeeperBudgets(keeper)
     state, _ = await store.read(KEY)
     assert await store.write(KEY, state, state, durable=True)
     assert not await store.write(KEY, state, state, durable=True)  # the token moved on
-    keeper.lag = upstream_budget.READ_BACK_ATTEMPTS + 1
-    assert not await store.write(KEY, state, state, durable=True)  # never seen to land
 
 
-@pytest.mark.parametrize("message", [BAD_VERSION, NODE_EXISTS])
+@pytest.mark.parametrize("message", [BAD_VERSION, NODE_EXISTS, STALE])
 async def test_keeper_bad_version_and_node_exists_are_conflicts(
     keeper: _Keeper, message: str
 ) -> None:
@@ -578,16 +643,30 @@ async def test_keeper_bad_version_and_node_exists_are_conflicts(
     assert not await store.write(KEY, gcra.EMPTY, state, durable=True)
 
 
-async def test_keeper_a_create_sent_again_after_it_landed_is_its_own(keeper: _Keeper) -> None:
-    store = upstream_budget._KeeperBudgets(keeper)
+async def test_keeper_a_write_sent_again_after_it_landed_only_grants_less(
+    keeper: _Keeper, sleeps: list[float]
+) -> None:
     real = keeper.execute
+    resent: list[str] = []
 
-    async def sent_twice(sql: str, params: dict[str, Any]) -> None:
+    async def sent_twice_once(sql: str, params: dict[str, Any]) -> None:
         await real(sql, params)
-        await real(sql, params)  # the driver's retry of a create that landed
+        if not resent:
+            resent.append(sql)
+            await real(sql, params)  # the driver's retry of a create that landed
 
-    keeper.execute = sent_twice  # type: ignore[method-assign]
-    assert await store.write(KEY, gcra.EMPTY, gcra.EMPTY, durable=True)
+    keeper.execute = sent_twice_once  # type: ignore[method-assign]
+    limit = Declared(10.0, burst=10.0)
+    granted = [
+        await upstream_budget.acquire(KEY, 1, "live", principal="a", declared=limit)
+        for _ in range(12)
+    ]
+    # The landed create read as a conflict and the draw was decided again: the budget
+    # counted a grant nobody uses, so of its burst of 10 it answered 9.
+    assert resent == [upstream_budget._KM_CREATE] and _stats()["conflicts"] == 1
+    assert sum(isinstance(g, Grant) for g in granted) == 9
+    [row] = keeper.keys.values()
+    assert gcra.from_json(1, json.loads(row["state"])).tat == pytest.approx(NOW + 1.0)
 
 
 @pytest.mark.parametrize("where", ["read", "write"])

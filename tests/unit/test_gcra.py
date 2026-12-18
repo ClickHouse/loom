@@ -231,9 +231,9 @@ def test_a_renewal_replaces_its_hold_and_release_removes_it() -> None:
     rps, until, state = gcra.reserve(state, SYNC, "turn-1", 6.0, NOW + 1, pol)
     assert rps == 6.0 and until == NOW + 1 + pol.lease_s
     assert list(state.holds) == ["turn-1"] and state.holds["turn-1"].rps == 6.0
-    released = gcra.release(state, "turn-1", NOW + 2)
+    released = gcra.release(state, "turn-1", NOW + 2, pol)
     assert released is not None and not released.holds
-    assert gcra.release(released, "turn-1", NOW + 2) is None
+    assert gcra.release(released, "turn-1", NOW + 2, pol) is None
 
 
 def test_an_expired_hold_leaves_room() -> None:
@@ -268,6 +268,22 @@ def test_shares_stay_bounded_and_idle_ones_leave() -> None:
     later = NOW + 2 * pol.lease_s + 1
     state = admitted(state, LIVE_A, later, pol)
     assert state is not None and list(state.shares) == ["live:a"]
+
+
+def test_a_release_and_an_observation_drop_idle_shares_too() -> None:
+    # Every write drops a principal idle for two leases, so a subject leaves the row at
+    # the key's next write whichever call makes it.
+    pol = policy(10.0)
+    _, _, state = gcra.reserve(EMPTY, SYNC, "turn-1", 1.0, NOW, pol)
+    state = replace(state, shares={**state.shares, "live:a": Share(1.0, "live", NOW, NOW)})
+    later = NOW + 2 * pol.lease_s + 1
+    released = gcra.release(state, "turn-1", later, pol)
+    assert released is not None and not released.shares and not released.holds
+    observed = gcra.observe(state, THROTTLED, later, pol)
+    assert observed is not None and not observed.shares and not observed.holds
+    # Within two leases they stay.
+    kept = gcra.observe(state, THROTTLED, NOW + 1, pol)
+    assert kept is not None and set(kept.shares) == {"sync", "live:a"}
 
 
 # -- the replay check ------------------------------------------------------------------------
@@ -322,6 +338,41 @@ def test_two_throttles_within_a_second_halve_once_down_to_the_floor() -> None:
         again = gcra.observe(again, THROTTLED, NOW + 2 + i * 2, pol)
         assert again is not None
     assert again.learned_rps == pytest.approx(0.5)  # 5% of the cap
+
+
+def test_a_throttle_halves_the_rate_in_force_under_a_lowered_cap() -> None:
+    # Learned 8 at a declared 10, then the headers say 4: the rate is 4, and a throttle
+    # halves that, not the stored 8.
+    pol = policy(10.0)
+    state = replace(EMPTY, learned_rps=8.0, header_rps=4.0)
+    halved = gcra.observe(state, THROTTLED, NOW, pol)
+    assert halved is not None and halved.learned_rps == 2.0
+    assert gcra.rate(halved, pol) == 2.0
+    # The same when the declared limit drops below the learned rate.
+    lowered = gcra.observe(replace(EMPTY, learned_rps=8.0), THROTTLED, NOW, policy(3.0))
+    assert lowered is not None and lowered.learned_rps == 1.5
+
+
+def test_reservations_alone_step_the_learned_rate_back() -> None:
+    # A budget only remote holders draw: after a throttle, each clean window's renewal
+    # adds one step, as a grant would.
+    pol = policy(10.0)
+    state = gcra.observe(EMPTY, THROTTLED, NOW, pol)
+    assert state is not None and state.learned_rps == 5.0
+    renewed = NOW
+    while renewed < NOW + gcra.AIMD_WINDOW_S:
+        renewed += pol.lease_s / 2
+        _, _, state = gcra.reserve(state, SYNC, "turn-1", 1.0, renewed, pol)
+    assert state.learned_rps == 6.0 and state.clean_since == renewed
+    _, _, paused = gcra.reserve(
+        replace(state, paused_until=renewed + 2 * gcra.AIMD_WINDOW_S),
+        SYNC,
+        "turn-1",
+        1.0,
+        renewed + gcra.AIMD_WINDOW_S,
+        pol,
+    )
+    assert paused.learned_rps == 6.0  # no step during a pause
 
 
 def test_each_clean_window_adds_one_step_until_the_cap() -> None:
