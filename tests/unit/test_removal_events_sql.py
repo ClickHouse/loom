@@ -89,6 +89,29 @@ _ROWS = [
         {"from_namespace": "team", "source_uris": ["w.md"]},
         "human:bo",
     ),
+    # Two moves' own rows for one tombstone, 10 s and 40 s after it.
+    _row(
+        "2030-01-01 01:00:10",
+        "knowledge.move",
+        "col-a",
+        {"from_namespace": "team", "source_uris": ["t.md"]},
+        "human:bo",
+    ),
+    _row(
+        "2030-01-01 01:00:40",
+        "knowledge.move",
+        "col-b",
+        {"from_namespace": "team", "source_uris": ["t.md"]},
+        "human:bo",
+    ),
+    # A move's own row half a second before one tombstone and 1.5 s before another.
+    _row(
+        "2030-01-01 01:10:00",
+        "knowledge.move",
+        "col-q3",
+        {"from_namespace": "team", "source_uris": ["s.md", "e.md"]},
+        "human:bo",
+    ),
 ]
 _T = datetime(2030, 1, 1, tzinfo=UTC)
 _MOVED = ("knowledge.move", "human:bo", "col-q3")
@@ -134,6 +157,26 @@ def test_a_move_row_counts_until_a_minute_after_its_tombstone() -> None:
     assert _events({"w.md": _T + timedelta(minutes=49, seconds=29)}) == {}
 
 
+def test_the_newest_move_row_counts_and_one_within_the_slack_before_its_tombstone() -> None:
+    """Fails when, of two move rows that count for one tombstone, the older names where
+    the document went, or when the lower bound moves: a move row half a second before its
+    tombstone, inside `MOVE_ROW_SLACK`, is the move, one 1.5 s before it is not. Both the
+    removal events and the restore's read of the move row answer so."""
+    newest = ("knowledge.move", "human:bo", "col-b")
+    slack = timedelta(milliseconds=500)
+    tombstones = {
+        "t.md": _T + timedelta(hours=1),
+        "s.md": _T + timedelta(hours=1, minutes=10) + slack,
+        "e.md": _T + timedelta(hours=1, minutes=10, seconds=1) + slack,
+    }
+    assert _events(tombstones) == {"t.md": newest, "s.md": _MOVED}
+    read = {
+        uri: asyncio.run(deletions.moved_to("acme", "team", uri, at, ch=LocalCH(*_ROWS)))
+        for uri, at in tombstones.items()
+    }
+    assert read == {"t.md": "col-b", "s.md": "col-q3", "e.md": None}
+
+
 def test_a_bulk_delete_that_ran_long_keeps_its_row() -> None:
     """Fails when a delete row counts only within a minute after the tombstone: a bulk
     delete stamps its tombstones when it starts, and its row lands when the call ends."""
@@ -144,7 +187,7 @@ def test_a_bulk_delete_that_ran_long_keeps_its_row() -> None:
 
 def test_a_row_from_before_the_tombstone_is_not_read() -> None:
     """Fails when a move undone before a later delete names that delete: a move's row
-    counts only from its own tombstone, a delete's from a minute before it."""
+    counts only from a second before its tombstone, a delete's from a minute before it."""
     assert _events({"r.md": _T + timedelta(minutes=20, seconds=40)}) == {
         "r.md": ("knowledge.delete", "human:ana", "")
     }

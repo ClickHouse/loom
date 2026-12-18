@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import to_naive_utc
+from server.core.naming import named
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from tests.unit.schema_ddl import ddl
@@ -179,8 +180,13 @@ class MemoryStore:
             and r["namespace"] == identity.namespace
             and r["memory_key"] == memory_key
             and (
-                identity.agent == "*"
-                or (r["agent"], r["user_id"], r["session_id"])
+                # The `*` agent keeps a named user and session; '-' and '*' open the axis.
+                all(
+                    named(v, wildcard=True) in (None, r[f])
+                    for f, v in (("user_id", identity.user_id), ("session_id", identity.session_id))
+                )
+                if identity.agent == "*"
+                else (r["agent"], r["user_id"], r["session_id"])
                 == (identity.agent, identity.user_id, identity.session_id)
             )
             and _in_scope(r, scope)

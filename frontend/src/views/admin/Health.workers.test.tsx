@@ -1284,6 +1284,47 @@ describe("OpMixPanel", () => {
     expect(await screen.findByText("healthy mix")).toBeInTheDocument();
   });
 
+  // The whole org is counted only for a caller that reads all of it; anyone else gets
+  // `data.read`, which is no failed check.
+  it("with no namespace picked, a whole org counted per namespace for the caller says to pick one", async () => {
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    respond(opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } }));
+    render(<OpMixPanel />);
+    expect(await screen.findByText("Counted per namespace for you: pick a namespace.")).toBeInTheDocument();
+    expect(screen.queryByText("Operation mix check failed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull();
+  });
+
+  it("a whole org the caller does not read hides its choice and shows the namespace again", async () => {
+    const report = opMix({
+      detail: "healthy mix",
+      data: { window_days: 7, writes: 10, agents: 2, counts: { create: 10, read: 40 }, top: [] },
+    });
+    const perNamespace = opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = "namespace" in JSON.parse(String(init?.body)) ? report : perNamespace;
+        return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    render(<OpMixPanel />);
+    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Whole org" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull());
+    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    expect(screen.queryByText("Operation mix check failed")).toBeNull();
+  });
+
+  it("a whole org whose reach could not be read is a failed read, with Retry", async () => {
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    respond(opMix({ status: "warn", detail: "not counted", data: { read: "unread" } }));
+    render(<OpMixPanel />);
+    expect(await screen.findByText("Couldn't load the operation mix")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByText("Operation mix check failed")).toBeNull();
+  });
+
   it("renders a computed check's report", async () => {
     respond(
       opMix({

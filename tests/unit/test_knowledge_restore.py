@@ -404,12 +404,13 @@ def test_a_move_row_that_lands_while_the_restore_waits_for_the_claim_answers_mov
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_a_delete_that_found_a_moved_document_gone_leaves_it_moved(
+def test_the_restore_finds_the_move_row_on_the_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the restore's read of the move row on the statement itself misses a move
-    whose row counts, here beside a later delete call's row, as a list read before the move
-    sends it: the restore would bring the document back beside the moved copy."""
+    """Fails when the restore's read of the move's own row, run on the statement itself
+    (`deletions.moved_to`), misses a move whose row counts: the restore would bring the
+    document back beside the moved copy. A later delete call's row, as a list read before
+    the move sends, is not read."""
     w = _World(monkeypatch, _doc())
     w.readable = {"col-q3"}
     move = {"from_namespace": "team", "source_uris": ["doc://a"]}

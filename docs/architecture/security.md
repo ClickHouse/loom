@@ -509,8 +509,10 @@ The org-wide rollups read the same reach (`context.reads_every_namespace`,
 the org admin holds no grant and claim for, the collections it cannot read, and every
 repository that its claim, a grant or the repository's org-wide readability does not
 admit (`context.repositories_hidden`). A rollup whose repository registry cannot be read
-answers nothing. `ops.incidents` reads only the whole org, so it answers `not_permitted`
-where a repository is left out and `unread` where the registry cannot be read. A request
+answers nothing. `ops.incidents`, and `ops.health` with no namespace, read only the whole
+org, since a caller that reads part of it could subtract the namespaces it reads from the
+org's counts: they answer `not_permitted` where a restricted namespace or a repository is
+left out and `unread` where the registry cannot be read. A request
 reads the org's repositories once (`directory.repositories_read_once`), then makes one gate
 check per repository.
 
@@ -521,7 +523,23 @@ and speaker sagas `erasure.status` and `erasure.list` show. Its org-wide erasure
 `erasure.request` of a user reaches every namespace that holds the user's rows,
 repositories included, and a speaker erasure's own check admits a repository it names
 (`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
-of them and an erasure must be complete.
+of them and an erasure must be complete. The request's answer says what it found, and a
+speaker saga that names such a repository then stays hidden from the org admin in
+`erasure.status` and `erasure.list`, as every read of the repository does.
+
+A namespace, session or namespace-list erasure by an org admin's org-wide view needs
+every namespace it names to be one an org-wide read shows the caller
+(`handlers._refuse_hidden_namespace`). One that names a restricted namespace the caller
+holds no grant and claim for, or a repository its reach does not cover, is refused whole
+at the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
+`/v1/admin/namespace.adopt` gives an unknown name. The 404 names no reason, but an
+unknown name's erasure is admitted, so it does tell a hidden name from a missing one. A
+grant that could not be read answers a retryable 503, and a restricted set or registry
+that could not be read a 403. No namespace saga is left that its requester cannot read;
+a session saga's status still asks admin of the namespace of anyone but the session's
+owner. A platform admin and the namespace's own admins erase it. A collection the org
+admin's grants do not open is erased, and its saga's status is the org admin's to
+read.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
