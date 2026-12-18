@@ -5,6 +5,7 @@ point on, after reading what the copy holds, and refuses what it cannot run."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import stat
 import uuid
@@ -124,7 +125,6 @@ def _store(
     kept: Answer | None = None,
     records: Answer | None = None,
     shared: Answer | None = None,
-    refused: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -136,8 +136,8 @@ def _store(
     audit log's retention changes and its clause (`_instances`); `ledger` the live ledger's
     rows after its one completed erasure; `kept` the heads an earlier apply kept with what
     it cleared beside their value; `records` the typed records of a redacted version's key
-    (`kind_records`); `shared` the tombstones of a value its identity refused at more than
-    one key, and `refused` when those refusals were recorded (`_unproven_deletes`)."""
+    (`kind_records`); `shared` the values each identity refused whose tombstones are at
+    more than one of its keys (`_shared_values`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
@@ -188,7 +188,6 @@ def _store(
     # The tombstones of a value its identity refused at more than one key, and when.
     ch.on("HAVING uniqExact(memory_key) > 1", shared or [])
     ch.on("content_sha256) IN {keys:Array", [])
-    ch.on("AS times FROM loom.memory_refusals", refused or [])
     redacted = {
         "namespace": "n",
         "memory_id": "m-0",
@@ -224,6 +223,7 @@ def _store(
                 "swept": "",
                 "tombstoned_at": "2000-01-01T00:00:00Z",
                 "source_trace": "",
+                "sha": "a" * 64,
             }
             | (tombstone or {})
         ],
@@ -309,7 +309,9 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
         # trace; the unhashed read leaves those to these.
         assert read.params["carried"] == "restore-carry:"
         assert "startsWith(source_trace, {carried:String})" in read.sql
-    (unhashed,) = ch.statements("content_sha256 IN ('', '0')")
+    # Read twice: once to count the keys each value is at, once to record them.
+    unhashed, again = ch.statements("content_sha256 IN ('', '0')")
+    assert again.sql == unhashed.sql and again.params == unhashed.params
     assert unhashed.params["carried"] == "restore-carry:"
     assert "NOT startsWith(source_trace, {carried:String})" in unhashed.sql
     # And a sweep's, whatever its hash.
@@ -1216,7 +1218,9 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     delete's refusal holds the hash of the value. A redaction of the tombstone replaces
     the value that hash names, and the tombstone is recorded whatever its value. The
     tombstones are read a page at a time, after the last key of the page before, each
-    page's refusals in one read."""
+    page's refusals in one read, once to count the keys each value is at and once to
+    record them. A redacted one cannot tell its value: it is unproven, and so is each of
+    a value at two keys of its identity."""
     from server.core.hashing import sha256_value
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
 
@@ -1239,9 +1243,8 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
             "moved_to": "",
         }
 
-    later = datetime(2000, 1, 1, 1)
     stored = [tombstone("k1", "deleted"), tombstone("k2", "expired")]
-    stored.append(tombstone("k3", "deleted", at=later))
+    stored.append(tombstone("k3", "removed"))
     stored.append(tombstone("k4", REDACTED_VALUE, scrubbed=True))
     keys = ("namespace", "agent", "user_id", "session_id", "memory_key", "version")
 
@@ -1254,21 +1257,14 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         asked.append(params["keys"])
         columns = ("namespace", "agent", "user_id", "session_id", "digest")
-        deleted = [k for k in params["keys"] if k[4] == sha256_value("deleted")]
+        refused = (sha256_value("deleted"), sha256_value("removed"))
+        deleted = [k for k in params["keys"] if k[4] in refused]
         return [dict(zip(columns, k, strict=True)) for k in deleted]
-
-    # Each delete of the value recorded its refusal within its bound of its tombstone.
-    refused = [datetime(2000, 1, 1, 0, 0, 1), later]
-
-    def times(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        columns = ("namespace", "agent", "user_id", "session_id", "sha")
-        return [dict(zip(columns, k, strict=True)) | {"times": refused} for k in params["keys"]]
 
     monkeypatch.setattr(restore_carry, "_UNHASHED_PAGE", 2)
     ch = _instances(_authority(RecordingCH()))
     ch.on("FROM loom.org_directory", [])
     ch.on("toString(digest) AS digest FROM loom.memory_refusals", held)
-    ch.on("AS times FROM loom.memory_refusals", times)
     ch.on("FROM loom.erasure_requests", [])
     ch.on("SELECT DISTINCT org FROM (", [{"org": "o"}])
     ch.on("AS fingerprints", [])
@@ -1287,12 +1283,13 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     ]
     assert "served" not in entries[0] and entries[0]["at"] == "2000-01-01T00:00:00+00:00"
     assert entries[0]["memory_id"] == str(uuid.UUID(int=1))
-    assert "sha" not in entries[0] and not any("unproven" in e for e in entries)
-    assert [len(part) for part in asked] == [2, 2]
+    assert "sha" not in entries[0] and "scrubbed" not in entries[0]
+    assert [e["memory_key"] for e in entries if e.get("unproven")] == ["k4"]
+    assert [len(part) for part in asked] == [2, 2] * 2
     assert asked[0][0] == ("n", "a", "u1", "-", sha256_value("deleted"))
-    (_, second, third) = ch.statements("content_sha256 IN ('', '0')")
-    assert second.params["after"] == ("n", "a", "u1", "-", "k2", 3)
-    assert third.params["after"] == ("n", "a", "u1", "-", "k4", 3)
+    pages = [s.params["after"] for s in ch.statements("content_sha256 IN ('', '0')")]
+    assert pages[1:3] == [("n", "a", "u1", "-", "k2", 3), ("n", "a", "u1", "-", "k4", 3)]
+    assert pages[3:] == pages[:3]
 
     # The org list reads the tombstones' table too: a sweep records no refusal.
     (orgs,) = ch.statements("SELECT DISTINCT org FROM (")
@@ -1303,13 +1300,9 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         lines = (tmp_path / name).read_text().splitlines()[1:-1]
         return [e["memory_key"] for e in map(json.loads, lines) if e.get("unproven")]
 
-    # The value at two keys, refused once: a refusal an hour after k1's tombstone proves
-    # k3's key alone, and one in the second both tombstones share proves neither.
-    refused[:] = [later]
-    assert unproven("later.jsonl") == ["k1"]
+    # The value k1 holds at k3 too: nothing tells which key a removal refused it at.
     stored[2] = tombstone("k3", "deleted")
-    refused[:] = [datetime(2000, 1, 1)]
-    assert unproven("same.jsonl") == ["k1", "k3"]
+    assert unproven("shared.jsonl") == ["k1", "k3", "k4"]
 
 
 def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
@@ -1364,6 +1357,14 @@ def test_a_delete_the_record_does_not_prove_leaves_its_key_and_exits_3(
     # Its key tombstoned in the copy since: nothing is left.
     copy.heads["k1"] = _head(1, tombstoned=True)
     assert _run(path, apply=True, ch=copy.ch) == 0
+    # A later delete of the key the record proves removes the head the entry would leave.
+    copy.heads["k1"] = _head(1)
+    later = _record(tmp_path, unproven | {"version": 3}, _delete(AFTER, "k1", version=5))
+    copy.issued.clear()
+    assert _run(later, apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert "skipped: a delete of the key the record proves removes the copy's head" in out
+    assert copy.names() == ["memory.delete"]
 
 
 # The trace of an apply's tombstone for a delete of version 10, `_delete`'s.
@@ -4132,63 +4133,56 @@ def _insert(table: str, row: str) -> str:
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
-def test_a_tombstone_of_a_value_refused_at_another_key_needs_a_refusal_of_its_own() -> None:
+def test_a_tombstone_of_a_value_its_identity_refused_at_another_key_is_unproven() -> None:
     """On clickhouse-local, against the tables as schema.sql has them. The backup held
     A=alpha with no expiry; A then took beta, which expired, and under the same identity
-    B=beta was written and deleted: only B's delete recorded a refusal, of beta, which
-    names no key. A's tombstone is unproven; B's is proven by the refusal its delete
-    recorded, and C's, deleted 20 minutes later, by its own. A memory.delete_version's
-    tombstone, a sweep's and an apply's name their own removal and are read as deletes
-    whatever their value, and another identity's tombstone of the value is its own."""
+    B=beta was written and removed: only B's removal recorded a refusal, of beta, which
+    names no key, and no time tells B's refusal from A's. A's entry is unproven whether B
+    went by `memory.delete`, `memory.delete_version` or an apply's carry, each of which
+    records the refusal. B's is a delete where a mark names its removal, and unproven where
+    none does: a plain delete's tombstone holds nothing an expiry's does not. A sweep
+    records no refusal, so a swept key does not count, and a key whose value no other key
+    of its identity held is a delete. A row stored with no hash counts by the hash of its
+    value."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
     from tests.unit import clickhouse_local
 
     alpha, beta = sha256_value("alpha"), sha256_value("beta")
-    expired, deleted, later = "2026-01-01 00:00:00", "2026-01-01 00:10:00", "2026-01-01 00:30:00"
-    ids = [str(uuid.UUID(int=i)) for i in range(4)]
-    versions = [
-        _version_row("n", "A", _M, 1, alpha),
-        _version_row("n", "A", _M, 2, beta),
-        _version_row("n", "A", _M, 3, beta, tombstoned_at=expired),
-        _version_row("n", "B", _N, 1, beta),
-        _version_row("n", "B", _N, 2, beta, tombstoned_at=deleted),
-        _version_row("n", "C", _P, 2, beta, tombstoned_at=later),
-        _version_row(
-            "n",
-            "D",
-            ids[0],
-            2,
-            beta,
-            tombstoned_at=expired,
-            source_trace=f"{DELETE_VERSION_TRACE}1",
-        ),
-        _version_row(
-            "n",
-            "E",
-            ids[1],
-            2,
-            beta,
-            tombstoned_at=expired,
-            expire_reason=f"{SWEEP_REASON_PREFIX}p",
-        ),
-        _version_row(
-            "n",
-            "F",
-            ids[2],
-            2,
-            beta,
-            tombstoned_at=expired,
-            source_trace=f"{RESTORE_CARRY_TRACE}x@1",
-        ),
-        _version_row("n", "G", ids[3], 2, beta, tombstoned_at=expired, agent="b"),
-    ]
-    refusal = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "session_id": "-"}
+    expired, removed = "2026-01-01 00:00:00", "2026-01-01 00:10:00"
+    ids = iter(str(uuid.UUID(int=i)) for i in range(1, 100))
+    # The second key's removal, by the agent whose tombstones they are.
+    removals = {
+        "a": {},
+        "b": {"source_trace": f"{DELETE_VERSION_TRACE}1"},
+        "c": {"expire_reason": f"{SWEEP_REASON_PREFIX}p-1"},
+        "d": {"source_trace": f"{RESTORE_CARRY_TRACE}2026-01-02T00:00:00+00:00@2"},
+    }
+    versions, refusals = [], []
+    refusal = {"org": "o", "namespace": "n", "user_id": "u", "session_id": "-"}
     refusal |= {"scope_kind": "identity", "scope_value": "n", "actor": "human:a"}
-    refusal |= {"kind": "value", "units": 0, "digest": beta}
-    refusals = [json.dumps(refusal | {"created_at": at}) for at in (deleted, later)]
+    refusal |= {"kind": "value", "units": 0, "digest": beta, "created_at": removed}
+    for agent, marks in removals.items():
+        mid, other = next(ids), next(ids)
+        versions += [
+            _version_row("n", "A", mid, 1, alpha, agent=agent),
+            _version_row("n", "A", mid, 2, beta, agent=agent),
+            _version_row("n", "A", mid, 3, beta, agent=agent, tombstoned_at=expired),
+            _version_row("n", "B", other, 1, beta, agent=agent),
+            _version_row("n", "B", other, 2, beta, agent=agent, tombstoned_at=removed, **marks),
+        ]
+        refusals.append(json.dumps(refusal | {"agent": agent}))
+    # A value no other key of its identity held: a delete.
+    versions.append(_version_row("n", "C", next(ids), 2, beta, agent="e", tombstoned_at=expired))
+    refusals.append(json.dumps(refusal | {"agent": "e"}))
+    # A row stored with no hash, its value refused, beside a hashed tombstone of it.
+    unhashed = {"value": json.dumps("beta"), "tombstoned_at": removed}
+    versions.append(_version_row("n", "U", next(ids), 2, "0", agent="f", **unhashed))
+    versions.append(_version_row("n", "V", next(ids), 2, beta, agent="f", tombstoned_at=expired))
+    refusals.append(json.dumps(refusal | {"agent": "f"}))
     setup = [clickhouse_local.ddl("memory_versions"), clickhouse_local.ddl("memory_refusals")]
+    setup += [clickhouse_local.ddl("memory")]
     setup += [_insert("memory_versions", r) for r in versions]
     setup += [_insert("memory_refusals", r) for r in refusals]
 
@@ -4196,14 +4190,25 @@ def test_a_tombstone_of_a_value_refused_at_another_key_needs_a_refusal_of_its_ow
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             return clickhouse_local.run(setup, sql, params or {})
 
+        @contextlib.asynccontextmanager
+        async def raw_stream(self, sql: str, params: Any = None, **_: Any) -> Any:
+            rows = await self.query_all(sql.removesuffix("\nFORMAT JSONEachRow"), params)
+
+            async def lines() -> Any:
+                for row in rows:
+                    yield (json.dumps(row, default=str) + "\n").encode()
+
+            yield lines()
+
     marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
-    marks["checked"] = DELETE_VERSION_TRACE
-    got = asyncio.run(restore_carry._unproven_deletes(Local(), marks, []))
-    assert got == {("n", "a", "u", "-", "A", 3)}
-    # Without C's refusal, C's tombstone, 20 minutes after B's delete, is unproven too.
-    del setup[-1]
-    got = asyncio.run(restore_carry._unproven_deletes(Local(), marks, []))
-    assert got == {("n", "a", "u", "-", "A", 3), ("n", "a", "u", "-", "C", 2)}
+    shared = asyncio.run(restore_carry._shared_values(Local(), marks))
+    assert shared == {("n", agent, "u", "-", beta) for agent in ("a", "b", "d", "f")}
+    rows = clickhouse_local.run(setup, restore_carry._DELETES, marks)
+    entries = [restore_carry._delete_entry("o", r, shared) for r in rows]
+    left = sorted((e["agent"], e["memory_key"]) for e in entries if e.get("unproven"))
+    assert left == [("a", "A"), ("a", "B"), ("b", "A"), ("d", "A"), ("f", "V")]
+    deletes = sorted((e["agent"], e["memory_key"]) for e in entries if not e.get("unproven"))
+    assert deletes == [("b", "B"), ("c", "A"), ("c", "B"), ("d", "B"), ("e", "C")]
 
 
 @pytest.mark.skipif(

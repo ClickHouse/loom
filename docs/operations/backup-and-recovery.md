@@ -288,8 +288,9 @@ loom restore-carry apply --file <file> --point <the time the backup started> --b
 ```
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
-as usual once the apply exits 0, or exits 3 with nothing failed and each erasure it names
-is sent again ([below](#a-backup-from-before-a-delete)).
+as usual once the apply exits 0, or exits 3 with nothing failed, each erasure it names
+sent again and each key it leaves deleted where its writer deleted it
+([below](#a-backup-from-before-a-delete)).
 
 Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
 Postgres under the Postgres authority, beside the sessions' refresh grants and owed
@@ -949,18 +950,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   checked: the apply removes no later version, since a write that call did not see was
   written again above its tombstone. A delete is told by the hash of the value its refusal
   holds, and a refusal names no key: an expiry or a supersession of a key keeps a value its
-  identity deleted under another key. Where the identity's tombstones of a value are at
-  more than one key, each needs a refusal of its own: one of that value recorded from the
-  tombstone's second to twice the write limit after it, the bound on a delete's fenced
-  wait and insert, that is in no other such key's bound. Its entry is a delete as any
-  other; one without says `unproven`, and the apply leaves the copy's head of its key,
-  names it and exits 3: delete it if its writer did. The tombstones a `memory.clear` wrote
-  share the clear's time, so two keys of one identity that held the same value when it
-  cleared them are both unproven. A tombstone a `memory.delete_version`, a sweep or an
-  apply wrote names its own removal and needs none. A delete of a row stored with no hash
-  is told by the hash of its value; once a redaction replaced that value, any such
-  tombstone in a scope with a point refusal is
-  read as a delete. Neither holds for the tombstone `memory.move` wrote of the key it
+  identity deleted under another key, and no time tells them apart (a `memory.clear`
+  stamps all its tombstones with its start and records each page's refusals as it writes
+  them). Where the identity's tombstones of a value, every one but a sweep's, are at more
+  than one key, the entry of each that no mark names says `unproven`: the apply leaves the
+  copy's head of its key, names it and exits 3; delete it if its writer did. A tombstone a
+  `memory.delete_version` or an apply wrote names its own removal and is a delete as
+  before, and counts as a key of the value. A delete of a row stored with no hash is told
+  by the hash of its value, which counts as any other's; once a redaction replaced that
+  value, any such tombstone in a scope with a point refusal says `unproven`: nothing tells
+  its value. Neither holds for the tombstone `memory.move` wrote of the key it
   moved, whose row names the row it moved to (`duplicate_of`) where the version below it
   names none or another, when that row, followed through each later move under the
   identity it moved in (or, when no row of it holds the row a merge or a duplicate's write
