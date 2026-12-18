@@ -2129,18 +2129,24 @@ def _uploaded_status(
     )
 
 
-@pytest.mark.parametrize("beside", [False, True], ids=["last member", "beside a member"])
+@pytest.mark.parametrize(
+    ("beside", "base_edited"),
+    [(False, False), (True, True), (True, False)],
+    ids=["last member", "beside a member", "beside a member, base kept"],
+)
 @pytest.mark.parametrize("mode", ["worker", "upload"])
 def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(
-    tmp_path: Path, mode: str, beside: bool
+    tmp_path: Path, mode: str, beside: bool, base_edited: bool
 ) -> None:
     """The root references `app/build.json`, and the window deletes that config and keeps
-    `app/src/a.ts`. The rebuild takes every member and skips the one it finds missing: its
-    index holds no document of `app`, or none at all when `app` is the last member. Beside
-    `lib`, both extending `tsconfig.base.json`, the window also edits that config, so
-    every member is rebuilt and `lib` runs. The pass still saw the whole tier: the delta
-    is marked full and lists a.ts, which no build at the head compiles, as deleted, so an
-    upload, whose apply reads no live paths, retires its rows as the worker does."""
+    `app/src/a.ts`. The rebuild skips the member it finds missing, which compiles nothing:
+    its index holds no document of `app`. When `app` is the last member, or the window
+    also edits `tsconfig.base.json`, which it and `lib` extend, the rebuild takes every
+    member, `lib` runs beside it, and the delta is marked full. When the window leaves
+    that config as it is, the rebuild takes `app` alone and indexes nothing. Either way
+    the delta lists a.ts, which only `app` owns and no build at the head compiles, as
+    deleted, so an upload, whose apply reads no live paths, retires its rows as the
+    worker does."""
     members = [{"path": "app/build.json"}, *([{"path": "lib"}] if beside else [])]
     files = {
         "tsconfig.json": json.dumps({"files": [], "references": members}),
@@ -2158,7 +2164,7 @@ def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(
         }
     repo, base = _layout(tmp_path, files)
     (repo / "app/build.json").unlink()
-    if beside:
+    if base_edited:
         (repo / "tsconfig.base.json").write_text(json.dumps({"compilerOptions": {}}))
     head = _commit(repo, "delete a member's config")
     if mode == "worker":
@@ -2169,10 +2175,62 @@ def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(
     assert "project app/build.json is not in the tree — skipped" in proc.stderr
     delta = json.loads(out.read_text())
     assert delta["commit"] == head and delta["base"] == base
-    assert [f["path"] for f in delta["files"]] == (["lib/src/b.ts"] if beside else [])
+    every = base_edited or not beside
+    assert [f["path"] for f in delta["files"]] == (["lib/src/b.ts"] if base_edited else [])
     assert delta["deleted_files"] == ["app/src/a.ts"]
     assert delta["skipped_files"] == []
-    assert delta.get("features") == ["full"]
+    assert delta.get("features", []) == (["full"] if every else [])
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["edited", "deleted"])
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_member_config_change_rebuilds_the_configs_that_share_its_directory(
+    tmp_path: Path, mode: str, deleted: bool
+) -> None:
+    """The root references `app/build.json`, which lists consumer.ts and keep.ts,
+    `app/test.json`, which lists test.ts, and `lib`. The window drops consumer.ts from
+    `app/build.json` alone and keeps the file. Both configs of `app` own its files by
+    their directory, so the rebuild takes the sibling too, though its config did not
+    change, and `lib` stays out: the merged index holds no document of consumer.ts from
+    either, and the delta lists it as deleted, where a sibling that did not run would
+    have kept its rows as its own. When the window deletes `app/build.json` instead, the
+    rebuild counts it as a member that ran and compiled nothing, so keep.ts goes too."""
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "app/build.json"},
+                    {"path": "app/test.json"},
+                    {"path": "lib"},
+                ],
+            }
+        ),
+        "app/build.json": json.dumps({"files": ["consumer.ts", "keep.ts"]}),
+        "app/test.json": json.dumps({"files": ["test.ts"]}),
+        "app/consumer.ts": 'import { k } from "./keep";\nexport function consume() { k(); }\n',
+        "app/keep.ts": "export function k() {}\n",
+        "app/test.ts": "export const t = 1;\n",
+        "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "lib/src/b.ts": "export const b = 1;\n",
+    }
+    repo, base = _layout(tmp_path, files)
+    if deleted:
+        (repo / "app/build.json").unlink()
+    else:
+        (repo / "app/build.json").write_text(json.dumps({"files": ["keep.ts"]}))
+    head = _commit(repo, "drop the consumer from the build config")
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    gone = ["app/consumer.ts", "app/keep.ts"] if deleted else ["app/consumer.ts"]
+    assert [f["path"] for f in delta["files"]] == sorted({"app/keep.ts", "app/test.ts"} - {*gone})
+    assert delta["deleted_files"] == gone
+    assert delta["skipped_files"] == []
+    assert "full" not in delta.get("features", [])
 
 
 @pytest.mark.parametrize("extends", [True, False], ids=["extended", "read-by-none"])

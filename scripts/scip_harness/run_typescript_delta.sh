@@ -175,7 +175,7 @@ plan_field() {
 # Everything it writes into the tree (the tsconfig paths, a named project's
 # tsconfig.scip.json and package.json stub) is undone on exit.
 index_workspace() {
-  local targets=() configs=() proj tracked
+  local targets=() configs=() gone=() proj tracked t
   for proj in "${PROJECTS[@]}"; do
     proj=${proj%/}
     # An umbrella reference may name a tsconfig file (e.g. tsconfig.build.json).
@@ -186,6 +186,7 @@ index_workspace() {
     fi
     [[ -d "$proj" ]] || {
       echo ">> project $proj is not in the tree — skipped" >&2
+      gone+=("$proj")
       continue
     }
     # A directory with no file tracked here or in a submodule has nothing the commit
@@ -292,9 +293,24 @@ JSONEOF
         # A config change rebuilt every member and each was skipped: no build at the head
         # compiles a tracked file, so the delta retires the rows of each one itself, as a
         # rebuild of the whole tree does, and an upload, whose apply reads no live paths,
-        # retires them too. A rebuild of fewer members lists none: nothing tells a skipped
-        # member's files from those of a member that did not run.
+        # retires them too.
         git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/rebuilt.txt"
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+      elif [[ ${#gone[@]} -gt 0 && "$BASE" != "--full" ]]; then
+        # A rebuild of fewer members lists the files of those it skipped because their
+        # config is gone, as a rebuild of more does (below): such a member compiles
+        # nothing, so a file only such members own (`rebuilt_by`) is compiled by no build
+        # now, after a config change any such file, else one the window changed. A file of
+        # a member skipped for no tracked file, or of one that did not run, keeps its rows.
+        local candidates="$WORK/changed.txt" args=()
+        if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+          git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
+          candidates="$WORK/candidates.txt"
+        fi
+        for t in "${ALL_PROJECTS[@]}"; do args+=(--known-project "$t"); done
+        for t in "${gone[@]}"; do args+=(--rebuilt-project "$t"); done
+        "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+          --paths "$candidates" --rebuilt-paths "$WORK/rebuilt.txt" "${args[@]}" "$WORK/index.scip"
         CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
       fi
     fi
@@ -318,7 +334,7 @@ JSONEOF
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
   # pass whose every member failed, the pass fails too.
-  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
+  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
@@ -453,8 +469,10 @@ JSONEOF
     # keeps them. A rebuild of every member counts the ones it skipped as rebuilt too:
     # each compiles nothing, so a file one of them owns by its directory is retired by
     # the delta itself, for an upload, whose apply reads no live paths, as in the
-    # worker's full pass. A failed member's files stay skipped (`--failed-project`).
-    local rebuilt=("${targets[@]}")
+    # worker's full pass, and so does a rebuild of fewer members count the ones it skipped
+    # because their config is gone. A failed member's files stay skipped
+    # (`--failed-project`).
+    local rebuilt=("${targets[@]}" "${gone[@]}")
     if [[ "$EVERY_MEMBER_REBUILT" == "1" ]]; then
       rebuilt=("${ALL_PROJECTS[@]}")
     fi

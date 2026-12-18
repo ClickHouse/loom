@@ -1440,6 +1440,11 @@ def select_projects_for_delta(
     when the window holds nothing else: the merge would drop it from every member's
     index.
 
+    A member selected for its own config selects each member whose config shares its
+    directory: a file there may be either's, and the merge reads a file's document only
+    from the members that ran (`rebuilt_by`), so one the changed config dropped would
+    keep its rows while a sibling that did not run still owns it.
+
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
     """
@@ -1471,7 +1476,8 @@ def select_projects_for_delta(
         # narrower set would write fewer `calls` edges for the owned files than the
         # full set does; an unowned manifest or config rebuilds every member, as before.
         return list(projects)
-    return selected
+    scopes = {project_scope(project) for project in selected}
+    return [project for project in projects if project_scope(project) in scopes]
 
 
 def _read_lines(path: Path | None) -> list[str]:
