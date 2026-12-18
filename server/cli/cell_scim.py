@@ -159,7 +159,7 @@ async def _pg_page(
 ) -> dict[str, Any]:
     """Under the Postgres authority, a page from Postgres: the accounts from the registry's
     head, the services and sessions from where the tokens and refresh grants live. Shaped
-    as `_page_sql`'s: each field bounded at `most` bytes, and no identity past them."""
+    as `_page_sql`'s, with no identity past `most` bytes."""
     left = deadline - time.monotonic()
     if left <= 0:
         raise TimeoutError("SCIM provisioning census exhausted its scan budget")
@@ -195,9 +195,7 @@ async def _pg_page(
     identities, size = [], 0
     for fields, generation, created_at in found:
         size += sum(len(f.encode()) for f in fields)
-        created = int(as_aware_utc(created_at).timestamp())
-        bounded = tuple(f if len(f.encode()) <= most else "" for f in fields)
-        identities.append((*bounded, generation, created))
+        identities.append((*fields, generation, int(as_aware_utc(created_at).timestamp())))
     return {"n": len(found), "bytes": size, "identities": identities if size <= most else []}
 
 
