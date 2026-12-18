@@ -385,6 +385,31 @@ def check_group_repos_are_stamped() -> None:
     assert "StatefulSet/loom-workers-heavy" in found
 
 
+def check_default_alias_is_exact() -> None:
+    """`default` is the default group by exact equality, never as a substring: a group
+    serving `defaulted` serves it whole, an entry naming `ed` is refused, and an entry
+    naming `default` on a pod that serves `default` renders with `default` stamped."""
+    entry = {"org": "o", "namespace": "code-a", "repo": "o/a"}
+
+    def env_of(group: dict[str, Any]) -> dict[str, str | None]:
+        sts = objects(render(*CLOUD, *groups(group)))[f"StatefulSet/loom-workers-{group['name']}"]
+        return {e["name"]: e.get("value") for e in loom_container(sts["spec"]["template"])["env"]}
+
+    served = env_of({"name": "defaulted", "repos": [{**entry, "shard_group": "defaulted"}]})
+    assert served["LOOM_CODE_SHARD_GROUPS"] == "defaulted"
+    assert [e["shard_group"] for e in json.loads(served["LOOM_CODE_REPOS_JSON"])] == ["defaulted"]
+    refused(
+        "which this group does not serve",
+        *CLOUD,
+        *groups({"name": "defaulted", "repos": [{**entry, "shard_group": "ed"}]}),
+    )
+    named = env_of(
+        {"name": "solo", "groups": ["default"], "repos": [{**entry, "shard_group": "default"}]}
+    )
+    assert named["LOOM_CODE_SHARD_GROUPS"] == "default"
+    assert [e["shard_group"] for e in json.loads(named["LOOM_CODE_REPOS_JSON"])] == ["default"]
+
+
 def check_main_workers_budget_ignores_group_pods() -> None:
     """The workers PodDisruptionBudget selects the workers pods and none of a group's:
     draining a group's pod does not spend the workers' one unavailable pod. With no group
@@ -434,6 +459,7 @@ def main() -> None:
     check_single_pod_forms_no_cell()
     check_groups()
     check_group_repos_are_stamped()
+    check_default_alias_is_exact()
     check_main_workers_budget_ignores_group_pods()
     print("workers: a StatefulSet with a claim per pod; web cache unchanged; refusals hold")
 

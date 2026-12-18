@@ -451,7 +451,8 @@ owns. Each group is a StatefulSet of its own beside the workers one. */}}
 {{- $stamped := deepCopy $r -}}
 {{- $own := toString (get $r "namespace" | default (printf "#%d" $j)) -}}
 {{- if hasKey $r "shard_group" -}}
-{{- $named := toString $r.shard_group | replace "default" "" -}}
+{{- $n := toString $r.shard_group -}}
+{{- $named := ternary "" $n (eq $n "default") -}}
 {{- if not (has $named (include "loom.shardNames" $served | fromJsonArray)) }}{{ fail (printf "%s.repos[%d] (%s) names shard_group %q, which this group does not serve (%s)" $at $j $own (toString $r.shard_group) (join "," $served)) }}{{ end -}}
 {{- else if eq (len $served) 1 -}}
 {{- $_ := set $stamped "shard_group" (index $served 0) -}}
@@ -468,7 +469,7 @@ owns. Each group is a StatefulSet of its own beside the workers one. */}}
 group, \"\". */}}
 {{- define "loom.shardNames" -}}
 {{- $out := list -}}
-{{- range . }}{{ $out = append $out (toString . | replace "default" "") }}{{ end -}}
+{{- range . }}{{ $out = append $out (ternary "" (toString .) (eq (toString .) "default")) }}{{ end -}}
 {{- toJson $out -}}
 {{- end }}
 
