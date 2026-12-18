@@ -116,6 +116,20 @@ machine, free: install Ollama and run `ollama pull qwen3:8b` (a 5.2 GB download,
 9.5 GB of memory while it answers). `LOOM_ASSISTANT_PROVIDER` and `LOOM_ASSISTANT_MODEL`
 choose another model, hosted or local.
 
+To run extraction and Loom's other model jobs on Ollama too, with no key, start Lite
+with `--local-llm ollama` (or `LOOM_LOCAL_MODELS=ollama`): it writes the local-LLM
+preset, the one `install.sh` writes for the Docker stack, into `loom.env`, and names the
+model to pull. The first start of a new data directory asks when Ollama is running and
+no LLM key or provider is set; `--local-llm off` never asks. Run Ollama with
+`OLLAMA_CONTEXT_LENGTH=32768`, since extraction prompts are longer than its default
+window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 17 GiB of memory at
+that window; `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for both. With the
+user service running, run the command once with `--local-llm ollama`, then
+`service restart`; with the service stopped, that command starts Lite in the
+foreground.
+[Models and keys](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/models-and-keys.md#on-loom-lite)
+lists the lines it writes.
+
 ## Platforms
 
 macOS 14 or later on Apple silicon, and Linux on x86_64 or arm64 with glibc 2.28 or

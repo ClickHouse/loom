@@ -114,6 +114,21 @@ can stop both when it receives Ctrl-C.
   Only one start at a time runs on a directory. A start that finds it held waits, up to 10
   minutes, for that start to serve, then prints its URL; one that finds it free after
   the other start ended without serving goes on itself.
+- Before it takes the lock, it writes the local-LLM preset into the directory's
+  `loom.env` when `--local-llm ollama` or `LOOM_LOCAL_MODELS=ollama` asks
+  (`server/cli/local_llm_preset.py`: the lines install.sh writes, which a unit test holds
+  install.sh to, with `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and no endpoint
+  allowance, since loopback needs none). With neither, and not `off`, it asks only on the
+  first start of a new directory (no `metadata/`, which every start leaves), on a
+  terminal, with no LLM provider, model or provider key in the environment or in
+  `loom.env`, while Ollama answers `http://localhost:11434/api/version`. A decline, or the
+  end of input, writes nothing; the user service and `loom.lite.start` have no terminal
+  and are never asked. The edit sets each preset key's first line in place, drops a later
+  line for it, appends the missing keys, and keeps every other line and its line ending;
+  a symlinked `loom.env` is written where it points, owner-only. Lite edits only the
+  directory's own file: with `LOOM_ENV_FILE` naming another, `--local-llm ollama` refuses
+  and prints the lines. Running before the lock lets a start beside a running Lite, such
+  as the user service, write the file; it then says to restart that Lite.
 - A Loom serving the directory is the server `lite.json` names, when the process that
   answers `/v1/health` at its URL is that server (the body's `instance` is
   `hostname:pid`); it is reported, and nothing starts. A file that names any other
@@ -133,7 +148,9 @@ can stop both when it receives Ctrl-C.
   `LOOM_STORAGE=chdb`, and waits until its own server (by `instance`) answers
   `/v1/health/ready` with 200, the criterion a load balancer reads; every 10 s it says
   which required checks still fail. A server whose `status` is `degraded` but ready
-  serves, and the banner lists its error problems with their fixes. Another process
+  serves, and the banner lists its error problems with their fixes and, for a local model
+  server, whether it serves Ask AI's model and the model jobs' (`llm_provider` and
+  `llm_model` from `/v1/health`, which a setup saved in Models & keys changes). Another process
   holding the directory stops that start at the preflight: "another process has `<path>`
   open: Loom Lite is already running there".
 - Once the server is ready it writes `lite.json` (`{"pid", "server_pid", "port", "url"}`,
@@ -159,7 +176,8 @@ can stop both when it receives Ctrl-C.
   `~/.loom/lite`) once it is ready, by the same `lite.json`, `instance` and
   `/v1/health/ready` checks, and starts `clickhouse-loom-lite` when none is named there
   (else `uvx --python ">=3.12,<3.14"` at the SDK's version, or `@latest` for a candidate
-  SDK), so Lite's pinned dependencies never share the application's environment.
+  SDK), so Lite's pinned dependencies never share the application's environment. Its
+  `local_llm` (`"ollama"` or `"off"`) is the started Lite's `LOOM_LOCAL_MODELS`.
 
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
@@ -224,6 +242,10 @@ under every source: the environment, the data directory's `loom.env` (`server.cl
 names it as `LOOM_ENV_FILE`, and `loom lite` reads no start-directory `.env`) and the
 settings file each win over them, and the model settings saved in the dashboard and the
 live settings changed under Admin → Settings win over all of those.
+
+The local-LLM preset is not one of these defaults: it is lines Lite writes into
+`loom.env` (above), so each value shows as the settings file's under Admin → Settings,
+and the model it names stays the one the machine pulled when the default changes.
 
 | Setting                                       | Value                        | Why                                                                  |
 | --------------------------------------------- | ---------------------------- | -------------------------------------------------------------------- |
