@@ -63,7 +63,7 @@ def repair(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return jobs.Job(org, uuid4(), pg_shared.KIND, ns, {}, 1, 1, WHEN, 10**12)
 
     async def insert(rows: Any, *, ch: Any) -> None:
-        assert rmt_carry._lease_end() == 10**12
+        assert rmt_carry.lease_end() == 10**12
         if state["fail_send"]:
             raise ConnectionError("ClickHouse is down")
         log.append("insert")

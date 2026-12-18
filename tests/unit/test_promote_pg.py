@@ -411,7 +411,7 @@ async def test_a_held_job_is_sent_under_its_lease_then_completed(
     from server.core import rmt_carry
 
     async def send(batch: Any) -> None:
-        assert rmt_carry._lease_end() == batch[0].deadline
+        assert rmt_carry.lease_end() == batch[0].deadline
         sends.append("send")
 
     monkeypatch.setattr(shared_publish, "send", send)
