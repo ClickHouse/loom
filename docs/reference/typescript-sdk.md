@@ -3,8 +3,8 @@
 The TypeScript SDK (`@clickhouse/loom`, source in `sdk/typescript/src/`) is a typed client
 over the [HTTP API](./http-api.md). Its op types are generated from the server's operation
 registry. It behaves like the [Python SDK](./python-sdk.md): identity binding, an
-`Idempotency-Key` for every idempotent op, pacing on the rate-limit headers, retries, a
-`consumer` tag, and typed errors that carry the server's `code`.
+`Idempotency-Key` for every idempotent op that is not read-only, pacing on the rate-limit
+headers, retries, a `consumer` tag, and typed errors that carry the server's `code`.
 
 ## Install
 
@@ -492,7 +492,12 @@ the server sent):
 - a request one of whose other headers the runtime's `Headers` refuses is not sent and
   raises an `input` `LoomError`, not retryable, that names the option to fix
   (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no
-  header name a caller wrote and no header value;
+  header name a caller wrote and no header value. A request with a header of the
+  `headers` option, the transport's or `Transport.stream`'s, whose name the runtime
+  keeps for itself, in any letter case (`Connection`, `Content-Length`, `Expect`,
+  `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or `Upgrade`), is
+  refused the same way, before a token provider is asked for its token and before
+  `fetch` is called, and nothing is resent;
 - a `headers` option that is not an object of header names and values (an array of
   pairs, a `Headers` object, a `Map`, another iterable, or a value that is not an
   object) is refused when the transport is built, with an `input` `LoomError`, not
@@ -597,16 +602,21 @@ holds a space, a colon or a character outside ASCII, is a credential header too;
 a name is read as given, its ends not trimmed. Any other header is logged
 as given. Every request carries `X-Request-Id` (a
 `requestId` that is not 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a
-generated one before sending, with a warning),
+generated one before sending, with a warning that does not repeat the id),
 `X-Loom-SDK` (`loom-ts/<version>`), `X-Loom-Runtime` and
 `X-Loom-Retry-Count`, plus `User-Agent` outside a browser (browsers forbid
-setting it) and an `Idempotency-Key` for a registry-idempotent op.
+setting it) and an `Idempotency-Key` for a registry-idempotent op that is not
+read-only. A call of any other op carries a key only when `idempotencyKey` is
+passed.
 
 ## Versioning
 
 The SDK's version is the product release version; the server does not gate on
 it. Guard a newer op or field with `probe` or `capabilities()` rather than on a
-version number. See [Client and server versions](./http-api.md#client-and-server-versions).
+version number. An op the server removed answers as unknown: `decision.chain` is
+removed, so an older SDK's call of it throws `NotFound` against a server without it;
+upgrade the SDK to a release that has `memory.chain` and call it instead. See
+[Client and server versions](./http-api.md#client-and-server-versions).
 Each release's changes are in its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
 
 ## Examples and the package README

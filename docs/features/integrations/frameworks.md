@@ -1383,7 +1383,8 @@ closes with the agent. For parallel store calls, run the graph with `ainvoke`, u
 | `list_namespaces`                            | derived from the keys under `lg/`                                                                                              |
 
 `LoomStore(agent, tags=[...], search_top_k_cap=50)` also stamps extra tags on every
-write and caps the rows one ranked search asks for.
+write and caps the rows one ranked search asks for. A ranked search ranks the bound
+agent's memories in the agent's namespace, the rows `memory.bulk_get` then reads.
 
 **Limits.** A ranked search asks for at most `search_top_k_cap` (50) rows, so
 `offset + limit` past 50 returns fewer items. A search without a query and

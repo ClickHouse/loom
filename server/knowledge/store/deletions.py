@@ -6,10 +6,11 @@ move's own row of one address (`moved_to`).
 
 Each read is on `loom.audit_log`'s `(org, namespace, event_type, ts)` prefix from a
 lower time bound; a move's own row, written where the documents went, is found by the
-namespace it names in `from_namespace`. An address's rows count only from its tombstone:
-a row from before it is of an earlier deletion a restore undid. A move's own row names
-only the documents that moved, is written right after each one's tombstone and counts
-until `MOVE_ROW_MAX` after it, so it outranks any delete row, which a later call that
+namespace it names in `from_namespace`. A move's own row counts from `MOVE_ROW_SLACK`
+before an address's tombstone until `MOVE_ROW_MAX` after it, a delete row from
+`RETIREMENT_MATCH` before it on: an earlier row is of an earlier deletion a restore undid.
+A move's own row names only the documents that moved and is written right after each
+one's tombstone, so within its window it outranks any delete row, which a later call that
 found the document already gone also writes."""
 
 from __future__ import annotations
@@ -56,8 +57,8 @@ FROM (
                AND JSONExtractString(subject, 'from_namespace') = {ns:String}))
 )
 WHERE src IN {uris:Array(String)}
-  -- a move's own row from its own tombstone, which the same process wrote just before it,
-  -- until MOVE_ROW_MAX after; a delete's from RETIREMENT_MATCH before it
+  -- a move's own row from MOVE_ROW_SLACK before its tombstone, which the same process
+  -- wrote just before it, until MOVE_ROW_MAX after; a delete's from RETIREMENT_MATCH before it
   AND if(kind = 'knowledge.move',
          lag BETWEEN -{move_slack_ms:Int64} AND {move_max_ms:Int64},
          lag >= -{match_ms:Int64})
@@ -175,4 +176,4 @@ async def retirements(
     )
 
 
-__all__ = ["RETIREMENTS_MAX", "removal_events", "retirements"]
+__all__ = ["RETIREMENTS_MAX", "moved_to", "removal_events", "retirements"]

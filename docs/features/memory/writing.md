@@ -827,6 +827,9 @@ row's `source_role` tags, so the row reads as decided. Every decision supplies
 read. A missing hash or changed content leaves that key undecided. The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
+A rejected proposal's pending link and kind suggestions are dropped with it, and a kept
+one's are listed to every member of the namespace. Either step failing leaves the decision
+as made and names the step in `degraded`.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
 at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it and, under
 its text, the advice on it and the reasons. A
@@ -837,9 +840,10 @@ writer stated and whether it can still be read, the proposer, the
 agent, when the fact was first proposed, its graded runs, which are the runs that started
 after this text was written, with the number of earlier runs set aside, and the advice above the complete
 text, and holds both decisions: the tab sends the hash of the text it shows with either
-decision, and a rejection can carry a reason. The tab does not undo a rejection:
-`memory.proposal_decide` with `decision` `reopen` and the hash of the rejected text puts
-the proposal back in the queue, waiting again from that moment. From a terminal that is
+decision, and a rejection can carry a reason. The toast after a rejection offers **Undo**,
+and a batch rejection's result offers it in its dialog: `memory.proposal_decide` with
+`decision` `reopen` and the hash of the rejected text puts the proposal back in the queue,
+waiting again from that moment. From a terminal that is
 `loom proposals reopen <key> --namespace <ns> --sha256 <hash> --apply`.
 A call decides one pending row of a key, and the tab decides each of several pending
 proposals of one key from its own row. While another proposal holds the key, a review whose

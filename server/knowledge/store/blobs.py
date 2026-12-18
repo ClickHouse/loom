@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -63,6 +64,7 @@ UPLOADS = "loom.blob_uploads"
 _NS = "org = {org:String} AND namespace = {ns:String}"
 _KEY = f"{_NS} AND sha256 = {{sha:String}}"
 _IN_KEYS = "(org, namespace, sha256) IN {keys:Array(Tuple(String, String, String))}"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 # Rows written before a cutoff read from the ClickHouse clock and bound: a replicated
@@ -217,6 +219,29 @@ async def locate(
         params={"org": org, "ns": namespace, "sha": sha},
     )
     return Stored(int(row["size"]), str(row["location"])) if row else None
+
+
+async def locate_many(
+    org: str, namespace: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, Stored]:
+    """`locate` of each of `shas` in one read (one per chunk of keys on ClickHouse): the
+    originals a row holds, by sha. Reads no data."""
+    if pg.enabled():
+        entries = await pg_blobs.locate_many(org, namespace, shas)
+        return {e.sha: Stored(e.size, e.location) for e in entries}
+    ch = ch or _default_client()
+    # A value that is no sha256 keys no row, and the FixedString key refuses a longer one.
+    keys = [s for s in dict.fromkeys(shas) if _SHA256.fullmatch(s)]
+    found: dict[str, Stored] = {}
+    for part in chunks(keys):
+        rows = await ch.query_all(
+            f"SELECT toString(sha256) AS sha, argMax(size, created_at) AS size, "
+            f"argMax(location, created_at) AS location FROM {TABLE} "
+            f"WHERE {_NS} AND sha256 IN {{shas:Array(String)}} GROUP BY sha256",
+            params={"org": org, "ns": namespace, "shas": part},
+        )
+        found |= {str(r["sha"]): Stored(int(r["size"]), str(r["location"])) for r in rows}
+    return found
 
 
 @dataclass(frozen=True)

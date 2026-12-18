@@ -30,16 +30,20 @@ import { Loading, Panel, SectionHeading } from "../../components/ui";
 import { NearDuplicateMerges } from "./NearDuplicateMerges";
 
 /**
- * Duplicates — the pairs the dedup worker flagged, memories and documents, each settled
- * by hand, the namespace-wide repairs (mark the search rows of duplicates so search skips
- * them, bring back duplicates whose canonical is gone), and one agent's near-duplicates,
- * previewed and merged by ticked cluster.
+ * Duplicates — the memories stored as a duplicate of another and the documents that hold
+ * the same content, each settled by hand, the namespace-wide repairs (mark the search rows
+ * of duplicates so search skips them, bring back duplicates whose canonical is gone), and
+ * one agent's near-duplicates, previewed and merged by ticked cluster.
  */
-export function DuplicatesPanel() {
+export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [reload, setReload] = useState(0);
-  const refresh = () => setReload((n) => n + 1);
+  // Each decision and repair reads the lists again, and the page's counts.
+  const refresh = () => {
+    setReload((n) => n + 1);
+    onDecided?.();
+  };
   return (
     <div className="space-y-6">
       <Repairs scope={scope} onDone={refresh} />
@@ -216,10 +220,14 @@ function DuplicateRow({
 }) {
   const [comparing, setComparing] = useState(false);
   const texts = useId();
+  // Retry leaves with the failure it answers: the focus waits on the row's key, not on the page.
+  const key = useRef<HTMLButtonElement>(null);
+  const refocus = () => key.current?.focus();
   return (
     <li>
       <div className="flex items-center gap-2">
         <button
+          ref={key}
           type="button"
           aria-expanded={comparing}
           aria-controls={comparing ? texts : undefined}
@@ -259,8 +267,14 @@ function DuplicateRow({
       </div>
       {comparing && (
         <div id={texts} className="mt-2 grid gap-2 sm:grid-cols-2">
-          <MemoryText scope={scope} memoryId={cluster.canonical_id} memKey={cluster.canonical_key} label="Canonical" />
-          <MemoryText scope={scope} memoryId={d.memory_id} memKey={d.memory_key} label="Duplicate" />
+          <MemoryText
+            scope={scope}
+            memoryId={cluster.canonical_id}
+            memKey={cluster.canonical_key}
+            label="Canonical"
+            refocus={refocus}
+          />
+          <MemoryText scope={scope} memoryId={d.memory_id} memKey={d.memory_key} label="Duplicate" refocus={refocus} />
         </div>
       )}
     </li>
@@ -279,11 +293,13 @@ function MemoryText({
   memoryId,
   memKey,
   label,
+  refocus,
 }: {
   scope: Scope;
   memoryId: string;
   memKey: string;
   label: string;
+  refocus: () => void;
 }) {
   const { row, error, retry } = useMemoryById(scope.org, memoryId);
   return (
@@ -292,8 +308,16 @@ function MemoryText({
       <div className="mb-1 truncate font-mono text-xs">{memKey}</div>
       {error ? (
         <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
-          <span>Couldn't read its text: {errorLine(error, { read: true })}</span>
-          <Button type="secondary" htmlType="button" aria-label={`Retry reading ${memKey}`} onClick={retry}>
+          <span role="alert">Couldn't read its text: {errorLine(error, { read: true })}</span>
+          <Button
+            type="secondary"
+            htmlType="button"
+            aria-label={`Retry reading ${memKey}`}
+            onClick={() => {
+              refocus();
+              retry();
+            }}
+          >
             Retry
           </Button>
         </p>

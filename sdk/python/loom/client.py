@@ -1194,14 +1194,6 @@ class DecisionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    async def chain(
-        self, body: _ops.DecisionChainBody | None = None, /, **options: Any
-    ) -> _ops.DecisionChainOutput:
-        """`decision.chain`."""
-        return cast(
-            "_ops.DecisionChainOutput", await self._agent.call("decision.chain", body, **options)
-        )
-
     async def outcome(
         self, body: _ops.DecisionOutcomeBody | None = None, /, **options: Any
     ) -> _ops.DecisionOutcomeOutput:
@@ -3370,6 +3362,15 @@ class MemoryOps:
         """`memory.statuses`."""
         return cast(
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
+        )
+
+    async def suggestion_decide(
+        self, body: _ops.MemorySuggestionDecideBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionDecideOutput:
+        """`memory.suggestion_decide`."""
+        return cast(
+            "_ops.MemorySuggestionDecideOutput",
+            await self._agent.call("memory.suggestion_decide", body, **options),
         )
 
     async def suggestions(

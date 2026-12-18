@@ -100,6 +100,13 @@ erasure the session's jobs and rejections and every suggestion one of whose vers
 the session; a `user_id` erasure the jobs of the user's captures, the rejections naming a
 row of the user, and every suggestion naming a row of the user at either end or decided or
 captured by the user under any of their spellings, all its versions included.
+An accepted link is an ordinary edge between the two keys, whose evidence names the
+suggestion and the capture by id and holds none of its reason or quote, so the edge's text
+adds nothing the erasure of a user must reach. A redaction of a memory's version
+(`memory.redact`) drops the pending suggestions bound to that version at either end, with
+their reason and quote blanked, and deletes every stored version of a suggestion bound to
+it that still holds either, unless the live row still holds the same text. A redaction
+whose scrub fails is not done, and answers an error.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
@@ -424,15 +431,20 @@ the org (what it leaves is listed below). Every erasure deletes the rows it reac
 tombstones none. `memory.clear` tombstones one agent's or user's memories in one
 namespace only ([delete is not erase](#delete-is-not-erase)).
 
-| `scope_type`     | `scope_value`                                                                  | Who may request it                           |
-| ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------- |
-| `user_id`        | The user id, across every namespace of the org                                 | An org admin                                 |
-| `namespace`      | One namespace                                                                  | An admin of that namespace (or an org admin) |
-| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | An org admin                                 |
-| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace (or an org admin) |
+| `scope_type`     | `scope_value`                                                                  | Who may request it                               |
+| ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
+| `user_id`        | The user id, across every namespace of the org                                 | The org-wide view                                |
+| `namespace`      | One namespace                                                                  | An admin of that namespace, or the org-wide view |
+| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | The org-wide view                                |
+| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace, or the org-wide view |
 
-The op is callable with a writer token, but the handler requires admin on the target
-(403 `AUTH_INSUFFICIENT` otherwise).
+The org-wide view is an org admin signed in itself, or a platform admin. The op is
+callable with a writer token, but the handler refuses anyone else with 403
+`AUTH_INSUFFICIENT`. An org admin's `namespace`, `session` or `namespace_list` erasure
+that names a namespace an org-wide read hides from it, a restricted namespace without its
+grant and claim or a repository its reach does not cover, answers 404
+`NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
+([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
 
 Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure leaves them
 and the `memory.import` audit rows that list them. For an imported item the link's key is
@@ -555,7 +567,8 @@ flowchart TD
   the call answers `in_progress` and the worker resumes it.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
-  `knowledge_sources.retire`, its first step, clearing their credentials, then waits for
+  `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),
+  its first step, clearing their credentials, then waits for
   each source's sync turn still running (up to 30 seconds in all; a turn still running
   fails the step with `OVERLOADED`, and `erasure_recovery` retries the saga), so no sync
   writes back a document or a mined decision after the later steps erase them.
@@ -646,10 +659,13 @@ flowchart TD
   is kept first as a row with no identity (`agent`, `user_id` and `session_id` `'-'`,
   `actor` empty), so that job stays cancelled.
 - **Org-wide caches.** `loom.idempotency` (replayed responses) and `loom.embedding_cache`
-  (query vectors, never their text) carry the org but no end user, and a namespace only
-  on the stored answer of a call addressed by a row's id, which records the namespace
-  that held the row. An erasure at either scope deletes all of the org's rows in both
-  tables. The cost is cache misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
+  (query vectors, never their text) carry the org but no end user. A stored answer is
+  filed under the org its call acted in, whichever org its caller's token is of. It names
+  namespaces only in what it records for its replay: the namespace that held the row,
+  for a call addressed by a row's id, and each namespace its handler was admitted on by
+  the gate's check, with the role. An erasure at either scope deletes all of the org's
+  rows in both tables. The cost is cache misses. The census counts `loom.idempotency`
+  org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
 - **Mentor profiles.** Each server process keeps an agent's
@@ -660,10 +676,13 @@ flowchart TD
   A profile holds counts, hint codes and names from the server's configuration, never a
   memory key or a value, so no step clears it, and its counts stay until it is read again.
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
-  brief; a user erasure scrubs the user's rows there to `<erased>`, and the mentor names no
-  scrubbed key and does not count scrubbed keys as one key.
-  Each process also keeps a session's hint state, filed under the org, namespace, user id
-  and session id of its calls and used for six hours from the first of them: the hint
+  brief, and only while a live row holds it; a user erasure scrubs the user's rows there
+  to `<erased>`, and the mentor names no scrubbed key and does not count scrubbed keys as
+  one key.
+  Each process also keeps a session's hint state, filed under the org, namespace, the
+  subject the call acts as (a call sent with the `X-Loom-On-Behalf-Of` header counts under
+  the subject it acts for), user id and session id of its calls and used for six hours
+  from the first of them: the hint
   codes told, how many, and how often each of at most 256 keys was set, counted under a
   digest of the key that only that process can compute. It holds no memory key and no
   value, so no step clears it, and it leaves with its process at the latest.

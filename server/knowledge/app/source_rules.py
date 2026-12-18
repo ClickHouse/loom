@@ -22,6 +22,7 @@ from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.source_controls import Item, utc_instant
+from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.source_rules import (
     MATCHED_CHARS,
     NOTE_CHARS,
@@ -111,12 +112,16 @@ async def require_participants_readable(credential: str) -> None:
 
 def decoded(src: KnowledgeSource, rows: Sequence[Mapping[str, Any]]) -> tuple[RuleSet, list[str]]:
     """The readable rules of the source id among `rows` (by rule number) and the ids of
-    those that do not decode."""
+    those that do not decode. A profile row is no rule and adds no version."""
     rules: list[Rule] = []
     versions: list[tuple[str, int]] = []
     bad: list[str] = []
     for row in rows:
         if str(row.get("source_id") or "") != src.source_id:
+            continue
+        # The store's readers leave profile kinds out in SQL; a row read any other way is
+        # still no rule.
+        if is_profile_kind(str(row.get("kind") or "")):
             continue
         rule_id = str(row.get("rule_id") or "")
         versions.append((rule_id, int(row.get("version") or 0)))

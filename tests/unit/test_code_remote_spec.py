@@ -130,6 +130,8 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("GitLab.example.com./g/t", "/srv/m.git") == "gitlab.example.com/g/t"
     assert repo_key("github.com:443/acme/widget", "/srv/m.git") == "github.com/acme/widget"
     assert repo_key("git.example.com:8443/t", "/srv/m.git") == "git.example.com:8443/t"
+    # a port is ASCII decimal digits, as a URL's is: superscript two is a digit and none
+    assert repo_key("git.example.com:²/t", "/srv/m.git") == "git.example.com/t"
     # the other hosts' ssh-over-443 names and any port
     assert repo_key("", "ssh://git@altssh.gitlab.com:443/g/t.git") == "gitlab.com/g/t"
     assert repo_key("", "ssh://git@altssh.bitbucket.org:443/a/w") == "bitbucket.org/a/w"
@@ -155,10 +157,23 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
         ("https://ci:made/up@git.example/acme/api.git", "git.example/acme/api"),
         ("helper::https://ci:made-up@git.example/acme/api", "helper/:https/git.example"),
         ("\ufeffhttps://ci:made-up@git.example/acme/api.git", "git.example/acme/api"),
+        # a reduction with an `@` in any part names nothing: the text before it can be a
+        # part of a user info the reader does not cut
+        ("https:///ci:made-up@git.example/acme/api", ""),
+        ("ci:made/up@git.example/acme/api", ""),
+        ("ci:tok/en/more@git.example/acme/api", ""),
+        ("https://proxy.example/https://ci:made-up@git.example/acme/api.git", ""),
+        ("first.last@corp.example@git.example:acme/api.git", ""),
+        # a value with a query or a fragment names nothing, with a scheme or without one
+        ("https://git.example/acme/api.git?name=value", ""),
+        ("https://git.example/acme/api.git#name=value", ""),
+        ("acme/api?name=value", ""),
     ],
 )
 def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> None:
-    """Shown back in an answer, a reference keeps no credentials, also when it names no
+    """Named in a refusal, a reference keeps no credentials, also when it names no
     owner/name, when its user info holds an `@` or a raw `/`, behind a remote-helper
-    prefix, and after a character that renders as nothing."""
+    prefix, and after a character that renders as nothing; one whose reduction holds an
+    `@`, in a part it shows or past them, is not named, nor is one that holds a `?` or
+    a `#`."""
     assert written_ref(ref) == shown

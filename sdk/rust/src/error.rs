@@ -167,8 +167,33 @@ impl fmt::Debug for ApiError {
     }
 }
 
+/// The message of an [`ApiError`] for a response with a redirect status. It holds
+/// no part of the response's body or of its `Location` header.
+const REDIRECT_MESSAGE: &str = "the server answered a redirect, which the client does not follow: \
+                                set base_url to the address it redirects to";
+
 impl ApiError {
     pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &[u8]) -> Self {
+        let request_id = headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            // The body of a redirect is not the server's error: no code, category,
+            // retry hint or detail is read from it.
+            return Self {
+                status,
+                code: "HTTP_ERROR".into(),
+                message: REDIRECT_MESSAGE.into(),
+                category: None,
+                retryable: Some(false),
+                retry_after_s: None,
+                retry_after: None,
+                request_id,
+                detail: Value::Null,
+                sdk_class: None,
+            };
+        }
         let payload: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let detail = payload.get("detail").cloned().unwrap_or(Value::Null);
         let text = |key: &str| detail.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -198,10 +223,7 @@ impl ApiError {
             retryable: detail.get("retryable").and_then(Value::as_bool),
             retry_after_s: seconds,
             retry_after,
-            request_id: headers
-                .get("x-request-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
+            request_id,
             detail,
             sdk_class: None,
         }

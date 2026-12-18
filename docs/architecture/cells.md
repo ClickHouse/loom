@@ -467,9 +467,11 @@ org host the same way (`server/auth/org_host.py`):
   for every other org and `acts_in_other_orgs` false, so every transport and handler check
   narrows with it; a token of another org answers 401; an org-wide token acts in the host's
   org alone, which a call naming no org acts in; a platform admin wields `org_admin` there,
-  so the org ops and instance transfers refuse on an org host and run on the deployment's
-  own host. A password signs in only to the host's org's accounts: the candidate read
-  filters on the org, and an empty set is timed as an unknown account.
+  of the host's org on a token of that org and of no org on a token of `*`, which passes
+  none of the org's ops that name no namespace (`authz.org_admin_of`), so the org ops and
+  instance transfers refuse on an org host and run on the deployment's own host. A password
+  signs in only to the host's org's accounts: the candidate read filters on the org, and an
+  empty set is timed as an unknown account.
 - **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`, in the
   scheme and on the port of `LOOM_PUBLIC_BASE_URL`; a `same-site` fetch stays refused, so
   one org's page cannot post to a sibling's host. Cookies are host-only. The suffix is
@@ -730,7 +732,9 @@ refuses unknown or unread identity.
 
 **Break-glass.** Every cell holds a key-proof platform-admin bot
 (`loom bot create --platform-admin`), which has no email and which SCIM never revokes,
-and a second, separate one for attach and `loom cell each`. Their keys stay in the
+and a second, separate one for attach and `loom cell each`. On a cell that requires
+provisioning they are registered on the host, or over the API by a person every org of
+the namespace directory admits. Their keys stay in the
 operator's secret store, read at each use; the directory records only each bot's name
 and key thumbprint, so the router holds no cell's credential, and every use of the
 break-glass bot is in the cell's audit log and named by `loom doctor`. Operators are
@@ -1328,10 +1332,15 @@ read-only scope, lists any tenancy row the directory does not place.
   503, never a partial answer, and on `workers.status` leaves the repositories out.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
-  repository. The text of a worker's pass on `workers.status`, and a namespace's rate
-  limit, name no org and hold for every org: the text is served, and the limit set, only
-  where every org of the namespace directory admits the subject
-  (`admin_routes.every_org_admits`). A platform-admin read that names no org is a call
+  repository. The text of a worker's pass on `workers.status`, a namespace's rate
+  limit, a subject's own revocation and cutoff on `revoke_subject`, and the cutoff of
+  each owner an `sso.adopt` links when it applies without `keep_tokens`, name no org and
+  hold for every org, and the tokens of a bot `bots.create` registers with
+  `platform_admin` act in every org, whichever org its body names: the text is served,
+  the limit set, the revocation or cutoff written and the bot registered only where
+  every org of the namespace directory admits the subject
+  (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
+  and is decided there and revoked alone. A platform-admin read that names no org is a call
   in no one org, so it keeps the rows of a suspended org that admits the subject, and
   the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
   principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the
@@ -1417,7 +1426,8 @@ read-only scope, lists any tenancy row the directory does not place.
   `RESET ALL` keeps it), and the migration session sets it after taking the migration
   lock, since a migration's data steps only copy or rewrite rows already stored. On each
   table of the authority with an `org` column (not `loom.tenancy` itself, nor
-  `loom.idempotency` and `loom.idempotency_fences`, keyed by the caller's token org, nor
+  `loom.idempotency` and `loom.idempotency_fences`, keyed by the org a call acted in,
+  which is its caller's token org where the call acts in none, nor
   the org registry's replica `loom.orgs`, copied from the router directory) a
   row-level `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a
   marked session in its `WHEN` (the update one also skips an update that leaves the row's

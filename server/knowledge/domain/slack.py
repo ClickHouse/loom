@@ -85,7 +85,9 @@ _PERMALINK_TS_RE = re.compile(r"p(\d{10})(\d{6})")
 _TEAM_ID_RE = re.compile(r"T[A-Z0-9]{6,20}")
 # The workspace (or Enterprise org) an app.slack.com link names.
 _LINK_TEAM_RE = re.compile(r"[TE][A-Z0-9]{1,20}")
-_CONVERSATION_RE = re.compile(r"[CDG][A-Z0-9]{6,20}")
+# A conversation's id: a channel's, a private group's or a direct message's.
+CONVERSATION_RE = re.compile(r"[CDG][A-Z0-9]{6,20}")
+SLACKBOT = "USLACKBOT"  # Slackbot's member id: its posts are never written
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NOT_A_CHANNEL = "not a channel link; link the channel (…/archives/C…)"
 
@@ -225,7 +227,7 @@ def parse_link(url: str) -> SlackLink | str:
 
 def _conversation(host: str, value: str, *, team_id: str = "") -> SlackLink | str:
     conversation = value.upper()
-    if not _CONVERSATION_RE.fullmatch(conversation):
+    if not CONVERSATION_RE.fullmatch(conversation):
         return _NOT_A_CHANNEL
     if conversation.startswith("D"):
         return "a direct message is never read"
@@ -383,12 +385,12 @@ def readable(message: Mapping[str, Any]) -> bool:
     return (
         str(message.get("subtype") or "") in WRITTEN_SUBTYPES
         and not message.get("hidden")
-        and message.get("user") != "USLACKBOT"
+        and message.get("user") != SLACKBOT
         and parse_ts(_ts(message)) is not None
     )
 
 
-_MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")
+MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
 _MENTION_RE = re.compile(r"<@([UW][A-Z0-9]{6,20})(?:\|[^>]*)?>")
 _TOKEN_RE = re.compile(r"<([^<>\n]*)>")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -404,7 +406,7 @@ def mentioned(messages: Sequence[Mapping[str, Any]]) -> set[str]:
     found: set[str] = set()
     for m in _written(messages):
         user = str(m.get("user") or "")
-        if _MEMBER_RE.fullmatch(user):
+        if MEMBER_RE.fullmatch(user):
             found.add(user)
         found.update(_MENTION_RE.findall(str(m.get("text") or "")))
     return found
@@ -752,7 +754,7 @@ def _repliers(parent: Mapping[str, Any]) -> list[str]:
     raw = parent.get("reply_users")
     replies = [str(u) for u in raw if isinstance(u, str)] if isinstance(raw, list) else []
     users = [str(parent.get("user") or ""), *replies]
-    return [u for u in dict.fromkeys(users) if _MEMBER_RE.fullmatch(u)]
+    return [u for u in dict.fromkeys(users) if MEMBER_RE.fullmatch(u)]
 
 
 def _all_repliers_listed(parent: Mapping[str, Any]) -> bool:
@@ -814,7 +816,7 @@ def with_authors(
 ) -> ItemMeta:
     """A thread's listing meta once every message was read: each author a participant."""
     authors = [str(m.get("user") or "") for m in _written(messages)]
-    ids = [u for u in dict.fromkeys(authors) if _MEMBER_RE.fullmatch(u)]
+    ids = [u for u in dict.fromkeys(authors) if MEMBER_RE.fullmatch(u)]
     return replace(meta, **_people_fields(ids, people), participants_known=True)
 
 

@@ -160,6 +160,46 @@ async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> Non
 
 
 @pytest.mark.asyncio
+async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_them(
+    exports, monkeypatch
+) -> None:
+    """An export of `-` reads the org's own audit rows, where the erasures that span
+    namespaces file theirs: it leaves out what an org-wide read hides from the caller, the
+    restricted namespaces the restricted gate does not admit it to and the collections it
+    cannot read; a platform admin reads every collection. Another namespace's export is
+    read as the namespace's own."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import sharing
+
+    read: list[Shown] = []
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown):
+        read.append(shown)
+        return [], 0, False
+
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
+    platform = AuthInfo(
+        subject="root", org=ORG, namespaces=("*",), roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )  # fmt: skip
+    for auth, scope_value, shown in (
+        (_admin("*", role=Role.ORG_ADMIN), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (_admin("*"), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (platform, "-", Shown(hidden=(PRIV,))),
+        (_admin("*", role=Role.ORG_ADMIN), STD, Shown()),
+    ):
+        set_current_auth(auth)
+        await h.handle_erasure_export(
+            ErasureExportInput(
+                org=ORG, scope_type="namespace", scope_value=scope_value, requester="ops@x"
+            )
+        )
+        assert read.pop() == shown, (auth.subject, auth.roles, scope_value)
+
+
+@pytest.mark.asyncio
 async def test_auth_disabled_exports_everything(exports) -> None:
     set_current_auth(None)
     out = await h.handle_erasure_export(

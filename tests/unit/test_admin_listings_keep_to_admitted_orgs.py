@@ -387,6 +387,7 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
         )
     }
     assert in_statement == dict(named)
+    assert {key: revocation._key_org(key) for key, _ in _KEYS} == in_statement
     by_handler = {
         (r["kind"], r["jti"]): r["org"]
         if r["kind"] == "org_admin"
@@ -534,6 +535,7 @@ def test_the_listing_reads_a_bot_from_a_subject_as_the_gate_does(
         **{prefix + subject: bot for subject, bot in _BOT_OF.items() for prefix in prefixes},
         _OA + "acme/sa:ci": "",
     }
+    assert {key: revocation._key_bot(key) for key in keys} == in_statement
 
 
 @needs_clickhouse
@@ -677,15 +679,23 @@ def test_the_listing_reads_a_revokers_bot_as_it_reads_a_subjects(
         revocation._REVOKER_BOT_PARAMS,
     )
     assert {r["revoked_by"]: r["bot"] for r in asyncio.run(read)} == forms
+    assert {form: revocation._revoker_bot(form) for form in forms} == forms
 
 
 def _registry_in_postgres(
     monkeypatch: pytest.MonkeyPatch, during: Callable[[], Any] | None = None
 ) -> list[list[str]]:
-    """The Postgres authority's bot registry holding `_BOTS`, `during` awaited while it is
-    read; the names each read asks for."""
-    from server.auth import pg_machines
+    """The Postgres authority's revocations, the rows ClickHouse-only reads from the same
+    table, and its bot registry holding `_BOTS`, `during` awaited while it is read; the
+    names each registry read asks for."""
+    from server.auth import pg_machines, pg_revocation
 
+    async def active(
+        keys: Any, subject: str | None, since: Any, limit: int | None
+    ) -> list[dict[str, Any]]:
+        return await revocation._ch_active(subject, since, limit, None)
+
+    monkeypatch.setattr(pg_revocation, "active", active)
     asked: list[list[str]] = []
 
     async def orgs_of(names: list[str]) -> dict[str, str]:
@@ -704,10 +714,11 @@ def _registry_in_postgres(
 def test_under_postgres_the_listing_keeps_the_rows_clickhouse_only_keeps(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, limit: int | None, revokers: bool
 ) -> None:
-    """Fails when the listing under Postgres, which reads the org of a bot from the
-    Postgres registry, lists other rows than ClickHouse-only for the same orgs: a bot's
-    row, its agents', a row a bot revoked, a person's `sa:` token, or the rows `limit`
-    keeps."""
+    """Fails when the listing under Postgres, which judges the rows it reads by the org a key
+    names and the org of a bot in the Postgres registry, lists other rows than
+    ClickHouse-only for the same orgs: a bot's row, its agents', a row a bot revoked, a
+    person's `sa:` token, a row of an org not admitted, or the rows `limit` keeps. So do the
+    orgs it asks about."""
     from server.core import pg
 
     if revokers:
@@ -721,6 +732,10 @@ def test_under_postgres_the_listing_keeps_the_rows_clickhouse_only_keeps(
         monkeypatch.setattr(pg, "enabled", lambda: True)
         assert asyncio.run(revocation.list_active(orgs=orgs, limit=limit)) == expected, orgs
     assert len(asked) == 4
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    expected_orgs = sorted(asyncio.run(revocation.named_orgs()))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert asyncio.run(revocation.named_orgs()) == expected_orgs
 
 
 @needs_clickhouse
@@ -1305,6 +1320,51 @@ def test_the_directory_orgs_are_asked_eight_at_a_time_and_none_after_a_refusal(
     else:  # the check that cannot be read ends the others of its batch
         assert set(asked[1:]) <= set(orgs[:asks])
     assert len(limits) == (1 if status == 200 else 0)
+
+
+class _Directory:
+    """ClickHouse's loom.namespaces holding acme's rows, for `directory_orgs`."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, dict[str, Any] | None]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.seen.append((sql, params))
+        return [{"org": "acme"}]
+
+
+async def test_the_directory_orgs_read_the_table_under_clickhouse_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.insights.store import admin as admin_store
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _Directory()
+    assert await admin_store.directory_orgs(ch=ch) == ["acme"]
+    assert ch.seen == [("SELECT DISTINCT org FROM loom.namespaces", None)]
+
+
+async def test_the_directory_orgs_are_the_heads_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under Postgres, the orgs are read from the mirror, which may not hold an
+    org the head registered yet: a caller would be served what that org was never asked
+    about."""
+    from server.core import pg
+    from server.insights.store import admin as admin_store
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert 'FROM "loom"."namespaces"' in sql and not args
+        return [{"org": "acme"}, {"org": "fresh"}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = _Directory()
+    assert await admin_store.directory_orgs(ch=ch) == ["acme", "fresh"]
+    assert ch.seen == []
 
 
 # ---- a suspended org -------------------------------------------------------------

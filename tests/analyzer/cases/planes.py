@@ -1093,6 +1093,13 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_cursors.require_done, pg_cursors.details = real  # type: ignore[assignment]
 
 
+async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The remove reads the live pair, then tombstones it (the case answers the read)."""
+    from server.memory.store import conflicts as C
+
+    await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -1118,7 +1125,6 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
     await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
     await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
-    await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
@@ -1971,8 +1977,9 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     a page of the open invitations past the first, the maker read a user erasure's grant
     step takes, and two reads the handler cases never reach, run without mail on input
     naming a handle no row holds and no invitation: the membership read an emailed
-    invitation takes and the kind read an invitation, a notice and an accept take. The
-    handlers read the rest."""
+    invitation takes and the kind read an invitation, a notice and an accept take, and the
+    page the upgrade's boot copies under the Postgres authority. The handlers read the
+    rest."""
     from datetime import UTC, datetime
 
     from server.identity.domain.invites import Invite
@@ -1995,6 +2002,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, 1_700_000_000, 20, after=(made.created_at, made.invite_id), ch=ch
     )
     await invites_repo.made_by(ORG, "user:1", ch=ch)
+    await invites_repo._copy_page(ch, [ORG, NS, made.invite_id], 5000)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
     await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
@@ -2310,6 +2318,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     # The worklist's ranking with the facts whose cited document changed among its kinds.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
+    # The ranking outside the caller's own namespace: the captures of others left out.
+    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -2643,18 +2653,19 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of a source's exclusion rules: the active rows of some sources,
-    the rules version, the deployment's ruled sources, a namespace's document notes and
-    their rewrite, the next rule number and version, the namespace delete of an erasure;
-    and the governance reads the rules make: a page of stored items (with and without
-    content and parts), stored copies by address (with and without content and parts),
-    turn-map headers, the deferred rule removals of a namespace and the active rule ids
-    across namespaces."""
+    """Every statement of a source's exclusion rules: the active rows of some sources
+    (without and with their profile rows), the rules version, the deployment's ruled
+    sources, a namespace's document notes and their rewrite, the next rule number and
+    version, the namespace delete of an erasure; and the governance reads the rules make:
+    a page of stored items (with and without content and parts), stored copies by address
+    (with and without content and parts), turn-map headers, the deferred rule removals of
+    a namespace and the active rule ids across namespaces."""
     from server.knowledge.store import source_governance as gov
     from server.knowledge.store import source_rules as store
 
     tag = "source:calls"
     await store.read_active(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.read_active(ORG, NS, ["calls"], with_profile=True, ch=ch)
     await store.active_rule_ids(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await store.rules_version(ORG, NS, "calls", ch=ch)
     await store.ruled_sources(ch=ch)
@@ -2821,9 +2832,11 @@ async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.for_namespace(ORG, NS, ["runbooks", "notes"], ch=ch)
 
 
-# The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
-# `*` claim renders the whole-org branch, the corpus's listed claim the member one.
-_ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
+# The handlers whose reads turn on the caller's claim: the org-wide reads
+# `resolve_org_scope` scopes (an org admin's `*` claim renders the whole-org branch, its
+# own listed claim the reach branch, a listed claim with no reach, `member`, the member
+# one), and memory.for_file, whose gate reads a member's grant on a namespace outside its claim.
+_CLAIMED = frozenset({"cost", "learnings", "audit", "agents", "memory_for_file"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2913,6 +2926,7 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.store import learnings
 
     await gaps.gap_for_draft(ORG, NS, "gap")
@@ -2927,6 +2941,10 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The worklist's drafts that wait: their count, then the oldest of them without text.
     await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
+    # The worklist's other learnings that wait, as a reader below admin is shown them:
+    # their count, then the newest of them.
+    await learnings.open_learnings(ORG, NS, excluded=PRIVATE_CANDIDATE_KINDS, limit=20, ch=ch)
+    await learnings.open_learning_rows(ORG, NS, excluded=PRIVATE_CANDIDATE_KINDS, limit=20, ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)
@@ -3303,7 +3321,7 @@ def cases() -> list[Case]:
             _handler_drive(module),
             {
                 "filled": (False,) if name in _FILL_INERT else (False, True),
-                **({"claim": ("listed", "*")} if name in _ORG_ROLLUPS else {}),
+                **({"claim": ("listed", "member", "*")} if name in _CLAIMED else {}),
             },
             rows=_memory_ops_rows if name == "_memory_ops" else _HANDLER_ROWS,
         )
@@ -3880,6 +3898,15 @@ def cases() -> list[Case]:
             "server.insights.store.audit",
             _document_check,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "allowlist_remove",
+            "server.memory.store.conflicts",
+            _allowlist_remove,
+            {},
+            rows=lambda sql, _p: (
+                [{"1": 1}] if "SELECT 1 FROM loom.conflict_allowlist" in sql else []
+            ),
         ),
         Case(
             "plane_services",

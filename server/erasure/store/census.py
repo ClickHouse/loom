@@ -80,7 +80,12 @@ from server.erasure.store.predicates import (
 )
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
-from server.erasure.store.steps_pg import pg_census, pg_residue
+from server.erasure.store.steps_pg import (
+    erased_message_terms,
+    erased_messages,
+    pg_census,
+    pg_residue,
+)
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
     WORKER_ACCOUNT_ROWS,
@@ -134,8 +139,12 @@ class Substrate:
     # speaker census is `speaker_saga.speaker_residue`, never a count of this table's
     # predicate.
     speaker_step: str = ""
+    # Filled only under the Postgres authority: counted only there.
+    pg_only: bool = False
 
     def counted_in(self, scope_type: str) -> bool:
+        if self.pg_only and not pg.enabled():
+            return False
         if scope_type == "session":
             return bool(self.session_step)
         if scope_type == "speaker":
@@ -154,6 +163,8 @@ class Substrate:
         `{ns:String}`; None when the scope does not count the table. A session's rows are
         found by the column `SESSION_TABLES` names, or org-wide for a substrate whose
         `ns_pred` is "1" (the transfer orgs)."""
+        if not self.counted_in(scope_type):
+            return None
         if scope_type == "session":
             if not self.session_step:
                 return None
@@ -482,6 +493,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         session_step="conversations.tombstone",
     ),
+    # The projection of the Postgres authority's message heads: a user's by saver.
+    Substrate(
+        "loom.conversation_states",
+        UID,
+        "conversations.tombstone",
+        "conversations.tombstone",
+        session_step="conversations.tombstone",
+        pg_only=True,
+    ),
     Substrate(
         "loom.context_blobs",
         UID,
@@ -558,11 +578,13 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.knowledge_source_listings", None, "knowledge_source_listings.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
     Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
-    # A replayed response body quotes whatever the op returned. The rows name
-    # the caller's org and subject and no end user, and a namespace only where
-    # the call was addressed by a row's id (`row_namespace`, the namespace that
-    # held the row), so both scopes clear and count the org's rows (a cache — the
-    # cost is one miss per retried key); see delete_idempotency_by_user.
+    # A replayed response body quotes whatever the op returned. The rows name the
+    # org the call acted in, the caller's subject and no end user, and a namespace
+    # only in what the answer records for its replay (`row_namespace`, the namespace
+    # that held the row of a call addressed by a row's id, and `handler_checks`, the
+    # namespaces the call's handler checked), so both scopes clear and count the
+    # org's rows (a cache — the cost is one miss per retried key); see
+    # delete_idempotency_by_user.
     Substrate(
         "loom.idempotency",
         "1",
@@ -1391,7 +1413,19 @@ async def connected_source_residue(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Canonical-owner deletion includes historical bindings, without matching user_id."""
+    """Canonical-owner deletion includes historical bindings, without matching user_id.
+    Under the Postgres authority the registry's Postgres rows count with the frozen
+    ClickHouse ones."""
+    held = 0
+    if pg.enabled():
+        held = await _pg_registry_count(
+            "org = $1 AND namespace = $2 AND owner_subject = $3 "
+            f"AND credential_mode = 'connected' AND source_kind = $4 AND NOT {WORKER_HISTORY}",
+            org,
+            namespace,
+            subject,
+            kind,
+        )
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS n FROM loom.knowledge_sources "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -1400,14 +1434,24 @@ async def connected_source_residue(
     )
     if row is None or "n" not in row:
         raise RuntimeError("connected_source_census_unavailable")
-    return int(row["n"])
+    return held + int(row["n"])
 
 
 async def worker_source_residue(
     org: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> int:
     """An owner's worker rows in every namespace, counted raw with sequential
-    consistency, so a namespace the erasure's listing missed still counts."""
+    consistency, so a namespace the erasure's listing missed still counts. Under the
+    Postgres authority the registry's Postgres rows count with the frozen ClickHouse ones."""
+    held = 0
+    if pg.enabled():
+        registered = "" if before is None else " AND floor(extract(epoch FROM created_at)) < $3"
+        held = await _pg_registry_count(
+            f"org = $1 AND owner_subject = $2 AND {WORKER_HISTORY}{registered}",
+            org,
+            subject,
+            *([] if before is None else [before]),
+        )
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.knowledge_sources WHERE {worker_owner_rows(before)}",
@@ -1415,7 +1459,7 @@ async def worker_source_residue(
         )
     if row is None or "n" not in row:
         raise RuntimeError("worker_source_census_unavailable")
-    return int(row["n"])
+    return held + int(row["n"])
 
 
 async def worker_account_residue(
@@ -1423,8 +1467,16 @@ async def worker_account_residue(
 ) -> int:
     """The org's raw worker rows bound to `connections` in every namespace
     (`WORKER_ACCOUNT_ROWS`), counted with sequential consistency, so a row another
-    replica wrote still counts."""
+    replica wrote still counts. Under the Postgres authority the registry's Postgres
+    rows count with the frozen ClickHouse ones."""
     total = 0
+    if pg.enabled():
+        total = await _pg_registry_count(
+            f"org = $1 AND {WORKER_HISTORY} AND owner_subject <> '' "
+            "AND connection_id = ANY($2::text[])",
+            org,
+            list(connections),
+        )
     with sequential_reads():
         for part in ch_params.chunks(list(connections)):
             row = await (ch or _default_client()).query_one(
@@ -1435,6 +1487,15 @@ async def worker_account_residue(
                 raise RuntimeError("worker_source_census_unavailable")
             total += int(row["n"])
     return total
+
+
+async def _pg_registry_count(where: str, *args: Any) -> int:
+    """The Postgres registry rows `where` matches; none holds text Postgres cannot store."""
+    if pg.unstorable(list(args)):
+        return 0
+    return int(
+        await pg.fetchval(f"SELECT count(*) FROM loom.knowledge_sources WHERE {where}", *args)
+    )
 
 
 def _pg_census(scope_type: str) -> dict[str, str]:
@@ -1463,9 +1524,11 @@ def census_tables(scope_type: str) -> list[str]:
 # by org; a code link goes with its loom.memory row, and so does an event ref; an upload
 # records who uploaded which original, and a usage event a request's use of a memory,
 # with no content; a document's anchors go with its loom.documents row (and are ordered
-# by code namespace), and so do its mark events (ordered by repository).
+# by code namespace), and so do its mark events (ordered by repository); a message's state
+# rows go with its loom.conversations rows.
 _BESIDE_OTHER_ROWS = frozenset(
     {
+        "loom.conversation_states",
         "loom.memory_code_link_queue",
         "loom.llm_response_cache",
         "loom.memory_code_links",
@@ -1662,6 +1725,9 @@ async def table_residue(
                 params=params,
             )
         out[sub.table] = int((row or {}).get("n") or 0)
+    if scope_type == "user_id":
+        for table, n in (await _erased_message_residue(org, params, ch)).items():
+            out[table] += n
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
 
@@ -1747,6 +1813,24 @@ async def _versions_left(
         "v",
     )
     return {int(r["version_id"]): int(r["n"]) for r in rows}
+
+
+async def _erased_message_residue(
+    org: str, params: dict[str, Any], ch: _CHClient
+) -> dict[str, int]:
+    """Under the Postgres authority, the rows of the message keys the running user erasure
+    recorded (`steps_pg.erased_messages`) that name another user, added to their tables'
+    counts; nothing when it recorded none, or outside a saga."""
+    out: dict[str, int] = {}
+    for table, pred, extra in erased_message_terms(await erased_messages(org)):
+        with _count_deadline("user_id"):
+            row = await ch.query_one(
+                f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {pred} "
+                "AND user_id != {uid:String}",
+                params={**params, **extra},
+            )
+        out[table] = out.get(table, 0) + int((row or {}).get("n") or 0)
+    return out
 
 
 def _count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
@@ -1884,10 +1968,14 @@ async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     set_query_tag("erasure.connected_accounts.restore")
     client = ch or _default_client()
     total = 0
+    connected = f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"
+    if pg.enabled():
+        # The registry's Postgres rows, with the frozen ClickHouse ones counted below.
+        total = await _pg_registry_count(connected)
     with sequential_reads():
         for table, predicate in (
             ("loom.connected_accounts", "1"),
-            ("loom.knowledge_sources", f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"),
+            ("loom.knowledge_sources", connected),
         ):
             row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
             if row is None or "n" not in row:

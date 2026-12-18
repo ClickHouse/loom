@@ -39,6 +39,7 @@ from pydantic.types import FailFast
 
 from server.core.errors import ERRORS_LISTED, register_exception_handler
 from server.core.input_bounds import ERRORS_BUILT_MAX, UNKNOWN_KEYS_NAMED, ClosedModel
+from server.core.naming import MINT_NAMESPACES_MAX
 from server.identity.api.models import (
     NamespaceRetrievalDefaults,
     NamespaceSnapshotOutput,
@@ -52,6 +53,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceCrawlSubject
 from server.memory.api.models_apply import ApplyRowRef
 from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
+from server.operations.base import GRANT_ROLES
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit.nesting_transports import IDENT, Transports, probe, wire
@@ -960,7 +962,8 @@ _ROW = {
 def test_a_long_valid_list_validates_whole() -> None:
     """Fails when a list a write stores, or a snapshot carries, is refused for its
     length: the server builds these models itself from stored rows and extracted facts.
-    A list of a route's declared body that states no maximum validates whole as well."""
+    A list of a route's declared body validates whole as well: at its maximum where it
+    states one, at any length where it states none."""
     words = [f"t{index}" for index in range(5000)]
     written = MemorySetInput.model_validate(
         {**IDENT, "memory_key": "k", "value": "v", "tags": words, "entities": words}
@@ -986,10 +989,33 @@ def test_a_long_valid_list_validates_whole() -> None:
         {**_SNAPSHOT, "memories": [{**_ROW, "tags": words}]}
     )
     assert snapshot.memories[0].tags == words
-    minted = admin_models.TokenMintInput.model_validate({"org": "o", "namespaces": words})
-    assert minted.namespaces == words
+    most = words[:MINT_NAMESPACES_MAX]
+    minted = admin_models.TokenMintInput.model_validate({"org": "o", "namespaces": most})
+    assert minted.namespaces == most
     bot = account_routes.BotInput.model_validate({**_BOT, "namespace_roles": words})
     assert bot.namespace_roles == words
+
+
+_MINT_OVER = [f"n{index}" for index in range(MINT_NAMESPACES_MAX + 1)]
+
+
+@pytest.mark.parametrize(
+    ("name", "over"),
+    [
+        ("namespaces", _MINT_OVER),
+        ("ns_roles", dict.fromkeys(_MINT_OVER, "viewer")),
+        ("roles", [*GRANT_ROLES, "viewer"]),
+    ],
+    ids=["namespaces", "ns_roles", "roles"],
+)
+def test_the_mint_body_states_a_maximum_for_each_collection(name: str, over: Any) -> None:
+    """Fails when a list or the object of the `token.mint` body validates one entry over
+    its maximum, or answers more than the one `too_long` error at its own field. Each
+    stops at its first invalid item as well, so the walk counts one error for it."""
+    body = {"org": "o", "namespaces": ["n"], name: over}
+    errors = _errors_of(admin_models.TokenMintInput, body)
+    assert [(error["type"], error["loc"]) for error in errors] == [("too_long", (name,))]
+    assert _declared(admin_models.TokenMintInput, name) == (1, [""])
 
 
 def test_a_list_that_states_a_maximum_checks_its_length_before_its_items(

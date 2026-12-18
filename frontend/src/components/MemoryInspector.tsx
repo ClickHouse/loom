@@ -1933,7 +1933,7 @@ export function MemoryInspector({
                 )}
                 {renaming && (
                   <RenameForm
-                    identity={identity}
+                    identity={rowIdentity(identity, detail)}
                     fromKey={memoryKey}
                     mustRedirect={deleteLocked}
                     onCancel={() => setRenaming(false)}
@@ -2829,7 +2829,14 @@ export function MemoryInspector({
               )}
             </footer>
           )}
-          <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
+          <CopyToNamespaceDialog
+            open={copyOpen}
+            onOpenChange={setCopyOpen}
+            source={identity}
+            memoryKey={memoryKey}
+            // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
+            searchable={detail?.memory_type !== "episodic" && detail?.sensitivity !== "high"}
+          />
           {proposing && (
             <ProposeToNamespaceDialog
               onClose={() => setProposing(null)}
@@ -3309,7 +3316,7 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
 const RESTING_COUNTED = 1000;
 
 /** The documents resting on a decision that the caller reads, up to 20, each opening in
- *  the Library, then how many more there are. */
+ *  Documents, then how many more there are. */
 function RestingDocuments({ docs, total }: { docs: readonly RestingDocument[]; total: number }) {
   const counted = (n: number) => `${fmtInt(n)}${total >= RESTING_COUNTED ? "+" : ""}`;
   const more = total - docs.length;

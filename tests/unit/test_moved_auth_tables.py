@@ -110,7 +110,7 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         "server/auth/service_accounts.py:_revoke_all": "pg:server.auth.pg_service_accounts.revoke",
         "server/auth/service_accounts.py:_copy_page": "copy",
-        # `_SOURCES`'s services, read by `_services_page` under Postgres.
+        # `_SOURCES`'s services, read by `_pg_page` under Postgres.
         "server/cli/cell_scim.py:<module>": "pg:server.auth.pg_service_accounts.live_page",
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_service_accounts.export_rows"
@@ -148,8 +148,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/machines.py:save": "pg:server.auth.pg_machines.save",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
         "server/auth/machines.py:_copy_page": "copy",
-        # The admin listing's bot orgs, beside the ClickHouse read of the bots its rows name.
-        "server/auth/revocation.py:list_active": "pg:server.auth.pg_machines.orgs_of",
+        # The admin listing's bot orgs, read from the registry under Postgres.
+        "server/auth/revocation.py:_ch_active": "pg:server.auth.pg_machines.orgs_of",
         "server/auth/revocation.py:named_orgs": "pg:server.auth.pg_machines.orgs_of",
         "server/auth/scim_people.py:_Decision.ancestors": "pg:server.auth.pg_machines.active",
         "server/cli/cell_scim.py:_cutoff": "pg:server.auth.pg_machines.active",
@@ -160,6 +160,102 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
         # _AGENT_TRUSTS_SQL; under Postgres the auth retention worker reads the trusts.
         "server/observability/otel_probes.py:<module>": "pg:server.auth.pg_machines.agent_trusts",
+    },
+    "namespace_invites": {
+        # TABLE, which only the ClickHouse statements and the copy load.
+        "server/identity/store/invites.py:<module>": "ch_only",
+        "server/identity/store/invites.py:put": "pg:server.identity.store.pg_invites.put",
+        "server/identity/store/invites.py:get": "pg:server.identity.store.pg_invites.get",
+        "server/identity/store/invites.py:open_on": "pg:server.identity.store.pg_invites.open_on",
+        "server/identity/store/invites.py:made_by": "pg:server.identity.store.pg_invites.made_by",
+        "server/identity/store/invites.py:_copy_page": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "namespace_calibration_result": {
+        # NAMESPACE_TABLE, which only the ClickHouse insert loads.
+        "server/memory/store/calibration.py:<module>": "ch_only",
+        "server/memory/store/calibration.py:fetch_namespace_calibration": (
+            "pg:server.memory.store.pg_calibration.namespace_row"
+        ),
+        "server/memory/store/calibration.py:fetch_namespace_model": (
+            "pg:server.memory.store.pg_calibration.namespace_model"
+        ),
+        "server/memory/store/calibration.py:write_namespace_calibration": (
+            "pg:server.memory.store.pg_calibration.upsert_namespace"
+        ),
+        "server/memory/app/calibration_boot.py:namespaces_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+    },
+    "embedder_calibration": {
+        # TABLE, which only the ClickHouse insert loads.
+        "server/memory/store/calibration.py:<module>": "ch_only",
+        "server/memory/store/calibration.py:fetch_global_calibration": (
+            "pg:server.memory.store.pg_calibration.embedder_row"
+        ),
+        "server/memory/store/calibration.py:write_global_calibration": (
+            "pg:server.memory.store.pg_calibration.upsert_embedder"
+        ),
+        "server/memory/app/calibration_boot.py:embedders_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "revoked_tokens": {
+        "server/auth/revocation.py:_read_snapshot": "pg:server.auth.pg_revocation.snapshot",
+        "server/auth/revocation.py:revoked_outright": (
+            "pg:server.auth.pg_revocation.revoked_outright"
+        ),
+        "server/auth/revocation.py:_write": "pg:server.auth.pg_revocation.write",
+        "server/auth/revocation.py:record_cutoff": "pg:server.auth.pg_revocation.write",
+        "server/auth/revocation.py:_next_version": "ch_only",
+        "server/auth/revocation.py:stored": "pg:server.auth.pg_revocation.stored",
+        "server/auth/revocation.py:_read_revocations": "pg:server.auth.pg_revocation.rows_of",
+        "server/auth/revocation.py:named_orgs": "pg:server.auth.pg_revocation.active",
+        "server/auth/revocation.py:_ch_active": "pg:server.auth.pg_revocation.active",
+        "server/auth/revocation.py:_copy_page": "copy",
+        # REVOKED, which `revoked_among` reads under ClickHouse-only.
+        "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+        # _REGISTERED_USERS_SQL; under Postgres the count is split.
+        "server/insights/store/adoption_telemetry.py:<module>": (
+            "pg:server.insights.store.adoption_telemetry._registered_users_pg"
+        ),
+    },
+    "oauth_state": {
+        # _T, which only the ClickHouse statements and the copy load, and the copy's
+        # partition drop.
+        "server/auth/oauth_store.py:<module>": "ch_only",
+        "server/auth/oauth_store.py:session_families": (
+            "pg:server.auth.pg_oauth_store.session_families"
+        ),
+        "server/auth/oauth_store.py:ClickHouseStore.save_client": (
+            "pg:server.auth.pg_oauth_store.save_client"
+        ),
+        "server/auth/oauth_store.py:ClickHouseStore.get_client": (
+            "pg:server.auth.pg_oauth_store.get_client"
+        ),
+        "server/auth/oauth_store.py:ClickHouseStore._save_refresh_grant": (
+            "pg:server.auth.pg_oauth_store.save_refresh_grant"
+        ),
+        "server/auth/oauth_store.py:ClickHouseStore.refresh_grant": (
+            "pg:server.auth.pg_oauth_store.refresh_grant"
+        ),
+        "server/auth/oauth_store.py:ClickHouseStore.owe_revocation": (
+            "pg:server.auth.pg_oauth_store.owe_revocation"
+        ),
+        "server/auth/oauth_store.py:_copy_page": "copy",
+        "server/auth/revocation.py:_read_snapshot": "pg:server.auth.pg_revocation.snapshot",
+        "server/auth/revocation.py:revoked_outright": (
+            "pg:server.auth.pg_revocation.revoked_outright"
+        ),
+        # `_SOURCES`'s sessions, read by `_pg_page` under Postgres.
+        "server/cli/cell_scim.py:<module>": "pg:server.auth.pg_oauth_store.live_sessions",
+        # SEALED's entry, skipped under Postgres, where `_lapsing_grants` reads when the
+        # last of them lapses.
+        "server/cli/secrets.py:<module>": "ch_only",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
     },
 }
 

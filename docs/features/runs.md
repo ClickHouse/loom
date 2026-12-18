@@ -216,7 +216,7 @@ both under `state`, with the state computed from them ([states](#states)):
 
 | Field                               | Set by                                              | Holds                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `repo`                              | `run.begin`, `run.progress`, while the run has none | the repository: `host/owner/name`, a remote URL ([read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference)), `repo:<id>`, the 10-hex id, `owner/name` or a code namespace. Loom stores the 10-hex id a remote names, in the code index or not, and `owner/name`, which `state` answers as `repo`                                                                        |
+| `repo`                              | `run.begin`, `run.progress`, while the run has none | the repository: `host/owner/name`, a remote URL ([read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference)), `repo:<id>`, the 10-hex id, `owner/name` or a code namespace. Loom stores the 10-hex id a remote names, in the code index or not, and `owner/name`, which `state` answers as `repo` unless it holds an `@`                                                 |
 | `branch`, `head_sha`, `base_commit` | `run.begin`, `run.progress`                         | the branch, the commit the checkout is at and the commit the work started from (hex)                                                                                                                                                                                                                                                                                                                         |
 | `task_id`                           | `run.begin`, `run.progress`                         | the task the run works on: a Loom task id or the team's own                                                                                                                                                                                                                                                                                                                                                  |
 | `presence`                          | `run.begin`                                         | `on` or `off`, the run's choice of whether people outside its namespace may see that it runs: the stored choice when a begin sends none, and `off` when no begin of the run sent one or the run's metadata says `off_record`. The Python SDK sends `on` unless told otherwise. `on` shows the run's presence, never its goal or replies, to its repository's maintainers ([who sees a run](#who-sees-a-run)) |
@@ -251,8 +251,10 @@ caller's own: its principal is one of the caller's spellings.
   and the repository's `owner/name` are cleaned the same way and never emptied.
 - **Repository.** An `owner/name` or a code namespace gets the repository's id, and an
   id gets the code index's `owner/name`, only when the caller may read the repository:
-  any other reference is stored as it reads, as one the code index does not hold. Once
-  the run has a repository id, a later `run.begin` or `run.progress` keeps it.
+  any other reference is stored as it reads, as one the code index does not hold, with
+  no name when its `owner/name`, or a path part after it, holds an `@`
+  ([how Loom reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference)).
+  Once the run has a repository id, a later `run.begin` or `run.progress` keeps it.
 - **Retries and closes.** A `run.begin` sent again keeps what the run reported (its turn,
   wait, `doing` and when it first reported) and opens a closed run again. One from a
   writer other than the run's person opens it again and changes none of its live state,
@@ -922,9 +924,10 @@ Your own runs carry `visible_to` in `run.active` and `run.get`: `you`, the reade
 the namespace (`namespace_readers`), and, while the run shows its presence, the scope is
 not `off` and the namespace is not restricted, the repository's maintainers
 (`repo_maintainers`) or every reader of its code index (`repo_readers`). The repository
-is named as the run reported it, by its id when the run gave no name, whether or not you
-read its code index. A repository the code index does not hold has no such audience, so
-for its runs `visible_to` names more people than see them, never fewer.
+is named by the run's stored name, or by its id when the run has none or the name holds
+an `@`, whether or not you read its code index. A repository the code index does not
+hold has no such audience, so for its runs `visible_to` names more people than see them,
+never fewer.
 
 A run shows nothing outside its namespace when its person begins it with
 `presence: off` (`presence="off"` in the Python SDK) or off the record, which forces
@@ -2143,9 +2146,10 @@ A run the server closed, which `metadata.closed_by` names (the
 or idle close), judged nothing, so its client's close replaces it and says how the run
 ended. Two closes that both read the run active both apply as the first, and each credits
 what it reports. For two client closes, or a client's close and its MCP session's, the row
-that lands last keeps its status, `confidence` and `memories_used`. The idle sweep writes
-its close one second (in ns) above the version it read, below any client close's, so a
-client's close racing it stands whichever lands last.
+that lands last keeps its status, `confidence` and `memories_used`: a row's version is
+the time it lands. The idle sweep's close takes the version of the row it read plus 1 s,
+below that of any client close since, so a client's close racing it stands whichever row
+lands last.
 
 ## A run its client never completes
 

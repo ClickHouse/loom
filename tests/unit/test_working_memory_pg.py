@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import lease_writes, pg
+from server.core import lease_writes, pg, pg_code_repos
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
@@ -330,33 +330,37 @@ async def test_an_export_counts_the_blocks_it_leaves_behind_in_postgres(
 ) -> None:
     from server.cli import instance_export
 
-    asked: list[tuple[Any, Any]] = []
+    asked: list[tuple[Any, ...]] = []
 
-    async def counts(orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
-        asked.append((orgs, keys))
-        return [{"org": "o", "namespace": "n", "n": 2}]
+    async def counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
+        asked.append((table, orgs, keys))
+        return [{"org": "o", "namespace": "n", "n": 2}] if table == "loom.working_memory" else []
 
-    monkeypatch.setattr(pg_working_memory, "counts", counts)
+    async def no_repos(*_: Any) -> list[dict[str, Any]]:
+        return []  # the repository registry's head, read apart from these counts
+
+    monkeypatch.setattr(instance_export, "_pg_counts", counts)
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_repos)
 
     class Counts:
         def __init__(self) -> None:
             self.sql: list[str] = []
 
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             self.sql.append(sql)
             if "UNION ALL" not in sql:
                 return []
             return [
+                {"kind": "conversations", "org": "o", "namespace": "n", "n": 1},
                 {"kind": "memories", "org": "o", "namespace": "n", "n": 5},
-                {"kind": "tasks", "org": "o", "namespace": "n", "n": 1},
             ]
 
     ch = Counts()
     left = await instance_export._left_behind(ch, ["o"], {"o": ["n"]})
     assert "loom.working_memory" not in ch.sql[-1]
-    assert asked == [(["o"], ["o/n", "o/"])]
+    assert ("loom.working_memory", ["o"], ["o/n", "o/"]) in asked
     assert [(r["kind"], r["n"]) for r in left["rows"]] == [
+        ("conversations", 1),
         ("memories", 5),
-        ("tasks", 1),
         ("working_memory", 2),
     ]

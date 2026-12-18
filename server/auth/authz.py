@@ -100,15 +100,21 @@ def is_platform_admin(auth: AuthInfo | None) -> bool:
 
 
 def org_wide_admin(auth: AuthInfo, org: str) -> bool:
-    """The org-wide view: a PLATFORM_ADMIN, or an ORG_ADMIN of `org` (or of every org) on a
-    token its principal uses itself (`AuthorizationClaims.principal_own`): org-wide erasure,
-    its exports and legal holds, and namespace adoption. Never a scoped token, whose
-    authority is its namespaces, nor a delegated or impersonated token or a third-party
-    client's session. It admits to the org, not to its restricted namespaces or the
-    collections the caller may not read (`context.every_namespace_scope`)."""
-    return is_platform_admin(auth) or (
-        auth.principal_own and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org)
-    )
+    """The org-wide view: a PLATFORM_ADMIN, or an org admin's own authority in `org`
+    (`org_reach`): org-wide erasure, its exports and legal holds, and namespace adoption.
+    Never a token of `*` or of another org, whose org admin role reaches no further than
+    its claim and grants at the gate, nor a scoped token, whose authority is its
+    namespaces, nor a delegated or impersonated token or a third-party client's session.
+    It admits to the org, not to what an org-wide read hides from the caller (a
+    restricted namespace without its grant, a repository an org admin's reach does not
+    cover): a request and a namespace-list saga's status decide each name they hold
+    (`context.org_wide_read_shows`), where an org admin's namespace, session or
+    namespace-list erasure is refused as unknown (a platform admin's is not), and an
+    export, `erasure.list` and the speaker view read the whole set
+    (`context.org_wide_read_hidden`). Nor does it admit to reading the collections the
+    caller may not read (`context.every_namespace_scope`). A user or speaker erasure by it
+    stays complete."""
+    return is_platform_admin(auth) or org_reach(auth, org)
 
 
 def unwielded_note(message: str, noted: bool, auth: AuthorizationClaims | None) -> str:
@@ -481,6 +487,23 @@ async def check_authorized(
         allow_repository_read=allow_repository_read,
         member_write=member_write,
     )
+    note_admitted(auth, org, namespace, required_role)
+
+
+def note_admitted(
+    auth: AuthInfo | None, org: str | None, namespace: str | None, role: Role
+) -> None:
+    """Keep that a check admitted the calling principal on (org, namespace) at `role`
+    while the call's handler runs (`request_work.note_handler_check`): the stored answer
+    of the call records it, and a repeat of the call's key is served that answer while
+    its caller holds the role there (`gates.idempotency_check`). Nothing for a principal
+    other than the request's, for a check that names no org or no namespace, or with auth
+    off."""
+    from server.auth.context import current_auth
+
+    if auth is None or not org or not namespace or auth != current_auth():
+        return
+    request_work.note_handler_check(org, namespace, role.name, int(role))
 
 
 async def _check_authorized_claims(
@@ -597,6 +620,19 @@ async def _check_authorized_claims(
     )
 
     if auth.has_role(required_role) and (covered or namespace is None):
+        scope_org = auth.org if org is None else org
+        if (
+            namespace is None
+            and required_role is Role.ORG_ADMIN
+            and not org_admin_of(auth, scope_org)
+        ):
+            raise _refusal(
+                f"an org admin of org {quoted_name(scope_org)} required; principal "
+                f"{quoted_name(auth.subject)} holds the role on a token of org "
+                f"{quoted_name(auth.org)}",
+                wielding_admits(auth),
+                auth,
+            )
         return
 
     # Grants are per-namespace; with no (org, namespace) to bind one to,
@@ -1145,6 +1181,23 @@ def org_reach(auth: AuthorizationClaims, org: str) -> bool:
         and auth.org == org
         and auth.has_role(Role.ORG_ADMIN)
         and auth.principal_own
+    )
+
+
+def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether `auth` holds an org admin's authority over the ops of `org` that name no
+    namespace: a token that wields platform_admin, or a token of `org` itself that holds
+    org_admin (or counts platform_admin as org_admin on an org host) and may act in it
+    (`may_act_in_org`). A token of `*` is the org admin of no org: an org admin administers
+    its own org, and only a platform admin spans orgs. Unlike `org_reach`, a token its
+    principal does not use itself keeps this authority."""
+    if auth.has_role(Role.PLATFORM_ADMIN):
+        return True
+    return (
+        org not in ORG_FREE
+        and auth.org == org
+        and auth.has_role(Role.ORG_ADMIN)
+        and may_act_in_org(auth, org)
     )
 
 
@@ -1836,6 +1889,8 @@ __all__ = [
     "live_claims",
     "may_be_restricted",
     "names_namespace",
+    "note_admitted",
+    "org_admin_of",
     "org_reach",
     "own_reach",
     "platform_reach",

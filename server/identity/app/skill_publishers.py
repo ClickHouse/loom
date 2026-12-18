@@ -70,21 +70,24 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
             return Publishing(self_publish=bool(single_user_person()))
         return Publishing(no_publisher(False, 0))
     # The subject comes from the token, so a role that cannot be read still leaves the
-    # caller out of the publishers named.
+    # caller out of the publishers named; where the role decides whether the caller
+    # publishes, no wait is answered either.
     auth = reviewers.person()
     subject = auth.subject if auth is not None else ""
+    role_read = True
     try:
         admin = auth is not None and await CachedGate(auth, org).admits(namespace, Role.ADMIN)
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
         log.warning("skill: the role of the caller on %s/%s was not read: %r", org, namespace, e)
-        admin = False
+        admin, role_read = False, False
     try:
         rule_on = await review_routes.rule_on(org, namespace)
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
         log.warning("skill: the review rule of %s/%s was not read: %r", org, namespace, e)
         return Publishing()
     self_publish = admin and not rule_on
-    reviews = admin and reviewers.independent({subject.casefold()}, contributors)
+    independent = reviewers.independent({subject.casefold()}, contributors)
+    reviews = admin and independent
     excluding = list(contributors) if rule_on else [subject] if subject else []
     try:
         named = await grants_repo.active_admin_subjects(
@@ -93,7 +96,10 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
         log.warning("skill: the admin grants of %s/%s were not read: %r", org, namespace, e)
         return Publishing(self_publish=self_publish)
-    waits = "" if self_publish or reviews else no_publisher(True, len(named))
+    # Under the rule a contributor waits for another administrator whatever its role.
+    role_decides = not rule_on or independent
+    unknown = role_decides and not role_read
+    waits = "" if self_publish or reviews or unknown else no_publisher(True, len(named))
     return Publishing(
         waits,
         self_publish,

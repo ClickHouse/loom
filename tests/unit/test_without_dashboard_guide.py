@@ -136,9 +136,10 @@ _SDK_NAME = re.compile(r"agent((?:\.\w+)+)(\.\*)?")
 _SDK_MODULE = re.compile(r"(loom\.\w+)\.(\w+)")
 _SDK_METHOD = re.compile(r"\.(\w+)\(")
 # The first line `loom worklist` prints for a kind: its name, its total and, for the
-# kind that counts them, its changed upstream keys.
+# kinds that count them, its changed upstream keys or its open conflicts.
 _KIND_HEAD = re.compile(
-    r"(\w+): (at least )?(\d+) waiting(?: on (?:at least )?(\d+) changed upstreams?)?, settled by .*"
+    r"(\w+): (at least )?(\d+) waiting"
+    r"(?: (?:on (?:at least )?(\d+) changed upstreams?|in (\d+) conflicts?))?, settled by .*"
 )
 # The line `loom worklist` names the kinds with nothing waiting on, after the others.
 _IDLE_KINDS = re.compile(r"nothing waiting: (.+) \(-v prints each\)")
@@ -420,6 +421,7 @@ def worklist_faults(page: Path) -> list[str]:
             "total": int(found.group(3)) if found else 0,
             "capped": bool(found and found.group(2)),
             "groups_total": int(found.group(4)) if found and found.group(4) else None,
+            "open_conflicts": int(found.group(5)) if found and found.group(5) else None,
             "reason": kind.reason,
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,

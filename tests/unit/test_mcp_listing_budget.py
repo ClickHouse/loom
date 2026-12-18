@@ -216,6 +216,12 @@ def test_no_listed_text_names_a_hidden_op(toolset: str, code: bool):
             assert not hidden, f"{toolset}: {t['name']} names hidden {hidden}"
 
 
+@pytest.mark.parametrize(("toolset", "code"), _TOOLSETS)
+def test_no_listing_carries_the_credential_marker(toolset: str, code: bool):
+    """No listed tool takes a field that carries a credential: its op is kept off MCP."""
+    assert "x-loom-credential" not in json.dumps(_listing(toolset, code, "full"))
+
+
 # Every text a listing renders from, as written in the source.
 _SOURCE_TEXTS = (
     TOOL_DESCRIPTIONS,

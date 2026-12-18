@@ -3663,6 +3663,19 @@ fn memory_suggestions() {
     );
 }
 #[test]
+fn memory_suggestion_decide() {
+    let value: clickhouse_loom::MemorySuggestionDecideInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"ids\":[],\"decision\":\"accept\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemorySuggestionDecideOutput =
+        serde_json::from_str("{\"results\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn memory_consolidate() {
     let value: clickhouse_loom::MemoryConsolidateInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\"}")
@@ -9206,24 +9219,6 @@ fn decision_precedents() {
         encoded["embedding_model"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "decision.precedents:embedding_model"
-    );
-}
-#[test]
-fn decision_chain() {
-    let value: clickhouse_loom::DecisionChainInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\"}",
-    )
-    .unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    let value: clickhouse_loom::DecisionChainOutput =
-        serde_json::from_str("{\"seed\":\"sample\",\"nodes\":[]}").unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    assert_eq!(
-        encoded["seed_decision"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "decision.chain:seed_decision"
     );
 }
 #[test]

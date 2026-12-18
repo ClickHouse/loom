@@ -357,7 +357,7 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
     minted = token.namespaces[0] if token.creator and star_home else ""
     early = [minted, saved, *_owner_first(named, home)]
     late = _owner_first(ranked, home) + fallback
-    # A delegated token lands only within its reach as the call starts (`delegated_reach`):
+    # A delegated token lands only among its candidates (`delegated_candidates`):
     # its claims, and under `*` its creator's live grants.
     within = set(fallback) if token.creator else None
 

@@ -22,7 +22,12 @@ Parsing a file means running a parser over input an uploader controls. Keeping t
 parser defect, a pathological input or a parser's dependencies away from the process that holds ClickHouse credentials,
 signing keys and tenant data, and lets an operator swap in their own utility for a format.
 `tests/unit/test_package_contracts.py` checks that no server module imports the extractor, sqlglot or pypdf, and that
-the knowledge plane imports no parser library.
+the knowledge plane imports no parser library apart from one reader. A chat workspace export is not a document to
+extract: it is a ZIP of JSON day files, uploaded in parts and often several gigabytes, read member by member.
+`server/knowledge/app/archive_parts.py` opens it in place with the standard library's `zipfile`, and bounds each step
+before it runs: the end records, the central directory's size and entry count, each member's size, and inflation in
+1 MiB steps that stop at the declared size and check the CRC. It extracts nothing to disk, and every step runs on a
+worker thread.
 
 **Routing.** The server names the format from what the caller says (a declared format, else the file extension, else the
 media type, else `text`) without reading the bytes, and sends the original to the service
@@ -972,7 +977,8 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
   `PARSER_VERSION`, so its output is a new artifact.
 - Extraction never executes what it parses.
 - The server parses no original: every format goes to an extractor service, and nothing it returns is used before
-  `parse_artifact` accepts it.
+  `parse_artifact` accepts it. The one container the server opens is a chat workspace export, under the bounds in
+  [the service boundary](#the-service-boundary).
 
 ## Source entry points
 

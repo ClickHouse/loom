@@ -425,6 +425,54 @@ def restore_text(val: Any) -> Any:
     return val
 
 
+# Postgres refuses a btree entry over 2,704 bytes; a key whose text columns stay within this
+# bound leaves room for the entry's headers.
+KEY_MAX_BYTES = 2560  # not a setting: Postgres's btree entry limit fixes it
+
+
+def unstorable_key(parts: Sequence[str]) -> bool:
+    """Whether Postgres cannot store or index a key of these text columns: a NUL or a lone
+    surrogate in one of them, or more than `KEY_MAX_BYTES` in all. No row holds such a
+    key."""
+    return unstorable(parts) or sum(len(p.encode()) for p in parts) > KEY_MAX_BYTES
+
+
+# What `escape_text` rewrites, and what `unescape_text` reads back.
+_UNSTORABLE_CHAR = re.compile("[\x00\x01\ud800-\udfff]")
+_ESCAPE = re.compile("\x01(\x01|0|u[0-9a-f]{4})")
+
+
+def _escaped(m: re.Match[str]) -> str:
+    c = m.group(0)
+    if c == "\x01":
+        return "\x01\x01"
+    if c == "\x00":
+        return "\x010"
+    return f"\x01u{ord(c):04x}"
+
+
+def _unescaped(m: re.Match[str]) -> str:
+    code = m.group(1)
+    if code == "\x01":
+        return "\x01"
+    if code == "0":
+        return "\x00"
+    return chr(int(code[1:], 16))
+
+
+def escape_text(val: str) -> str:
+    """`val` as Postgres can store it, for a table that must keep any text: \\x01 doubled, a
+    NUL as \\x01 then `0`, a lone surrogate as \\x01 then `u` and its four lowercase hex
+    digits. Text holding none of the three, all real text, is returned as it is.
+    `unescape_text` reverses it."""
+    return _UNSTORABLE_CHAR.sub(_escaped, val)
+
+
+def unescape_text(val: str) -> str:
+    """The text `escape_text` stored as `val`."""
+    return _ESCAPE.sub(_unescaped, val) if "\x01" in val else val
+
+
 async def init_connection(conn: Any) -> None:
     for typ in ("json", "jsonb"):
         await conn.set_type_codec(typ, encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
@@ -1683,6 +1731,30 @@ async def fetchrow(sql: str, *args: Any) -> Any:
 async def fetchval(sql: str, *args: Any) -> Any:
     row = await fetchrow(sql, *args)
     return row[0] if row else None
+
+
+# The skip scan: one probe of an index led by `org` per distinct org, each the next org past
+# the last, so it reads a row per org however many rows each holds.
+_SKIP_SCAN = """
+WITH RECURSIVE o(org) AS (
+    (SELECT org FROM {table} WHERE org IS NOT NULL ORDER BY org LIMIT 1)
+    UNION ALL
+    SELECT n.org FROM o, LATERAL (
+        SELECT t.org FROM {table} t WHERE t.org > o.org ORDER BY t.org LIMIT 1
+    ) n
+)
+SELECT org FROM o
+"""
+
+
+def skip_scan_sql(table: str) -> str:
+    """The statement reading every distinct org of `table` (`schema.name`), in order."""
+    schema, _, name = table.partition(".")
+    return _SKIP_SCAN.format(table=f"{_quote(schema)}.{_quote(name)}")
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 async def table_stats(tables: Sequence[str]) -> list[Any]:

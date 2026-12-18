@@ -17,10 +17,22 @@ its row in `loom.namespaces`. The identity model is in
 re-registering an existing namespace needs admin. A name with no row that already holds data or a live grant is
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
-(default), a first write into a namespace with no row registers it, with the token subject as owner (no owner when
-the name is already in use or the token is of another org, as a platform administrator's is) and `retention_days = 0`.
-That owner may complete the registration while nobody else holds a live grant on the name; a token with a role map
-completes it only where it holds writer.
+(default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
+owner, or nobody:
+
+| The token that writes first                                                                                                                                          | The owner                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| A person's own, acting for nobody: a sign-in, `loom mint-token --user-token`, unless its subject starts with `sa:` in any case or it is pinned with `--read-user-id` | its subject                                                                                             |
+| A `LOOM_TRUSTED_CALLERS` subject's, acting for someone (`X-Loom-On-Behalf-Of`)                                                                                       | the subject it acts for, unless that is a bot or one of its agents (`sa:`)                              |
+| An end user's, from its issuer (`user:<id>`, pinned to that user's rows)                                                                                             | that end user                                                                                           |
+| [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint`                                         | nobody: it writes only where the person it was delegated from holds a grant, which puts the name in use |
+| Any other service account's: `loom mint-token` without `--user-token`, a bot's, or one whose subject starts with `sa:` in any case                                   | nobody                                                                                                  |
+| Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
+
+A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
+in use. The row's description names the token that wrote first. The owner may complete the registration while nobody
+else holds a live grant on the name; a token with a role map completes it only where it holds writer. An admin of the
+name completes a row with no owner.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
@@ -97,16 +109,19 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
 
 Two settings decide how the namespace's documents anchor code. `document_repo` names the
 repository its documents describe when they name none themselves (no `repo:` tag, no
-`loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the
-administrator reads,
+`loom-repo:` frontmatter): the id, `owner/name`, `host/owner/name`, a code namespace
+or a remote URL of a repository the administrator reads,
 [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference);
 one they cannot read is refused as an unknown one is, and `''` clears it.
 `document_auto_anchors: false` turns off the
 [automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
 it removes close their open marks in the administrator's name. Each is kept when left
 out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
-serves too: the repository's name only to a caller who reads it, and the reference as
-the administrator wrote it to every member.
+serves too: the repository's name only to a caller who reads it, and to every member
+the name the administrator used for it, when the code registry holds that name for the
+repository, else an empty text. Such a name is its id; its host, a port that is not the
+default, and path; its `owner/name`; or one of its code namespaces. To store a name
+again, send the id, the `owner/name` or a code namespace of the repository.
 
 `protected_prefixes` lists the address prefixes under which agents may not change a
 document ([protected prefixes](living-documents.md#protected-prefixes)); only a person
@@ -223,12 +238,12 @@ Inside a namespace every writer's rows are visible to every reader by default
 (`agent="*"`). Crossing a boundary is always a new row in the other namespace, never a
 shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
-| Operation              | Role                 | Does                                                                                                                                                                                                                                                      |
-| ---------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below. |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                      |
-| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once.                                                                                       |
-| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                            |
+| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                               |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                                                                                                                    |
+| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
+| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                                                                                                                          |
 
 Where a [regression suite is required](regression-suites.md#require-passing-results), `memory.promote` answers 409
 `CHECKS_REQUIRED` while the suite has no passing results for the source's text under the key the shared row would be
@@ -817,7 +832,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, proposals, drafted answers, skill drafts, suite drafts, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                              |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, meeting and chat decisions, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                           |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
@@ -975,14 +990,24 @@ its case and on no other, not how often a finding on a production namespace is r
 ### The worklist
 
 `namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
-in sections called kinds. Four kinds are live memories: `conflict` (rows marked
+in sections called kinds. Five kinds are memory rows: `conflict` (rows marked
 `conflicted`), `evidence_changed` (served facts that cite a document that changed or is
 gone, [below](#changed-evidence-in-the-worklist)), `stale_verification` (active or
 conflicted rows someone verified, whose content changed after the verification or whose
-stored content hash cannot confirm it) and `proposal` (rows written with `proposed`).
+stored content hash cannot confirm it), `proposal` (rows written with `proposed`, as
+`memory.proposals` lists them to the caller: outside the caller's own namespace, a
+session memory another writer captured waits for its writer and is not counted; the
+count the curator's scheduled pass [stores each day](#stored-findings) is read with no
+caller, so where the deployment requires a token it counts no captured session memory)
+and
+`duplicate` (rows marked duplicate of another, [below](#duplicates-in-the-worklist)).
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
-([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
+([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
+recorded from a meeting or a chat that wait for a person to confirm them
+([below](#meeting-and-chat-decisions-in-the-worklist)), the `learning` kind the
+candidates a seeder proposed that wait for an admin's review
+([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 `user_contradicted` kind the memories people said are wrong
 ([below](#memories-contradicted-by-users-in-the-worklist)), the `upstream_changed` kind
@@ -1004,12 +1029,14 @@ a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, reports, stale
-verifications, reviews,
-proposals, drafted answers, skill drafts, document drafts, suite drafts, questions,
-then corrections, so
+verifications, reviews, meeting and chat decisions,
+proposals, duplicates, learnings, drafted answers, skill drafts, document drafts, suite
+drafts, questions, then corrections, so
 what is served wrong comes first, then what waits unserved. The
-conflict total counts conflicted rows, as the Review queue's `total` does (its badge shows
-`open_conflicts`), and the proposal total is the badge's. A kind carries
+conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
+conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
+one, and a conflicted row that none names back is one on its own. Under every other kind
+`open_conflicts` is null. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
@@ -1027,8 +1054,11 @@ none; otherwise the kinds it names (at most 20 names). Without `count_only`, eve
 is counted either way, so `kinds: []` answers the totals alone. A name the server does
 not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
 kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
-kind, and no item, entry or served read is read (`served_total` 0). The Review queue
-badge counts document drafts this way.
+kind, and no item, entry or served read is read (`served_total` 0). The dashboard's
+Review queue badge and tab counts are one such read. `fresh: true` reads with sequential
+consistency, so a count asked right after a decision includes that decision whichever
+replica answers; the dashboard sends it on the first count it reads after a decision
+taken in the Review queue, a draft review or a skill's page.
 
 Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
 entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id
@@ -1045,7 +1075,7 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`report`, `curator_draft` and `suite_draft`, which are listed to an admin.
+`report`, `duplicate`, `curator_draft` and `suite_draft`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1054,8 +1084,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `correction` kind is the exception: its answer depends on the caller, so its read is
-shared only by the calls of one caller under one principal.
+The `upstream_changed`, `learning`, `question` and `correction` kinds are the exception:
+their answers depend on the caller, so each one's read is shared only by the calls of one
+caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1140,6 +1171,30 @@ where that read fails: a namespace that holds more items under stewardship than 
 derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
 (`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
 and the other kinds answer.
+
+#### Meeting and chat decisions in the worklist
+
+The `discussion_decision` kind lists the decisions mined from a meeting or a chat
+conversation in the last 30 days that no person confirmed yet, as
+[`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
+them by default, newest meeting or conversation first. Readers are served such a decision
+as unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
+the decision's key, `ref` its memory id, which `decision.review` takes, `agent`
+`loom-decisions`, as the queue lists only the extractor's rows, `state` `meeting` or
+`chat` and `revision` null. `waiting_since` is the time of the meeting or conversation.
+An entry carries no quote and no outcome.
+
+`total` counts every decision that waits in the 30 days, whoever took part in its
+conversation: it is the op's `total` with no filter, before the op's review records drop
+from its page a decision a review confirmed moments ago, so it can hold such a decision.
+The kind is listed to every viewer and matches no caller's conversations, so every
+caller is answered the same. The dashboard's Meetings and chat tab opens on the decisions
+from conversations the caller took part in when any wait, and once none of those is left
+says how many others wait. A writer
+confirms a decision, corrects it or marks it wrong (`settle_op: decision.review`,
+`settle_role: writer`), and a person who took part in the conversation confirms it with
+read access. While a replica runs a build that reads no review record, the kind is in
+`not_listed` with `cause: unavailable` and `OVERLOADED`, as the op answers.
 
 #### Disputed definitions in the worklist
 
@@ -1348,6 +1403,50 @@ A report leaves the kind when an admin resolves or dismisses it (`settle_op:
 knowledge.reports.update`, `settle_role: admin`), and is listed again when it is
 reopened. The dashboard's review dialog files a report with a stewardship review that
 asks for a correction, so such an item is an entry of the `review` kind and of this one.
+
+#### Duplicates in the worklist
+
+The `duplicate` kind is the memory rows stored as a
+[duplicate](memory/conflicts-and-refusal.md#duplicates) of another live row of the
+namespace, the same fact in other words, which `memory.dedup_list` lists: readers are
+served the other row in its place. Each one is an item, like a conflicted row. It is
+listed to an admin (`listing_role: admin`), who keeps one of the two, which deletes the
+other (restorable for 14 days), or keeps both (`settle_op: memory.dedup_resolve`,
+`settle_role: admin`). A writer or a viewer gets the kind in `not_listed` with
+`cause: role`.
+
+A duplicate whose other row was deleted is counted too, as `memory.dedup_list` lists it
+under a canonical with no key. No pair holds it, so `memory.dedup_resolve` refuses it;
+`memory.resolve_orphan_duplicates` (the Duplicates tab's Repair orphaned duplicates)
+makes it an active row again, which takes it out of the kind.
+
+The kind counts memory rows alone. The documents of the namespace that hold the same
+content at two addresses, which `knowledge.dedup_list` lists, are found by grouping every
+live document by its content hash, a read that grows with the namespace's documents, so
+no worklist kind counts them.
+
+#### Learnings in the worklist
+
+The `learning` kind lists the
+[learning candidates](memory/procedures-and-learnings.md#learnings-review-queue) that
+wait for review, of every seeder but the curator's drafted answers, which wait as
+`curator_draft` ([below](#drafted-answers-in-the-worklist)): a fact several memories
+support (`memory_supporters`), a rule people told an assistant (`assistant_turn`), or a
+definition drafted from the query history or a knowledge gap. A candidate is no fact,
+and no reader is served it until an admin promotes or rejects it (`settle_op:
+learnings.review`, `settle_role: admin`). The kind is listed to every viewer, as
+`learnings.list` is, and holds what that op shows the caller: an admin of the namespace
+every seeder's candidates, a writer or a viewer all but the drafted definitions
+(`knowledge_gap`, `query_history`), which only an admin reads.
+
+Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key it
+would be written under, `ref` the candidate's id, `agent` the candidate's agent (`-`
+when it stores none), `state` its seeder and `revision` null. `waiting_since` is when it
+was proposed, and the entries are ordered by it, newest first, as `learnings.list` lists
+them, so `loom learnings show <ref> --source-kind <state>` finds each one. An entry
+carries no proposed value and no rationale. `total` counts the open candidates up to
+1,000; past that the kind is `capped` and its total a floor. The stored count is an
+admin's, so `namespace.findings_history` shows it to an admin only.
 
 #### Drafted answers in the worklist
 
@@ -1567,15 +1666,15 @@ days, ending today (30 by default, 90 at most), newest first:
 loom call namespace.findings_history namespace=<ns> days:=30
 ```
 
-| Field            | Holds                                                                                                                                                                                                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                      |
-| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                   |
-| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                |
-| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window. |
-| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                      |
-| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `correction` below admin. Their counts are in no other field, and a day that skipped only such kinds is `complete`.       |
-| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                        |
+| Field            | Holds                                                                                                                                                                                                                                                                   |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                             |
+| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                          |
+| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                       |
+| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                        |
+| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                             |
+| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `learning`, `question` and `correction` below admin, whose stored count is an admin's. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
+| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                               |
 
 The dashboard's audit card shows the stored days of the last 30 days as a table,
 **Over time**, or of the last 90 when its **Over time** select says so
@@ -1989,18 +2088,23 @@ A hint from the agent's profile that reached the agent in at least 5 sessions of
 in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
 still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
 told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
-A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
-one, can be told a code once in each and the cap applies in each.
+A session's hints are counted per namespace, per subject the call acts as and per user, so a session that works in two
+namespaces, as two subjects or for two users of one, can be told a code once in each and the cap applies in each. A call
+sent with the `X-Loom-On-Behalf-Of` header counts under the subject it acts for.
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
-fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
-in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
-`mentor.brief`.
+fired by its own arguments and result, and its session's earlier calls as the same subject for the same user,
+and gets no `mentor` section in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP
+handshake and is refused `mentor.brief`.
 Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
 scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
 `set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
-`memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
+`memory.record.write`, and at `memory.link`. Nor is it told one that points at an operation that refuses its own read
+scope as incomplete (`IDENTITY_INCOMPLETE`): `get_miss` points at `search.query`, which takes no `user_id` or
+`session_id`, so a token that has to name its user or session on each call is not told it. `set_large_value` is told
+to no narrowed call: its advice moves the text into a namespace document, which every reader of the namespace reads.
+The next hint that applies takes its place.
 `loom mentor --org … --namespace … --agent …` prints the whole brief; run on the server with the
 store's credentials, it counts every repository of the org. See the
 [mentor ops](../reference/operations/mentor.md).
@@ -2028,7 +2132,8 @@ removed, shows within that time of `code.repos` showing it; when the mentor cann
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
 `tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
-only there does a hint name a tracker source.
+only there does a hint name a tracker source. A tracker source added to or removed from the
+configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the
 profile read in the background, and a later call carries the profile's hints. Each server
@@ -2042,19 +2147,26 @@ A hint from the agent's profile gives counts and names no memory key, on a respo
 pack and at the MCP handshake. A hint fired by a call's own arguments can name the key
 that call sent (`set_churn`). `coordination_loop` says how often one key was written or
 read in one session, and `records_for_identities` how many numbered writes share one
-prefix. `mentor.brief` names that key (`evidence.key`) and that prefix
-(`evidence.top_prefix`): it reads them from the request ledger at each brief, so it names
-what the ledger holds at that moment. `evidence.key` is the most written key when the hint
+prefix; both count calls that returned without an error, so a refused write is no write
+of its key. `mentor.brief` names that key (`evidence.key`) and that prefix
+(`evidence.top_prefix`): it reads them at each brief from the request ledger's rows of
+calls that returned without an error, and names a key only while a live row of the
+namespace holds it, and a prefix only while a live row has a numbered key under it.
+`evidence.key` is the most written key when the hint
 fired on writes and the most read key when it fired on reads alone; for a hint about two
 keys (`one key was written N× and another was read M×`), `evidence.key` is the written one
 and the read key is not named. `evidence.key` is absent when the side the hint fired on is
-under its count in that read, or when a read key's live value is not short (160 characters
-or more); `evidence.top_prefix` is absent when the shared prefix is empty or under its
-count; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A
+under its count in that read, when no live row holds the key, or when a read key's live
+value is not short (160 characters or more); `evidence.top_prefix` is absent when the
+shared prefix is empty or under its count, or when no live row has a numbered key under
+it; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A hint
+whose key or prefix is not named keeps its counts and its text. A
 profile kept by a server process holds counts, never a key. A process keeps a session's
-hint state for use during the six hours after the session's first call there: the hint
-codes told, how many, and how often each key was set, counted under a digest of the key
-and never under the key.
+hint state for use during the six hours after the session's first call there, filed under
+the org, namespace, the subject the call acts as, user id and session id of its calls: the
+hint codes told, how many, and how often each key was set, counted under a digest of the
+key and never under the key. Two subjects that send the same user id and session id share
+no state.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The

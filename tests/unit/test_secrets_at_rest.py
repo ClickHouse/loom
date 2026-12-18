@@ -190,7 +190,67 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
             r"ALTER TABLE (\S+)\s+ADD COLUMN (?:IF NOT EXISTS )?(\w+_sealed)\b", sql
         ):
             found.add((table, column))
-    assert found == {(table, column) for table, _, column, *_ in PG_SEALED}
+    named = {
+        (table, column)
+        for table, _, column, *_ in PG_SEALED
+        if column.endswith("_sealed") or column.startswith("sealed_")
+    }
+    assert found == named
+    # The repository registry's head keeps ClickHouse's column name.
+    repos = ("loom.code_repos", ("org", "namespace"), "github_token_enc", "code_repos.token", "")
+    assert repos in PG_SEALED
+
+
+async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`reseal_all` sends no statement on loom.code_repos (its ClickHouse table is the
+    mirror, with no token) once the boot step has passed, and refuses before any
+    statement until then: ClickHouse still holds the tokens the step copies."""
+    from server.cli import secrets as cli
+    from server.core import mode_steps, pg, pg_code_repos
+
+    sent: list[str] = []
+
+    class Ch:
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            sent.append(sql)
+            return []
+
+        async def query_one(self, sql: str, params: dict | None = None) -> dict | None:
+            sent.append(sql)
+            return None
+
+    async def unpassed(steps: list[str]) -> list[str]:
+        return list(steps)
+
+    async def no_root(kid: str) -> str:
+        return ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr("server.auth.pg_keyring.root_record", no_root)
+    monkeypatch.setattr(mode_steps, "_passed", set())
+    monkeypatch.setattr(mode_steps, "open_steps", unpassed)
+    with pytest.raises(mode_steps.StepOpen, match=pg_code_repos.STEP):
+        await cli.reseal_all(Ch(), dry_run=True)
+    assert sent == []
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+    monkeypatch.setattr("server.knowledge.app.crawl_reseal.approvals", _nothing_resealed)
+    monkeypatch.setattr(
+        "server.knowledge.app.connected_accounts.reseal_registry", _nothing_resealed
+    )
+    monkeypatch.setattr("server.knowledge.app.source_push.reseal_registry", _nothing_resealed)
+    monkeypatch.setattr(
+        "server.knowledge.app.query_history_sources.reseal_registry", _nothing_resealed
+    )
+    monkeypatch.setattr(cli, "_reseal_pg_table", _nothing_resealed)  # the source registry
+    counts, _, _ = await cli.reseal_all(Ch(), dry_run=True)
+    assert "loom.code_repos.github_token_enc" not in counts
+    assert sent and not [s for s in sent if "code_repos" in s]
+
+
+async def _nothing_resealed(*a: object, **k: object) -> tuple[int, list[str]]:
+    return 0, []
 
 
 async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value_read(
@@ -204,49 +264,61 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
 
     purpose = "org_oidc_connections.client_secret"
     old_root = seal(purpose, "kept")
+    old_token = seal("code_repos.token", "ghp")
     lost = "gAAAA-not-a-token"
     rows = [
         {"org": "acme", "connection_id": "c-1", "client_secret_sealed": old_root},
         {"org": "beta", "connection_id": "c-2", "client_secret_sealed": lost},
     ]
+    repos = [{"org": "acme", "namespace": "code-a", "github_token_enc": old_token}]
     monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
     monkeypatch.setattr(settings, "jwt_secret", "replacement-root-sealing-secret-long-enough")
     current = {"org": "gamma", "connection_id": "c-3", "client_secret_sealed": seal(purpose, "x")}
     rows.append(current)
-    written: list[list[tuple[str, ...]]] = []
+    written: dict[str, list[tuple[str, ...]]] = {}
 
     class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if "FROM loom.signing_keys" in sql:
+                # No signing key here; the root's record is never read as one.
+                assert "AND kid <> 'default'" in sql
+                return []
+            # Read in key order from past the cursor: one page holds every row.
+            assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
+            if "FROM loom.code_repos" in sql:
+                return repos
+            assert "FROM loom.org_oidc_connections" in sql
+            return rows
+
         async def executemany(self, sql: str, args: list[tuple[str, ...]]) -> None:
-            assert sql.endswith("AND client_secret_sealed = $4")
-            written.append(list(args))
+            # The sealed column alone, where it still holds the value read: the token's
+            # row keeps its version and owes its mirror nothing.
+            column = sql.split(" SET ", 1)[1].split(" = ", 1)[0]
+            assert sql.endswith(f"AND {column} = $4") and "version" not in sql
+            written.setdefault(column, []).extend(args)
 
     @contextlib.asynccontextmanager
     async def transaction() -> Any:
         yield _Conn()
 
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        if "FROM loom.signing_keys" in sql:
-            # No signing key here; the root's record is never read as one.
-            assert "AND kid <> 'default'" in sql
-            return []
-        assert "FROM loom.org_oidc_connections" in sql
-        return rows
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg, "transaction", transaction)
     key = "loom.org_oidc_connections.client_secret_sealed"
     keys = "loom.signing_keys.sealed_key"
-    resealed = {keys: 0, key: 1}
+    repo_key = "loom.code_repos.github_token_enc"
+    resealed = {keys: 0, key: 1, repo_key: 1}
     assert await secrets.reseal_postgres(dry_run=True) == (resealed, {key: ["beta/c-2"]})
-    assert written == []
+    assert written == {}
     counts, unopened = await secrets.reseal_postgres(dry_run=False)
     assert counts == resealed and unopened == {key: ["beta/c-2"]}
-    ((change,),) = written
+    (change,) = written["client_secret_sealed"]
     org, connection_id, new, read = change
     assert (org, connection_id, read) == ("acme", "c-1", old_root)
+    ((org, namespace, new_token, read_token),) = written["github_token_enc"]
+    assert (org, namespace, read_token) == ("acme", "code-a", old_token)
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     assert unseal(purpose, new, warn=False) == "kept"
+    assert unseal("code_repos.token", new_token, warn=False) == "ghp"
     # With ClickHouse alone there is no table to read.
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await secrets.reseal_postgres(dry_run=False) == ({}, {})

@@ -809,10 +809,6 @@
         "decision": {
           "class": "DecisionOps",
           "methods": {
-            "chain": [
-              "body",
-              "options"
-            ],
             "outcome": [
               "body",
               "options"
@@ -1832,6 +1828,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggestion_decide": [
               "body",
               "options"
             ],
@@ -3160,11 +3160,6 @@
     "decision": {
       "class": "DecisionClient",
       "methods": {
-        "chain": [
-          "memory_key",
-          "direction",
-          "max_hops"
-        ],
         "outcome": [
           "memory_key",
           "realized_outcome",

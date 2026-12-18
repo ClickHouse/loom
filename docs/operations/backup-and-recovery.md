@@ -211,19 +211,20 @@ check counts it, and it is left as restored. Every other source worker row is ve
 against the store the restore did not touch
 ([document sources](../architecture/document-sources.md)):
 
-- `loom reconcile --restored clickhouse` reads, for each registration in the restored
-  registry, whether Postgres holds its worker account. An account row stays, active or
-  revoked, until an erasure deletes it, so a registration whose account Postgres does not
-  hold is ended for good: its copies are queued for retirement and every version of its
-  registry rows is deleted, in the cleanup step, before any erasure runs again and before
-  publication. A registration whose account exists is kept untouched. A row left after
-  the delete fails the step with publication held, and a rerun finishes it.
-- `loom reconcile --restored postgres` neither reads nor changes the registry. For each
-  owner the identity provider deleted over SCIM who holds a worker account, an enrollment
-  challenge or a reader link in the restored copy, it deletes those rows again by the
-  rule the deletion ran under: an outright revocation deletes every row, a cutoff the
-  rows written before it. An owner who was only deactivated, and one with no revocation,
-  keeps every row. No worker is asked to delete a token.
+- `loom reconcile --restored clickhouse` reads, for each registration in the registry,
+  whether Postgres holds its worker account. An account row stays, active or revoked,
+  until an erasure deletes it, so a registration whose account Postgres does not hold is
+  ended for good: its copies are queued for retirement and every version of its registry
+  rows is deleted, in the cleanup step, before any erasure runs again and before
+  publication. A registration whose account exists is kept untouched. A row left after the
+  delete fails the step with publication held, and a rerun finishes it.
+- `loom reconcile --restored postgres`: for each owner the identity provider deleted over
+  SCIM who holds a worker account, an enrollment challenge or a reader link in the
+  restored copy, it deletes those rows again, and the owner's worker source rows, which
+  the registry, a Postgres table, brought back too, by the rule the deletion ran under: an
+  outright revocation deletes every row, a cutoff the rows written before it. An owner who
+  was only deactivated, and one with no revocation, keeps every row. No worker is asked to
+  delete a token.
 - `loom restore-cleanup` has no second store, so it refuses, dry run included, a
   deployment that holds a worker row naming an owner, and no rerun clears it. Under the
   Postgres authority run `loom reconcile`.
@@ -284,21 +285,20 @@ the same pattern, a `grants.revoke`. With the workers off, none acts on a restor
 before that removal is issued. Stop the process and start the deployment as usual once
 they are issued.
 
-Token revocations live in ClickHouse under either authority, and bots and signing keys under
-ClickHouse-only (in Postgres under the Postgres authority), so a restore of the store that
-holds one loses those written after the backup: a revoked token, a disabled or replaced bot
-and a retired key work again, and so do the tokens a subject cutoff (an SSO adopt, an admin
-revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on, once every
-process has stopped and before the restore, record them with the deployment's configuration
-as [step 2 of restoring Lite](#restoring-lite) does: `loom revoke-token --list --json`
-before a ClickHouse restore, and `loom bot list` and `loom signing-key list` before a
-restore of the store that holds the bots and signing keys (under the Postgres authority a
-Postgres restore, a point-in-time restore included). After the restore, before the
-deployment serves, issue each again by its `kind`, as steps 3 and 4 there do:
-`loom revoke-token`, `loom bot disable` or the bot's last `loom bot create`, and
-`loom signing-key retire` from the command line, then each other cutoff, SCIM deactivation
-and org admin removal through the server started with its workers off on an address no
-client is configured for, as above.
+Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
+Postgres under the Postgres authority, beside the sessions' refresh grants and owed
+revocations. A restore of the store that holds them (under the Postgres authority a Postgres
+restore, a point-in-time restore included) loses those written after the backup: a revoked
+token, an ended session, a disabled or replaced bot and a retired key work again, and so do
+the tokens a subject cutoff (an SSO adopt, an admin revoke, an org admin removal) or a SCIM
+deactivation ended. With sign-in on, once every process has stopped and before the restore,
+record them with the deployment's configuration as [step 2 of restoring
+Lite](#restoring-lite) does: `loom revoke-token --list --json`, `loom bot list` and
+`loom signing-key list`. After the restore, before the deployment serves, issue each again
+by its `kind`, as steps 3 and 4 there do: `loom revoke-token`, `loom bot disable` or the
+bot's last `loom bot create`, and `loom signing-key retire` from the command line, then each
+other cutoff, SCIM deactivation and org admin removal through the server started with its
+workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
@@ -496,9 +496,8 @@ says; then:
 
 1. Stop every server and worker of the deployment. With sign-in on, record the revocations,
    bots and signing keys the restored store loses
-   ([after a restore](#connected-account-authority-after-a-restore)): under the Postgres
-   authority a ClickHouse restore loses the revocations, and a Postgres restore the bots'
-   changes and the signing keys' retirements.
+   ([after a restore](#connected-account-authority-after-a-restore)): a ClickHouse restore
+   loses them under ClickHouse-only, a Postgres restore under the Postgres authority.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
    A native ClickHouse backup taken without the steps in
@@ -524,8 +523,8 @@ says; then:
    restore, `--apply` first empties `loom.leases`, since no process holds a lease across the
    restore, and moves its token sequence above every token drawn before it
    ([leases](../architecture/storage-layout.md#leases)). It then sets the knowledge mirror
-   latch again while ClickHouse holds a live mirror, since the restore may have taken back
-   a latch set after its point
+   latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
+   restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
@@ -640,9 +639,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   request, or after the completion if that is later. An abandoned one is never run
   (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step and its thread head step (`pg_cell_jobs.delete`,
-  `pg_threads.delete`) alone; `loom erasure-re-verify` counts a failed one by its
-  session, and `--resume` runs it again;
+  extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
+  `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`
+  counts a failed one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
@@ -669,6 +668,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   only its record when the restored Postgres holds its end, and after a restore to a point
   before the copy ended copies the frozen ClickHouse rows again; nothing reads or erases a
   sync state before it has ended;
+- after a Postgres restore, then (step `source_registry`): runs the first boot's copies of
+  the document-source registry, its push setups and the mirrors, which after a restore to
+  a point before one passed copy the frozen ClickHouse rows again, so the steps below find
+  the sources;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -707,14 +710,42 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   drops every partition of the namespace before it copies the chunks again, as that drop
   would. An open erasure's resumed drop still finds the user's namespaces by the user's
   rows in `loom.chunk_vectors`;
-- under the Postgres authority, after a restore of either store, last, once every other
-  step completed: rebuilds ClickHouse's conversation thread projection from the thread
+- under the Postgres authority, after a restore of either store, once every erasure,
+  redaction and the index reset ran again, before the thread projection's rebuild (step
+  `shared_heads`, once the first boot has copied the shared copies into Postgres): makes
+  ClickHouse's `loom.shared` and its shared-scope vectors follow the Postgres shared heads,
+  one namespace and at most 1,000 keys a page, with one delete a table for the page's keys
+  that fit one query parameter. A key ClickHouse lacks or holds at another version has its
+  rows above the head's version deleted (after a Postgres restore, those of the commits the
+  restore lost; their history rows stay) and the head queued for publication again, which
+  the delivery worker sends once the deployment starts; a key with no head (a copy an
+  erasure or a demote removed after a ClickHouse restore's point) has every row and vector
+  deleted. After a ClickHouse restore a `loom.shared` restored from a backup taken before
+  the upgrade is first rebuilt without its partition key. A head queued after a failed
+  erasure or redaction would publish what it left. Under `--allow-live` it does not run and
+  exits 1, naming the step: run it again with every server and worker stopped;
+- under the Postgres authority, after a restore of either store, once every other step
+  completed: rebuilds ClickHouse's conversation thread projection from the thread
   heads that show the titler's work, in a twin table it then exchanges in (the
   `thread_projection` step), so no row of a thread the restore lost or rewound is left. A
   rebuild after a failed erasure would copy a head it left. Until the copy of the thread
   rows into Postgres has ended, it leaves the table as it is and starts that copy again,
   which `loom migrate` or the next boot runs. Under `--allow-live` it does not rebuild and
-  exits 1, naming the step: run it again with every server and worker stopped.
+  exits 1, naming the step: run it again with every server and worker stopped;
+- under the Postgres authority, after that rebuild, last: brings the conversation message
+  heads and their projection together (the `conversation_states` step); when a step before
+  it failed, it prints that the states were not reconciled. After a Postgres restore
+  it writes back into the heads each message's newer projection version from the point less
+  the margin, deletes a restored head whose message's latest version is a tombstone nobody
+  claimed or released (the projection is its only copy), and sends every head the projection
+  lacks. The projection says whether a version holds a release but not whose, so a version
+  that holds one keeps the head's release or takes one that names no user. After a
+  ClickHouse restore it takes back each compaction whose summary the restore lost, so its
+  turns read live as in ClickHouse-only. In each namespace where a publication landed since
+  the point less the margin (Postgres `conversation_marks`), for each summary it kept, it
+  tombstones again every turn the summary names that holds no tombstone and no head, since a
+  tombstone can land long after its compaction. Then it sends every head again and runs each
+  removing unsave after the point again, up to the `ts` the release recorded.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -995,10 +1026,10 @@ another time is a [one-store restore](#restoring-one-store). Carry these:
   name leaves every download and erasure pointed at the old one.
 
 Everything else comes back from the stores: from ClickHouse, document originals stored in
-it, runtime overrides and revocations; the supervisor lease, signing keys, sign-in
-attempt counts and graph-walk invalidation marks from ClickHouse, or from Postgres under
-the Postgres authority. Git mirrors re-clone from their recorded remotes on the next ingest
-pass, or on the first history read on the new host.
+it and runtime overrides; revocations, sessions' refresh grants, bots, the supervisor lease,
+signing keys, sign-in attempt counts and graph-walk invalidation marks from ClickHouse, or
+from Postgres under the Postgres authority. Git mirrors re-clone from their recorded
+remotes on the next ingest pass, or on the first history read on the new host.
 
 Bounded exceptions:
 
@@ -1179,7 +1210,8 @@ removed since. The restore ends both before any client reaches it:
 4. Start the copy with its workers off, on a port no client is configured for, and issue
    again every delete, erasure, refusal and grant revocation recorded in step 1: the same
    delete, an `erasure.request` with the same scope, a `blacklist.add` with the same
-   pattern, a `grants.revoke`. A platform admin, a handle in `LOOM_PLATFORM_ADMINS` or a
+   pattern, a `grants.revoke`. A platform admin [every org
+   admits](sso.md#deprovisioning-without-scim), a handle in `LOOM_PLATFORM_ADMINS` or a
    token from `loom mint-token --platform-admin` ([platform
    admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
    `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and

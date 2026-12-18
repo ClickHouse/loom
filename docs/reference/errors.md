@@ -239,9 +239,9 @@ configuration; the server does not provision another runtime or retry setup in t
 background. The exceptions, with auth off, are `revocation_list_unready` and
 `signing_keyring_unready`: the token state an answer's tool calls are checked against
 is not fresh, and each clears once the process next reads its own table
-(`loom.revoked_tokens` from ClickHouse, `loom.signing_keys` from ClickHouse or, under the
-Postgres authority, from Postgres), so they are classed `dependency` with a `Retry-After` of
-5 seconds (`retryable` is `false` from the `assistant.ask` op, which is not idempotent). See
+(`loom.revoked_tokens` or `loom.signing_keys`, from ClickHouse or, under the Postgres
+authority, from Postgres), so they are classed `dependency` with a `Retry-After` of 5
+seconds (`retryable` is `false` from the `assistant.ask` op, which is not idempotent). See
 [assistant setup](../operations/assistant.md).
 
 The SDKs' default policy is under [Python SDK](./python-sdk.md#retries-and-logging) and
@@ -889,7 +889,7 @@ Raised in `server/transport/mcp_auth.py`. Category `auth`, retryable: no; when t
 
 #### `NAMESPACE_NOT_FOUND`
 
-Raised in `server/identity/app/claim_release.py`, `server/insights/app/admin_routes.py`.
+HTTP 404, raised as `server.core.errors.NamespaceNotFoundError`. 404 — the namespace is not one the caller may name here: a missing one, or one an org-wide read hides from it, answered alike, with no reason. Category `input`, retryable: no.
 
 #### `NAMESPACE_TAKEN`
 
@@ -1285,7 +1285,7 @@ Raised in `server/knowledge/app/sources.py`.
 
 #### `SOURCE_EXISTS`
 
-Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+Raised in `server/knowledge/app/sources.py`, `server/knowledge/store/pg_sources.py`, `server/tracker/app/sources.py`.
 
 #### `SOURCE_FROM_CONFIG`
 

@@ -2,11 +2,11 @@
 
 The Python SDK (`clickhouse-loom`, source in `sdk/python/loom/`) is an async client over the
 [HTTP API](./http-api.md). It binds an identity once and calls any operation by its dotted
-name. It sends an `Idempotency-Key` on every request (the server deduplicates it for
-idempotent ops), paces on the rate-limit headers, retries transient failures and stamps a
-`consumer` tag. Errors are typed and carry the server's `code`, the HTTP `status` and the
-`request_id`. The op table is generated from the server's registry, so every served op has a
-name and a typed shape.
+name. It sends an `Idempotency-Key` with every op call, except a call of a read-only op
+(the server ignores the key where it keeps no replay of the op), paces on the rate-limit
+headers, retries transient failures and stamps a `consumer` tag. Errors are typed and carry
+the server's `code`, the HTTP `status` and the `request_id`. The op table is generated from
+the server's registry, so every served op has a name and a typed shape.
 
 ## Install
 
@@ -251,10 +251,11 @@ process.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call; a read whose `agent` defaults to every agent's rows, such as
-  `memory.search`, gets `"*"` unless `agent_id=` names one), adds a fresh
-  `Idempotency-Key` unless you pass `idempotency_key=`
-  (the server honours it only for registry-idempotent ops), and returns the response dict. This is the path for an op or a field the group
-  clients do not cover. An op name is two or more parts joined by a dot, each an ASCII
+  `memory.search`, gets `"*"` unless `agent_id=` names one), sends the
+  `idempotency_key=` you pass, else a fresh `Idempotency-Key` unless the op is read-only
+  (the server ignores a key where it keeps no replay of the op), and returns the response
+  dict. This is the path for an op or a field the group clients do not cover. An op name
+  is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises
   `ValueError` and nothing is sent; the message repeats the value only when it is 1 to 64
   characters of printable ASCII. A route of the server that is no op goes through
@@ -637,20 +638,24 @@ whose body has neither, or one the SDK raised itself:
   `String.prototype.trim`, whose set differs: U+001C to U+001F and U+0085 at an end are
   removed here and kept there, and U+FEFF is kept here and removed there, so a key or a
   token with one of them at an end is sent by one client and refused by the other;
-- a header of a call or of a stream (`idempotency_key=`; the `thread_id` of
-  `conversations.create` and the `msg_id` of `conversations.append`, which are sent as
-  the call's idempotency key; the `namespace` of `assistant.stream` and
-  `assistant.ask`, sent as `X-Loom-Namespace`; the transport's `extra_headers=` and
-  `headers=`; what a `before_post` hook returns) whose name is not an HTTP token, or
-  whose value is not printable ASCII text with no space at either end, is refused before
-  anything is sent; a tab is refused anywhere in a value. The refusal is a `LoomError`,
-  not retryable, whose `.category` is `input`: that is the field to read, and its
-  `.code` is the base class's. It names the argument to fix, or the `before_post` hook,
-  and holds no header name a caller wrote and no header value. A name or a value given
-  as `bytes` is read by the same rule. A `thread_id` or a `msg_id` that a header cannot
-  carry goes through `bot.call("conversation.create", ...)` or
-  `bot.call("conversation.append", ...)`, which sends the id in the body and a fresh
-  `Idempotency-Key`;
+- a header of a call or of a stream (`idempotency_key=`; the `namespace` of
+  `assistant.stream` and `assistant.ask`, sent as `X-Loom-Namespace`; the transport's
+  `extra_headers=` and `headers=`; what a `before_post` hook returns) whose name is not
+  an HTTP token, or whose value is not printable ASCII text with no space at either end,
+  is refused before anything is sent; a tab is refused anywhere in a value. So is a
+  header of `extra_headers=`, of `headers=` or of a `before_post` hook whose name the
+  HTTP library keeps for itself, in any letter case: `Connection`, `Content-Length`,
+  `Expect`, `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or
+  `Upgrade`. The refusal is a `LoomError`, not retryable, whose `.category` is `input`:
+  that is the field to read, and its `.code` is the base class's. It names the argument
+  to fix, or the `before_post` hook, and holds no header name a caller wrote and no
+  header value. A name or a value given as `bytes` is read by the same rule. The
+  `thread_id` of `conversations.create` and the `msg_id` of `conversations.append` are
+  any text UTF-8 can encode and are sent in the body as given. The id is also the call's
+  idempotency key when a header can carry it; any other id is sent under the key
+  `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat of the call
+  sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a lone
+  surrogate), is refused the same way, naming `thread_id` or `msg_id`;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;
@@ -749,9 +754,11 @@ final failure at ERROR, request headers at DEBUG. `LOOM_LOG_LEVEL` (a stdlib
 level name, or `off`) sets the logger's level when your application has not.
 Every request carries `X-Request-Id` (the server echoes it; a `request_id` that is not
 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a generated one before sending,
-with a WARNING; every error of a request that was sent
-carries it as `.request_id`), `Idempotency-Key`, `User-Agent` and `X-Loom-SDK`
-(`loom-py/<version>`), `X-Loom-Runtime` and `X-Loom-Retry-Count`.
+with a WARNING that does not repeat the id; every error of a request that was sent
+carries it as `.request_id`), `User-Agent` and `X-Loom-SDK`
+(`loom-py/<version>`), `X-Loom-Runtime` and `X-Loom-Retry-Count`. An op call also
+carries an `Idempotency-Key`: the `idempotency_key=` it was passed, else a fresh one
+unless the op is read-only.
 
 ## The generated op table
 
@@ -769,9 +776,12 @@ package index. See [Code generation](../development/code-generation.md).
 ## Versioning
 
 The SDK's version is the product release version; the server does not gate on
-it. An older SDK keeps working against a newer server, and a newer SDK works for
-every op and field the older server serves: guard newer ones with `probe` or
-`capabilities()` rather than on version numbers. See
+it. An older SDK keeps working against a newer server, except for an op the server
+removed, and a newer SDK works for every op and field the older server serves:
+guard newer ones with `probe` or `capabilities()` rather than on version numbers.
+`decision.chain` is removed: an older SDK's `agent.decision.chain` and
+`agent.client.decision.chain` raise `NotFound` against a server without it; upgrade
+the SDK to a release that has `agent.client.memory.chain` and call it instead. See
 [Client and server versions](./http-api.md#client-and-server-versions). Each release's changes are in
 its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
 

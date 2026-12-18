@@ -53,6 +53,10 @@ func TestTheSignInLineIsTheSharedTablesRow(t *testing.T) {
 			"loom login --server https://EXAMPLE.org:443/base/ --profile work",
 		},
 		{
+			"a host outside ASCII is named in its ASCII form", "default", "https://löom.example",
+			"loom login --server https://xn--lom-sna.example --profile default",
+		},
+		{
 			"no part of an address that is no http or https URL is repeated", "default", "ftp://loom.example/base",
 			"loom login --server '<server-url>' --profile default",
 		},

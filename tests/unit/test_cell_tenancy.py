@@ -736,7 +736,8 @@ def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
     monkeypatch: pytest.MonkeyPatch, refused: bool, apply: bool
 ) -> None:
     """Each org the domain's accounts are in is asked before the plan is made: the plan
-    holds the accounts of the orgs that admit the caller, and only those are adopted."""
+    holds the accounts of the orgs that admit the caller, and only those are adopted. It
+    is applied with the tokens kept, which asks no other org."""
     from server.auth import sso_links
     from server.identity.app import account_admin
     from server.identity.app import admin_account_routes as routes
@@ -753,7 +754,7 @@ def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
     adopted = AsyncMock(return_value=2)
     monkeypatch.setattr(account_admin, "adopt", adopted)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    body = routes.AdoptInput(domain="acme.io", apply=apply)
+    body = routes.AdoptInput(domain="acme.io", apply=apply, keep_tokens=apply)
     out = asyncio.run(routes.sso_adopt(body, admin))
     assert asked == [None, "acme", "beta"]
     planned = ["acme"] if refused else ["beta", "acme"]
@@ -1484,9 +1485,17 @@ _ORG_OPTIONAL = {
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
-# The routes that serve or set what names no org and holds for every org (the text of a
-# worker's pass, a namespace's rate limit): only where every org admits the caller.
-_WHERE_EVERY_ORG_ADMITS = {"/v1/admin/ratelimit.set POST", "/v1/admin/workers.status GET"}
+# The routes that serve, set or register what holds for every org (the text of a
+# worker's pass, a namespace's rate limit, a subject's revocation, the cutoff of the
+# owners an adopt links, a bot whose tokens carry platform_admin): only where every org
+# admits the caller.
+_WHERE_EVERY_ORG_ADMITS = {
+    "/v1/admin/bots.create POST",
+    "/v1/admin/ratelimit.set POST",
+    "/v1/admin/revoke_subject POST",
+    "/v1/admin/sso.adopt POST",
+    "/v1/admin/workers.status GET",
+}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:

@@ -167,20 +167,31 @@ async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
     collection's reserved prefix (`col-`) without being one: a `col-` name not in
     the collection tree admits only a platform admin. Returns the names."""
+    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
 
     try:
-        rows = await get_client().query_all(
-            """
-            SELECT namespace FROM loom.namespaces FINAL
-            WHERE startsWith(namespace, {prefix:String})
-              AND kind NOT IN ('collection', 'personal') AND active
-            ORDER BY namespace
-            LIMIT 20
-            """,
-            params={"prefix": COLLECTION_PREFIX},
-        )
+        if pg.enabled():
+            # The prefix holds no LIKE wildcard, and the name index serves it.
+            rows = await pg_registry.select(
+                ("namespace",),
+                "namespace LIKE $1 AND kind NOT IN ('collection', 'personal') AND active",
+                COLLECTION_PREFIX + "%",
+                order=("namespace",),
+                limit=20,
+            )
+        else:
+            rows = await get_client().query_all(
+                """
+                SELECT namespace FROM loom.namespaces FINAL
+                WHERE startsWith(namespace, {prefix:String})
+                  AND kind NOT IN ('collection', 'personal') AND active
+                ORDER BY namespace
+                LIMIT 20
+                """,
+                params={"prefix": COLLECTION_PREFIX},
+            )
     except Exception as e:  # noqa: BLE001 — a boot report, never a boot failure
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)
         return []
@@ -549,6 +560,41 @@ def _copy_machine_identities(ch: Any, unfinished: Unfinished) -> Step:
     return machines.copy_step(ch)
 
 
+def _copy_namespace_invites(ch: Any, unfinished: Unfinished) -> Step:
+    from server.identity.store import invites
+
+    return invites.copy_step(ch)
+
+
+def _conflict_allowlist(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import conflict_allowlist_boot
+
+    return conflict_allowlist_boot.mode_step(ch, unfinished)
+
+
+# The registry's rows into its Postgres head (`server.core.pg_registry`).
+COPY_NAMESPACES = "head_copied:namespaces"
+
+
+def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its registry steps on the head."""
+    from server.core import pg_registry
+
+    return pg_registry.copy_step(ch)
+
+
+def _copy_revocations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import revocation
+
+    return revocation.copy_step(ch)
+
+
+def _copy_oauth_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import oauth_store
+
+    return oauth_store.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -583,6 +629,55 @@ def _code_coverage_watches(ch: Any, unfinished: Unfinished) -> Step:
     from server.code.app import watches_boot
 
     return watches_boot.mode_step(ch, unfinished)
+
+
+def _namespace_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.namespaces_step(ch, unfinished)
+
+
+def _embedder_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.embedders_step(ch, unfinished)
+
+
+# The repository registry's rows into its Postgres head, and its ClickHouse table rebuilt
+# as the head's mirror without the sealed fetch tokens (`server.core.pg_code_repos`).
+COPY_CODE_REPOS = "head_copied:code_repos"
+
+
+def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`, since no erasure saga has a step on the registry, and
+    leaves out the orgs whose deletion has passed its Postgres batches."""
+    from server.core import pg_code_repos
+    from server.erasure.store import org_deletions
+
+    return pg_code_repos.copy_step(ch, org_deletions.past_batches)
+
+
+# The source registry's steps copy the rows of unfinished erasures too, and leave out the
+# orgs whose deletion has passed its Postgres batches (`server.knowledge.app.sources_boot`).
+def _knowledge_sources(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.sources_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_source_push(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.push_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.mirrors_step(ch, org_deletions.past_batches)
 
 
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
@@ -620,6 +715,17 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The tokens and bots, revoked and disabled ones too.
     "table_copied:service_accounts": _copy_service_accounts,
     "table_copied:machine_identities": _copy_machine_identities,
+    # The invitations the ClickHouse TTL still keeps, a week past their expiry.
+    "table_copied:namespace_invites": _copy_namespace_invites,
+    COPY_NAMESPACES: _copy_namespaces,
+    COPY_CODE_REPOS: _copy_code_repos,
+    # The live conflict-allowlist pairs; the ClickHouse table is kept.
+    "heads_copied:conflict_allowlist": _conflict_allowlist,
+    # Every unexpired revocation.
+    "table_copied:revoked_tokens": _copy_revocations,
+    # The live clients, refresh grants and owed revocations, then ClickHouse's partition of
+    # refresh grants dropped.
+    "table_copied:oauth_state": _copy_oauth_state,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
@@ -629,6 +735,13 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
     # The undelivered watches of the last 30 days, then the ClickHouse table emptied.
     "queue_carried:code_coverage_watches": _code_coverage_watches,
+    # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
+    "table_copied:namespace_calibration_result": _namespace_calibrations,
+    "table_copied:embedder_calibration": _embedder_calibrations,
+    # Each source name's, push setup's and mirror's newest row; the ClickHouse rows stay.
+    "heads_copied:knowledge_sources": _knowledge_sources,
+    "heads_copied:knowledge_source_push": _knowledge_source_push,
+    "heads_copied:knowledge_mirrors": _knowledge_mirrors,
 }
 
 

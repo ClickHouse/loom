@@ -423,6 +423,10 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await operator_edges.edge_rows_out(
         ORG, NS, ["k1", "k2"], relations=("supports", "refutes", "tests", "validates"), ch=ch
     )
+    # The live edges among exact triples, which an accepted link suggestion reads first.
+    await operator_edges.live_between(
+        ORG, NS, [("k1", "k2", "depends_on"), ("k3", "k2", "refutes")], ch=ch
+    )
     # An erased user's experiment keys by namespace (the user erasure's `kinds.recompute`).
     await reads.experiment_keys_of_user(ORG, "u1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
@@ -626,7 +630,9 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.earliest_version_in_namespace(ORG, NS, **window, ch=ch)
     await M.fetch_version_rows(ORG, NS, [("k1", 1)], ch=ch)
     await M.status_before(
-        memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7), ch=ch
+        memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7),
+        skipping=("superseded", "tombstoned"),
+        ch=ch,
     )
     await M.rollback_change_rows(
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
