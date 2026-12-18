@@ -31,6 +31,8 @@ from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
 )
 from tests.unit.test_knowledge_source_sync import _detail, _World, world  # noqa: F401
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 LINK = "https://zoom.us/rec/share/x"
 
 

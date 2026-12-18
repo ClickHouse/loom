@@ -1667,6 +1667,7 @@ jobs:
           tests/integration/test_scim_users_pg.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
+          tests/integration/test_upstream_draw_fleet.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py

@@ -17,10 +17,16 @@ import pytest
 from server.clients import linear
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import source_sync
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, items_from_config
+from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
+    SYNC_WORKER_ACTOR,
+    items_from_config,
+)
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit.test_knowledge_source_sync import _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 PROJECT = "0b6d7a52-1c1e-4c2b-9a4e-5d0f3b1e2a01"
 OTHER = "7e3f9c10-8a2b-4d5e-b6f7-0123456789ab"
@@ -598,3 +604,17 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World, tracker
     quiet = _sync()
     assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, [])
     assert len(tracker.requests) == by_name("linear").requests
+
+
+def test_a_turn_whose_budget_store_is_down_sends_nothing(
+    world: _World, tracker: _Tracker, upstream_budgets: FakeBudgets
+) -> None:
+    """The store-down case of each kind's turn lives beside its fixture, as its quiet turn
+    does: the first page's draw raises, and the turn ends with that reason."""
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    upstream_budgets.down = True
+    _sync()
+    assert tracker.requests == [] and world.upserts == []
+    detail = _detail(world)
+    assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
+    assert detail["status"] in source_store._PASSED_STATUSES  # the failing-sources read skips it

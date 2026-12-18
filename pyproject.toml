@@ -259,6 +259,7 @@ markers = [
   "review_gate: a unit test that runs a write's read of the namespace review rule (off by default in unit)",
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
+  "budget_store: a unit test that runs the upstream budget's choice of store (an in-memory store by default in unit)",
   "upstream_edges: a unit test that runs the read of the watched edges out of served rows' keys (off by default in unit)",
   "review_rules: a unit test that runs the review gate's reads of rules and protected documents (off by default in unit)",
   "document_drafts: a unit test that runs the reads of loom.document_drafts (off by default in unit)",

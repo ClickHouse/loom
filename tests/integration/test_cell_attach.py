@@ -276,8 +276,11 @@ async def _close_cell_stores(
             f"ALTER TABLE {instances.TABLE} DELETE WHERE has({{ids:Array(String)}}, instance_id)",
             {"ids": ids},
         ),
-        _delete_mirror_rows(ch, tag),
-        ch.execute("DELETE FROM loom.memory WHERE startsWith(org, {p:String})", {"p": tag}),
+        # The memory rows and the rows its views copied them into.
+        *(
+            ch.execute(f"DELETE FROM {table} WHERE startsWith(org, {{p:String}})", {"p": tag})
+            for table in ("loom.memory", "loom.memory_versions", "loom.memory_code_link_queue")
+        ),
         ch.disconnect(),
         pg.close_pool(),
         directory.close(),
@@ -302,13 +305,6 @@ async def _insert_mirror_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     Postgres authority only the sender writes the mirror otherwise."""
     with pg_mirrors.publishing():
         await ch.insert("loom.namespaces", rows)
-
-
-async def _delete_mirror_rows(ch: Any, tag: str) -> None:
-    with pg_mirrors.publishing():
-        await ch.execute(
-            "DELETE FROM loom.namespaces WHERE startsWith(org, {p:String})", {"p": tag}
-        )
 
 
 def _value(**keys: Any) -> str:
@@ -429,7 +425,7 @@ async def test_a_recording_first_cell_attaches_to_serving(cell_stores, capsys) -
     assert {o for o in placed if o.startswith(tag)} == mine
     held = {r["org"] for r in await pg.fetch("SELECT org FROM loom.tenancy")}
     assert held == placed
-    assert any("clickhouse loom.memory" in k for k in report["skipped"]["malformed"])
+    assert repr(tag + "bad\x00org") in report["skipped"]["malformed"]["clickhouse loom.memory"]
     row = await _row()
     assert (row.state, row.mode, row.placed) == ("serving", "enforced", len(placed))
     async with pg.dedicated() as conn:
