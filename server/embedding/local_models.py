@@ -3,18 +3,21 @@ export fastembed downloads for it and checked by sha256, so every install of a r
 embeds with the same weights.
 
 `model_dir` returns a model's checked directory, fetching what is missing at the
-pinned revision. The image fetches the default model at build time
+pinned revision; `tokenizer_dir` checks and fetches only its tokenizer files. The image
+fetches the default model at build time
 (`python -m server.embedding.local_models fetch bge-small`), so a server started
 with no network still has it; a file whose hash does not match is refused, never
-loaded.
+loaded, and a pinned input limit its tokenizer files do not state fails the build.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import tempfile
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +32,19 @@ class PinnedModel:
     revision: str
     # file name -> sha256
     files: dict[str, str]
+    # The most tokens one input may hold, special tokens included: the length its files
+    # state the runtime truncates at (`stated_input_limit`), which `fetch` checks.
+    max_input_tokens: int
+
+
+# The files the tokenizer is read from: enough to count an input's tokens without the
+# weights.
+TOKENIZER_FILES = (
+    "config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+)
 
 
 # Each alias of LOOM_EMBEDDING_MODEL=local:<alias> (`LOCAL_EMBEDDING_MODELS`). The
@@ -50,6 +66,7 @@ PINNED: dict[str, PinnedModel] = {
                 "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
             ),
         },
+        max_input_tokens=512,
     ),
     "bge-base": PinnedModel(
         revision="199291fdd1aa89faf9c20b722dc72ad5e17aa0d0",
@@ -66,6 +83,7 @@ PINNED: dict[str, PinnedModel] = {
                 "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
             ),
         },
+        max_input_tokens=512,
     ),
     "minilm": PinnedModel(
         revision="d13954661f83248295ba75c1ed411eef3b7b936e",
@@ -80,6 +98,7 @@ PINNED: dict[str, PinnedModel] = {
                 "abda01c8c14c5151ae498aceb30db406d6b91242c394fd88d3b6fd5a63a101e6"
             ),
         },
+        max_input_tokens=256,
     ),
 }
 
@@ -150,19 +169,52 @@ def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
     partial.replace(dest)
 
 
-def model_dir(alias: str) -> Path:
-    """The checked directory of `alias`'s files, fetching any that are missing.
+def _checked(alias: str, names: Iterable[str]) -> Path:
+    """The directory of `alias`'s files with `names` checked, fetching any that are missing.
     Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one."""
     model = PINNED[alias]
     where = Path(settings.local_embedding_model_dir).expanduser() / alias / model.revision
     where.mkdir(parents=True, exist_ok=True)
-    for name, sha in model.files.items():
+    for name in names:
         path = where / name
         if not path.exists():
             _fetch(_source(alias), model, name, path)
-        elif _sha256(path) != sha:
+        elif _sha256(path) != model.files[name]:
             raise ModelFileMismatch(f"{path} is not the pinned file of {alias} (sha256 differs)")
     return where
+
+
+def model_dir(alias: str) -> Path:
+    """The checked directory of every one of `alias`'s files."""
+    return _checked(alias, PINNED[alias].files)
+
+
+def tokenizer_dir(alias: str) -> Path:
+    """The checked directory of `alias`'s tokenizer files (`TOKENIZER_FILES`) alone."""
+    return _checked(alias, TOKENIZER_FILES)
+
+
+def stated_input_limit(where: Path) -> int:
+    """The input length the files in `where` state, the one the runtime truncates at: the
+    least of the tokenizer's `model_max_length` and `max_length` and the model's
+    `max_position_embeddings`, of those present."""
+    tokenizer = json.loads((where / "tokenizer_config.json").read_text())
+    config = json.loads((where / "config.json").read_text())
+    stated = [
+        *(tokenizer[k] for k in ("model_max_length", "max_length") if k in tokenizer),
+        *(config[k] for k in ("max_position_embeddings",) if k in config),
+    ]
+    return min(int(n) for n in stated)
+
+
+def check_input_limit(alias: str, where: Path) -> None:
+    """Raises ModelFileMismatch when `alias`'s pinned input limit is not what its files
+    state."""
+    pinned, read = PINNED[alias].max_input_tokens, stated_input_limit(where)
+    if pinned != read:
+        raise ModelFileMismatch(
+            f"local:{alias} pins max_input_tokens {pinned}; its files state {read}"
+        )
 
 
 def _embeds(alias: str, where: Path) -> None:
@@ -178,13 +230,15 @@ def _embeds(alias: str, where: Path) -> None:
 
 def main(argv: list[str]) -> int:
     """`fetch <alias>...`: check every alias's pins against fastembed, then fetch, check
-    and load each model named and embed one sentence with it, as the image build does."""
+    and load each model named, check its pinned input limit against its files and embed one
+    sentence with it, as the image build does."""
     if len(argv) < 2 or argv[0] != "fetch":
         print("usage: python -m server.embedding.local_models fetch <alias>...", file=sys.stderr)
         return 2
     check_listing()
     for alias in argv[1:]:
         where = model_dir(alias)
+        check_input_limit(alias, where)
         _embeds(alias, where)
         print(where)
     return 0

@@ -126,8 +126,8 @@ class ChunkStats(BaseModel):
     # Of those, the sections this size cuts into more chunks than their structure alone
     # makes.
     sections_cut: int
-    # Tokens of the largest embedding input (the chunk's context, then its text), counted
-    # with cl100k, or as 4 characters each without tiktoken.
+    # Tokens of the largest embedding input (the chunk's context, then its text), by the
+    # embedder's own count, the one its input limit is stated in.
     max_input_tokens: int
     # Chunks whose embedding input is over the embedder's input limit; null when the
     # limit is not known.
@@ -159,7 +159,7 @@ class ChunkingSample(BaseModel):
     # sample order; a document past it counts as unread.
     load_cap: int
     # The embedding model this server embeds with, and the most tokens one input to it
-    # may hold (null when its provider states none Loom checks).
+    # may hold (null when the deployment states none).
     embedder_model: str
     input_token_limit: int | None = None
     current: ChunkStats

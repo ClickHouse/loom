@@ -191,7 +191,14 @@ LOOM_EMBEDDING_DIM=768
 LOOM_EMBEDDING_API_KEY=<your embedding provider API key>
 # Enable only if the endpoint accepts the optional dimensions parameter:
 LOOM_EMBEDDING_SEND_DIMENSIONS=false
+# The tokens one input may hold, as the model states its context; 0 = unknown:
+LOOM_EMBEDDING_MAX_INPUT_TOKENS=8192
 ```
+
+With a known limit, Loom refuses an input past 0.8 of it before the call and cuts a long
+query or memory to fit, since its own token count is not the model's
+([input limits](../architecture/llm-architecture.md#input-limits)). With 0, inputs are
+sent whole.
 
 The base URL is the API root; Loom appends `/embeddings`. Use HTTPS for remote services.
 HTTP is supported for private self-hosted endpoints, but transmits the key and content

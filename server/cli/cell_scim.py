@@ -349,6 +349,7 @@ async def check(
         raise _refuse("the intended configuration names another deployment")
     try:
         await revocation.require_copied()
+        await scim.require_copied()  # it would find no SCIM user, and refuse everyone
     except mode_steps.StepOpen as error:
         raise _refuse(str(error)) from error
     status = report if report is not None else {}

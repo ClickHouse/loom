@@ -1206,7 +1206,9 @@ async def test_a_link_or_a_consent_finishes_only_at_the_connection_its_sign_in_s
             "sign_in": org_connections.Via.from_pending(sign_in).pending_fields(),
         },
     )
-    approved = await oauth._decide_connect({"ticket": ticket, "decision": "approve"})
+    approved = await oauth._decide_connect(
+        {"ticket": ticket, "decision": "approve"}, iss="https://loom.example"
+    )
     if now == 3:
         assert reached == ["link in acme", "code through c-1"] and approved.status_code == 302
         assert revoked == ["link-idp-token"]  # the link resolved no account

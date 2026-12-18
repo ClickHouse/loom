@@ -1200,13 +1200,15 @@ export async function listPolicyDecisions(
 // Shape backed by /v1/cost.summary — field names mirror the backend
 // (loom.agent_cost_rollup MV). Do NOT rename here; the server controls
 // these.
-export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id";
+export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model";
 
 export interface CostRow {
   day: string | null;
   agent: string | null;
   namespace: string | null;
   user_id: string | null;
+  // Grouped by model: the model whose own cost the row books ('' = no model call).
+  model: string | null;
   operation: string;
   ops: number;
   errors: number;
@@ -1221,7 +1223,7 @@ export interface CostRow {
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
   opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[] }> {
+): Promise<{ rows: CostRow[]; total_ops: number }> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),

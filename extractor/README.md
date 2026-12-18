@@ -125,3 +125,45 @@ files: a Landlock ruleset on Linux, under which the service refuses to start on
 a kernel without Landlock or with that directory inside one Python loads from
 (site-packages, the standard library, the package), which the ruleset could then
 not open, and on macOS the Seatbelt profile, which also refuses that directory.
+
+## The transcriber
+
+With `LOOM_EXTRACTOR_STT=on` the service is a transcriber instead: it takes the
+formats `audio` and `video` and answers with a transcript of speakers and timed
+words ([the contract](../docs/reference/extractor-contract.md#the-transcriber),
+[how a job runs](../docs/architecture/document-extraction.md#the-transcriber)).
+It runs on Linux with Landlock alone, and needs the `stt` extra
+(`pip install './extractor[stt]'`) and the pinned model files, which
+`python -m loom_extractor.stt.models fetch cpu --dest <dir>` downloads and checks;
+the service itself never downloads one. The image target `stt` holds both:
+
+```bash
+docker build -f extractor/Dockerfile --target stt -t loom-transcriber .
+sudo docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /work:size=4g,uid=10001,gid=10001,mode=0700 \
+  -p 127.0.0.1:8790:8790 --env-file /etc/loom-extractor.env loom-transcriber
+```
+
+Before it listens, it checks its kernel, its model files and its working
+directory, and transcribes a bundled clip through every capability it declares;
+a failed check stops the start with exit 78. That takes a minute or more, so the
+image's health check waits up to 10 minutes. A job wants 2 cores and the memory
+below; run one job per replica (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default), as a
+call while it runs is answered `429 busy`.
+
+| Variable                               | Default      | Meaning                                                                        |
+| -------------------------------------- | ------------ | ------------------------------------------------------------------------------ |
+| `LOOM_EXTRACTOR_STT`                   | `off`        | `on` serves the transcriber instead of the document parsers                    |
+| `LOOM_EXTRACTOR_STT_PROFILE`           | `cpu`        | the models and capabilities it runs; `cpu` is the one profile                  |
+| `LOOM_EXTRACTOR_STT_BACKEND`           | `local`      | where recognition runs; `local` is the one backend                             |
+| `LOOM_EXTRACTOR_STT_MODELS_DIR`        | `/models`    | the pinned model files, read-only to the service                               |
+| `LOOM_EXTRACTOR_STT_WORK_DIR`          | `/work`      | where each job's directory lives for one call; the service's own, writable     |
+| `LOOM_EXTRACTOR_STT_THREADS`           | `4`          | the recognizer's threads in a job's model process, 1 to 64                     |
+| `LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS` | `7200`       | the longest media a job takes, 60 to 10,800                                    |
+| `LOOM_EXTRACTOR_STT_MAX_BYTES`         | `2147483648` | the largest media accepted, 1 MiB to 16 GiB                                    |
+| `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`   | `6144`       | a model process's address space: at least 6,144 up to 7,200 s, 8,192 past that |
+
+The decode children keep `LOOM_EXTRACTOR_MEMORY_MB` as their address space. The
+work directory may not lie at, above or under the models directory or one
+Python loads from, since a job's children read those, and the models directory
+may not be or hold the home directory, which a model process would then read.

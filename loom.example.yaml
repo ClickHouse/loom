@@ -474,6 +474,10 @@ settings:
   # its native output width; responses must still match embedding_dim. [restart]
   # embedding_send_dimensions: false
 
+  # Tokens one input to a compatible endpoint may hold, as its model states its context:
+  # 0 = unknown, and no input is checked or cut; otherwise at least 64. [restart]
+  # embedding_max_input_tokens: 0
+
   # Attempts an embedding call makes on a retryable failure. [live]
   # embedding_retry_attempts: 3
 

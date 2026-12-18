@@ -997,8 +997,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
    so the startup budget covers the copy at the rate of one process.
 
-   Until the one-time steps that copy the service-account tokens, bots and token
-   revocations have passed, a command that reads or writes them refuses and names
+   Until the one-time steps that copy the service-account tokens, bots, token revocations
+   and SCIM users have passed, a command that reads or writes them refuses and names
    `loom migrate`, rather than miss a row not yet copied.
 
    The largest copy is usually the live session refresh grants of `loom.oauth_state`. Count
@@ -1012,7 +1012,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The copy reads them 5,000 a page and checks each page landed in Postgres: 400,000 took 24
    seconds, about a minute a million, on one RAM-backed Postgres and ClickHouse, so allow
    several times that on disks under load. Once Postgres holds them the boot drops their
-   ClickHouse partition, so they are not left there.
+   ClickHouse partition, so they are not left there. The SCIM users are copied whole,
+   deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
+   on the same stores.
 
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed

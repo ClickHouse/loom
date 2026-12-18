@@ -151,7 +151,9 @@ async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | 
     excerpt, embed_text, key_text = embedding_texts(
         row["memory_type"], value, row["value"], row["memory_key"]
     )
-    vectors = await document_vectors(embedder, [embed_text, key_text] if key_text else [embed_text])
+    vectors = await document_vectors(
+        embedder, [embed_text, key_text] if key_text else [embed_text], path="memory"
+    )
     document = search_document_row(
         row,
         embedding_model=embedder.model_name,
