@@ -804,6 +804,21 @@ def test_a_code_redirect_names_the_issuer_of_the_host_the_client_called(
         assert parse_qs(urlsplit(r.headers["location"]).query)["iss"] == [issuer] == [base]
 
 
+@pytest.mark.parametrize(("decision", "answer"), [("approve", "code"), ("deny", "error")])
+def test_a_consent_answer_after_a_hand_off_names_the_org_hosts_issuer(
+    monkeypatch: pytest.MonkeyPatch, decision: str, answer: str
+) -> None:
+    from tests.unit.test_oauth import _consent_waiting
+
+    ticket = _consent_waiting(monkeypatch, "http://127.0.0.1:9999/cb", "acme")
+    c = _client()
+    r = c.post("/oauth/authorize/approve", data={"ticket": ticket, "decision": decision})
+    assert r.status_code == 302, r.text
+    q = parse_qs(urlsplit(r.headers["location"]).query)
+    issuer = c.get("/.well-known/oauth-authorization-server").json()["issuer"]
+    assert answer in q and q["iss"] == [issuer] == [ACME]
+
+
 def _boot_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, org: str) -> dict[str, str]:
     """The dashboard boot snippet's sign-in flags on `org`'s host ('' : the own host)."""
     from starlette.requests import Request as StarletteRequest

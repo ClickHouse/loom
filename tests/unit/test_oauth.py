@@ -444,29 +444,36 @@ def test_the_code_redirect_names_its_issuer(monkeypatch: pytest.MonkeyPatch) -> 
     assert q["iss"] == [_issuer(c)] and q["state"] == ["st"] and q["x"] == ["1"]
 
 
+def _consent_waiting(monkeypatch: pytest.MonkeyPatch, redirect_uri: str, org: str) -> str:
+    """The ticket of a consent page alice, signed in to `org` through the deployment's
+    IdP, has yet to answer, with no IdP, audit or provisioning call behind it."""
+    monkeypatch.setattr(oauth, "revoke_at", AsyncMock())
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    ticket = secrets.token_urlsafe(32)
+    pending = {
+        "kind": "connect",
+        "client_id": "loom-test",
+        "redirect_uri": redirect_uri,
+        "code_challenge": _challenge("v" * 43),
+        "mcp_state": "st",
+        "identity": ["alice@example.com", org, ["alice-ns"], ["writer"]],
+        "verified_email": "alice@example.com",
+        "since": int(time.time()),
+        "upstream_refresh": seal(UPSTREAM_PURPOSE, ""),
+    }
+    asyncio.run(oauth.store.save_pending(token_id(ticket), pending))
+    return ticket
+
+
 @pytest.mark.parametrize(
     ("decision", "answer"), [("approve", "code"), ("deny", "error")], ids=["code", "error"]
 )
 def test_the_consent_answer_names_its_issuer_on_a_code_and_an_error(
     monkeypatch: pytest.MonkeyPatch, decision: str, answer: str
 ) -> None:
-    monkeypatch.setattr(oauth, "revoke_at", AsyncMock())
-    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
-    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
     redirect = "http://127.0.0.1:9999/cb"
-    ticket = secrets.token_urlsafe(32)
-    pending = {
-        "kind": "connect",
-        "client_id": "loom-test",
-        "redirect_uri": redirect,
-        "code_challenge": _challenge("v" * 43),
-        "mcp_state": "st",
-        "identity": ["alice@example.com", "test-org", ["alice-ns"], ["writer"]],
-        "verified_email": "alice@example.com",
-        "since": int(time.time()),
-        "upstream_refresh": seal(UPSTREAM_PURPOSE, ""),
-    }
-    asyncio.run(oauth.store.save_pending(token_id(ticket), pending))
+    ticket = _consent_waiting(monkeypatch, redirect, "test-org")
     c = _client()
     r = c.post(
         "/oauth/authorize/approve",

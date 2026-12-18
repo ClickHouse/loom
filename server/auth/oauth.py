@@ -154,10 +154,7 @@ def issuer(request: Request) -> str:
 
 
 def idp_return_issuer() -> str:
-    """The issuer of a sign-in that came back through an identity provider, for a page
-    with no request in hand: the org host's origin on an org host, else `oauth_issuer`,
-    which sign-in through a provider requires. It equals `issuer(request)` on every host
-    `_oidc_callback_url` sends the provider back to."""
+    """`issuer()` for an identity provider's callback page, which has no request in hand."""
     org = org_host.current()
     return org_host.origin(org) if org else settings.oauth_issuer.rstrip("/")
 
@@ -298,9 +295,11 @@ def back_to_client(
     """Send the browser back to the MCP client with `params`, its state and `iss`: the
     issuer this host's discovery names, on a code and on an error alike (RFC 9207), so a
     client talking to several servers can tell which one answered."""
-    params = {**params, **({"state": state} if state else {}), "iss": iss}
+    if state:
+        params = {**params, "state": state}
+    query = urlencode({**params, "iss": iss})
     sep = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(url=f"{redirect_uri}{sep}{urlencode(params)}", status_code=302)
+    return RedirectResponse(url=f"{redirect_uri}{sep}{query}", status_code=302)
 
 
 def valid_redirect_uri(uri: str) -> bool:
