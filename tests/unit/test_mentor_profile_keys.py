@@ -393,12 +393,13 @@ def _inserted(
     )
 
 
-def _rows(keys: list[str], *, deleted: bool = False) -> str:
-    """One insert into the memory table: a live row under each of `keys`, or with
-    `deleted` the tombstone that replaces it."""
+def _rows(keys: list[str], *, deleted: bool = False, org: str = "o", namespace: str = "ns") -> str:
+    """One insert into the memory table of `namespace` in `org`: a live row under each of
+    `keys`, or with `deleted` the tombstone that replaces it."""
     version, tombstoned_at = (2, "now()") if deleted else (1, "NULL")
     values = ", ".join(
-        f"('o', 'ns', 'bot', 'user-b', '-', '{key}', 'held', {version}, {tombstoned_at})"
+        f"('{org}', '{namespace}', 'bot', 'user-b', '-', '{key}', 'held', {version}, "
+        f"{tombstoned_at})"
         for key in keys
     )
     return (
@@ -487,6 +488,20 @@ def test_the_hot_key_and_the_shared_prefix_count_calls_that_returned_without_an_
         assert (hot["hot_set_key"], top["top_prefix"]) == ("user-a/note", "")
 
 
+# Live rows of the written key, the read key and one numbered key under the prefix, held
+# outside the brief's namespace: in another namespace of its org, and in a namespace of
+# the same name in another org.
+_HELD_ELSEWHERE = [
+    _rows([_B_LEASE, _B_POINTER, f"{_B_CLAIM}-1001"], namespace="ns-2"),
+    _rows([_B_LEASE, _B_POINTER, f"{_B_CLAIM}-1001"], org="o-2"),
+]
+# A prefix that holds the two characters a LIKE pattern reads as wildcards, and a numbered
+# key under another prefix that the first matches only when it is read as such a pattern.
+_B_RATE = "user-b/rate_50%"
+_B_RATE_NUMBERED = [
+    ("user-b", "session-b2", "memory.set", f"{_B_RATE}-{n}") for n in range(1001, 1031)
+]
+_B_RATE_AS_A_PATTERN = "user-b/rate-50-plans-1001"
 # The ledger's and the memory table's inserts, then for each of the two hints the brief
 # tells: the name it gives (None: none) and the count the hint fired on.
 _BRIEFS: dict[str, tuple[list[str], dict[str, tuple[str | None, int]]]] = {
@@ -496,13 +511,25 @@ _BRIEFS: dict[str, tuple[list[str], dict[str, tuple[str | None, int]]]] = {
             _inserted("bot", [*_B_SETS, *_B_NUMBERED]),
             _rows(_B_WRITTEN),
             _rows(_B_WRITTEN, deleted=True),
+            *_HELD_ELSEWHERE,
         ],
         {"coordination_loop": (None, 12), "records_for_identities": (None, 30)},
     ),
-    "read_and_held_by_no_row": ([_inserted("bot", _B_GETS)], {"coordination_loop": (None, 40)}),
+    "read_and_held_by_no_row": (
+        [_inserted("bot", _B_GETS), *_HELD_ELSEWHERE],
+        {"coordination_loop": (None, 40)},
+    ),
     "live_rows": (
         [_inserted("bot", [*_B_SETS, *_B_NUMBERED]), _rows(_B_WRITTEN)],
         {"coordination_loop": (_B_LEASE, 12), "records_for_identities": (_B_CLAIM, 30)},
+    ),
+    "live_rows_under_a_prefix_with_a_percent_sign_and_an_underscore": (
+        [_inserted("bot", _B_RATE_NUMBERED), _rows([f"{_B_RATE}-1001", _B_RATE_AS_A_PATTERN])],
+        {"records_for_identities": (_B_RATE, 30)},
+    ),
+    "a_live_key_the_prefix_matches_only_as_a_pattern": (
+        [_inserted("bot", _B_RATE_NUMBERED), _rows([_B_RATE_AS_A_PATTERN])],
+        {"records_for_identities": (None, 30)},
     ),
 }
 
@@ -514,7 +541,9 @@ def test_a_brief_names_a_key_or_a_prefix_only_while_a_live_row_holds_it(
 ) -> None:
     """Writes that were all refused fire neither hint. A key whose row was deleted, and a
     key that was read and that no row holds, keep their hint and its count and have no
-    name. Live rows are named."""
+    name, whatever another namespace or another org holds under the same keys. Live rows
+    are named. A prefix is compared as text: one that holds `%` and `_` is named while a
+    row is under it, and not for a key it matches only as a pattern."""
     inserts, told = _BRIEFS[case]
     _kept_store(monkeypatch, tmp_path, *inserts, _inserted("bot", _A_CALLS), _rows(["user-a/note"]))
     out = _brief("bot")
@@ -532,7 +561,8 @@ def test_a_brief_names_a_key_or_a_prefix_only_while_a_live_row_holds_it(
     }
     assert got == told
     names = sorted(name for name, _ in told.values() if name)
-    assert sorted(_named(out.model_dump_json(), (_B_LEASE, _B_POINTER, _B_CLAIM))) == names
+    every = (_B_LEASE, _B_POINTER, _B_CLAIM, _B_RATE)
+    assert sorted(_named(out.model_dump_json(), every)) == names
 
 
 def _scrub_user(ch: KeptCH, user: str) -> None:

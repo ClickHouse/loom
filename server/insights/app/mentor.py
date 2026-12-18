@@ -36,7 +36,8 @@ A profile counts the calls every user made under the agent, and its hints quote
 counts from them. So it reaches only a call that reads the
 whole namespace. A call narrowed to one user or session gets no `mentor` section
 and only the hints fired by its own arguments and result, and its session's
-earlier calls under the same token for the same user. Of those it is told one
+earlier calls under the same token subject for the same user (the subject the
+call acts as: under `X-Loom-On-Behalf-Of`, the one it acts for). Of those it is told one
 only when the read scope list serves every op the hint points at to a token
 narrowed to one user or session, the call's own scope completes on each of them
 (the transport hands `call_hint` the gate's answer; with none, no hint), and the
@@ -164,8 +165,9 @@ _cache: TtlCache[tuple[str, str, str, int, AuthInfo | None, str], _Kept] = TtlCa
 # shown, the hints sent and, for at most `SET_KEYS_MAX` keys, how often each was set,
 # counted under a digest of the key (`mentor_rules._set_key_digest`). It holds no memory
 # key. The org, namespace and user are the tenant part of the identity the call is filed
-# under, and the caller is the token's actor (`writer_actor`, "" with no token), so one
-# session id sent by two of them, or under two token subjects, is two states.
+# under, and the caller is the actor of the subject the call acts as (`writer_actor`, ""
+# with no token), so one session id sent by two of them, or by calls that act as two
+# subjects, is two states, and two bearers that act for one subject share one.
 _sessions: TtlCache[tuple[str, str, str, str, str], dict[str, Any]] = TtlCache(
     6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
 )
@@ -840,8 +842,8 @@ def call_hint(
     """(code, text) for this successful call, or None. One hint per call,
     each code at most once per session, at most `mentor_max_hints_per_session`
     per session, a session's state held in the org and namespace of the call,
-    for the calling token's actor and for the user it is filed under (`user_id`,
-    "-" for a call that names none); a profile hint at most once per agent per
+    for the actor of the subject the call acts as and for the user it is filed
+    under (`user_id`, "-" for a call that names none); a profile hint at most once per agent per
     profile TTL, and only on a call about the agent's work. A call narrowed to
     one user or session (`request_narrowed`) is handed no profile: no profile
     hint, no profile fact for a per-call rule, and no profile read is started

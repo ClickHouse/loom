@@ -8731,9 +8731,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      operation the hint points at, and never `set_large_value`; `mentor.brief` names a
      key or a key prefix only while a live row holds it; `coordination_loop` and
      `records_for_identities` count calls that returned without an error; and a
-     session's hint state is filed under the calling token's subject as well as its org,
-     namespace, user id and session id. A process answers by its own build, so this holds
-     for every such call and brief once every process runs N.
+     session's hint state is filed under the subject the call acts as (a call sent with
+     the `X-Loom-On-Behalf-Of` header counts under the subject it acts for) as well as its
+     org, namespace, user id and session id. A process answers by its own build, so this
+     holds for every such call and brief once every process runs N. Nothing is stored in
+     a new shape, and a rollback needs no step.
      `tests/unit/test_mentor_narrowed_caller.py`, `tests/unit/test_mentor_profile_keys.py`
      and `tests/unit/test_mentor_session_state.py` check N's side; the mixed-version gate
      does not check this rule.

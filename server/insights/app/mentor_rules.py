@@ -1100,9 +1100,11 @@ CALL_RULES: tuple[Callable[..., _Call], ...] = (
 # Per-call hint codes and the ops that count as following them (the profile
 # codes carry their own `ops`); read by mentor.brief's adoption, and by `call_hint`
 # for a call narrowed to one user or session, which is told a code only when each op of
-# its entry is served to it: an entry lists every op a sentence of its code names that
-# the read scope list refuses to a token narrowed to one user or session
-# (`honours_read_scope`).
+# its entry is served to it. Such a call is handed no profile fact, and an entry lists
+# every op the sentence its code tells with no profile fact names, since the caller is
+# asked about each: one the read scope list refuses to a token narrowed to one user or
+# session (`honours_read_scope`), or one the caller's own scope does not complete on,
+# holds the hint back.
 CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     "get_miss": ("memory.search", "memory.list", "search.query"),
     "search_identifier_query": ("code.symbol", "code.callers", "code.grep", "code.search"),

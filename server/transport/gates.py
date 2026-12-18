@@ -761,8 +761,10 @@ def scope_completes(op_name: str) -> bool:
     """Whether a call of `op_name` by the current caller would pass `read_scope`: one that
     names the user and session of the request's own read scope in each of the two fields
     the op's input has. False for a name no op has and for a request whose scope does not
-    resolve. `read_scope` binds what it resolves, so it runs in a copy of the context and
-    the request keeps its scope. Reads no store."""
+    resolve. An op the gate admits under a scope that does not resolve on it answers
+    True: the question is whether the read scope step admits the call. `read_scope` binds
+    what it resolves, so it runs in a copy of the context and the request keeps its
+    scope. Reads no store."""
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.identity.domain.read_scope import request_read_filters

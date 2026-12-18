@@ -663,9 +663,10 @@ flowchart TD
   brief, and only while a live row holds it; a user erasure scrubs the user's rows there
   to `<erased>`, and the mentor names no scrubbed key and does not count scrubbed keys as
   one key.
-  Each process also keeps a session's hint state, filed under the org, namespace, calling
-  token's subject, user id and session id of its calls and used for six hours from the
-  first of them: the hint
+  Each process also keeps a session's hint state, filed under the org, namespace, the
+  subject the call acts as (a call sent with the `X-Loom-On-Behalf-Of` header counts under
+  the subject it acts for), user id and session id of its calls and used for six hours
+  from the first of them: the hint
   codes told, how many, and how often each of at most 256 keys was set, counted under a
   digest of the key that only that process can compute. It holds no memory key and no
   value, so no step clears it, and it leaves with its process at the latest.

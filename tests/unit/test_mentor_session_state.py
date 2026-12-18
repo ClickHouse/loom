@@ -1,9 +1,10 @@
 """What a server process keeps of a session between its calls: the state of the mentor's
 per-call channel. An entry is filed under the org, namespace, caller, user id and session
-key of its calls, the caller being the token's actor (none with no token), so two token
-subjects that send one user id and session id share no entry. It holds the hint codes
-told, how many, and for a bounded number of keys how often each was set, counted under a
-keyed digest of the key: no memory key.
+key of its calls, the caller being the actor of the subject the call acts as (none with
+no token), so two subjects that send one user id and session id share no entry, and two
+bearers that act for one subject with `X-Loom-On-Behalf-Of` share that subject's. It
+holds the hint codes told, how many, and for a bounded number of keys how often each was
+set, counted under a keyed digest of the key: no memory key.
 
 The cases call the transports' mentor helpers, `call_hint` and the rule table. No
 ClickHouse."""
@@ -20,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.gateway import effective_auth
 from server.core import ttl_cache
 from server.insights.app import mentor as m
 from server.insights.app import mentor_rules
@@ -229,3 +231,54 @@ def test_an_entry_ends_six_hours_after_its_own_first_call(
     assert (miss(_ALICE), miss(_BOB)) == (None, "get_miss")
     clock[0] += 3 * 3600 + 1
     assert (miss(_ALICE), miss(_BOB)) == ("get_miss", None)
+
+
+# --- a call sent for another subject is filed under the subject it acts for -----------
+
+_GATEWAY, _OTHER_GATEWAY = "chat-gateway", "support-gateway"
+
+
+@pytest.fixture
+def _trusted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both gateways may send `X-Loom-On-Behalf-Of`."""
+    monkeypatch.setattr(settings, "trusted_callers", f"{_GATEWAY},{_OTHER_GATEWAY}", raising=False)
+
+
+def _set_for(bearer: str, subject: str) -> str | None:
+    """The code a set of the key is told when `bearer` sends it for `subject`: the
+    request runs as that subject, as the transport binds it for the header."""
+    sent = principal(subject=bearer, org="o", namespaces=("ns",))
+    acted = effective_auth(sent, subject)
+    assert (acted.subject, acted.impersonated_by) == (subject, bearer)
+    with acting_as(acted):
+        hint = _call("memory.set", _set(), _STORED, session="sb", user="user-b")
+    return hint[0] if hint else None
+
+
+@pytest.mark.usefixtures("_trusted")
+def test_two_bearers_that_act_for_one_subject_share_its_entry() -> None:
+    """The entry is the subject's: four sets one bearer sent for it make the set the
+    other sends for it the fifth."""
+    assert [_set_for(_GATEWAY, _ALICE) for _ in range(4)] == [None] * 4
+    assert _set_for(_OTHER_GATEWAY, _ALICE) == "set_churn"
+    assert _entries() == {
+        _address(_ALICE): {
+            "shown": {"set_churn"},
+            "count": 1,
+            "set_counts": {mentor_rules._set_key_digest(_KEY): 5},
+        }
+    }
+
+
+@pytest.mark.usefixtures("_trusted")
+def test_one_bearer_that_acts_for_two_subjects_holds_an_entry_for_each() -> None:
+    """Four sets sent for one subject do not make the first set sent for another the
+    fifth."""
+    assert [_set_for(_GATEWAY, _ALICE) for _ in range(4)] == [None] * 4
+    assert _set_for(_GATEWAY, _BOB) is None
+    assert _set_for(_GATEWAY, _ALICE) == "set_churn"
+    digest = mentor_rules._set_key_digest(_KEY)
+    assert _entries() == {
+        _address(_ALICE): {"shown": {"set_churn"}, "count": 1, "set_counts": {digest: 5}},
+        _address(_BOB): {"shown": set(), "count": 0, "set_counts": {digest: 1}},
+    }

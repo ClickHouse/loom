@@ -150,6 +150,7 @@ def _cache(
     tokens = (
         _token(),
         _token(read_user_id="user-a"),
+        _token(**_DELEGATED),
         _token(read_scope="own_user"),
         _token(read_scope="own_session"),
         *_GATE_TOKENS.values(),
@@ -169,6 +170,7 @@ def _said(org: str = "o", namespace: str = "ns", agent: str = "a") -> set[str]:
 
 _NARROWED = (
     "pinned_token",
+    "delegated_pinned_token",
     "own_user_token_with_its_scope_bound",
     "own_user_scope_bound_with_no_token",
     "own_user_token_naming_no_user",
@@ -176,6 +178,15 @@ _NARROWED = (
     "own_session_token_naming_no_session",
 )
 _WHOLE_NAMESPACE = ("namespace_wide_token", "no_auth")
+# The claims of a token made from another token: it keeps its parent's pin, and names the
+# principal that made the first of the chain and each token above it.
+_DELEGATED = {
+    "read_user_id": "user-a",
+    "creator": "sa:minter",
+    "parents": ("token-1",),
+    "parent_subjects": ("sa:minter",),
+    "parent_iats": (1,),
+}
 # Every narrowed kind: those above, a token that reads the whole namespace on a request
 # whose bound scope is narrowed, and a pinned token whose claim is `own_session`.
 _EVERY_NARROWED = (
@@ -195,6 +206,9 @@ def _caller(kind: str) -> Iterator[None]:
     bound for it where the case has one."""
     if kind == "pinned_token":
         with acting_as(_token(read_user_id="user-a")):
+            yield
+    elif kind == "delegated_pinned_token":
+        with acting_as(_token(**_DELEGATED)):
             yield
     elif kind == "own_user_token_with_its_scope_bound":
         auth = _token(read_scope="own_user")
@@ -494,11 +508,16 @@ def test_an_issue_number_in_a_write_is_pointed_at_the_tracker_of_the_whole_names
 
 
 @_transports
+@pytest.mark.parametrize("caller", ["pinned_token", "delegated_pinned_token"])
 @pytest.mark.parametrize("cached", [True, False], ids=["profile_cached", "nothing_cached"])
-def test_a_narrowed_get_that_misses_is_told_get_miss(transport: str, cached: bool) -> None:
+def test_a_narrowed_get_that_misses_is_told_get_miss(
+    transport: str, caller: str, cached: bool
+) -> None:
+    """A token pinned to one user completes its scope on every operation the hint points
+    at, and so does a token made from it, which keeps the pin."""
     if cached:
         _cache(_profile(_KEY))
-    with _caller("pinned_token"):
+    with _caller(caller):
         hint = _told(transport, "memory.get", {**_HERE, "memory_key": "mine"}, {"found": False})
         published = ledger.current_hint_code()
     assert hint is not None and hint[0] == "get_miss" and published == "get_miss", hint
@@ -688,10 +707,13 @@ def test_a_pinned_call_is_told_a_per_call_hint_exactly_when_its_operations_are_s
     """For each rule a call fires with no profile fact: the hint is told to a call of a
     token pinned to one user exactly when every operation that counts as following it is
     served to a token narrowed to one user or session and its advice is not
-    namespace-wide, and a told sentence names only such operations."""
+    namespace-wide, and a told sentence names only such operations. The table of
+    followed operations lists every operation the sentence names, so the caller is asked
+    about each of them."""
     with _caller("namespace_wide_token"):
         whole = _fired(code)
     assert whole is not None and whole[0] == code, whole
+    assert _ops_named(whole[1]) <= set(mentor_rules.CALL_HINT_OPS[code]), whole
     m.reset_cache()
     with _caller("pinned_token"):
         told = _fired(code)
@@ -701,6 +723,7 @@ def test_a_pinned_call_is_told_a_per_call_hint_exactly_when_its_operations_are_s
     if told is not None:
         named = _ops_named(told[1])
         assert named and all(honours_read_scope(op) for op in named), named
+        assert named <= set(mentor_rules.CALL_HINT_OPS[code]), named
 
 
 def test_the_per_call_hints_that_point_at_an_operation_refused_to_a_narrowed_token() -> None:
@@ -796,6 +819,20 @@ _NARROWED_AT_THE_ROUTER = {
 }
 _at_the_router = pytest.mark.parametrize("case", sorted(_NARROWED_AT_THE_ROUTER))
 _FOLLOWED = sorted({op for ops in mentor_rules.CALL_HINT_OPS.values() for op in ops})
+# What each of those tokens is told, as the mentor's page says it: `search.query` takes
+# no `user_id` or `session_id`, so a token that has to name its user or session on each
+# call does not complete its scope there, and `set_churn` points at operations every one
+# of them is served.
+_TOLD_AT_THE_ROUTER = {
+    ("pinned_token", "get_miss"): True,
+    ("own_user_token_naming_its_user", "get_miss"): False,
+    ("own_session_token_naming_its_user_and_session", "get_miss"): False,
+    ("pinned_own_session_token_naming_its_session", "get_miss"): False,
+    ("pinned_token", "set_churn"): True,
+    ("own_user_token_naming_its_user", "set_churn"): True,
+    ("own_session_token_naming_its_user_and_session", "set_churn"): True,
+    ("pinned_own_session_token_naming_its_session", "set_churn"): True,
+}
 
 
 def _answered(
@@ -822,7 +859,9 @@ def test_a_narrowed_call_is_told_a_per_call_hint_exactly_when_the_gate_serves_it
     """`get_miss` points at `search.query`, which takes no `user_id` or `session_id`: a
     token that has to name its user or session on each call is refused it and is not told
     the hint. The gate is one for both transports and is asked over HTTP, which serves
-    every operation: an MCP connection serves `memory.search` as `loom_search`."""
+    every operation: an MCP connection serves `memory.search` as `loom_search`. What the
+    gate answers and what the table of followed operations lists give the same answer
+    as the rows written out above."""
     token = _NARROWED_AT_THE_ROUTER[case]
     followed = [
         _answered(_served, "http", token, op, {})[0] for op in mentor_rules.CALL_HINT_OPS[code]
@@ -831,7 +870,9 @@ def test_a_narrowed_call_is_told_a_per_call_hint_exactly_when_the_gate_serves_it
     op_name, args, _result, times = _FIRES[code]
     answers = [_answered(_served, transport, token, op_name, args) for _ in range(times)]
     assert all(answered for answered, _ in answers), answers
-    assert (code in answers[-1][1]) is all(followed), (followed, answers[-1][1])
+    told = code in answers[-1][1]
+    assert told is all(followed), (followed, answers[-1][1])
+    assert told is _TOLD_AT_THE_ROUTER[case, code], answers[-1][1]
 
 
 @_at_the_router
@@ -864,6 +905,32 @@ def test_a_narrowed_call_handed_no_scope_answer_is_told_no_per_call_hint() -> No
     with _caller("namespace_wide_token"):
         told = m.call_hint(op, args, result, session_key="s1", **_HERE)
     assert told is not None and told[0] == "get_miss", told
+
+
+def test_a_scope_question_that_raises_serves_the_call_and_tells_it_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error the scope question does not answer for itself: the call is told no hint,
+    its ledger row names no hint code, and the session's entry marks no code shown and
+    counts no hint."""
+
+    asked: list[str] = []
+
+    def _raises(op_name: str) -> bool:
+        asked.append(op_name)
+        raise RuntimeError("down")
+
+    op, args, result, _ = _FIRES["get_miss"]
+    with _caller("pinned_token"):
+        told = [m.call_hint(op, args, result, session_key="s1", scope_completes=_raises, **_HERE)]
+        monkeypatch.setattr(gates, "scope_completes", _raises)
+        told += [_told(transport, op, {**_HERE, **args}, result) for transport in ("http", "mcp")]
+        published = ledger.current_hint_code()
+    assert (told, published) == ([None] * 3, "")
+    # Each of the three calls asked once, about the first operation the hint points at.
+    assert asked == [mentor_rules.CALL_HINT_OPS["get_miss"][0]] * 3
+    states = [(entry.value["shown"], entry.value["count"]) for entry in m._sessions._items.values()]
+    assert states and all(state == (set(), 0) for state in states), states
 
 
 @_transports

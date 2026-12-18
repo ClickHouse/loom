@@ -1992,19 +1992,20 @@ A hint from the agent's profile that reached the agent in at least 5 sessions of
 in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
 still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
 told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
-A session's hints are counted per namespace, token subject and user, so a session that works in two namespaces, under
-two token subjects or for two users of one, can be told a code once in each and the cap applies in each.
+A session's hints are counted per namespace, per subject the call acts as and per user, so a session that works in two
+namespaces, as two subjects or for two users of one, can be told a code once in each and the cap applies in each. A call
+sent with the `X-Loom-On-Behalf-Of` header counts under the subject it acts for.
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
-fired by its own arguments and result, and its session's earlier calls under the same token subject for the same user,
+fired by its own arguments and result, and its session's earlier calls as the same subject for the same user,
 and gets no `mentor` section in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP
 handshake and is refused `mentor.brief`.
 Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
 scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
 `set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
-`memory.record.write`, and at `memory.link`. Nor is it told one that points at an operation its own read scope does
-not complete on (`IDENTITY_INCOMPLETE`): `get_miss` points at `search.query`, which takes no `user_id` or
+`memory.record.write`, and at `memory.link`. Nor is it told one that points at an operation that refuses its own read
+scope as incomplete (`IDENTITY_INCOMPLETE`): `get_miss` points at `search.query`, which takes no `user_id` or
 `session_id`, so a token that has to name its user or session on each call is not told it. `set_large_value` is told
 to no narrowed call: its advice moves the text into a namespace document, which every reader of the namespace reads.
 The next hint that applies takes its place.
@@ -2066,10 +2067,10 @@ it; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`
 whose key or prefix is not named keeps its counts and its text. A
 profile kept by a server process holds counts, never a key. A process keeps a session's
 hint state for use during the six hours after the session's first call there, filed under
-the org, namespace, calling token's subject, user id and session id of its calls: the hint
-codes told, how many, and how often each key was set, counted under a digest of the key
-and never under the key. Two token subjects that send the same user id and session id
-share no state.
+the org, namespace, the subject the call acts as, user id and session id of its calls: the
+hint codes told, how many, and how often each key was set, counted under a digest of the
+key and never under the key. Two subjects that send the same user id and session id share
+no state.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The
