@@ -552,9 +552,10 @@ async def _admitted_entry(
 
 
 def _busy_answer(req: Any, e: LoomServerError) -> dict[str, Any] | None:
-    """An entry refused before it ran, for a full pool or its caller's rate limit: a tool
-    result for a `tools/call`, which MCP hosts show the model, a JSON-RPC error frame for
-    any other method, nothing for an entry that is no object."""
+    """An entry refused before it ran, for a pool that refuses it (full, or at its
+    class's share) or its caller's rate limit: a tool result for a `tools/call`, which
+    MCP hosts show the model, a JSON-RPC error frame for any other method, nothing for an
+    entry that is no object."""
     if not isinstance(req, dict):
         return None
     if req.get("method") == "tools/call":

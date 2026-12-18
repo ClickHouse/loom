@@ -89,36 +89,36 @@ class ServerBusyError(LoomServerError):
     status_code = 429
 
     def __init__(
-        self,
-        reason: str,
-        *,
-        reserve: bool = False,
-        criticality: Criticality | None = None,
-        shed: Criticality | None = None,
+        self, reason: str, *, reserve: bool = False, criticality: Criticality | None = None
     ) -> None:
-        """`criticality` is the class of a request the full request pool refused; `shed`
-        the class of one refused at its share of the pool, before the pool is full."""
+        """`criticality` is the class of a request the request pool refused."""
         what = reason.replace("_", " ")
         if reserve:
             message = (
                 f"this server keeps the rest of its in-flight {what} for orgs that hold "
                 "little of them; retry shortly"
             )
-        elif shed:
-            message = (
-                f"this server is shedding {shed} requests to keep room for interactive "
-                "ones; retry shortly"
-            )
         else:
             message = f"this server is at its limit of in-flight {what}; retry shortly"
-        named = shed or criticality
         super().__init__(
             message,
             reason=reason,
             # Jittered, so callers refused together do not all come back together.
             retry_after_s=random.randint(1, 3),
-            **({"criticality": named} if named else {}),
+            **({"criticality": criticality} if criticality else {}),
         )
+
+    @classmethod
+    def shedding(cls, criticality: Criticality) -> ServerBusyError:
+        """The refusal of a batch or background request at its class's share of the
+        request pool, before the pool is full (`shed_bound`)."""
+        refused = cls(REQUESTS, criticality=criticality)
+        refused.message = (
+            f"this server is shedding {criticality} requests to keep room for interactive "
+            "ones; retry shortly"
+        )
+        refused.args = (refused.message,)
+        return refused
 
 
 class PayloadTooLargeError(LoomServerError):
@@ -214,7 +214,7 @@ def _take_request(criticality: Criticality) -> None:
     _SHED[criticality] += 1
     _log_shedding(criticality)
     if pool.has_room():  # refused at its class's share
-        raise ServerBusyError(REQUESTS, shed=criticality)
+        raise ServerBusyError.shedding(criticality)
     raise ServerBusyError(REQUESTS, criticality=criticality)
 
 

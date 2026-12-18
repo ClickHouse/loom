@@ -64,7 +64,7 @@ def test_batch_is_admitted_below_half_the_pool_and_shed_at_it(held: list[Admissi
     detail = e.to_detail()
     assert detail["code"] == "SERVER_BUSY" and detail["reason"] == REQUESTS
     assert detail["criticality"] == "batch"
-    assert "shedding batch requests" in detail["message"]
+    assert "shedding batch requests" in detail["message"] and str(e) == detail["message"]
     assert 1 <= detail["retry_after_s"] <= 3
     assert _shed()["batch"] == before["batch"] + 1
     # The pool's own refusal count keeps every request it refused.
