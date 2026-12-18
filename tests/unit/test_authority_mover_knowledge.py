@@ -188,11 +188,11 @@ def test_a_row_lacking_a_column_is_refused() -> None:
         ({"revision": 2**31 - 1}, True),
         ({"revision": 2**31}, False),
         # With the scope's or the org's text: at the bound, then one byte over it.
-        ({"superseded_at": NOW, "source_uri": "u" * 2_598}, True),
-        ({"superseded_at": NOW, "source_uri": "u" * 2_599}, False),
-        ({"superseded_at": NOW, "user_id": "x" * 2_599}, True),
-        ({"superseded_at": NOW, "user_id": "x" * 2_600}, False),
-        ({"source_uri": "u" * 2_599}, True),  # live: its insert refuses the pass
+        ({"superseded_at": NOW, "source_uri": "u" * 2_558}, True),
+        ({"superseded_at": NOW, "source_uri": "u" * 2_559}, False),
+        ({"superseded_at": NOW, "user_id": "x" * 2_559}, True),
+        ({"superseded_at": NOW, "user_id": "x" * 2_560}, False),
+        ({"source_uri": "u" * 2_559}, True),  # live: its insert refuses the pass
     ],
 )
 def test_a_document_whose_key_postgres_cannot_store_is_skipped(
@@ -219,7 +219,7 @@ _ADVICE = (
 async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_it() -> None:
     """Fails when Postgres's refusal of an index entry's size, which names no row, reaches
     the operator without the scope and the row, or with the driver's detail and hint to
-    change the schema; when it names a row whose index text fits an entry uncompressed, a
+    change the schema; when it names a row whose index text is within `pg.KEY_MAX_BYTES`, a
     text twice, a row's text over the bound or its bytes wrongly, or one text of a row over
     the bound in both; or when it counts characters for bytes, or names more than five or
     miscounts the rest. With the scope's text, each named text but the multi-byte address is
@@ -235,26 +235,26 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
             raise e
 
     rows = [
-        {"source_uri": "fits" + "u" * 2_594, "user_id": "x" * 2_599},
-        {"source_uri": "address" + "u" * 2_592, "user_id": "x"},
-        {"source_uri": "dataset", "dataset_id": "d" * 2_592, "user_id": "x"},
+        {"source_uri": "fits" + "u" * 2_554, "user_id": "x" * 2_559},
+        {"source_uri": "address" + "u" * 2_552, "user_id": "x"},
+        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "user_id": "x"},
         # Another version of the same dataset: the same text, named once.
-        {"source_uri": "dataset", "dataset_id": "d" * 2_592, "user_id": "x", "version": 2},
+        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "user_id": "x", "version": 2},
         # Fewer characters than the bound, more bytes.
-        {"source_uri": "user", "user_id": "é" * 1_300},
+        {"source_uri": "user", "user_id": "é" * 1_280},
         {"source_uri": "地" * 900, "user_id": "x"},
-        {"source_uri": "both" + "u" * 2_595, "user_id": "x" * 2_600},
+        {"source_uri": "both" + "u" * 2_555, "user_id": "x" * 2_560},
     ]
     with pytest.raises(mover.Refused) as refused:
         await mover._insert(_Conn(), "INSERT", ("o", "n"), rows, ("source_uri",))
     text = str(refused.value)
     named = [
-        f"{rows[1]['source_uri'][:100]!r} (its address, 2,601 bytes of index text)",
-        "'dataset' (its address and dataset, 2,601 bytes of index text)",
-        "'user' (its user id, 2,601 bytes of index text)",
+        f"{rows[1]['source_uri'][:100]!r} (its address, 2,561 bytes of index text)",
+        "'dataset' (its address and dataset, 2,561 bytes of index text)",
+        "'user' (its user id, 2,561 bytes of index text)",
         f"{'地' * 100!r} (its address, 2,702 bytes of index text)",
-        f"{rows[-1]['source_uri'][:100]!r} (its address, 2,601 bytes of index text)",
-        f"{rows[-1]['source_uri'][:100]!r} (its user id, 2,601 bytes of index text)",
+        f"{rows[-1]['source_uri'][:100]!r} (its address, 2,561 bytes of index text)",
+        f"{rows[-1]['source_uri'][:100]!r} (its user id, 2,561 bytes of index text)",
     ]
     assert mover.overlong(("o", "n"), rows) == named
     error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
@@ -653,15 +653,15 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when Postgres's refusal of a refusal's index entry, which names no row, reaches
-    the operator without the org and the key, names a key whose text fits an entry
-    uncompressed, names a scope and user twice or with other than its longest key's bytes,
-    names one for two scope kinds, two scopes or two users, or names them out of key order;
-    a skipped refusal would let a write it refuses through. With the org's text, a value's
-    keys are read by kind: its `anchor` key is three bytes over the bound, its `anchored`
-    key five and its `text` key one, and another user's key is at it; the same value and
-    user under `erased_identity`, another user of the value and another value of the user
-    are over it too, the last a byte longer than the one before it, so the order by size is
-    not the key order."""
+    the operator without the org and the key, names a key whose text is within
+    `pg.KEY_MAX_BYTES`, names a scope and user twice or with other than its longest key's
+    bytes, names one for two scope kinds, two scopes or two users, or names them out of key
+    order; a skipped refusal would let a write it refuses through. With the org's text, a
+    value's keys are read by kind: its `anchor` key is three bytes over the bound, its
+    `anchored` key five and its `text` key one, and another user's key is at it; the same
+    value and user under `erased_identity`, another user of the value and another value of
+    the user are over it too, the last a byte longer than the one before it, so the order by
+    size is not the key order."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -672,15 +672,15 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
         )
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
-    over = _refusal(scope_value="s" * 1_262, user_id="u" * 1_262)
+    over = _refusal(scope_value="s" * 1_242, user_id="u" * 1_242)
     # Other kinds of the same value's refusal, named with it once: the longest is read
     # neither first nor last.
     first = over | {"kind": "anchor", "digest": "ef" * 32}
     again = over | {"kind": "anchored", "digest": "cd" * 32}
-    at = _refusal(scope_value="s" * 1_262, user_id="u" * 1_261)
+    at = _refusal(scope_value="s" * 1_242, user_id="u" * 1_241)
     erased = over | {"scope_kind": "erased_identity"}
-    other_user = _refusal(scope_value="s" * 1_262, user_id="v" * 1_262)
-    other_scope = _refusal(scope_value="t" * 1_263, user_id="u" * 1_262)
+    other_user = _refusal(scope_value="s" * 1_242, user_id="v" * 1_242)
+    other_scope = _refusal(scope_value="t" * 1_243, user_id="u" * 1_242)
     rows = _insert("memory_refusals", over, first, again, at, erased, other_user, other_scope)
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
     with pytest.raises(mover.Refused) as refused:
@@ -692,10 +692,10 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     # In key order, not by size, each with its longest key's bytes.
     named = ", ".join(
         [
-            f"erased_identity {s!r} of user {u!r} (2,608 bytes of index text)",
-            f"identity {s!r} of user {u!r} (2,605 bytes of index text)",
-            f"identity {s!r} of user {v!r} (2,601 bytes of index text)",
-            f"identity {t!r} of user {u!r} (2,602 bytes of index text)",
+            f"erased_identity {s!r} of user {u!r} (2,568 bytes of index text)",
+            f"identity {s!r} of user {u!r} (2,565 bytes of index text)",
+            f"identity {s!r} of user {v!r} (2,561 bytes of index text)",
+            f"identity {t!r} of user {u!r} (2,562 bytes of index text)",
         ]
     )
     kept = (
@@ -724,13 +724,13 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
         )
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
-    literal = _refusal(kind="literal", units=9, scope_value="s" * 1_262, user_id="u" * 1_262)
+    literal = _refusal(kind="literal", units=9, scope_value="s" * 1_242, user_id="u" * 1_242)
     ch = LocalCH("USE loom", ddl("memory_refusals"), _insert("memory_refusals", literal))
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
     text = str(refused.value)
     assert text.startswith("org o: index row size 2712"), text
-    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,604 bytes of index text)"
+    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,564 bytes of index text)"
     key = "a refusal's key is longer than a Postgres index entry holds"
     assert f"; {key}; it is among {named}; the Postgres authority" in text, text
 
@@ -1320,7 +1320,7 @@ async def test_a_catalog_row_too_long_for_an_index_refuses_naming_its_address() 
     row's address and dataset, or what to do."""
     error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
 
-    class _Refuses:
+    class _Conn:
         async def execute(self, *_: Any) -> None:
             raise asyncpg.exceptions.ProgramLimitExceededError(error)
 
@@ -1328,7 +1328,7 @@ async def test_a_catalog_row_too_long_for_an_index_refuses_naming_its_address() 
     row = {k: v for k, v in _catalog(source_uri=uri).items() if k not in pg_datasets.TIME_COLUMNS}
     ch = LocalCH("USE loom", ddl("datasets"), _insert("datasets", row))
     with pytest.raises(mover.Refused) as refused:
-        await mover._copy_datasets(ch, _Refuses(), ("o", "n"), 1, mover.ServerPin(), mover.Copied())
+        await mover._copy_datasets(ch, _Conn(), ("o", "n"), 1, mover.ServerPin(), mover.Copied())
     # The scope, the address and the dataset id `ds_sales`.
     named = f"{uri[:100]!r} (its address and dataset, 2,610 bytes of index text)"
     expected = f"scope o/n: {error}; {_DOCUMENT_KEY}; it is among {named}; {_ADVICE}"

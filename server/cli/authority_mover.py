@@ -1181,10 +1181,10 @@ def document_row(raw: Mapping[str, Any]) -> dict[str, Any]:
 def storable_document(row: Mapping[str, Any]) -> bool:
     """Whether Postgres can hold the document's head: its keys hold text it can store (the
     Postgres authority keeps such a document headless), its revision fits, and, deleted, its
-    index texts fit an entry uncompressed. A deleted head they may not fit has no head
-    either, as the Postgres authority serves a source with no head from ClickHouse, where it
-    is deleted too; a live one goes to its insert, which refuses the pass when Postgres
-    refuses it (`_insert`)."""
+    index texts are within `pg.KEY_MAX_BYTES`. A deleted head over it has no head either, as
+    the Postgres authority serves a source with no head from ClickHouse, where it is deleted
+    too; a live one goes to its insert, which refuses the pass when Postgres refuses it
+    (`_insert`)."""
     try:
         pg_documents.refuse_unstorable_keys(row)
     except ValidationError:
@@ -1346,27 +1346,23 @@ _INSERT_KNOWLEDGE_DATASETS = _scope_insert(
 )
 
 
-# The key text a Postgres btree entry holds uncompressed: an entry holds at most 2,704
-# bytes on an 8 kB page, its header, the columns' length words and its integers included.
-_INDEX_TEXT_BYTES = 2_600
-
-
 def _bytes(*texts: str) -> int:
     return sum(len(t.encode()) for t in texts)
 
 
 def _over_bound(scope: Scope, row: Mapping[str, Any]) -> list[str]:
-    """The texts of a document or catalog row's indexes that are more than an entry holds
-    uncompressed, each named by the row's address and the text's bytes: the scope with the
-    address (and the dataset), and the org with the user id."""
+    """The texts of a document or catalog row's indexes over `pg.KEY_MAX_BYTES`, the bound
+    within which an index entry holds them uncompressed, each named by the row's address and
+    the text's bytes: the scope with the address (and the dataset), and the org with the
+    user id."""
     org, namespace = scope
     uri, dataset = row["source_uri"], row.get("dataset_id", "")
     key, user = _bytes(org, namespace, uri, dataset), _bytes(org, row["user_id"])
     named = []
-    if key > _INDEX_TEXT_BYTES:
+    if key > pg.KEY_MAX_BYTES:
         what = "address and dataset" if dataset else "address"
         named.append(f"{uri[:100]!r} (its {what}, {key:,} bytes of index text)")
-    if user > _INDEX_TEXT_BYTES:
+    if user > pg.KEY_MAX_BYTES:
         named.append(f"{uri[:100]!r} (its user id, {user:,} bytes of index text)")
     return named
 
@@ -1705,12 +1701,12 @@ _KEPT = (
 
 def overlong_refusals(org: str, rows: list[dict[str, Any]]) -> list[str]:
     """The refusals whose key text, which holds the text of every index of the table, is
-    more than an entry holds uncompressed, named once for each scope and user with the
-    bytes of the longest: a value's refusals of each kind share them."""
+    over `pg.KEY_MAX_BYTES`, named once for each scope and user with the bytes of the
+    longest: a value's refusals of each kind share them."""
     longest: dict[tuple[str, str, str], int] = {}
     for r in rows:
         size = _bytes(org, *(str(r[c]) for c in REFUSAL_KEY if c != "units"))
-        if size > _INDEX_TEXT_BYTES:
+        if size > pg.KEY_MAX_BYTES:
             key = (str(r["scope_kind"]), str(r["scope_value"]), str(r["user_id"]))
             longest[key] = max(size, longest.get(key, 0))
     return [
