@@ -1445,9 +1445,9 @@ queries: keep them, and the report of a `--show-queries` run, outside the reposi
 #### From an installed SDK
 
 `loom parity run` runs the same replay from the Python SDK, with no checkout, no bench
-extras and no model. It takes the harness's flags but `--token-env`, writes the same report
-byte for byte and sets the same exit code. Here `BOT_TOKEN` and `PERSON_TOKEN` hold the two
-principals' viewer tokens:
+extras and no model. It takes the harness's flags except `--token-env`, writes the same
+report byte for byte and sets the same exit code. Here `BOT_TOKEN` and `PERSON_TOKEN` hold
+the two principals' viewer tokens:
 
 ```bash
 pip install clickhouse-loom
@@ -1467,11 +1467,7 @@ and, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. That is the order of every
 `loom` command less a bot's `LOOM_CLIENT_ID` and a stored sign-in, which is never read: it
 is a person's session, not a viewer token.
 
-The exit code is 0 when every gate passes and 1 when one fails. It is 1 too when the run
-was refused, not answered, or answered without applying `known_as_of` or another field
-every search sends, which writes no report. It is 2 for bad flags or input, a missing
-server or default token among them, and 130 on an interrupt. `--json` prints the JSON
-report on standard output, and progress stays on standard error.
+A missing server or default token is bad input: exit 2.
 
 ### The corrections study (Harbor)
 
