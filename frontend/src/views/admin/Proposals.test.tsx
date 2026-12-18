@@ -4026,6 +4026,50 @@ describe("a request for opinions on the Proposals tab", () => {
     expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
     expect(curatorOpinionsRequest).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "outside assist mode",
+      { mode: "findings", setup: [["mode", "pass", true]] },
+      "Opinions are asked for in assist mode. A namespace admin can change the namespace's curator mode.",
+    ],
+    // A failed read lists its prerequisite as not met and names it in `degraded`: it gates
+    // nothing, and the next prerequisite that does not hold does.
+    [
+      "past a prerequisite the answer could not read",
+      {
+        mode: "assist",
+        setup: [
+          ["guide", "opinions", false],
+          ["model_on", "opinions", false],
+        ],
+        degraded: ["curator.status: prerequisite_unread (guide)"],
+      },
+      "Opinions need this first: model_on. A namespace admin can change this.",
+    ],
+  ] as const)("Get opinions… is unavailable %s, saying why", async (_, status, reason) => {
+    // Fails when the toolbar opens a request the server refuses, or names a prerequisite
+    // whose read failed as one that does not hold.
+    vi.mocked(curatorStatus).mockResolvedValue({
+      ...status,
+      setup: status.setup.map(([code, needed_for, met]) => ({
+        code,
+        title: code,
+        needed_for,
+        met,
+        changed_by: "namespace_admin",
+      })),
+      degraded: "degraded" in status ? [...status.degraded] : undefined,
+      opinions: { items: [] },
+    });
+    await show([P]);
+    await pick(P.memory_key);
+    const ask = screen.getByRole("button", { name: "Get opinions…" });
+    await waitFor(() => expect(ask).toHaveAttribute("aria-disabled", "true"));
+    expect(ask).toHaveAccessibleDescription(reason);
+    await userEvent.click(ask);
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
 });
 
 describe("the session memories waiting for the caller's review", () => {

@@ -1979,7 +1979,7 @@ WHAT: Save a standing fact and protect it.
 | `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, "" otherwise. |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
-| `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |
+| `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search never returns (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
 
 ## `memory.promote`
@@ -2685,7 +2685,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, "" otherwise. |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
-| `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |
+| `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search never returns (episodic, profile)… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
 
 ## `memory.set_aside`

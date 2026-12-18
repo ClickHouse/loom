@@ -505,6 +505,24 @@ async def saved_message_owner(
 SAVED_MESSAGE_TABLES = ("loom.conversations", "loom.conversation_embeddings")
 
 
+def _embedding_versions(replace: str, where: str) -> str:
+    """A new version of each of a turn's embedding rows that `where` selects, with the
+    columns `replace` sets. It copies the row's latest version (`FINAL`, so a row handed to
+    another agent's copy is that copy's) at its own `ts`, and the later insert wins the
+    tie (`ReplacingMergeTree(ts)`). `where` runs in a subquery: beside the `REPLACE` it
+    would read the replaced values."""
+    return f"""
+        INSERT INTO loom.conversation_embeddings
+        SELECT * REPLACE ({replace})
+        FROM (
+            SELECT * FROM loom.conversation_embeddings FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}} AND {where}
+        )
+        """
+
+
 async def mark_message_saved(
     table: str,
     org: str,
@@ -521,12 +539,35 @@ async def mark_message_saved(
     run_id included — as written. A synchronous mutation, so the next
     saved-message search sees it; rows already saved for the user are skipped.
 
-    Only rows nobody owns ('-') or `user_id` owns are claimed, in the mutation
-    itself: mutations on a table apply in order, so of two saves claiming one
-    unowned turn the first takes it and the second matches nothing."""
+    Only rows nobody owns ('-') or `user_id` owns are claimed. Under ClickHouse-only
+    the mutation itself decides: mutations on a table apply in order, so of two saves
+    claiming one unowned turn the first takes it and the second matches nothing. Under
+    the Postgres authority an embedding row takes a version row instead, an insert of
+    what a sequential read selects, so only `saved_message_write_lock`, which the
+    callers hold, keeps two saves apart."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
     ch = ch or _default_client()
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        # bound: a replicated table refuses now64() in the ClickHouse-only mutation
+        "at": naive_utc_now(),
+    }
+    if table == "loom.conversation_embeddings" and pg.enabled():
+        sql = _embedding_versions(
+            "true AS is_saved, {uid:String} AS user_id, "
+            "coalesce(saved_at, {at:DateTime64(3, 'UTC')}) AS saved_at",
+            "tombstoned_at IS NULL AND user_id IN ('-', '', {uid:String}) "
+            "AND (NOT is_saved OR user_id != {uid:String})",
+        )
+        with sequential_reads():
+            await ch.execute(sql, params)
+        return
     await ch.execute(
         f"""
         ALTER TABLE {table}
@@ -539,17 +580,42 @@ async def mark_message_saved(
           AND (NOT is_saved OR user_id != {{uid:String}})
         SETTINGS mutations_sync = 2
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "tid": thread_id,
-            "mid": msg_id,
-            "uid": user_id,
-            # bound: a replicated table refuses now64() in a mutation
-            "at": naive_utc_now(),
-        },
+        params=params,
     )
+
+
+async def write_saved_embeddings(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    user_id: str,
+    is_saved: bool,
+    saved_at: datetime | None,
+    ch: _CHClient,
+) -> None:
+    """Under the Postgres authority, after a ClickHouse restore: a version row of each
+    live embedding row of a turn with the saver, flag and `saved_at` its head holds. The
+    head decides then, so unlike `mark_message_saved` no owner check applies."""
+    sql = _embedding_versions(
+        "{saved:Bool} AS is_saved, {uid:String} AS user_id, "
+        "{at:Nullable(DateTime64(3, 'UTC'))} AS saved_at",
+        "tombstoned_at IS NULL",
+    )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        "saved": is_saved,
+        "at": saved_at,
+    }
+    with sequential_reads():
+        await ch.execute(sql, params)
 
 
 async def unsave_message(
@@ -568,11 +634,14 @@ async def unsave_message(
     """Withdraw `user_id`'s saved rows of a turn in `table` (one of
     SAVED_MESSAGE_TABLES): clear the flag, or remove an unrecorded transcript
     and retire its vector. Only rows saved by that user change. The synchronous
-    mutation makes the next saved-message search omit the turn."""
+    mutation makes the next saved-message search omit the turn. Under the Postgres
+    authority an embedding row takes a version row instead, as `mark_message_saved`
+    writes it."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
     ch = ch or _default_client()
-    removing_embedding = remove and table == "loom.conversation_embeddings"
+    embeddings = table == "loom.conversation_embeddings"
+    removing_embedding = remove and embeddings
     if removing_embedding:
         # One vector can index another agent's live copy of this turn.
         await tombstone_embeddings(
@@ -585,6 +654,25 @@ async def unsave_message(
             preserve_saved=False,
             ch=ch,
         )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        "when": when,
+    }
+    if embeddings and pg.enabled():
+        replace = "false AS is_saved, NULL AS saved_at"
+        where = "is_saved AND user_id = {uid:String}"
+        if remove:
+            replace += ", {when:DateTime} AS tombstoned_at"
+        else:
+            where = "tombstoned_at IS NULL AND " + where
+        with sequential_reads():
+            await ch.execute(_embedding_versions(replace, where), params)
+        return
     deleting = remove and table == "loom.conversations"
     tombstone = ", tombstoned_at = {when:DateTime}" if removing_embedding else ""
     statement = (
@@ -603,15 +691,7 @@ async def unsave_message(
           AND is_saved AND user_id = {{uid:String}}
         SETTINGS {sync} = 2
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "tid": thread_id,
-            "mid": msg_id,
-            "uid": user_id,
-            "when": when,
-        },
+        params=params,
     )
 
 

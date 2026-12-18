@@ -92,7 +92,7 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 | `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                  |
 | `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                    |
 | `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                                                                                                                                                                                 |
-| `advisories`       | What the writer should know about the write, one line each: value-shape advice, and `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal.                                                                                                                     |
+| `advisories`       | What the writer should know about the write, one line each: value-shape advice, `not_searchable: ...` for an `episodic` or `profile` row, which `memory.search` never returns, and `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal.                      |
 | `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted. |
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
@@ -634,9 +634,9 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 `run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
 proposal's current text was first written. Pass thresholds mark a
 proposal ready for review. With `proposal_policy.mode="auto"`, `run.grade` rejects a
-proposal once its failed graded runs reach `reject_after_fails`; over the default count of
-0 it rejects none, which `loom namespace set` says when it sets one. No mode accepts a
-proposal. See [runs](../runs.md).
+proposal once its failed graded runs reach `reject_after_fails`; with the default count of
+0 it rejects none, and `loom namespace set` prints a note when it sends, or would send, such a policy. No
+mode accepts a proposal. See [runs](../runs.md).
 
 The counts follow the text. A proposal's floor is the time its current text was first
 written in its present unbroken run of versions, read from the stored content hash of the

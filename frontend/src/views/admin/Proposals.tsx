@@ -476,8 +476,10 @@ export function ProposalsPanel() {
   // makes the reads again.
   const [request, setRequest] = useState<{ row: CuratorRequest | null; failure: unknown }>(NO_REQUEST);
   // What the curator needs and the namespace's mode, which the same read answers: a request
-  // for opinions is offered only while each prerequisite of it holds (`opinionsGate`).
-  const [prerequisites, setPrerequisites] = useState<Pick<CuratorStatus, "setup" | "mode"> | null>(null);
+  // for opinions is unavailable while a prerequisite of it does not hold (`opinionsGate`).
+  // Until a read answers, a request is offered and the dialog's plan says what does not
+  // hold; a read that fails keeps what the last answer said.
+  const [prerequisites, setPrerequisites] = useState<Pick<CuratorStatus, "setup" | "mode" | "degraded"> | null>(null);
   const [opinionsRead, setOpinionsRead] = useState(0);
   // The opinion reads that failed so far: a pass takes the failure off the line only when
   // none failed while it was out, the read after Load more included.
@@ -522,7 +524,7 @@ export function ProposalsPanel() {
         const row = r.opinions?.request ?? null;
         if (leads) {
           setRequest((held) => ({ ...held, row }));
-          setPrerequisites({ setup: r.setup, mode: r.mode });
+          setPrerequisites({ setup: r.setup, mode: r.mode, degraded: r.degraded });
         }
         return row?.state === "queued" || row?.state === "running" ? "open" : "ended";
       })

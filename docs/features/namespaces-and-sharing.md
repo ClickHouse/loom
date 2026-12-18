@@ -1618,7 +1618,7 @@ own all-time totals.
 
 ```bash
 loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role
-loom worklist --namespace <ns> -v                          # and the kinds with nothing waiting
+loom worklist --namespace <ns> -v                          # and the kinds with nothing waiting, with their reasons
 loom worklist --namespace <ns> --kind conflict --limit 20  # and that kind's rows
 loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as JSON
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries

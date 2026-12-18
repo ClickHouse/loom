@@ -304,23 +304,54 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     assert "deploy/window" not in out
 
 
-def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
+def test_by_default_the_kinds_with_nothing_waiting_are_counted_on_one_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a kind with nothing waiting prints its three lines without `-v`, or is
-    not named at all, and when a kind `--kind` names is left out for waiting nothing."""
+    not counted, when the count names each kind (a line of internal names), and when a
+    kind `--kind` names is left out for waiting nothing."""
     _wired(monkeypatch, tmp_path, _Server())
     code, out, err = _run(capsys)
     assert (code, err) == (0, "")
-    assert list(_headers(out)) == ["conflict", "evidence_changed", "proposal", "nothing waiting"]
-    assert out.split("\n")[-2:] == [
-        "nothing waiting: stale_verification, duplicate (-v prints each)",
-        "",
+    assert list(_headers(out)) == [
+        "conflict",
+        "evidence_changed",
+        "proposal",
+        "nothing waiting in the other 2 kinds (-v prints each)",
     ]
     _, out, _ = _run(capsys, "--kind", "stale_verification")
     assert out.startswith("conflict: ") and "\nstale_verification: 0 waiting, " in out
     # The kind it names is no longer idle; the other idle kind still is.
-    assert "nothing waiting: duplicate (-v prints each)" in out.split("\n")
+    assert "nothing waiting in the other kind (-v prints it)" in out.split("\n")
+
+
+def test_with_nothing_waiting_one_line_names_the_namespace_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an empty worklist does not say which namespace it read."""
+    idle = (BY_NAME["stale_verification"], BY_NAME["duplicate"])
+    _wired(monkeypatch, tmp_path, _Server(kinds=idle))
+    code, out, err = _run(capsys)
+    assert (code, out, err) == (
+        0,
+        "nothing waiting in the 2 kinds read in team (-v prints each)\n",
+        "",
+    )
+
+
+def test_a_waiting_kind_prints_its_whole_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a kind with something waiting prints less than its reason: a waiting
+    review would read as one the header's role settles, and an agent's token cannot."""
+    monkeypatch.setitem(TOTALS, "review", 1)
+    _wired(monkeypatch, tmp_path, _Server(kinds=(BY_NAME["review"],)))
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    header, reason = out.split("\n")[:2]
+    assert header == "review: 1 waiting, settled by writer (stewardship.review)"
+    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
+    assert "token cannot." in reason
 
 
 def test_without_a_namespace_it_reads_the_tokens_first(
