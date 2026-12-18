@@ -9394,7 +9394,7 @@ before.
      `tests/unit/test_memory_provenance_thread.py` check N's side; the mixed-version gate
      does not check this rule.
 
-457. **A `namespace.register` that omits `tags` keeps the stored tags, and the
+459. **A `namespace.register` that omits `tags` keeps the stored tags, and the
      `auto-registered` marker stays the row's** (no migration, no stored form): N writes
      the row's tags forward when the call sends none, and a list sent replaces the others
      whole. N carries the marker forward from the stored row whatever list is sent, and
