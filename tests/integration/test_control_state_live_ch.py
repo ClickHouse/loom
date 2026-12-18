@@ -476,6 +476,67 @@ async def test_a_deferral_on_a_different_key_resets_the_consecutive_count(
     assert await store.read(p_key) is not None and await store.read(q_key) is not None
 
 
+async def test_a_key_stepped_past_on_the_last_key_of_a_page_resumes_on_the_next_page(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-step-last:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    keys = [prefix + f"k{i}" for i in range(4)]
+    for key in keys:
+        assert await store.create(key, {"dead": True}) == 1
+    judged: list[str] = []
+
+    async def is_dead(doc: Versioned) -> bool:
+        judged.append(doc.key)
+        if doc.key == keys[1]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 1)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 1
+    assert judged == keys[:2]
+    assert cs._sweep_cursor == (0, keys[1]), "the page did not end after the stepped-past key"
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 2
+    assert judged == keys, "the next page did not resume after the stepped-past key"
+    assert [await store.read(key) is None for key in keys] == [True, False, True, True]
+
+
+async def test_a_deferral_on_the_first_key_of_a_later_page_is_stepped_past_at_the_bound(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-step-first:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    keys = [prefix + f"k{i}" for i in range(4)]
+    for key in keys:
+        assert await store.create(key, {"dead": True}) == 1
+    judged: list[str] = []
+
+    async def is_dead(doc: Versioned) -> bool:
+        judged.append(doc.key)
+        if doc.key == keys[2]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 2)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 2
+    assert cs._sweep_cursor == (0, keys[1])
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 0
+    assert cs._sweep_cursor == (0, keys[1]), "a deferred first key of a page was paged past"
+    assert cs._sweep_defer == (keys[2], 1)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 1
+    assert judged == [keys[0], keys[1], keys[2], keys[2], keys[3]]
+    assert await store.read(keys[2]) is not None, "the stepped-past key was deleted"
+    assert await store.read(keys[3]) is None
+
+
 async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: ControlStore) -> None:
     prefix = f"live-prefix:{unique_org('cs')}:{os.urandom(4).hex()}:"
     a, b, c = prefix + "a", prefix + "b", prefix + "c"
