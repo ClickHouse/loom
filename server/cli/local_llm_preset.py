@@ -1,0 +1,155 @@
+"""The local-LLM preset: the settings lines that run Loom's model jobs on the Ollama of
+this machine, and the sentences said with them. `loom lite` writes them into its data
+directory's `loom.env` (`server.cli.lite`); install.sh keeps a POSIX copy of the same
+lines and sentences, which `tests/unit/test_install_script.py` holds to this one.
+"""
+
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import urllib.request
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import urlsplit
+
+from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER
+
+# Ollama's default address, the one install.sh probes.
+OLLAMA_ROOT = "http://localhost:11434"
+# Lite's server reaches Ollama on loopback, where restricted content may go without an
+# allowance (`server.llm.endpoint_posture`); install.sh's container goes through
+# host.docker.internal and adds one.
+LITE_BASE_URL = f"{OLLAMA_ROOT}/v1"
+CHOICES = ("ollama", "off")
+
+OFFER = (
+    "Ollama answers on this machine. Use it for extraction and the other model jobs "
+    "({model}, no API key)? [Y/n] "
+)
+CHOSEN = "Loom will run its model jobs on Ollama ({model})"
+JOBS_OFF = (
+    "The capture verifier and the conflict resolver are off (their thresholds were set on "
+    "hosted models), and entity tagging too (its pass would run out of time on a local model)"
+)
+SAVED_WINS = (
+    "A configuration saved in Models & keys wins over {file}: choose Use environment "
+    "configuration there after the restart"
+)
+PULL = "Pull the model before the first extraction: `ollama pull {model}`"
+CONTEXT = (
+    "Run Ollama with OLLAMA_CONTEXT_LENGTH=32768: extraction prompts are longer than its "
+    "default window, which cuts them silently"
+)
+# Above the keys the preset appends to a file that holds none of them.
+HEADER = "# Loom's model jobs on the Ollama of this machine (loom lite --local-llm ollama)"
+_PROBE_S = 3.0  # not a setting: how long a start waits for a model server to answer
+
+
+def model() -> str:
+    """The model the preset names: the local provider's default when it is written, which
+    the file then keeps, so a later default does not move a machine to a model it has
+    not pulled."""
+    return DEFAULT_MODEL_BY_PROVIDER["local"]
+
+
+def preset(base_url: str) -> dict[str, str]:
+    """The settings the preset writes for the model server at `base_url`, in install.sh's
+    order."""
+    return {
+        "LOOM_LLM_PROVIDER": "local",
+        "LOOM_LLM_MODEL": model(),
+        "LOOM_LOCAL_LLM_BASE_URL": base_url,
+        # The capture verifier drops facts and the conflict resolver retires rows on a
+        # hosted model's judgment: both off rather than on the small model.
+        "LOOM_MEMORY_EXTRACT_VERIFY_MODELS": "",
+        "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED": "false",
+        # A CPU reads the extraction prompt for up to about 20 minutes. An attempt that long
+        # outlasts the retry budget, so a call that timed out is not tried again, and the
+        # extraction queue's pass (its lease follows) fits about two calls.
+        "LOOM_LLM_REQUEST_TIMEOUT_S": "1800",
+        "LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS": "1",
+        "LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS": "3600",
+        # A replay too long for this machine fails on its second try rather than hold the
+        # queue for its default eight.
+        "LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS": "2",
+        # Entity tagging would queue behind extraction on a server that answers one request
+        # at a time, and a tagging pass cut at its deadline writes nothing.
+        "LOOM_ENTITY_EXTRACT_ENABLED": "false",
+        # Jobs whose default names a hosted model take LOOM_LLM_MODEL.
+        "LOOM_SESSION_BRIEF_LLM_MODEL": "",
+        "LOOM_CODE_BISECT_LLM_RERANK_MODEL": "",
+        "LOOM_TRACKER_DUPCHECK_RERANK_MODEL": "",
+        "LOOM_RETRIEVAL_JUDGE_MODEL": "",
+    }
+
+
+def _ending(line: str) -> str:
+    return line[len(line.rstrip("\r\n")) :]
+
+
+def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
+    """`text`, a dotenv file's, with each of `values` set, and the keys whose value that
+    changes. The first binding of a key (`KEY=`, `export KEY=`, quoted or not) takes the
+    value in place, unless it holds it already; a later binding of it, which dotenv
+    would read over the first, is dropped; a key the file lacks is appended. Every other
+    line, comments and line endings included, is kept as it is: read and write `text`
+    with ``newline=""``."""
+    from dotenv.parser import parse_stream
+
+    bindings = list(parse_stream(io.StringIO(text)))
+    held = {b.key: b.value for b in bindings if b.key is not None and not b.error}
+    out: list[str] = []
+    seen: set[str] = set()
+    for binding in bindings:
+        line, key = binding.original.string, binding.key
+        if binding.error or key is None or key not in values:
+            out.append(line)
+        elif key not in seen:
+            seen.add(key)
+            keep = binding.value == values[key]
+            out.append(line if keep else f"{key}={values[key]}{_ending(line)}")
+    missing = [k for k in values if k not in seen]
+    if missing:
+        newline = "\r\n" if "\r\n" in text else "\n"
+        if out and not _ending(out[-1]):
+            out.append(newline)
+        if not seen:
+            out.append(HEADER + newline)
+        out += [f"{k}={values[k]}{newline}" for k in missing]
+    changed = [k for k in values if k in held and held[k] != values[k]]
+    return "".join(out), changed
+
+
+def _get_json(url: str) -> Any:
+    """The JSON body of a GET to `url`. Loopback goes direct, as install.sh's
+    `curl --noproxy '*'`: a proxy cannot reach a server on this machine."""
+    from server.core.hosts import is_loopback_host
+
+    direct = is_loopback_host(urlsplit(url).hostname or "")
+    handlers = [urllib.request.ProxyHandler({})] if direct else []
+    with urllib.request.build_opener(*handlers).open(url, timeout=_PROBE_S) as answer:
+        return json.load(answer)
+
+
+def ollama_answers(root: str = OLLAMA_ROOT) -> bool:
+    """Whether Ollama answers at `root` (`/api/version`, the probe install.sh sends)."""
+    try:
+        body = _get_json(f"{root}/api/version")
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    return isinstance(body, dict) and "version" in body
+
+
+def served_models(base_url: str) -> set[str] | None:
+    """The models the chat-completions server at `base_url` lists (`/models`), or None
+    when none answers there."""
+    try:
+        body = _get_json(f"{base_url.rstrip('/')}/models")
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    listed = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(listed, list):
+        return set()
+    return {str(m.get("id")) for m in listed if isinstance(m, dict)}

@@ -460,7 +460,9 @@ main() {
   esac
   # A model server on this machine (Ollama) for Loom's model jobs, no key:
   # offered on a new install when Ollama answers here. An install already set up keeps
-  # its models (the dashboard's Models & keys does not show in .env).
+  # its models (the dashboard's Models & keys does not show in .env). Loom Lite writes
+  # the same lines and says the same sentences (server/cli/local_llm_preset.py), and
+  # tests/unit/test_install_script.py holds this copy to that one.
   local_model=qwen3:4b-instruct-2507-q4_K_M
   use_local=
   if [ "${LOOM_LOCAL_MODELS:-}" = ollama ]; then

@@ -1,0 +1,402 @@
+"""The local-LLM preset (`server.cli.local_llm_preset`) and `loom lite` writing it into its
+data directory's loom.env: on `--local-llm ollama` or `LOOM_LOCAL_MODELS=ollama`, or when
+the first start of a new directory, on a terminal, finds Ollama and the person says yes.
+install.sh is held to the same preset in tests/unit/test_install_script.py."""
+
+from __future__ import annotations
+
+import builtins
+import json
+import os
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+from dotenv import dotenv_values
+
+from server.cli import app, lite, local_llm_preset
+from server.core.hosts import is_loopback_host
+from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER
+from server.settings import Settings
+from server.settings.catalog import url_host
+from tests.unit.test_lite_launcher import _UP, _lite
+
+LITE_PRESET = local_llm_preset.preset(local_llm_preset.LITE_BASE_URL)
+MODEL = DEFAULT_MODEL_BY_PROVIDER["local"]
+
+
+@pytest.fixture
+def data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A new data directory whose loom.env Lite reads, in a shell that sets no LLM."""
+    for name in ("LOOM_ENV_FILE", "LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL", "LOOM_LOCAL_MODELS"):
+        monkeypatch.delenv(name, raising=False)
+    for name in LITE_PRESET:
+        monkeypatch.delenv(name, raising=False)
+    return tmp_path / "lite"
+
+
+def _on_terminal(monkeypatch: pytest.MonkeyPatch, answer: str | type[BaseException]) -> list[str]:
+    """A terminal whose person types `answer` (or raises it) at each question; the
+    questions asked."""
+    asked: list[str] = []
+
+    def typed(prompt: str = "") -> str:
+        asked.append(prompt)
+        if isinstance(answer, str):
+            return answer
+        raise answer
+
+    monkeypatch.setattr(lite, "_on_terminal", lambda: True)
+    monkeypatch.setattr(builtins, "input", typed)
+    return asked
+
+
+def _settings_file(data: Path) -> dict[str, str | None]:
+    return dotenv_values(data / lite.SETTINGS_FILE)
+
+
+def test_the_preset_names_settings_and_follows_the_default_local_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fields = {f"LOOM_{name.upper()}" for name in Settings.model_fields}
+    assert set(LITE_PRESET) <= fields
+    assert LITE_PRESET["LOOM_LLM_MODEL"] == MODEL
+    monkeypatch.setitem(DEFAULT_MODEL_BY_PROVIDER, "local", "another:1b")
+    assert local_llm_preset.preset("http://h/v1")["LOOM_LLM_MODEL"] == "another:1b"
+
+
+def test_lite_loads_the_preset_from_its_settings_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in LITE_PRESET:
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / "loom.env"
+    env_file.write_text("".join(f"{k}={v}\n" for k, v in LITE_PRESET.items()))
+    loaded = Settings(_env_file=str(env_file), storage="chdb")  # type: ignore[call-arg]
+    assert (loaded.llm_provider, loaded.llm_model) == ("local", MODEL)
+    assert loaded.memory_extract_verify_models == ""
+    assert loaded.memory_conflict_resolver_enabled is False
+    assert loaded.entity_extract_enabled is False
+    assert loaded.llm_request_timeout_s == 1800
+    assert loaded.extraction_queue_max_pass_seconds > (
+        loaded.llm_retry_total_s + loaded.llm_request_timeout_s
+    )
+    # Ask AI keeps Lite's own model.
+    assert (loaded.assistant_provider, loaded.assistant_model) == ("local", "qwen3:8b")
+    # Loopback may receive restricted content, so Lite needs no allowance.
+    assert is_loopback_host(url_host(loaded.local_llm_base_url))
+    assert "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" not in LITE_PRESET
+
+
+def test_the_preset_replaces_its_own_lines_and_keeps_every_other() -> None:
+    text = (
+        "# my settings\r\n"
+        "OPENAI_API_KEY=sk-mine\r\n"
+        "export LOOM_LLM_PROVIDER=openai # hosted\r\n"
+        "LOOM_LLM_MODEL=gpt-6-luna\r\n"
+        "LOOM_ENTITY_EXTRACT_ENABLED=false\r\n"
+        "LOOM_LLM_MODEL='a later one'\r\n"
+        "LOOM_SOMETHING_ELSE=1"
+    )
+    values = {
+        "LOOM_LLM_PROVIDER": "local",
+        "LOOM_LLM_MODEL": MODEL,
+        "LOOM_ENTITY_EXTRACT_ENABLED": "false",
+        "LOOM_RETRIEVAL_JUDGE_MODEL": "",
+    }
+    out, changed = local_llm_preset.updated(text, values)
+    assert out == (
+        "# my settings\r\n"
+        "OPENAI_API_KEY=sk-mine\r\n"
+        "LOOM_LLM_PROVIDER=local\r\n"
+        f"LOOM_LLM_MODEL={MODEL}\r\n"
+        "LOOM_ENTITY_EXTRACT_ENABLED=false\r\n"
+        "LOOM_SOMETHING_ELSE=1\r\n"
+        # A file that holds preset keys gets no header above the missing ones.
+        "LOOM_RETRIEVAL_JUDGE_MODEL=\r\n"
+    )
+    assert changed == ["LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL"]
+    assert local_llm_preset.updated(out, values) == (out, [])
+
+
+def test_a_file_without_the_preset_gets_it_under_one_header() -> None:
+    out, changed = local_llm_preset.updated("OPENAI_API_KEY=sk-mine\n", LITE_PRESET)
+    lines = out.splitlines()
+    assert lines[:2] == ["OPENAI_API_KEY=sk-mine", local_llm_preset.HEADER]
+    assert lines[2:] == [f"{k}={v}" for k, v in LITE_PRESET.items()]
+    assert changed == []
+    assert local_llm_preset.updated("", LITE_PRESET)[0] == "\n".join(lines[1:]) + "\n"
+
+
+class _ModelServer(BaseHTTPRequestHandler):
+    """Ollama's two answers the probes read."""
+
+    models = [MODEL]
+
+    def do_GET(self) -> None:
+        if self.path == "/api/version":
+            body: dict[str, Any] = {"version": "0.13.0"}
+        elif self.path == "/v1/models":
+            body = {"object": "list", "data": [{"id": m} for m in self.models]}
+        else:
+            self.send_error(404)
+            return
+        raw = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@pytest.fixture
+def model_server() -> Iterator[ThreadingHTTPServer]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ModelServer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_the_probes_reach_a_server_on_this_machine_past_a_proxy(
+    monkeypatch: pytest.MonkeyPatch, model_server: ThreadingHTTPServer
+) -> None:
+    # A proxy that answers nobody: loopback goes direct, as install.sh's curl does.
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    root = f"http://127.0.0.1:{model_server.server_address[1]}"
+    assert local_llm_preset.ollama_answers(root)
+    assert local_llm_preset.served_models(f"{root}/v1/") == {MODEL}
+    assert local_llm_preset.ollama_answers(f"{root}/nothing-here") is False
+    model_server.shutdown()
+    model_server.server_close()
+    assert local_llm_preset.ollama_answers(root) is False
+    assert local_llm_preset.served_models(f"{root}/v1") is None
+
+
+def test_local_llm_ollama_writes_the_preset_owner_only(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+    assert code == 0 and len(started) == 2
+    target = data / lite.SETTINGS_FILE
+    assert _settings_file(data) == LITE_PRESET
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert started[-1].env["LOOM_ENV_FILE"] == str(target)
+    out = capsys.readouterr().out.splitlines()
+    said = [
+        local_llm_preset.CHOSEN.format(model=MODEL),
+        local_llm_preset.JOBS_OFF,
+        # No model server answers, so the model is not there yet.
+        local_llm_preset.PULL.format(model=MODEL),
+        local_llm_preset.CONTEXT,
+    ]
+    assert [line for line in out if line in said] == said
+    # A new directory holds no setup saved in Models & keys; loopback needs no allowance
+    # and Ollama no address beyond it.
+    assert not any("Models & keys" in line or "OLLAMA_HOST" in line for line in out)
+    # Run again, it changes nothing and says nothing of it.
+    _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama", models={MODEL})
+    assert local_llm_preset.CHOSEN.format(model=MODEL) not in capsys.readouterr().out
+
+
+def test_the_pull_is_not_asked_for_a_model_ollama_serves(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama", models={MODEL})
+    assert local_llm_preset.PULL.format(model=MODEL) not in capsys.readouterr().out
+
+
+def test_loom_local_models_is_the_flags_environment_counterpart(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked = _on_terminal(monkeypatch, "y")
+    _, _, code = _lite(monkeypatch, data, health=[None, _UP], env={"LOOM_LOCAL_MODELS": "off"})
+    assert code == 0 and asked == [] and not (data / lite.SETTINGS_FILE).exists()
+    # The flag wins over it.
+    env = {"LOOM_LOCAL_MODELS": "off"}
+    _, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env, local_llm="ollama")
+    assert code == 0 and _settings_file(data) == LITE_PRESET
+    (data / lite.SETTINGS_FILE).unlink()
+    env = {"LOOM_LOCAL_MODELS": "ollama"}
+    _, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
+    assert code == 0 and _settings_file(data) == LITE_PRESET and asked == []
+    capsys.readouterr()
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env={"LOOM_LOCAL_MODELS": "x"})
+    assert (started, code) == ([], 2)
+    assert "LOOM_LOCAL_MODELS takes ollama or off: x" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("answer", "takes"), [("", True), ("y", True), ("Yes", True), ("n", False)]
+)
+def test_a_new_directory_on_a_terminal_is_asked_when_ollama_answers(
+    monkeypatch: pytest.MonkeyPatch, data: Path, answer: str, takes: bool
+) -> None:
+    asked = _on_terminal(monkeypatch, answer)
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], ollama=True)
+    assert code == 0 and len(started) == 2
+    assert asked == [local_llm_preset.OFFER.format(model=MODEL)]
+    assert (data / lite.SETTINGS_FILE).exists() is takes
+    # What the server started with is what the person chose.
+    if takes:
+        assert _settings_file(data) == LITE_PRESET
+
+
+def test_the_end_of_input_declines_and_ctrl_c_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, data: Path
+) -> None:
+    _on_terminal(monkeypatch, EOFError)
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], ollama=True)
+    assert code == 0 and len(started) == 2 and not (data / lite.SETTINGS_FILE).exists()
+    _on_terminal(monkeypatch, KeyboardInterrupt)
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], ollama=True)
+    assert (started, code) == ([], 130) and not (data / lite.SETTINGS_FILE).exists()
+    # Asked before the lock: nothing holds the directory afterwards.
+    lock = lite._lock(data)
+    assert lock is not None
+    os.close(lock)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no terminal", "served before", "key in loom.env", "provider in shell", "model", "no ollama"],
+)
+def test_no_one_is_asked_without_a_terminal_a_new_directory_ollama_or_with_an_llm_chosen(
+    monkeypatch: pytest.MonkeyPatch, data: Path, case: str
+) -> None:
+    asked = _on_terminal(monkeypatch, "y")
+    data.mkdir()
+    before = "OPENAI_API_KEY=sk-mine\n" if case == "key in loom.env" else ""
+    (data / lite.SETTINGS_FILE).write_text(before)
+    env = {}
+    if case == "no terminal":
+        monkeypatch.setattr(lite, "_on_terminal", lambda: False)
+    elif case == "served before":
+        (data / "metadata").mkdir()
+    elif case == "provider in shell":
+        env["LOOM_LLM_PROVIDER"] = "anthropic"
+    elif case == "model":
+        env["LOOM_LLM_MODEL"] = "llama3.2:3b"
+    _, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env, ollama=case != "no ollama")
+    assert code == 0 and asked == []
+    assert (data / lite.SETTINGS_FILE).read_text() == before
+
+
+@pytest.mark.parametrize("named", ["other.env", ""])
+def test_a_settings_file_lite_does_not_own_is_never_written(
+    monkeypatch: pytest.MonkeyPatch,
+    data: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    named: str,
+) -> None:
+    other = tmp_path / "other.env"
+    other.write_text("LOOM_LLM_PROVIDER=openai\n")
+    env = {"LOOM_ENV_FILE": str(other) if named else ""}
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env, local_llm="ollama")
+    assert (started, code) == ([], 2)
+    err = capsys.readouterr().err
+    assert f"only into {data / lite.SETTINGS_FILE}" in err
+    assert f"  LOOM_LLM_MODEL={MODEL}" in err
+    assert other.read_text() == "LOOM_LLM_PROVIDER=openai\n"
+    assert not (data / lite.SETTINGS_FILE).exists()
+    # Without the flag nobody is asked.
+    asked = _on_terminal(monkeypatch, "y")
+    _, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env, ollama=True)
+    assert code == 0 and asked == [] and not (data / lite.SETTINGS_FILE).exists()
+
+
+def test_a_lite_holding_the_directory_gets_the_preset_and_a_restart_note(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The way a service user takes the preset: beside the running service."""
+    data.mkdir()
+    (data / "metadata").mkdir()
+    (data / "lite.json").write_text(
+        json.dumps({"pid": 1, "server_pid": 4242, "url": "http://127.0.0.1:7790"})
+    )
+    lock = lite._lock(data)  # the service's supervisor
+    try:
+        started, _, code = _lite(
+            monkeypatch, data, health=[{"status": "ok", "instance": "h:4242"}], local_llm="ollama"
+        )
+    finally:
+        assert lock is not None
+        os.close(lock)
+    assert (started, code) == ([], 0)
+    assert _settings_file(data) == LITE_PRESET
+    out = capsys.readouterr().out
+    assert "already running at http://127.0.0.1:7790" in out
+    assert "loom.env changed: restart that Lite to read it" in out
+    # A directory that has served may hold a setup saved in Models & keys.
+    assert local_llm_preset.SAVED_WINS.format(file="loom.env") in out.splitlines()
+
+
+def test_a_shell_variable_that_shadows_the_preset_is_named(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = {"LOOM_LLM_REQUEST_TIMEOUT_S": "60"}
+    _lite(monkeypatch, data, health=[None, _UP], env=env, local_llm="ollama")
+    out = capsys.readouterr().out
+    assert "! LOOM_LLM_REQUEST_TIMEOUT_S in this shell wins over loom.env" in out
+    assert "! LOOM_LLM_PROVIDER" not in out
+
+
+def test_a_symlinked_settings_file_is_edited_where_it_points(
+    monkeypatch: pytest.MonkeyPatch, data: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kept = tmp_path / "dotfiles" / "loom.env"
+    kept.parent.mkdir()
+    kept.write_bytes(b"# mine\r\nOPENAI_API_KEY=sk-mine\r\nLOOM_LLM_PROVIDER=openai\r\n")
+    data.mkdir()
+    (data / lite.SETTINGS_FILE).symlink_to(kept)
+    _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+    assert (data / lite.SETTINGS_FILE).is_symlink()
+    raw = kept.read_bytes()
+    assert raw.startswith(b"# mine\r\nOPENAI_API_KEY=sk-mine\r\nLOOM_LLM_PROVIDER=local\r\n")
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    assert dotenv_values(kept) == {"OPENAI_API_KEY": "sk-mine", **LITE_PRESET}
+    assert f"Written to {kept}, replacing LOOM_LLM_PROVIDER" in capsys.readouterr().out
+
+
+def test_the_banner_says_whether_the_server_serves_the_model_jobs_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = Settings(storage="chdb", assistant_enabled=False)  # type: ignore[call-arg]
+    root = "http://localhost:11434/v1"
+    listed: set[str] | None = {MODEL}
+    monkeypatch.setattr(lite.local_llm_preset, "served_models", lambda base_url: listed)
+    # The server's view: a setup saved in Models & keys changes it, not these settings.
+    health = {"llm_provider": "local", "llm_model": MODEL}
+    assert lite._local_models(live, health) == ["", f"  The model jobs run {MODEL} at {root}"]
+    listed = set()
+    assert (
+        f"which {root} does not serve: ollama pull {MODEL}" in lite._local_models(live, health)[1]
+    )
+    listed = None
+    assert "install Ollama" in lite._local_models(live, health)[1]
+    assert lite._local_models(live, {"llm_provider": "openai", "llm_model": "gpt-6-luna"}) == []
+
+
+def test_the_flag_reaches_the_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: list[str | None] = []
+    monkeypatch.setattr(lite, "run", lambda args: seen.append(args.local_llm) or 0)
+    assert app.main(["lite", "--path", str(tmp_path / "lite"), "--local-llm", "ollama"]) == 0
+    assert app.main(["lite", "--path", str(tmp_path / "lite")]) == 0
+    assert seen == ["ollama", None]
+    with pytest.raises(SystemExit) as refused:
+        app.main(["lite", "--local-llm", "llama"])
+    assert refused.value.code == 2

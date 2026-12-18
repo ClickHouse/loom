@@ -4,6 +4,7 @@ keeps there or started as its own program, with fake processes and health."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +121,35 @@ def test_start_runs_lite_on_the_directory_and_waits_for_it(
     assert lite.start(data, port=7781) == "http://127.0.0.1:7781"
     assert started == [["/bin/clickhouse-loom-lite", "--path", str(data), "--port", "7781"]]
     assert data.stat().st_mode & 0o777 == 0o700 and (data / "lite.log").exists()
+
+
+@pytest.mark.parametrize("local_llm", [None, "ollama", "off"])
+def test_start_passes_the_local_llm_choice_to_the_lite_it_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local_llm: Any
+) -> None:
+    """`local_llm` is Lite's LOOM_LOCAL_MODELS; None leaves the environment as it is."""
+    _serve(monkeypatch, {})
+    monkeypatch.setenv("LOOM_LOCAL_MODELS", "off")
+    envs: list[dict[str, str] | None] = []
+    monkeypatch.setattr(
+        lite.subprocess, "Popen", lambda argv, **kw: envs.append(kw["env"]) or _Proc(None)
+    )
+    with pytest.raises(TimeoutError):
+        lite.start(tmp_path, timeout_s=2, local_llm=local_llm)
+    if local_llm is None:
+        assert envs == [None]
+    else:
+        assert len(envs) == 1 and envs[0] is not None
+        assert envs[0] == {**os.environ, "LOOM_LOCAL_MODELS": local_llm}
+
+
+def test_start_refuses_another_local_llm_before_it_starts_anything(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    started = _serve(monkeypatch, {})
+    with pytest.raises(ValueError, match="local_llm takes 'ollama' or 'off'"):
+        lite.start(tmp_path / "x", local_llm="llama")  # type: ignore[arg-type]
+    assert started == [] and not (tmp_path / "x").exists()
 
 
 def test_start_defaults_to_the_directory_lite_defaults_to(

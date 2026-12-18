@@ -369,8 +369,11 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
 
 def run(args: argparse.Namespace) -> int:
     lite._configure_output()
-    if args.open or args.apply or args.restore_cleanup:
-        print("Run service without --open, --apply or --restore-cleanup", file=sys.stderr)
+    if args.open or args.apply or args.restore_cleanup or args.local_llm:
+        print(
+            "Run service without --open, --apply, --restore-cleanup or --local-llm",
+            file=sys.stderr,
+        )
         return 2
     try:
         manager = _manager()

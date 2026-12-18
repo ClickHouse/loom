@@ -23,7 +23,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from loom._version import __version__
 
@@ -100,15 +100,27 @@ def command() -> list[str]:
 
 
 def start(
-    path: str | os.PathLike[str] | None = None, *, port: int = 7777, timeout_s: float = 600.0
+    path: str | os.PathLike[str] | None = None,
+    *,
+    port: int = 7777,
+    timeout_s: float = 600.0,
+    local_llm: Literal["ollama", "off"] | None = None,
 ) -> str:
     """The URL of Loom Lite on the data directory `path` (default: the environment's
     `LOOM_CHDB_PATH`, else `~/.loom/lite`; Loom Lite reads that directory's `loom.env`,
     not the application's `.env`): the one already serving there, else one started on
     `port` and waited
     for (a first start downloads the local embedding model and applies the schema).
+    `local_llm` is `LOOM_LOCAL_MODELS` for the Lite this call starts: "ollama" writes
+    the local-LLM preset into that `loom.env`, so Loom's model jobs run on the Ollama
+    of this machine, and "off" leaves it out; a Lite already serving keeps its settings.
     Raises RuntimeError when it exits instead, with its log named, and TimeoutError
     past `timeout_s`, with the checks it still failed."""
+    if local_llm not in (None, "ollama", "off"):
+        raise ValueError(f"local_llm takes 'ollama' or 'off', not {local_llm!r}")
+    # None passes the application's environment on as it is. A started Lite has no
+    # terminal, so it never asks.
+    env = None if local_llm is None else {**os.environ, "LOOM_LOCAL_MODELS": local_llm}
     data = Path(path or os.environ.get("LOOM_CHDB_PATH") or DEFAULT_PATH).expanduser().resolve()
     log = data / LOG_FILE
     proc: subprocess.Popen[bytes] | None = None
@@ -123,6 +135,7 @@ def start(
             with log.open("ab") as out:
                 proc = subprocess.Popen(
                     [*command(), "--path", str(data), "--port", str(port)],
+                    env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=out,
