@@ -10112,6 +10112,31 @@ in ClickHouse as before.
      does not save `enforce` once N-1 stops: the mode would refuse the other cases' calls
      on the shared processes.
 
+492. **A registry row or a grant for a new name of another alphabet answers 422** (no
+     migration, no stored form; wire change): N answers `VALIDATION_FAILED` to
+     `namespace.register`, a `namespace.restore` into a fresh target, a grant
+     (`grants.create`, an accepted invitation, an agent share), the target of
+     `memory.copy_to` and `memory.cross_promote`, a saved default
+     (`/v1/me/set-default-namespace`) and a first write that would register the name, over
+     HTTP, MCP and an upload, when the name is not of lowercase letters, digits and hyphens
+     starting with a letter or digit, no registry row holds it, and neither rows nor a live
+     grant are stored under it (`namespace_autoregister.refuse_new_name`). N-1 accepts each
+     of them, so during the overlap one replica may refuse what another accepts; once N-1
+     has stored rows under such a name, N writes to it too. N's plugins under
+     `LOOM_PROJECT_SCOPE=namespace` write to the project folder's name lowercased, with each
+     run of other characters one hyphen (`p-` and a hash when nothing is left), where N-1's
+     wrote to the name as given; both take `LOOM_PROJECT_NAME` as given. A project whose
+     folder name is not of that form writes to another namespace from the upgrade on, and
+     its earlier rows stay under the old name: `LOOM_PROJECT_NAME` set to the old name keeps
+     writing there, or `namespace.snapshot` and then `namespace.restore` into the new name
+     moves them. N-1's plugin hook writing for a new project whose folder name is not of
+     that form is refused by N, and the hook drops the refusal as it drops any failed
+     write. `loom ingest-sessions` reads the off-the-record ledger under both the new and
+     the old name, and `loom import-native-memory` writes by default where the plugin now
+     writes. Nothing new is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_new_namespace_names.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

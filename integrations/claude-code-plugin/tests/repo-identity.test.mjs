@@ -7,7 +7,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { repoSlug } from "../lib/code-shunt.mjs";
-import { repoHeader, repoIdentity, resolveRelDir, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
+import {
+  projectNamespace,
+  repoHeader,
+  repoIdentity,
+  resolveRelDir,
+  resolveRemote,
+  resolveScope,
+} from "../lib/loom-client.mjs";
 import { checkoutRemotes, remoteAt } from "../lib/repo-scope.mjs";
 import { beginBody } from "../lib/run-hook.mjs";
 import { intentBody } from "../lib/run-intent.mjs";
@@ -83,7 +90,10 @@ test("resolveScope carries repo + relDir and the repo tag beside the project tag
     assert.deepEqual(s.tags, [`project:${s.project}`, `repo:${s.repo.id}`]);
     process.env.LOOM_PROJECT_SCOPE = "namespace";
     const n = resolveScope(dir);
-    assert.equal(n.namespace, s.project);
+    assert.equal(n.namespace, projectNamespace(s.project));
+    process.env.LOOM_PROJECT_NAME = "My_App";
+    assert.equal(resolveScope(dir).namespace, "My_App", "a name it is given, as given");
+    delete process.env.LOOM_PROJECT_NAME;
     assert.deepEqual(n.tags, [`repo:${s.repo.id}`]);
     const bare = tmpRepo(null);
     delete process.env.LOOM_PROJECT_SCOPE;
@@ -94,6 +104,18 @@ test("resolveScope carries repo + relDir and the repo tag beside the project tag
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);
   }
+});
+
+test("projectNamespace: lowercase letters and digits, each other run one hyphen, else a hash", () => {
+  assert.equal(projectNamespace("app"), "app");
+  assert.equal(projectNamespace("My_App"), "my-app");
+  assert.equal(projectNamespace("  Click House!! v2 "), "click-house-v2");
+  assert.equal(projectNamespace("x".repeat(200)).length, 128);
+  // The cut comes after the trim, so it may end on a hyphen, as `project_namespace`'s does.
+  assert.equal(projectNamespace(`${"a".repeat(127)}_x`), `${"a".repeat(127)}-`);
+  // As `project_namespace` in server/cli/_ingest_off_record.py: no shared namespace.
+  assert.equal(projectNamespace("日本"), "p-cf2abf0c5b");
+  assert.equal(projectNamespace("--"), "p-d8156bae0c");
 });
 
 test("resolveScope writes where the token's saves_to claim says, and LOOM_NAMESPACE still wins", () => {

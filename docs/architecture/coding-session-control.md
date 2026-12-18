@@ -1116,8 +1116,10 @@ For a Claude Code or Codex session, `_ingest_off_record.off_view` reads the sess
 offhold file, then the run ledgers through `run.list`: the import's target namespace, and
 the namespace the plugin records to when it differs (`ledger_scope`, resolved once per
 command: `LOOM_NAMESPACE`, `~/.loom/config.json`, the token's `saves_to`, its first
-concrete namespace, else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`, else each
-session's project namespace). It fails closed: an unreadable record, an offhold file, a
+concrete namespace, else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`
+as given, else each session's project folder as a namespace name takes it
+(`_ingest_off_record.project_namespace`) and the folder's name as given when it differs,
+where an older plugin recorded). It fails closed: an unreadable record, an offhold file, a
 ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of the wrong
 type), or a ledger off mark with more spans than the record holds skips the session
 whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops

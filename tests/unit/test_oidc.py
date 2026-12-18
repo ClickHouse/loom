@@ -516,6 +516,7 @@ async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monk
         *,
         ch: Any = None,
         pg_answered: frozenset[str] = frozenset(),
+        skip_state: frozenset[str] = frozenset(),
     ) -> bool:
         assert pg_answered == frozenset()  # ClickHouse-only reads every mirror's leg
         census.append((org, namespace))

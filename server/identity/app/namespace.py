@@ -67,6 +67,7 @@ from server.identity.app import (
     registration,
     retention_stamp,
 )
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
@@ -809,14 +810,16 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
 
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
     """Refuse a first registration of, or a restore into, a name a scoped token does not
-    write, one single sign-on reserves, or one in use. The scoped token's refusal comes
-    first and gives the in-use answer, so it does not tell whether the name is in use, a
+    write, one single sign-on reserves, one in use, or one of another alphabet than the
+    rule's that holds no rows (`refuse_new_name`). The scoped token's refusal comes first
+    and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
     if not await scoped_token_reaches(org, namespace, Role.WRITER):
         raise await registration.not_admin_error(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)
+    await refuse_new_name(org, namespace, ch=ch)
 
 
 async def _write_registered(

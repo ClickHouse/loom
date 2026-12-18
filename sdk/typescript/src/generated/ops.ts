@@ -16414,7 +16414,7 @@ export interface NamespaceTypeConfig {
 
 export interface NamespaceRegisterInput {
   org: string;
-  /** Recommend kebab-case, e.g. eng-tooling */
+  /** Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it */
   namespace: string;
   /** The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. */
   owner_email: string;

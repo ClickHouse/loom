@@ -510,7 +510,7 @@ def test_a_copy_is_heard_as_a_new_row(
     auth = AuthInfo(
         subject="alice",
         org="o",
-        namespaces=("A", "B"),
+        namespaces=("A", "b"),
         roles=(Role.ADMIN,),
         is_service_account=False,
     )
@@ -518,7 +518,7 @@ def test_a_copy_is_heard_as_a_new_row(
     try:
         for key, h in sources.items():
             if op == "memory.copy_to":
-                body = {"from_org": "o", "from_namespace": "A", "to_namespace": "B"}
+                body = {"from_org": "o", "from_namespace": "A", "to_namespace": "b"}
                 copy = copy_ops.handle_memory_copy_to(MemoryCopyToInput(**body, memory_key=key))
             else:
                 copy = copy_ops.handle_memory_cross_promote(
@@ -526,15 +526,15 @@ def test_a_copy_is_heard_as_a_new_row(
                         from_org="o",
                         from_namespace="A",
                         from_memory_id=str(h.memory_id),
-                        to_namespace="B",
+                        to_namespace="b",
                     )
                 )
             asyncio.run(copy)
     finally:
         set_current_auth(None)
     assert [(ns, keys, hyps) for ns, _, keys, hyps in heard.calls] == [
-        ("B", [], [HYP]),
-        ("B", [EXP], []),
+        ("b", [], [HYP]),
+        ("b", [EXP], []),
     ]
 
 
