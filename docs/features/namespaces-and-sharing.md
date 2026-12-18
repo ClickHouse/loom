@@ -2264,6 +2264,17 @@ and [configuration: context](../reference/configuration.md#context).
 ## Limits
 
 - A namespace name is 1–128 characters; kebab-case is recommended.
+- `*` names every namespace a token reaches, never one namespace. A call that files
+  something new under `*` is refused; rows already under `*` can be read, settled,
+  finished, removed or moved out. An op that needs the `writer` role or above, below
+  `org_admin`, answers `422 VALIDATION_FAILED` when its namespace is `*`, unless it only
+  reads, removes, ends, settles or holds what is stored there, or continues a knowledge
+  source registered there. A registration, a copy into `*`, an upload, a task or question
+  filed into an inbox `*` owns, a write by id of a memory row stored under `*` and a saved
+  default that name `*` answer the same, and a call that names no namespace never lands in
+  `*`. A task or question already under `*` is still answered and moved. Rows already
+  stored under `*` stay readable, a copy, a copy rule or a snapshot and restore may take
+  them to a named namespace, and a delete or `erasure.request` removes them.
 - `namespace.delete` is a soft delete. It never removes memory; an erasure does.
 - Changing `default_conflict_policy` or `retrieval_defaults` changes how later writes and
   searches behave; rows already stored are not re-judged.

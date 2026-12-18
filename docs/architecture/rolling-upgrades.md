@@ -9978,6 +9978,38 @@ in ClickHouse as before.
      it is removed. No server path sends media to a transcriber, so leaving the keys unset
      while both builds serve loses nothing.
      `tests/unit/test_knowledge_extractors.py` checks N's side; the mixed-version gate does
+
+486. **A write, a registration or a saved default that names the namespace `*` answers
+     422** (no migration, no stored form; wire change): a call that files something new
+     under `*` is refused, and rows already under `*` can be read, settled, finished,
+     removed or moved out. N answers `VALIDATION_FAILED`, on HTTP and MCP, to a call whose
+     namespace is `*` of an op that takes the writer role or above and below an org
+     admin's (`Operation.refuses_wildcard_namespace`). A new such op is refused by
+     default; the ops `wildcard_namespace.ADMITTED` lists are admitted because they only
+     read, remove, end, settle or hold what is stored there, or continue a knowledge
+     source registered there (a source worker's `put`, `stored` and `commit`). Their
+     branches that file something new are refused in the handlers: `run.complete` with a
+     `reflection`, `question.ask` without `question_id`, and a task or question filed into
+     an inbox `*` owns. It answers the same to `namespace.register` and
+     `namespace.restore` naming `*`, to `memory.copy_rule.set` with `*` as the
+     destination, to `memory.copy_to` and `memory.cross_promote` into `*`, to a write by
+     id of a memory row stored under `*` (`memory.update_by_id`, `memory.apply_everywhere`,
+     `memory.verify`, `decision.review`: `id_namespace.refuse_wildcard_row`), to an upload
+     into `*` and to `POST /v1/me/set-default-namespace` with `*`;
+     `memory.instructions_sync` leaves `*` out of the namespaces it writes, named or
+     granted. On the task plane, a task or question already under `*` is still answered
+     and moved by id, which finishes work in flight. N-1 accepts each refused call, so
+     during the overlap one replica may refuse what another accepts. Rows either build
+     stored under `*` stay readable on N, a copy or a snapshot and restore may take them
+     to a named namespace, and a delete or `erasure.request` removes them. A knowledge
+     source N-1 registered on `*` keeps syncing into it, server-run or through a worker. A
+     copy rule whose destination is `*` stops: `memory.copy_rule.run` names that
+     namespace and is refused, and N's worker never finds it due, so it takes no run of a
+     pass. A default of `*` that N-1 saved, and a grant on the literal `*`, stay stored;
+     N's resolver (`caller_home`) passes over both, where N-1 may pick either (both builds
+     drop a `*` claim, `auth.context.named_claims`). Nothing new is stored, so a rollback
+     leaves nothing behind. `tests/unit/test_wildcard_namespace_writes.py` and
+     `tests/unit/test_mcp_default_namespace.py` check N's side; the mixed-version gate does
      not check this rule.
 
 ## What checks them
