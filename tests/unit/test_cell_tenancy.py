@@ -2509,8 +2509,9 @@ def test_the_mcp_pre_check_refuses_a_scim_deactivated_subject_before_the_cells_c
 def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tracker call refused by the acted-for check gets the role refusal's code, with no
-    index reason or namespace and nothing of the cell, ledgered as the caller's failure."""
+    """A tracker call refused by the acted-for check gets the role refusal's code and the
+    refused subject's reason, with no index reason or namespace and nothing of the cell,
+    ledgered as the caller's failure."""
     _scim_users(monkeypatch, [{"x": 1}])
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-acme", "numbers": [1]}
@@ -2518,7 +2519,7 @@ def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     assert answer is not None
     body = answer["result"]["structuredContent"]
     assert body["code"] == "AUTH_INSUFFICIENT"
-    assert "reason" not in body and "namespace" not in body
+    assert body["reason"] == "subject_refused" and "namespace" not in body
     assert "us-1" not in str(answer)
     assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
 

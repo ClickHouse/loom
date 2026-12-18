@@ -12,7 +12,7 @@ import httpx
 
 from server.assistant.domain import context
 from server.core import request_work, shielded
-from server.core.errors import AssistantUpstreamError, AuthInsufficientError
+from server.core.errors import AssistantUpstreamError
 from server.observability.cost_accumulator import CostWatch, watch_costs
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
@@ -122,7 +122,7 @@ class Tools:
     async def call(self, name: str, raw: dict[str, Any], *, origin: str) -> Receipt:
         op = self.operations.get(name)
         if op is None:
-            raise AuthInsufficientError("this answer cannot call that tool")
+            raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
         hidden = {
             "org",
             "namespace",
@@ -131,13 +131,19 @@ class Tools:
             *ASSISTANT_FORCED_ARGS.get(op.name, {}),
         }
         if set(raw) - _INPUTS - hidden:
-            raise AssistantUpstreamError("a tool requested an input outside its bounded schema")
+            raise AssistantUpstreamError(
+                "a tool requested an input outside its bounded schema", reason="model_failed"
+            )
         if len(self.receipts) >= settings.assistant_max_tool_calls:
-            raise AssistantUpstreamError("the answer exceeded its tool budget")
+            raise AssistantUpstreamError(
+                "the answer exceeded its tool budget", reason="tool_budget"
+            )
         if any(
             k in raw and raw[k] != v for k, v in (("org", self.org), ("namespace", self.namespace))
         ):
-            raise AuthInsufficientError("a tool cannot change this answer's scope")
+            raise AssistantUpstreamError(
+                "a tool cannot change this answer's scope", reason="model_failed"
+            )
         args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
         # Code reads use MCP's configured plane target and existing caller grants.
         # A memory namespace would point them at a different, empty index.
@@ -147,7 +153,9 @@ class Tools:
             args["token_budget"] = settings.assistant_max_tool_result_chars // 8
         # A list the call left out is sent as an empty one, so the receipt records it.
         if cap_assistant_lists(op.name, args) is not None:
-            raise AssistantUpstreamError("a tool requested an input outside its bounded schema")
+            raise AssistantUpstreamError(
+                "a tool requested an input outside its bounded schema", reason="model_failed"
+            )
         args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
         args.update(
             {
@@ -162,7 +170,9 @@ class Tools:
             dedup = {"query": " ".join(args["query"].casefold().split())}
         signature = json.dumps([op.name, dedup], sort_keys=True, separators=(",", ":"))
         if signature in self.seen:
-            raise AssistantUpstreamError("the answer repeated a completed tool request")
+            raise AssistantUpstreamError(
+                "the answer repeated a completed tool request", reason="model_failed"
+            )
         self.seen.add(signature)
         started = time.monotonic()
 
@@ -186,7 +196,9 @@ class Tools:
 
             await shielded.to_its_end(joined(), name="assistant.tool.close")
         if watch.unknown:
-            raise AssistantUpstreamError("an assistant tool used an unpriced model")
+            raise AssistantUpstreamError(
+                "an assistant tool used an unpriced model", reason="tool_failed"
+            )
         receipt = Receipt(
             op.name, args, result, origin, int((time.monotonic() - started) * 1000), watch.cost_usd
         )
@@ -214,14 +226,18 @@ class Tools:
                 },
             )
         if response.status_code != 200:
-            raise AssistantUpstreamError("an assistant tool was refused")
+            raise AssistantUpstreamError("an assistant tool was refused", reason="tool_failed")
         if len(response.content) > settings.assistant_max_tool_result_chars * 4:
-            raise AssistantUpstreamError("a tool exceeded its response bound")
+            raise AssistantUpstreamError(
+                "a tool exceeded its response bound", reason="result_bound"
+            )
         try:
             envelope = response.json()
             result = envelope["result"]
             if result.get("isError") or envelope.get("error"):
-                raise AssistantUpstreamError("an assistant tool failed or was refused")
+                raise AssistantUpstreamError(
+                    "an assistant tool failed or was refused", reason="tool_failed"
+                )
             structured = result["structuredContent"]
             if not isinstance(structured, dict):
                 raise ValueError("not an object")
@@ -229,7 +245,11 @@ class Tools:
                 len(json.dumps(structured, ensure_ascii=False))
                 > settings.assistant_max_tool_result_chars
             ):
-                raise AssistantUpstreamError("a tool exceeded its response bound")
+                raise AssistantUpstreamError(
+                    "a tool exceeded its response bound", reason="result_bound"
+                )
             return structured
         except (ValueError, TypeError, KeyError) as e:
-            raise AssistantUpstreamError("an assistant tool returned a malformed result") from e
+            raise AssistantUpstreamError(
+                "an assistant tool returned a malformed result", reason="tool_failed"
+            ) from e

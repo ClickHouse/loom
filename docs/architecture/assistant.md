@@ -136,6 +136,45 @@ What each of the three may change:
 A retry is the caller's choice. Model requests are sent once per logical turn; an
 uncertain stream is never replayed automatically. There is no fallback provider.
 
+### Failures and next steps
+
+Every error the assistant answers carries `detail.outcome`, what happened in the terms a
+client acts on, and `detail.next_step`, one fixed sentence for the person asking, with
+`detail.reason` where the refusal names one. That holds for `assistant.ask` over HTTP and
+MCP, the transports' own refusals included (the op's `error_detail`), and for the chat
+route before its headers and as its stream's last event. Loom keeps the one copy of the
+table, `server/assistant/domain/outcomes.py`: a client shows `next_step` as sent and maps
+no code to words of its own, and Ask AI shows it with the request id. Where a row names
+`retryable` and `category` they replace the error's own, on every surface alike; other
+rows keep the error's. A message is fixed text: no provider body, tool result, exception
+text, statement or path reaches a client.
+
+| Code                                                                                                       | `detail.reason`                                                                                                                   | `outcome`       | `next_step`                                                                                            | Retryable       |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------ | --------------- |
+| `RATE_LIMITED`                                                                                             | `daily_cap`                                                                                                                       | `rate_limited`  | Today's answer budget is spent; try again later.                                                       | yes             |
+| `RATE_LIMITED`                                                                                             | any other                                                                                                                         | `rate_limited`  | Too many questions right now; try again in N s.                                                        | yes             |
+| `OVERLOADED`                                                                                               | any, `answer_slots` for the assistant's own                                                                                       | `rate_limited`  | The assistant is busy; try again in N s.                                                               | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`, `output_token_cap`, `result_bound` | `too_broad`     | This question needs more reading than one answer allows; narrow it to a source, channel or date range. | no              |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `deadline`                                                                                                                        | `timeout`       | This answer took too long; narrow the question or try again.                                           | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `provider_refused`                                                                                                                | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed` or any other                                                                                        | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
+| `ASSISTANT_UNAVAILABLE`, `BACKEND_UNAVAILABLE`, `SCHEMA_PENDING`                                           | any, such as `not_configured` or `spend_unread`                                                                                   | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
+| `AUTH_INSUFFICIENT`                                                                                        | `subject_refused`                                                                                                                 | `refused`       | You don't have access to these sources.                                                                | no              |
+| `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
+| `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
+| `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
+| `ASSISTANT_SELF_CALL`, `AUTH_INVALID`, `VALIDATION_FAILED`, over MCP `ORG_MISMATCH` and `UNKNOWN_ARGUMENT` | any other                                                                                                                         | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
+| any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
+
+N is the error's `retry_after_s`, at least 1. An access refusal whose check ran and that
+names no reason reads as `no_read`, and a question over its length refused by the op's
+input model as `question_too_long`. An access check that could not run is the server's
+fault, not a missing grant: it keeps `retryable: true` and reads as unavailable. The
+misconfigured sentence fits a client whose configured token cannot read; Ask AI shows a
+person missing their own read "You can't read this namespace; ask one of its admins for
+access." instead, as a line of the turn. `loom.assistant.refusals` counts each error once
+by its reason ([telemetry](../features/observability/telemetry.md)).
+
 ## The agent definition
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects

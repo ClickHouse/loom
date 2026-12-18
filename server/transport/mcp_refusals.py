@@ -15,6 +15,7 @@ raised with a code (`server_failure`) keeps its code and retry hint there.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 
@@ -110,6 +111,29 @@ def classify_tool_errors(resp: dict[str, Any]) -> dict[str, Any]:
     data = error.get("data")
     if isinstance(data, dict) and data.get("code"):
         return {**resp, "error": {**error, "data": classified(data, _status_of(data, 500))}}
+    return resp
+
+
+def with_error_detail(
+    resp: dict[str, Any], annotate: Callable[[dict[str, Any], int], dict[str, Any]]
+) -> dict[str, Any]:
+    """`resp` with the op's own fields (`Operation.error_detail`) on its coded refusal
+    body, and its `next_step` as a line of each text block, or on its JSON-RPC error
+    `data`, as HTTP's `detail` carries them."""
+    result = resp.get("result")
+    if isinstance(result, dict) and result.get("isError"):
+        body = result.get("structuredContent")
+        if not isinstance(body, dict) or not body.get("code"):
+            return resp
+        told = annotate(body, _status_of(body, 0))
+        step = told.get("next_step")
+        line = f"\n{step}" if isinstance(step, str) and step else ""
+        content = [_with_line(c, line) for c in result.get("content") or []]
+        return {**resp, "result": {**result, "structuredContent": told, "content": content}}
+    error = resp.get("error")
+    data = error.get("data") if isinstance(error, dict) else None
+    if isinstance(error, dict) and isinstance(data, dict) and data.get("code"):
+        return {**resp, "error": {**error, "data": annotate(data, _status_of(data, 500))}}
     return resp
 
 

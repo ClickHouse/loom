@@ -106,6 +106,7 @@ _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
+_assistant_refusals: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
@@ -173,6 +174,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_cost_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
+        _init_assistant_instruments(meter)
         _init_usage_meter_instruments(meter)
         _init_org_usage_instruments(meter)
         _init_org_delete_instruments(meter)
@@ -728,6 +730,22 @@ def _init_auth_instruments(meter: Any) -> None:
     )
 
 
+def _init_assistant_instruments(meter: Any) -> None:
+    """The native assistant's instruments."""
+    global _assistant_refusals
+    # Every error the assistant answers, on assistant.ask and on its chat route, before
+    # its answer or inside its stream: a rise of one reason names what to fix (a bound,
+    # a provider, a grant) without reading the ledger.
+    _assistant_refusals = meter.create_counter(
+        name="loom.assistant.refusals",
+        description=(
+            "Errors the native assistant answered, by reason (the error's detail.reason;"
+            " none for no reason, other for one the assistant's table does not name)"
+        ),
+        unit="1",
+    )
+
+
 AUTH_REFUSAL_REASONS = ("missing", "malformed", "expired", "revoked", "invalid", "unavailable")
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
@@ -769,6 +787,18 @@ def record_auth_refusal(
                 "loom.surface": surface if surface in SURFACES else "other",
             },
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_refusal(reason: str) -> None:
+    """One tick of `loom.assistant.refusals`; `reason` is already a bounded label.
+    Never raises."""
+    if _assistant_refusals is None:
+        return
+    try:
+        _assistant_refusals.add(1, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

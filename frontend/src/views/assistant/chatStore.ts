@@ -63,6 +63,27 @@ export function refusalReason(e: unknown): AssistantReason | null {
   return null;
 }
 
+/** What a person without read on the namespace the panel asks about reads in place of
+ *  Loom's next step for a token that cannot read (that the setup is wrong would be false
+ *  for them): their own missing grant. A turn line, never a reason state, which would
+ *  follow them to namespaces they can read. */
+export const NO_READ_WORDS = "You can't read this namespace; ask one of its admins for access.";
+
+const isNoRead = (e: ApiError) => e.code === "AUTH_INSUFFICIENT" && e.detail.reason === "no_read";
+
+/** Loom's next step for an assistant failure (`detail.next_step`, one fixed sentence per
+ *  reason, server/assistant/domain/outcomes.py), with the request id when the response
+ *  carried one; null when it carries none (a server of the previous release, a lost
+ *  connection, an error of another route). Loom keeps the one copy of those sentences: the
+ *  dashboard shows them as sent and maps no code to words of its own. */
+export function nextStepWords(e: unknown): string | null {
+  if (!(e instanceof ApiError)) return null;
+  const sent = typeof e.detail.next_step === "string" ? e.detail.next_step.trim() : "";
+  const step = sent && isNoRead(e) ? NO_READ_WORDS : sent;
+  if (!step) return null;
+  return e.requestId ? `${step} Request id ${e.requestId}.` : step;
+}
+
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
 
 /** Whether the same question sent again may be answered: the server marks the error
@@ -627,26 +648,30 @@ async function answer(
   }
 }
 
-/** How the panel and the search's card word an answer that failed: what happened and that
- *  the question is kept (the turn keeps it, Retry asks it again). The dashboard names the
- *  ends it sees itself (the stream cut short, the connection lost); a failure of the answer
- *  itself inside the stream (`ASSISTANT_UPSTREAM_FAILED`) is in the server's words, which
- *  name the cause (a provider that refused the request or could not be reached, a budget),
- *  with no advice to wait: the alert's Retry offers that where the server marks the failure
- *  retryable. Any other failure is in the server's words. */
+/** How the panel and the search's card word an answer that failed. The dashboard names the
+ *  ends it sees itself, where Loom sent nothing (the stream cut short, the connection
+ *  lost), and that the question is kept (the turn keeps it, Retry asks it again). Any other
+ *  failure is Loom's next step with the request id (`nextStepWords`); from a server that
+ *  sends none, a failure of the answer inside the stream (`ASSISTANT_UPSTREAM_FAILED`) and
+ *  any other are in the server's words. */
 export function turnFailure(e: unknown, refusedBefore: boolean): string {
   const inStream = !refusedBefore;
   const code = e instanceof ApiError ? e.code : "";
   const raw = e instanceof Error ? e.message : String(e);
   const said = e instanceof ApiError ? e.serverMessage : "";
-  const lead =
+  const ended =
     code === "STREAM_ENDED"
       ? "The answer stopped before it finished."
-      : inStream && code === "ASSISTANT_UPSTREAM_FAILED"
-        ? joinSentence(ERROR_CODE_PREFIXES.ASSISTANT_UPSTREAM_FAILED, said)
-        : !(e instanceof ApiError) && isLostConnection(raw)
-          ? "The connection to Loom was lost before the answer finished."
-          : null;
+      : !(e instanceof ApiError) && isLostConnection(raw)
+        ? "The connection to Loom was lost before the answer finished."
+        : null;
+  if (ended) return `${ended} Your question is kept.`;
+  const step = nextStepWords(e);
+  if (step) return step;
+  const lead =
+    inStream && code === "ASSISTANT_UPSTREAM_FAILED"
+      ? joinSentence(ERROR_CODE_PREFIXES.ASSISTANT_UPSTREAM_FAILED, said)
+      : null;
   return lead ? `${lead} Your question is kept.` : humanizeError(e, { read: true });
 }
 
@@ -695,7 +720,7 @@ function putBack(
       ? "No new answer came: the answer before it stays."
       : reason
         ? `Ask AI can't answer: ${SHORT_REASON[reason.kind]}. The answer before it stays.`
-        : `Not asked again: ${humanizeError(e, { read: true, bare: true })}`;
+        : `Not asked again: ${nextStepWords(e) ?? humanizeError(e, { read: true, bare: true })}`;
   // Try again asks it again: a refusal the panel shows, and an edit, whose words are
   // nowhere else once the field holds other text.
   const again = reason || question !== previous.question;
@@ -817,8 +842,10 @@ function cardAlone(
 ): void {
   if (controller !== mine) return;
   // A reason the panel shows in its short words; anything else (busy, over the cost cap, a
-  // failure) in the route's own words, so a wait and try again is said.
-  const why = reason ? SHORT_REASON[reason.kind] : humanizeError(e, { read: true, bare: true }).replace(/\.$/, "");
+  // failure) in Loom's next step, else the route's own words, so a wait and try again is said.
+  const why = reason
+    ? SHORT_REASON[reason.kind]
+    : (nextStepWords(e) ?? humanizeError(e, { read: true, bare: true })).replace(/\.$/, "");
   useChat.setState((st) => ({
     turns: st.turns.map((t) =>
       t.id === turnId && t.card

@@ -40,18 +40,24 @@ def _size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
 
 def _reserve(state: State, size: int, definition: service.Definition) -> float:
     if size > settings.assistant_max_context_bytes:
-        raise AssistantUpstreamError("the answer exceeded its context bound")
+        raise AssistantUpstreamError(
+            "the answer exceeded its context bound", reason="context_bound"
+        )
     output = settings.assistant_max_output_tokens
     if state.input_tokens + state.output_tokens + size + output > settings.assistant_max_tokens:
-        raise AssistantUpstreamError("the answer exceeded its token budget")
+        raise AssistantUpstreamError("the answer exceeded its token budget", reason="token_budget")
     if not definition.has_verified_price():
-        raise AssistantUpstreamError("the assistant model has no configured price")
+        raise AssistantUpstreamError(
+            "the assistant model has no configured price", reason="model_failed"
+        )
     # UTF-8 bytes bound token count; reserve the highest cache-write multiplier.
     reservation = cost_accumulator.turn_cost_usd(
         definition.price_model, input_tokens=0, output_tokens=output, cache_creation_1h_tokens=size
     )
     if state.spent + reservation > settings.assistant_answer_ceiling_usd:
-        raise AssistantUpstreamError("the answer exhausted its model cost budget")
+        raise AssistantUpstreamError(
+            "the answer exhausted its model cost budget", reason="cost_ceiling"
+        )
     return reservation
 
 
@@ -149,11 +155,13 @@ async def _model(
                 span.note_attempt()
             _account(state, turn, definition.price_model, reserve, span)
     if state.spent > settings.assistant_answer_ceiling_usd:
-        raise AssistantUpstreamError("the model exceeded its reserved cost")
+        raise AssistantUpstreamError("the model exceeded its reserved cost", reason="cost_ceiling")
     if state.input_tokens + state.output_tokens > settings.assistant_max_tokens:
-        raise AssistantUpstreamError("the model exceeded its token budget")
+        raise AssistantUpstreamError("the model exceeded its token budget", reason="token_budget")
     if turn.usage is not None and turn.usage.output > settings.assistant_max_output_tokens:
-        raise AssistantUpstreamError("the model exceeded its output token cap")
+        raise AssistantUpstreamError(
+            "the model exceeded its output token cap", reason="output_token_cap"
+        )
     yield _event(
         "loom.model",
         state,
@@ -207,15 +215,19 @@ async def _call(
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
     if call.name not in offered:
-        raise AssistantUpstreamError("the model requested a tool outside its context")
+        raise AssistantUpstreamError(
+            "the model requested a tool outside its context", reason="model_failed"
+        )
     if call.id in seen:
-        raise AssistantUpstreamError("the model reused a tool call id")
+        raise AssistantUpstreamError("the model reused a tool call id", reason="model_failed")
     try:
         arguments = json.loads(call.arguments)
         if not isinstance(arguments, dict):
             raise ValueError("not an object")
     except ValueError as e:
-        raise AssistantUpstreamError("the model returned malformed tool arguments") from e
+        raise AssistantUpstreamError(
+            "the model returned malformed tool arguments", reason="model_failed"
+        ) from e
     seen.add(call.id)
     return arguments
 
@@ -242,7 +254,9 @@ async def run(
     # choose to load context, and no secondary model is invoked to make the plan.
     for index, (op, args) in enumerate(plan):
         if state.spent >= settings.assistant_answer_ceiling_usd:
-            raise AssistantUpstreamError("the answer exhausted its tool cost budget")
+            raise AssistantUpstreamError(
+                "the answer exhausted its tool cost budget", reason="cost_ceiling"
+            )
         name = OPERATIONS_BY_NAME[op].mcp_tool_name
         receipt = await _call(tools, name, args, origin="host_context", state=state)
         call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
@@ -277,13 +291,19 @@ async def run(
             )
             return
         if turn.text.strip():
-            raise AssistantUpstreamError("the model mixed answer text with tool requests")
+            raise AssistantUpstreamError(
+                "the model mixed answer text with tool requests", reason="model_failed"
+            )
         if state.turns >= settings.assistant_max_steps:
-            raise AssistantUpstreamError("the answer exhausted its model step budget")
+            raise AssistantUpstreamError(
+                "the answer exhausted its model step budget", reason="step_budget"
+            )
         receipts = []
         for call in turn.calls:
             if state.spent >= settings.assistant_answer_ceiling_usd:
-                raise AssistantUpstreamError("the answer exhausted its tool cost budget")
+                raise AssistantUpstreamError(
+                    "the answer exhausted its tool cost budget", reason="cost_ceiling"
+                )
             args = _arguments(call, offered, call_ids)
             receipt = await _call(tools, call.name, args, origin="model_tool", state=state)
             receipts.append(receipt)
@@ -295,4 +315,4 @@ async def run(
                 duration_ms=receipt.duration_ms,
             )
         _append(messages, turn.calls, receipts, vertex_parts=turn.vertex_parts)
-    raise AssistantUpstreamError("the answer exhausted its model step budget")
+    raise AssistantUpstreamError("the answer exhausted its model step budget", reason="step_budget")

@@ -62,7 +62,8 @@ class ValidationError(LoomServerError):
     note that reads as a secret or other high-sensitivity text, and `not_a_kind` for a key
     whose readable rows are no requirement, hypothesis, experiment or decision.
     `experiment.record` and `memory.link` answer it with `reason` `planned_has_outcome` for
-    a supports, validates or refutes outcome from a planned experiment."""
+    a supports, validates or refutes outcome from a planned experiment. The assistant
+    answers it with `reason` `question_too_long` for a question over 20,000 characters."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -259,7 +260,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     withdraw); the message names no email. `memory.set_aside` answers it with `reason:
     not_permitted` when every kind row at the key the caller can read is another
     person's: only a team row or the caller's own is set aside, whatever the caller's
-    role.
+    role. Every op answers it with `reason: subject_refused` when the subject a trusted
+    caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
+    active bot). The assistant answers it with `reason`: `org_wide` for an org-wide token,
+    `narrowed` for a token whose reads are narrower than its namespace,
+    `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
+    may run, and `no_read` for a caller that cannot read the namespace.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1174,7 +1180,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 2; nothing was written); `session.brief_save` while another save of the
     same session brief held its claim past the 10 s wait (`retry_after_s` 2; nothing was
     written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
-    held its claim past the 5 s wait (`retry_after_s` 1; nothing was written); the fleet
+    held its claim past the 5 s wait (`retry_after_s` 1; nothing was written); the
+    assistant while this web process already runs its limit of answers in the namespace
+    (`reason: "answer_slots"`, `retry_after_s` 5); the fleet
     gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
@@ -1199,8 +1207,9 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry
-    layer honours."""
+    memory vector scans or knowledge.grep calls), or the assistant's share of the
+    namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
+    3600); `retry_after_s` is the hint the SDK's retry layer honours."""
 
     code = "RATE_LIMITED"
     status_code = 429
@@ -1293,7 +1302,9 @@ class BackendUnavailableError(LoomServerError):
     the graph mark or the decision's rows answers it with `outcome_unknown: true`: resend
     the same call, which writes the same decision. `entity.history` answers it with
     `reason: "identity_unavailable"` to a continuation by `entity` whose identity could
-    not be read: resend the same cursor.
+    not be read: resend the same cursor. The assistant answers it with `reason:
+    "spend_unread"` when its spend in the namespace could not be read: an unread spend is
+    never under the cap.
 
     `session.brief_save` answers it with `outcome_unknown: true` once its insert was
     sent and the claim it holds ran out or the insert was not confirmed: the revision may
@@ -1539,21 +1550,49 @@ class AssistantSelfCallError(LoomServerError):
     status_code = 403
 
 
+# Why an assistant answer ended unfinished, as `AssistantUpstreamError.reason` names it.
+UpstreamReason = Literal[
+    # An answer bound ran out: the question needs more than one answer may read or write.
+    "step_budget",
+    "tool_budget",
+    "cost_ceiling",
+    "token_budget",
+    "context_bound",
+    "output_bound",
+    "output_token_cap",
+    "result_bound",
+    # The answer ran past its total deadline.
+    "deadline",
+    # The answer's sources or names could not be checked.
+    "unverified_citation",
+    "unknown_name",
+    # A tool call or the model failed.
+    "tool_failed",
+    "model_failed",
+    # The model provider refused the request itself: only a configuration change ends it.
+    "provider_refused",
+]
+
+
 class AssistantUpstreamError(LoomServerError):
-    """The native assistant could not complete its answer: a model or tool failed, the
-    model provider refused the request or could not be reached, or an answer budget was
-    exhausted. A provider's refusal is category `configuration` and not retryable: the
-    same request meets it again until the configuration changes. Each answer spends model
-    budget, so clients ask again explicitly rather than retrying it."""
+    """The native assistant could not complete its answer, with `detail.reason`: an
+    answer bound ran out (`step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`,
+    `context_bound`, `output_bound`, `output_token_cap`, `result_bound`), the answer ran
+    past its deadline (`deadline`), its sources or names could not be checked
+    (`unverified_citation`, `unknown_name`), a tool call or the model failed
+    (`tool_failed`, `model_failed`), or the model provider refused the request itself
+    (`provider_refused`). From the assistant, `retryable` follows the reason: false for a
+    bound and for a provider's refusal (category `configuration`), true otherwise. Each
+    answer spends model budget, so clients ask again explicitly rather than retrying it."""
 
     code = "ASSISTANT_UPSTREAM_FAILED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, configuration: bool = False) -> None:
-        if configuration:
-            super().__init__(message, category="configuration", retryable=False)
+    def __init__(self, message: str = "", *, reason: UpstreamReason) -> None:
+        if reason == "provider_refused":
+            super().__init__(message, reason=reason, category="configuration", retryable=False)
         else:
-            super().__init__(message, retry_after_s=5)
+            super().__init__(message, reason=reason, retry_after_s=5)
 
 
 # How a caller acts on an error without knowing its code: `category` says whose move it

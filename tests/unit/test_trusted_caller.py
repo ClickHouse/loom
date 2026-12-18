@@ -584,6 +584,7 @@ def test_an_op_refuses_acting_for_a_tokens_own_subject(
     assert r.json()["detail"] == {
         "code": "AUTH_INSUFFICIENT",
         "message": "an sa: subject is acted for only while it names an active bot or its agent",
+        "reason": "subject_refused",
         "category": "auth",
         "retryable": False,
     }
@@ -606,6 +607,7 @@ def test_an_op_refuses_a_revoked_acted_for_subject_with_no_index_reason(
     assert r.json()["detail"] == {
         "code": "AUTH_INSUFFICIENT",
         "message": "the subject this request acts for is revoked or deprovisioned",
+        "reason": "subject_refused",
         "category": "auth",
         "retryable": False,
     }

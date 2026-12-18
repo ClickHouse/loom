@@ -2207,12 +2207,16 @@ An answer's actions are small named icon buttons under it (44 px under a coarse 
 last answer offers **Ask again**, which answers its question again in its place with the
 page line it was asked with, after it ended or was stopped. An answer that failed says so in
 one sentence: "The answer stopped before it finished. Your question is kept." for a stream
-cut short, and the server's reason when the answer itself failed inside the stream ("The
-assistant could not finish this answer: the model provider answered HTTP 400. Your
-question is kept."), with **Retry** inside the alert where sending it again may pass: the
-server marks the error retryable (a provider that failed or could not be reached, not one
-that refused the request itself, such as an HTTP 400), or the connection was lost. Its
-partial text keeps its numbers, unlinked. **Edit question**, an icon button on the last question, puts it in the field while
+cut short, "The connection to Loom was lost before the answer finished. Your question is
+kept." for a lost connection, and otherwise Loom's next step for the failure with the
+request id ("A search or the model failed; try again in a minute. Request id 3f2a9c.",
+[failures and next steps](../architecture/assistant.md#failures-and-next-steps)); someone who
+cannot read the namespace reads "You can't read this namespace; ask one of its admins for
+access." with the request id. **Retry** shows inside the alert where sending it again may
+pass: the server marks the error retryable (a deadline, or a search or a provider that
+failed or could not be reached, not a question that needs more reading than one answer
+allows or a provider that refused the request itself, such as an HTTP 400), or the
+connection was lost. Its partial text keeps its numbers, unlinked. **Edit question**, an icon button on the last question, puts it in the field while
 the field is empty; Ask then replaces its answer (with sources when it was asked with them),
 and **Cancel edit** empties the field; while an edit is open, Ask again and Ask again with
 sources are not offered. Enter in the field asks and Shift+Enter adds a line. A label that
