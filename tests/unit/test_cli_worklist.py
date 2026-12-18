@@ -308,19 +308,44 @@ def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a kind with nothing waiting prints its three lines without `-v`, or is
-    not named at all, and when a kind `--kind` names is left out for waiting nothing."""
+    not counted, when the count names each kind (a line of internal names), and when a
+    kind `--kind` names is left out for waiting nothing."""
     _wired(monkeypatch, tmp_path, _Server())
     code, out, err = _run(capsys)
     assert (code, err) == (0, "")
-    assert list(_headers(out)) == ["conflict", "evidence_changed", "proposal", "nothing waiting"]
-    assert out.split("\n")[-2:] == [
-        "nothing waiting: stale_verification, duplicate (-v prints each)",
-        "",
+    assert list(_headers(out)) == [
+        "conflict",
+        "evidence_changed",
+        "proposal",
+        "nothing waiting in the other 2 kinds (-v prints each)",
     ]
     _, out, _ = _run(capsys, "--kind", "stale_verification")
     assert out.startswith("conflict: ") and "\nstale_verification: 0 waiting, " in out
     # The kind it names is no longer idle; the other idle kind still is.
-    assert "nothing waiting: duplicate (-v prints each)" in out.split("\n")
+    assert "nothing waiting in the other 1 kind (-v prints each)" in out.split("\n")
+
+
+def test_with_nothing_waiting_one_line_names_the_namespace_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an empty worklist does not say which namespace it read."""
+    idle = (BY_NAME["stale_verification"], BY_NAME["duplicate"])
+    _wired(monkeypatch, tmp_path, _Server(kinds=idle))
+    code, out, err = _run(capsys)
+    assert (code, out, err) == (0, "nothing waiting in team: 2 kinds read (-v prints each)\n", "")
+
+
+def test_a_kind_prints_what_its_rows_are_and_v_why_in_full(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a kind prints its whole reason by default, a paragraph of who settles it
+    and how, or when `-v` leaves any of it out."""
+    _wired(monkeypatch, tmp_path, _Server())
+    proposal = BY_NAME["proposal"].reason
+    gist = proposal.partition(". ")[0] + "."
+    assert len(gist.split()) < len(proposal.split()) // 2
+    assert _headers(_run(capsys)[1])["proposal"][1] == f"  {gist}"
+    assert _headers(_run(capsys, "-v")[1])["proposal"][1] == f"  {proposal}"
 
 
 def test_without_a_namespace_it_reads_the_tokens_first(
@@ -1012,7 +1037,7 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
         " settled by writer (memory.link)"
     )
     assert lines[first + 1 : first + 3] == [
-        f"  {BY_NAME['upstream_changed'].reason}",
+        f"  {BY_NAME['upstream_changed'].reason.partition('. ')[0]}.",
         f"  settle one with `python -m loom call memory.link --namespace team {session}`"
         f" {SETTLE_HINT}",
     ]

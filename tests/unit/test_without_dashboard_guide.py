@@ -141,8 +141,6 @@ _KIND_HEAD = re.compile(
     r"(\w+): (at least )?(\d+) waiting"
     r"(?: (?:on (?:at least )?(\d+) changed upstreams?|in (\d+) conflicts?))?, settled by .*"
 )
-# The line `loom worklist` names the kinds with nothing waiting on, after the others.
-_IDLE_KINDS = re.compile(r"nothing waiting: (.+) \(-v prints each\)")
 
 # The command families with no dashboard view, each with the reason.
 _NO_VIEW = {
@@ -402,19 +400,12 @@ def _worklist_sample(page: Path) -> str:
 def worklist_faults(page: Path) -> list[str]:
     """How the page's worklist sample differs from what `loom worklist` prints for an
     answer that holds every kind as it is declared, with the sample's own counts: 0 for
-    a kind it names on its nothing-waiting line."""
+    a kind it prints no header for, which its nothing-waiting line counts."""
     sample = _worklist_sample(page)
     lines = sample.splitlines()
     heads = {found.group(1): found for line in lines if (found := _KIND_HEAD.fullmatch(line))}
-    idle = [
-        name
-        for line in lines
-        if (found := _IDLE_KINDS.fullmatch(line))
-        for name in found.group(1).split(", ")
-    ]
-    names = [*heads, *idle]
-    if sorted(names) != sorted(kind.kind for kind in KINDS):
-        return [f"the sample's kinds are {names}"]
+    if unknown := sorted(set(heads) - {kind.kind for kind in KINDS}):
+        return [f"the sample names kinds the server does not declare: {unknown}"]
     answered = [
         {
             "kind": kind.kind,
@@ -576,18 +567,19 @@ def _worklist_sample_of(
     return f"\n{WORKLIST}\n\n```console\n{WORKLIST_COMMAND}\n{printed}\n```\n"
 
 
-def _idle_kind_misspelled() -> str:
-    """A sample whose last kind waits on nothing and is misspelled on the line that names
-    the kinds with nothing waiting."""
-    last = KINDS[-1].kind
-    sample = _worklist_sample_of(KINDS, idle=last)
-    return sample.replace(f"nothing waiting: {last} ", f"nothing waiting: {last}s ")
+def _idle_kinds_miscounted() -> str:
+    """A sample whose last kind waits on nothing and whose nothing-waiting line counts
+    two kinds."""
+    sample = _worklist_sample_of(KINDS, idle=KINDS[-1].kind)
+    return sample.replace(
+        "nothing waiting in the other 1 kind ", "nothing waiting in the other 2 kinds "
+    )
 
 
-def test_a_kind_on_the_nothing_waiting_line_is_read_as_none_waiting(tmp_path: Path) -> None:
+def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
     page = tmp_path / "page.md"
     page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
-    assert "\nnothing waiting: " in page.read_text(encoding="utf-8")
+    assert "\nnothing waiting in the other 1 kind " in page.read_text(encoding="utf-8")
     assert not worklist_faults(page)
 
 
@@ -612,7 +604,7 @@ def test_a_kind_on_the_nothing_waiting_line_is_read_as_none_waiting(tmp_path: Pa
         (family_faults, _all_families_but_one),
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
-        (worklist_faults, _idle_kind_misspelled),
+        (worklist_faults, _idle_kinds_miscounted),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],
 )
