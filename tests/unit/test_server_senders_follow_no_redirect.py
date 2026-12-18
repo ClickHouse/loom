@@ -73,12 +73,12 @@ def _taken(tree: ast.Module) -> list[str]:
     return sorted(found)
 
 
-def test_the_standard_library_opens_a_request_in_one_module_only() -> None:
+def test_the_standard_library_opens_a_request_only_to_fetch_pinned_models() -> None:
     """Fails when a module names a function or class of the standard library that
     opens a request, called or not: such a request follows a redirect with every
     header it holds. `local_models.py` and the extractor's `stt/models.py` read pinned
-    model files with no credential and check each by hash; `py_library_methods.py` holds the names as text, in a table
-    of library names. The client commands are left to the scan of
+    model files with no credential and check each by hash; `py_library_methods.py`
+    holds the names as text, in a table of library names. The client commands are left to the scan of
     `test_cli_no_redirect.py`, which holds the openers they name."""
     found = {
         name: names
