@@ -2740,8 +2740,8 @@ class ExtractionSettings(BaseModel):
         # Claude Code names this plugin's tools `mcp__plugin_clickhouse-loom_loom__*`.
         # `mcp__plugin_loom*` still skips `mcp__plugin_loom_loom__*` (the Codex
         # plugin, and a Claude Code install recorded as loom@loom).
-        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,"
-        "loom_procedure_*,loom_context_*,loom_ask,"
+        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_fetch,"
+        "loom_observe*,loom_procedure_*,loom_context_*,loom_ask,"
         "ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
         "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
         "ExitPlanMode,EnterWorktree,ExitWorktree"

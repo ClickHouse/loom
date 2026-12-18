@@ -221,10 +221,15 @@ document, in front of more agents:
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
 and the value, with the type, tags, entities, confidence, sensitivity and validity of the
-row the drawer shows. It records no source: the row's conversation or document belongs to
-its own namespace, and the review of the other one could not read it. The proposal is the
-namespace's (agent, user and session `-`), is declared `imported`, as a copy is, and names
-no source memory. A key the namespace already holds as an accepted memory refuses it (409
+row the drawer shows. Its source is the memory it was proposed from,
+`memory:<namespace>/<key>`, not that row's own conversation or document, which belongs to
+its own namespace and which the review of the other one could not read. The review shows
+it as "A memory of another namespace: team-a/deploy-window" to a reviewer who reads that
+namespace while the key is live there, and as a source that cannot be read to anyone else.
+A proposal from a restricted namespace, or one whose classification could not be read,
+states no source, so no reader of the other namespace learns its name.
+The proposal is the namespace's (agent, user and session `-`) and is declared `imported`,
+as a copy is. A key the namespace already holds as an accepted memory refuses it (409
 `KEY_HOLDS_FACT`), as does a key whose namespace-wide row there is a proposal, a rejected
 one or a retired one. The message that says it waits has **Open proposals**, which
 switches to that namespace and opens its **Proposals** ([the Review
@@ -250,6 +255,12 @@ Where a [regression suite is required](regression-suites.md#require-passing-resu
 served under (`target_key`, else the source's key). The refusal names that key and the content hash to record results
 under, and writes nothing; the same promotion goes through once the results are recorded. Text the shared row already
 holds is not held, and `memory.demote` never is. When the suites cannot be read, a promotion of new text answers 503.
+
+A copy keeps the namespace and id of the memory it was copied from (`cross_promoted_from_*`),
+and later writes to the key keep them.
+[`memory.provenance`](memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)
+answers them to a reader of that namespace, and the drawer's **Provenance** shows **Key
+copied from** with the namespace and, while the source is live, its key.
 
 `memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
 sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user
@@ -1618,7 +1629,7 @@ own all-time totals.
 
 ```bash
 loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role
-loom worklist --namespace <ns> -v                          # and the kinds with nothing waiting
+loom worklist --namespace <ns> -v                          # and the kinds with nothing waiting, with their reasons
 loom worklist --namespace <ns> --kind conflict --limit 20  # and that kind's rows
 loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as JSON
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
@@ -2068,9 +2079,11 @@ leave out a coding-agent plugin's reads of a repository's test cost row (key `re
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
-A search, get or pack across agents is filed under `*`, or `-` when it names no agent (the SDKs'
-`Agent` searches every agent's rows, and MCP's cross-agent reads are filed under `*`), so the
-agent's calls do not hold it. `writes_never_read` alone adds to the agent's reads the ones made in
+A search, get or pack sent across agents over HTTP is filed under `*`, or `-` when it names no agent
+(the SDKs' `Agent` searches every agent's rows), so the agent's calls do not hold it. An MCP call
+that names no agent is filed under the agent of its connection, a read across agents included
+([sessions and identity](../reference/mcp.md#sessions-and-identity)), so the agent's calls hold
+it. `writes_never_read` alone adds to the agent's reads the ones made in
 the namespace by the subjects the agent called under: at most eight of them, the first by name, and
 with authentication off, where no subject is recorded, the reads that carry none. No other rule
 and no count in `usage` includes them. When they cannot be read, `skipped` names
@@ -2174,10 +2187,11 @@ rungs are read at each brief, not from the cached profile, over the window the b
 reports. Those read from the call ledger
 (`attempt`, `success`, `committed_write`, `returned_hit` and the `memory.outcome` labels)
 count the rows it records under the agent, which is the agent a call's body names (for a
-call by key, the row's writer, whoever calls): a call whose body names no agent (a read by
-id, an MCP `memory.update`, the Python SDK's `memory.update` by default) or that reads
-across agents and is recorded under `*` (`memory.search` and `memory.ask` from the SDKs,
-MCP's cross-agent reads, a `memory.outcome` that names no agent) is not counted. The
+call by key, the row's writer, whoever calls) and, over MCP, the agent of the connection
+for a call that names none: an HTTP call whose body names no agent (a read by id, the Python
+SDK's `memory.update` by default) or that reads across agents and is recorded under `*`
+(`memory.search` and `memory.ask` from the SDKs, a `memory.outcome` that names no agent)
+is not counted. The
 ladder uses none of the profile's counts, so it answers when the mentor is off too; a
 brief about no agent in particular has no ladder.
 

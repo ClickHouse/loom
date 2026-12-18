@@ -356,6 +356,9 @@ export interface CuratorStatus {
   budget?: CuratorBudget | null;
   stewardship?: CuratorStewardship | null;
   drafts?: CuratorDrafts | null;
+  /** What the answer could not read, such as "curator.status: prerequisite_unread (guide)"
+   *  for a prerequisite whose read failed and which `setup` lists as not met. */
+  degraded?: string[];
 }
 
 /** POST /v1/curator.status (admin): what in the namespace needs a person. Every section,

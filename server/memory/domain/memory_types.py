@@ -99,3 +99,12 @@ def is_searchable_type(memory_type: str) -> bool:
     """True iff this memory_type gets an embedding row on write AND
     is allowed to appear in unfiltered memory.search results."""
     return memory_type not in NON_SEARCHABLE_TYPES
+
+
+def not_searchable(memory_type: str) -> str:
+    """The `memory.set` advisory for a row of a type memory.search never returns."""
+    return (
+        f"not_searchable: memory_type {memory_type!r} is stored without an embedding, so "
+        "memory.search never returns it; memory.get reads it by key. Write 'semantic' for "
+        "a memory to recall by search."
+    )

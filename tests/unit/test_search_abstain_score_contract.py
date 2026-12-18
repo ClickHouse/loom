@@ -271,3 +271,20 @@ def test_grounding_cap_default_and_comment() -> None:
     src = inspect.getsource(catalog.MemorySearchSettings)
     i = src.index("memory_search_identifier_grounding_max_tokens")
     assert "#" in src[i - 900 : i]
+
+
+def test_an_abstention_under_an_agent_filter_names_the_agent() -> None:
+    """A search narrowed to one writer's rows says so when it abstains: an empty answer
+    otherwise reads as the namespace holding nothing on the query."""
+    from server.memory.app.search.verdict import _finalize_abstain
+    from server.memory.domain.retrieval_calibration import RetrievalCalibration
+
+    cal = RetrievalCalibration(0.0, "abstain", 0.0, "")
+    _, code, reason = _finalize_abstain([], calibration=cal, abstain_threshold=0.3, agent="cc")
+    assert code == "no_match"
+    assert reason == (
+        "no memories matched the query above the noise floor; it read only the rows agent "
+        "'cc' wrote: leave out agent, or send \"*\", to read every agent's"
+    )
+    _, _, unfiltered = _finalize_abstain([], calibration=cal, abstain_threshold=0.3)
+    assert unfiltered == "no memories matched the query above the noise floor"

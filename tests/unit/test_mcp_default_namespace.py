@@ -392,6 +392,20 @@ def test_a_call_with_no_token_takes_the_installs_namespace_whatever_org_it_names
 
 
 @pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+@pytest.mark.parametrize("op_name", ["memory.set", "memory.get"])
+@pytest.mark.parametrize("key", ["Org", "organization"])
+def test_a_key_that_names_an_org_is_not_filled_with_the_callers(
+    monkeypatch: pytest.MonkeyPatch, who: str, op_name: str, key: str
+) -> None:
+    """A call that names an org under another key meant that org: no default fills `org`,
+    so validation names it rather than a platform admin's write landing in its home org."""
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    bound = _bind(monkeypatch, op_name, {key: "acme", "memory_key": "k", "value": "v"}, auth)
+    assert "org" not in bound
+    assert _bind(monkeypatch, op_name, {"georgia": "x", "memory_key": "k"}, auth)["org"] == "o"
+
+
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
 @pytest.mark.parametrize(("org", "namespace"), [(None, "alice"), ("o", "alice"), ("acme", None)])
 def test_the_default_namespace_is_filled_only_in_the_callers_org(
     monkeypatch: pytest.MonkeyPatch, who: str, org: str | None, namespace: str | None

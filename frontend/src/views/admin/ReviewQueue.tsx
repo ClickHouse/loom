@@ -464,9 +464,7 @@ export function ReviewQueue() {
   // said; where this visit's first count places it is not a move.
   const placed = useRef<{ tab: QueueTab | null; group: string; counted: boolean } | null>(null);
   const openWaits = waits(decide.find((d) => d.tab === tab)?.work);
-  // A tab something waited in while it was open stays under To decide once the last of it
-  // is decided, its panel empty, so a decision never moves the page to Browse; another tab
-  // opened, or another namespace, regroups it.
+  // Marks the open tab as one something waited in (`keptOpen`, read by `decide` above).
   useEffect(() => {
     const open = `${scopeKey}/${tab}`;
     if (tab !== null && openWaits) setKeptOpen(open);
@@ -1301,10 +1299,9 @@ function ConflictsPanel() {
       const resting = restingNow(identity, [current.memory_key]);
       const yes = await confirmAction({
         title: `Delete ${current.memory_key}?`,
-        // A restore brings A back active beside B: no peer lists it in conflict any more.
-        message: `${peerKey ? `${peerKey} stays. ` : ""}Memories → Recently deleted can restore ${current.memory_key} for 14 days, as an active memory${
-          peerKey ? ` beside ${peerKey}` : ""
-        }: the conflict does not come back to this queue.${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
+        // A peer keeps A in its conflict list: a restore brings A back conflicted while a
+        // peer then in conflict names it, else active (`_standing` in memory.restore).
+        message: `${peerKey ? `${peerKey} stays. ` : ""}Memories → Recently deleted can restore ${current.memory_key} for 14 days. It comes back active, unless a memory then in conflict still names it.${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       });

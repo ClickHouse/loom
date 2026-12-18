@@ -47,8 +47,10 @@ session is used only for the server it signed in to.
 the session in the file the Python SDK and the CLI share; `logout(profile?)`
 revokes it and `whoami(profile?)` asks the server who the credential a client
 sends is, in the same order, at `LOOM_BASE_URL`, else the server `loom login` signed
-in to, else `http://localhost:7777`, as `loom call` picks it; with `profile` named, who
-that session is. A session is asked at its own server, however the address writes it.
+in to, else `http://localhost:7777`, as the Python `loom.whoami()` picks it; with `profile`
+named, who that session is. An answer of `authenticated: false`, from a token the server
+cannot verify, such as a revoked one, is returned as it is, where the Python SDK raises
+`AuthInvalid`. A session is asked at its own server, however the address writes it.
 The answer names a session in `profile`, and any other credential in `credential`
 (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with no `profile`. A refused
 session names the `loom login` to run. A refused key or bot says to replace or unset
@@ -325,7 +327,7 @@ namespace has conversation logging off, the session warns once, sets
 `transcriptStored = false` and keeps extracting.
 
 `bot.tools(scope)` gives a model six Loom verbs (`loom_remember`,
-`loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note`) as
+`loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note`) as
 `definitions("openai" | "anthropic" | "generic")`, and
 one `execute(name, args)` dispatcher that returns the string the model reads,
 validates required arguments, and truncates past `maxResultChars` (`loom_recall` leaves

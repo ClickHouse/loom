@@ -53,6 +53,11 @@ from loom.credentials import (
     StoredLogin,
     _header_text,
     check_stored_address,
+    config_source,
+    config_value,
+    default_profile,
+    held_elsewhere,
+    in_command_order,
     login_command,
     same_server,
     signed_in_server,
@@ -462,8 +467,9 @@ def checked_base_url(base_url: str) -> str:
 
 class Credential(NamedTuple):
     """What a call sends, and where (`resolve_credential`). `source` names it:
-    `login:<profile>`, `api_key`, `LOOM_API_KEY`, `LOOM_CLIENT_ID`, `~/.loom/token`, or ""
-    when there is none."""
+    `login:<profile>`, `api_key`, `LOOM_API_KEY`, `LOOM_CLIENT_ID`, `~/.loom/token`, in a
+    command's order (`credentials.command_order`) the path `LOOM_API_KEY_FILE` names or
+    the client config file's (`credentials.config_source`), or "" when there is none."""
 
     server: str
     key: str | None
@@ -484,7 +490,8 @@ def resolve_credential(
     `api_key=`, LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of
     LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
     `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that is empty or
-    only whitespace counts as not given."""
+    only whitespace counts as not given. Inside `credentials.command_order` a `loom`
+    command's order applies."""
     if profile:
         server = signed_in_server(profile)
         if server is None:
@@ -512,10 +519,43 @@ def resolve_credential(
         return Credential(base_url, key, None, "LOOM_API_KEY")
     if bot := machine_login(base_url):
         return Credential(base_url, None, bot, "LOOM_CLIENT_ID")
+    command = in_command_order()
+    named = os.environ.get("LOOM_API_KEY_FILE") if command else None
+    if named and (key := named_file_token(named)):
+        return Credential(base_url, key, None, str(Path(named)))
     if auth := stored_login(base_url):
         return Credential(base_url, None, auth, f"login:{auth.profile}")
-    key = token_from_file()
+    if command and (key := first_key(config_value("token"))):
+        return Credential(base_url, key, None, config_source())
+    key = None if named else token_from_file()
     return Credential(base_url, key, None, "~/.loom/token" if key else "")
+
+
+def named_file_token(named: str) -> str | None:
+    """The token in the file `LOOM_API_KEY_FILE` names, read as the server package's
+    client commands and the plugin hooks read it: the path as written and the whole
+    file, stripped; None when it is missing, unreadable or blank."""
+    try:
+        return Path(named).read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        return None
+
+
+# How the server's 401 for a request with no bearer token begins (`server.auth.bearer`).
+_MISSING_BEARER = "missing bearer token"
+
+
+def _no_credential(server: str) -> str:
+    """What a call refused for sending no credential is told: where a token comes from
+    (in a command with `LOOM_API_KEY_FILE` set, the file it names, which held none), or,
+    where the default profile holds a session for another server, that session
+    (`credentials.held_elsewhere`)."""
+    if held := held_elsewhere(server):
+        return f"this call sent no token: {held}"
+    login = login_command(default_profile(), server)
+    named = os.environ.get("LOOM_API_KEY_FILE") if in_command_order() else None
+    saved = f"{named} (LOOM_API_KEY_FILE)" if named else "~/.loom/token"
+    return f"this call sent no token: set LOOM_API_KEY, run `{login}`, or save a token in {saved}"
 
 
 class Transport:
@@ -555,8 +595,10 @@ class Transport:
         auth: StoredLogin | MachineLogin | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        key_source: str = "api_key",
     ) -> None:
-        # Refused when built, not on the first call.
+        # Refused when built, not on the first call. `key_source` names where `api_key`
+        # came from (`Credential.source`) in a refusal of it.
         self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
@@ -578,9 +620,8 @@ class Transport:
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
             bad = LoomError(
-                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
-                "printable ASCII: it holds a line break or another character outside "
-                "printable ASCII"
+                f"Transport: {key_source} must be printable ASCII: it holds a line break or "
+                "another character outside printable ASCII"
             )
             _set_sdk_class(bad, "input", False)
             raise bad
@@ -591,6 +632,8 @@ class Transport:
             self._key_hint = f"login:{auth.profile}"
         else:
             self._key_hint = redact_secret(api_key) if api_key else "none"
+        # A call that sends no credential: its 401 says where one comes from.
+        self._anonymous = auth is None and not api_key
         # The credential lives in the httpx client's header set only; this
         # object's attributes and repr never carry it.
         self._hints_seen: set[str] = set()
@@ -1300,11 +1343,12 @@ class Transport:
         await asyncio.sleep(delay)
         return delay
 
-    @staticmethod
-    def _error_for(op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
+    def _error_for(self, op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
         """The exception for an answer `_is_error` raises (`from_response`), with the
         request id and the server's bounded retry hint. A redirect's is built from
-        `_redirect_detail` in place of its body."""
+        `_redirect_detail` in place of its body. The server's missing-bearer 401 to a call
+        that sent no credential says, in place of its line, where one comes from
+        (`_no_credential`); any other 401 refused a token a proxy added, and keeps it."""
         body: object
         if resp.status_code in _REDIRECTS:
             body = {"detail": _redirect_detail(resp.status_code)}
@@ -1313,6 +1357,14 @@ class Transport:
                 body = resp.json()
             except ValueError:  # a text or HTML error page
                 body = resp.text
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if (
+            resp.status_code == 401
+            and self._anonymous
+            and isinstance(detail, dict)
+            and str(detail.get("message", "")).startswith(_MISSING_BEARER)
+        ):
+            body = {"detail": {**detail, "message": _no_credential(self._base_url)}}
         err = from_response(body, resp.status_code, request_id=request_id)
         if hasattr(err, "retry_after_s"):
             err.retry_after_s = retry_after_from(resp, err.detail)

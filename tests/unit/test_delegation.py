@@ -711,7 +711,9 @@ async def test_another_orgs_request_is_refused_before_any_account_read(
     child = await _child(_login(), {"*": None})
     monkeypatch.setattr(delegation, "creator_account_active", account_active)
     for org in ("evil-1", "evil-2"):
-        with pytest.raises(PermissionError, match="^token is for another org$"):
+        with pytest.raises(
+            PermissionError, match="^token is for another org: the token's org is 'o'$"
+        ):
             await authz.check_authorized(child, Role.VIEWER, org, "a")
     assert reads == []
 
@@ -800,8 +802,12 @@ async def test_an_ancestor_cutoff_is_judged_by_the_ancestors_own_iat(
     raw_grandchild = await _mint_from(child, "sa:g")
     monkeypatch.setattr(revocation, "_revoked_before", {"sa:old": now - 60})
     for raw in (raw_child, raw_grandchild):
-        with pytest.raises(TokenError, match="parent"):
+        with pytest.raises(TokenError, match="parent") as refused:
             verify_token(raw)
+        # A revoked principal gets no new token either, so the next step names both.
+        assert str(refused.value).endswith(
+            "is revoked; get a new token, or ask an org admin if a new one is refused too"
+        )
     # the creator's cutoff is judged by the root's iat
     monkeypatch.setattr(revocation, "_revoked_before", {"alice": now - 5000})
     with pytest.raises(TokenError, match="creator"):
@@ -1173,6 +1179,10 @@ async def test_a_mint_judges_each_ancestor_by_its_own_issue_time(world, monkeypa
     with pytest.raises(HTTPException) as e:
         await _child(parent, {"a": None})
     assert e.value.status_code == 401
+    assert e.value.detail["message"] == (
+        "this token or one it was made from is revoked; get a new token, or ask an org admin "
+        "if a new one is refused too"
+    )
 
 
 async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatch) -> None:

@@ -467,9 +467,13 @@ org host the same way (`server/auth/org_host.py`):
   for every other org and `acts_in_other_orgs` false, so every transport and handler check
   narrows with it; a token of another org answers 401; an org-wide token acts in the host's
   org alone, which a call naming no org acts in; a platform admin wields `org_admin` there,
-  of the host's org on a token of that org and of no org on a token of `*`, which passes
-  none of the org's ops that name no namespace (`authz.org_admin_of`), so the org ops and
-  instance transfers refuse on an org host and run on the deployment's own host. A password
+  so the org ops and instance transfers refuse on an org host and run on the deployment's
+  own host. That `org_admin` is of the host's org on a token of that org and of no org on a
+  token of `*`, which passes none of the org's ops that name no namespace
+  (`authz.org_admin_of`). A source's stored approval holds its registrant's claims, which
+  are judged off any host, as the crawl worker judges them
+  (`source_registration.Approval.validate`); the token of a request that administers the
+  source is judged on the host it calls (`source_registration.current_permit`). A password
   signs in only to the host's org's accounts: the candidate read filters on the org, and an
   empty set is timed as an unknown account.
 - **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`, in the
@@ -734,7 +738,8 @@ refuses unknown or unread identity.
 (`loom bot create --platform-admin`), which has no email and which SCIM never revokes,
 and a second, separate one for attach and `loom cell each`. On a cell that requires
 provisioning they are registered on the host, or over the API by a person every org of
-the namespace directory admits. Their keys stay in the
+the namespace directory and every org the cell holds admits
+([which orgs a cell asks](#the-tenancy-check-and-placement)). Their keys stay in the
 operator's secret store, read at each use; the directory records only each bot's name
 and key thumbprint, so the router holds no cell's credential, and every use of the
 break-glass bot is in the cell's audit log and named by `loom doctor`. Operators are
@@ -1338,9 +1343,19 @@ read-only scope, lists any tenancy row the directory does not place.
   hold for every org, and the tokens of a bot `bots.create` registers with
   `platform_admin` act in every org, whichever org its body names: the text is served,
   the limit set, the revocation or cutoff written and the bot registered only where
-  every org of the namespace directory admits the subject
+  every org of the namespace directory and every org the cell holds (the rows of
+  `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the subject
   (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
-  and is decided there and revoked alone. A platform-admin read that names no org is a call
+  and is decided there and revoked alone. The cell asks an org for as long as it holds
+  the org's name: an org with no namespace yet and a deleted org, whose `loom.tenancy`
+  row is kept, are asked too. An org with no account of a person refuses a subject that
+  is a handle, so on a cell that requires provisioning the caller every org admits is a
+  registered bot or a person whose subject is a provisioned address, and for the two
+  routes that refuse a service account's token (`sso.adopt` with `apply`, `bots.create`
+  with `platform_admin`) such a person alone. With no org to ask, the caller is
+  admitted: the gate has decided in the token's own org. Orgs that cannot be read
+  answer 503, as a decision that cannot be read does, and `workers.status` then
+  answers without the text. A platform-admin read that names no org is a call
   in no one org, so it keeps the rows of a suspended org that admits the subject, and
   the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
   principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the

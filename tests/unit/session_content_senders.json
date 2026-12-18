@@ -645,7 +645,7 @@
     "sdk/python/loom/integrations/haystack.py": "8ab24c9dfb4220b35c8194605a77368a9b7b8a29d27a0b6b30569668947a31e0",
     "sdk/python/loom/integrations/langgraph.py": "62dd6c660c5d2d5470a086eb5ad2517309a8f20c7626d175c50c3ca5d718de1b",
     "sdk/python/loom/integrations/llamaindex.py": "ab722cff3a182cf35548e24bcb26cd15a918171732dc2562e4803066596f0e1a",
-    "sdk/python/loom/integrations/openai_agents.py": "143fe1df060b96550a33f77fa44416e291c2154552e433f8309275f61c8fca2a",
+    "sdk/python/loom/integrations/openai_agents.py": "60c289ca707a1b3a1dda35a60e894907c2aee13d62d0b9495e879f2279ccb440",
     "sdk/python/loom/memory.py": "fe26af1b2082ec4ea3f9de66306c25b9a5212c3d77542a77f4895cc36c258094",
     "sdk/python/loom/run.py": "c4233ef2fbd9eaa9ccb35399b45ee18f399001794ca1534bd8ff5d1eae12293c",
     "sdk/python/loom/session.py": "2f09ea7fe5dbc7f3b78ce50006c197a3271d939baeb310fe43c7e322906a72ba",
@@ -654,7 +654,7 @@
     "sdk/typescript/src/integrations/langchain.ts": "83df95a906cd8c3c82b97aacf25caacd5dfdebc2907f61291e6920e9d540fa90",
     "sdk/typescript/src/integrations/langgraph.ts": "0c9894e309a47df95f477302d3882be3210ca98c0a5ec60fe77039ea6a9356cf",
     "sdk/typescript/src/integrations/mastra-memory.ts": "a0c21387e645579117bd00c4961efd1c65938c0a7128eb31c88256d49522710a",
-    "sdk/typescript/src/integrations/openai-agents.ts": "f185d90da6512833c590c4729aaf2bfb140ff469e4864fad6d761e29a66c1b0a",
+    "sdk/typescript/src/integrations/openai-agents.ts": "e029913f6b7b573b5999afa0b32dcf3e616929b00c06648249e2134dc355695e",
     "sdk/typescript/src/session.ts": "c58b06f8f1b42132c870c04bc8a0472c72b6767d17422cdda2ff9b8d223e8a8e",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832"
   }

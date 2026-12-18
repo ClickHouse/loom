@@ -366,3 +366,22 @@ async def test_failed_receipt_still_reconciles_an_embedded_revisions_graph(plain
             ),
         )
     assert graph == set()
+
+
+@pytest.mark.parametrize("kind", ["episodic", "profile"])
+async def test_a_non_searchable_write_answers_its_row_active_and_unsearchable(
+    plain: Any, kind: str
+) -> None:
+    """The receipt names the stored row's status, as a searchable write's does, and says
+    that memory.search never returns it, where only the server log said so."""
+    out = await set_commit._set_plain_insert(_write(kind=kind), object())
+    assert out.status == "active"
+    assert [line.split(":", 1)[0] for line in out.advisories] == ["not_searchable"]
+    assert f"'{kind}'" in out.advisories[0]
+
+
+async def test_a_high_write_of_a_searchable_type_answers_active_with_no_advisory(
+    plain: Any,
+) -> None:
+    out = await set_commit._set_plain_insert(_write(kind="semantic", high=True), object())
+    assert out.status == "active" and out.advisories == []

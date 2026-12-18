@@ -318,10 +318,11 @@ Each op declares `required_role`.
   `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
   holding the role cannot mint itself a lasting successor, and a third-party client's
   session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
-  Over the API the person is one every org of the namespace directory admits, since the
-  bot's tokens act in every org: any other caller answers 403 `AUTH_INSUFFICIENT`, the
-  same for every body whose org admits the caller, and 503 while the orgs or a decision
-  cannot be read. `loom bot create --platform-admin` on the host asks no org.
+  Over the API the person is one every org of the namespace directory, and on a cell every
+  org the cell holds, admits, since the bot's tokens act in every org: any other caller
+  answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
+  and 503 while the orgs or a decision cannot be read.
+  `loom bot create --platform-admin` on the host asks no org.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -491,11 +492,13 @@ the org's other ops that name no namespace, such as its accounts, settings and p
 (`authz.org_admin_of`); a scoped token passes none of them, its authority being its
 namespaces, and Loom's delegation never gives a token `org_admin`. A token of `*` is the org
 admin of no org: it passes none of them, nor a handler's own check for an org admin of the
-org (the org's extraction rules, an org-scoped blacklist pattern's sweep or removal, a
-source's registration and its stored approval); on an org host, neither does a platform
-admin's token of `*`, which counts as `org_admin` there. The org-wide rollups show such a
-token what its claim and grants reach, and a token of `*` what they show a member, whatever
-its claim: the namespaces its claim names and its grants reach
+org (the org's extraction rules, the addition, sweep or removal of an org-scoped blacklist
+pattern, a global pattern's sweep, a source's registration and its stored approval); on an
+org host, neither does a platform admin's token of `*`, which counts as `org_admin` there,
+though a source it registered elsewhere keeps its approval, which is judged off any host
+(`source_registration.Approval.validate`). The org-wide rollups show a token its principal
+does not use itself what its claim and grants reach, and a token of `*` what they show a
+member, whatever its claim: the namespaces its claim names and its grants reach
 (`context.reads_every_namespace`). The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
@@ -529,9 +532,11 @@ rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
 `erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the one name the export read, or a list sent
-as an array or an object); a speaker saga's, request's or preview's row also needs every
-collection it names to be one the caller reads, as `erasure.list` decides a speaker saga.
+subject names none (an export's record keeps the names the export read, as a saga's
+`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
+stored value that is no list is read as one name); a speaker saga's, request's or
+preview's row also needs every collection it names to be one the caller reads, as
+`erasure.list` decides a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,
@@ -615,10 +620,13 @@ the subject before it (`revocation.org_admin_key`, audited as a revocation): at 
 process that served it, and on the others at their next revocation refresh
 (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s), or, while their refreshes fail, until
 their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they refuse
-every token. `org.admin.remove`
-refuses the org's last org admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`,
-checked with the org's rows locked on Postgres and under the org's lease in ClickHouse, so two
-org admins removing each other cannot leave none; a platform admin's `remove_org_admin` can.
+every token. It also ends the stored approval of a source that one of those tokens
+registered: each crawl turn and each read of the source's indexed copy reads the cutoff from
+the store (`source_registration.Approval.validate`), so the crawl stops and the indexed copy
+reads as refused at once on every process. `org.admin.remove` refuses the org's last org
+admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org's
+rows locked on Postgres and under the org's lease in ClickHouse, so two org admins removing
+each other cannot leave none; a platform admin's `remove_org_admin` can.
 
 ### The gate
 
@@ -694,9 +702,11 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 nothing.
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
-the gate. An org admin's token whose claim is `*` reads the rollups whole, but a delegated
-one reads them as a member does, through the namespaces its creator holds a live grant on,
-as the gate admits it (`context.reads_every_namespace`).
+the gate. A platform admin, an org admin's own token of the org and an unscoped org admin's
+token of the org whose claim is `*` read the rollups whole. An org admin's token of `*`
+reads them as a member does, as a platform admin's token of `*` does on an org host, where
+it counts as `org_admin` of no org, and so does a delegated token, through the namespaces
+its creator holds a live grant on, as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
@@ -1118,6 +1128,14 @@ exist:
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
   namespace the refusal may suggest.
+- `memory.provenance` serves the namespace, id and key a copy was made from only to a
+  caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
+  source) and `knowledge.citations.check` answer a reference into a namespace the caller
+  does not read as one that does not exist. The three ask one check
+  (`restricted_access.reads_named_namespace`), and a restricted namespace that passes
+  writes its own `namespace.restricted_access` row. A row's `source_trace` is its
+  writer's own text and is served as written, so the dashboard's **Propose to
+  namespace…** states its source only when that namespace reads as `standard`.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -1373,7 +1391,10 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 `not_since` leaves, and files the decision row, under the agent, user and session the
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
-field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
+field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call
+that names no agent, or names its connection's, is filed under the connection's agent,
+whatever the op (`request_work.connection_agent`, noted where the transport binds the
+caller). For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
@@ -1653,7 +1674,9 @@ cannot read in an org it reads; `workers.status` leaves its repositories out ins
 answers the rest.
 
 What names no org and holds for every org is served or set only where every org of the
-namespace directory admits the person (and with auth off). A worker's pass runs for every
+namespace directory, and on a cell every org the cell holds
+([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
+(and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with

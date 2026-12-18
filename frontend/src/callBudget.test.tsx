@@ -20,6 +20,7 @@ import { CodeView } from "./views/Code";
 import { Tasks } from "./views/Tasks";
 import { TaskInboxBell } from "./components/TaskInboxBell";
 import { ReviewQueue } from "./views/admin/ReviewQueue";
+import { OtherDecisionsPanel } from "./views/admin/OtherDecisions";
 import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 
@@ -94,6 +95,38 @@ const GENERIC = {
 const memoryRow = (namespace: string): MyNamespaceEntry => ({ ...mine[0], namespace });
 // The same body with one question inbox: the page reads its open and closed questions apart.
 const QUESTION_INBOX = { ...GENERIC, inboxes: [{ ...GENERIC.inboxes[0], inbox: "questions-team" }] };
+
+// A worklist holding three open questions of one inbox, which name no text of their own.
+const question = (ref: string) => ({
+  kind: "question",
+  target_kind: "task",
+  target_key: ref,
+  agent: "bot",
+  ref,
+  revision: null,
+  state: "for_anyone",
+  label: "questions-team",
+  waiting_since: "2026-01-01T00:00:00Z",
+});
+const QUESTIONS_WAITING = {
+  ...GENERIC,
+  org: ORG,
+  namespace: NS,
+  kinds: [
+    {
+      kind: "question",
+      total: 3,
+      truncated: false,
+      reason: "An agent asked a person.",
+      settle_op: "question.answer",
+      settle_role: "writer",
+    },
+  ],
+  items: [],
+  entries: [question("t-1"), question("t-2"), question("t-3")],
+  // The inbox's open questions, which hold the text of each.
+  tasks: ["t-1", "t-2", "t-3"].map((task_id) => ({ task_id, title: `Question ${task_id}` })),
+};
 
 function stubNetwork(body: object = GENERIC): () => Map<string, number> {
   const calls = new Map<string, number>();
@@ -193,8 +226,8 @@ const BUDGET: Record<
     // Health says whether the page can add repositories; the problems banner shares the read.
     allow: { "/v1/code.repos": 1, "/v1/tracker.source.list": 1, "/v1/health": 1 },
   },
-  // The Tasks page reads the namespace's inboxes once, their counts once (the rail's "N
-  // to do · M running" and the tiles need no call of their own), and the picked inbox's
+  // The Tasks page reads the namespace's inboxes once, their counts once (the rail's open
+  // tasks by group and the tiles need no call of their own), and the picked inbox's
   // tasks once (the list's projection). The panel's reads happen on a click.
   Tasks: {
     render: () => <Tasks />,
@@ -249,6 +282,13 @@ const BUDGET: Record<
       "/v1/run.active": 1,
       "/v1/namespace.worklist": 1,
     },
+  },
+  // The questions' text is one read of their inbox, never one per row.
+  "Review queue's Other tab with questions": {
+    render: () => <OtherDecisionsPanel kinds={["question"]} />,
+    view: "admin:review_queue",
+    body: QUESTIONS_WAITING,
+    allow: { "/v1/namespace.worklist": 1, "/v1/task.list": 1 },
   },
   "Sidebar + Header (every page)": {
     render: () => (

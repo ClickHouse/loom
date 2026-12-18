@@ -165,11 +165,13 @@ def test_every_planned_read_is_inside_the_tool_bound(
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         for op, args in plan:
-            await tool.call("loom_" + op.replace(".", "_"), args, origin="host_context")
+            await tool.call(OPERATIONS_BY_NAME[op].mcp_tool_name, args, origin="host_context")
 
     # The transport is replaced here, so the bound is the one check a planned read meets.
     asyncio.run(scenario())
-    assert [name for name, _ in offline] == ["loom_" + op.replace(".", "_") for op in operations]
+    assert [name for name, _ in offline] == [
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in operations
+    ]
     for (_, sent), (_, planned) in zip(offline, plan, strict=True):
         assert {k: sent[k] for k in planned if k in sent} == planned
 
@@ -322,7 +324,7 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
     every = context.relevant({"insights.catalog", "help.search"})
     offered = tools.Tools("org", "ns", "t", "r").descriptors(every)
     assert {t["function"]["name"] for t in offered} == {
-        "loom_" + op.replace(".", "_") for op in every
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in every
     }
     for tool in offered:
         name, text = tool["function"]["name"], tool["function"]["description"]

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from pydantic import TypeAdapter, ValidationError
 
-from server.auth import aliases, authz, revocation, scim, tenancy
+from server.auth import aliases, authz, org_host, revocation, scim, tenancy
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo, AuthorizationClaims, SigningAuthority, _check_not_revoked
 from server.auth.reader_identity import resolve_reader
@@ -62,7 +62,8 @@ class AdminPermit:
         `validate` methods default to that instead, since they are those repeats."""
         if org != self._approval.scope.org or current_auth() is not self._auth:
             raise Refused()
-        await self._approval.validate(fresh=fresh)
+        # The presenter's own claims, judged on the host it calls, which only narrows them.
+        await self._approval._validate(fresh)
         if current_auth() is not self._auth:
             raise Refused()
 
@@ -204,7 +205,17 @@ class Approval:
 
     async def validate(self, *, fresh: bool = True) -> None:
         """`fresh` re-reads the registrant's grants, groups and collections, as the worker and
-        registration need; an indexed read uses the cached reads every request uses."""
+        registration need; an indexed read uses the cached reads every request uses. The
+        claims are the registrant's, so they are judged off any host, as the crawl worker
+        judges them: the host of a request that reads the source, which counts a platform
+        admin's role as `org_admin` (`AuthInfo.wielded_roles`), does not change them."""
+        unbound = org_host.bind("")  # no host org, whatever the reading request's host
+        try:
+            await self._validate(fresh)
+        finally:
+            org_host.unbind(unbound)
+
+    async def _validate(self, fresh: bool) -> None:
         scope, claims = self.scope, self.claims
         scope.check()
         if (
