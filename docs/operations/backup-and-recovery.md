@@ -966,7 +966,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   tombstone's. A delete call counts under its own agent and session. Any other removes one
   row at most, its own identity's or, failing that, one of the user's, and one of any agent
   (`*`) reads only the session it names unless that is `*` or `-`: it counts only for the
-  user's latest tombstone of the key up to it, when no other identity's shares its second.
+  user's latest tombstone of the key up to it, when no other identity's shares its second
+  and no other tombstone of the key it reads, its own identity's included, is from the
+  call's write deadline (ten minutes) and a minute before its audit row. A delete records
+  its call after it retires what was derived from the row, so an expiry may land between
+  its tombstone and that row.
   Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
   its writer did. A delete no op call made (the extraction's forget, a procedure's

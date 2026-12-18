@@ -1023,21 +1023,46 @@ def _called(
     removes one row at most: under its own agent and session, else, when those hold no
     live row, under any of the user's; and one of any agent (`*`) reads only the session
     it names, unless that is `*` or `-` (`handle_memory_delete`). It did only when `r`'s is
-    the user's latest tombstone of the key up to the call, and no other identity's shares
-    its second."""
+    the user's latest tombstone of the key up to the call, no other identity's shares its
+    second, and no other tombstone of the key the call reads, its own identity's included,
+    is one it may have written, from `_call_span` before its audit row on: a delete
+    retires what was derived from the row after its tombstone and before the row of its
+    call, so an expiry may land in between."""
     agent, session = str(r["agent"]), str(r["session_id"])
+    span = _call_span()
     for by_agent, by_session, last in calls:
         if last < at:
             continue
         if (by_agent, by_session) == (agent, session):
             return True
-        reads = by_agent != "*" or by_session in (session, "*", "-")
-        latest = not any(
-            at < t <= last or ((a, s) != (agent, session) and t == at) for a, s, t in tombs
+        wide = by_agent != "*" or by_session in ("*", "-")
+        if not wide and by_session != session:
+            continue
+        since = last - span
+        alone = not any(
+            at < t <= last
+            or ((a, s) != (agent, session) and t == at)
+            or (
+                since <= t <= last
+                and (wide or s == by_session)
+                and (a, s, t) != (agent, session, at)
+            )
+            for a, s, t in tombs
         )
-        if reads and latest:
+        if alone:
             return True
     return False
+
+
+def _call_span() -> timedelta:
+    """How long before its audit row a call may have written: its admission drew its write
+    deadline before the handler ran, and the row is built only before that deadline
+    (`post_rows`). With the clocks' margin, which holds the second a tombstone's time is
+    cut to and the wait between that check and the row's time."""
+    from server.core.write_deadline import DEADLINE_S
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+
+    return timedelta(seconds=DEADLINE_S + LEDGER_CLOCK_MARGIN_S)
 
 
 def _record_key(r: dict[str, Any]) -> tuple[str, str, str, str]:

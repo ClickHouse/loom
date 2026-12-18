@@ -4178,10 +4178,10 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     that A's is the one tombstone of the value. A `memory.clear` of the identity's user, or
     of its agent, or of any user (`*`), after a tombstone proves it, and one of another
     user, or one before the tombstone, does not. A delete call removes one row: from
-    another agent and session it proves the tombstone only when that call's own identity
-    wrote no tombstone of the key, so that the call looked under the user's other ones, and
-    the tombstone is the user's latest of the key up to the call; a call of any agent reads
-    its own session alone."""
+    another agent and session it proves the tombstone only when no other tombstone of the
+    key the call reads is one it may have written, from its write deadline before its row
+    on, its own identity's included, and the tombstone is the user's latest of the key up
+    to the call; a call of any agent reads its own session alone."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -4189,7 +4189,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     from tests.unit import clickhouse_local
 
     alpha, beta = sha256_value("alpha"), sha256_value("beta")
-    expired, removed = "2026-01-01 00:00:00", "2026-01-01 00:10:00"
+    expired, removed = "2025-12-31 23:00:00", "2026-01-01 00:10:00"
     ids = iter(str(uuid.UUID(int=i)) for i in range(1, 100))
     # The second key's removal, by the agent whose tombstones they are.
     removals = {
@@ -4222,13 +4222,23 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         at = {"tombstoned_at": removed, "user_id": "w"}
         versions.append(_version_row("n", key, next(ids), 2, beta, agent=agent, **at))
     # Under user x, agent p in session s1: P and R expired. Agent q in session s2 deleted
-    # its own P, which proves nothing of p's; its delete of R found no row of its own and
-    # looked under the user's. T, of agent k, went with a clear of agent k for any user.
+    # its own P, which proves nothing of p's, though p's expired after q's tombstone and
+    # before q's call recorded; its delete of R found no row of its own and looked under
+    # the user's. T, of agent k, went with a clear of agent k for any user.
     in_s1 = {"user_id": "x", "session_id": "s1", "tombstoned_at": expired}
-    versions.append(_version_row("n", "P", next(ids), 2, beta, agent="p", **in_s1))
+    at_call = in_s1 | {"tombstoned_at": removed}
+    versions.append(_version_row("n", "P", next(ids), 2, beta, agent="p", **at_call))
     versions.append(_version_row("n", "R", next(ids), 2, beta, agent="p", **in_s1))
     in_s2 = {"user_id": "x", "session_id": "s2", "tombstoned_at": removed}
-    versions.append(_version_row("n", "P", next(ids), 2, alpha, agent="q", **in_s2))
+    before = {"tombstoned_at": "2026-01-01 00:09:59"}
+    versions.append(_version_row("n", "P", next(ids), 2, alpha, agent="q", **in_s2 | before))
+    # Likewise a call of any agent in s1 of U, whose rows of p and j there went a second
+    # apart, proves neither; one of U2 proves p's, whatever j's in s5, which it never read.
+    versions.append(_version_row("n", "U", next(ids), 2, beta, agent="p", **at_call))
+    versions.append(_version_row("n", "U", next(ids), 2, alpha, agent="j", **in_s1 | before))
+    versions.append(_version_row("n", "U2", next(ids), 2, beta, agent="p", **at_call))
+    in_s5 = in_s1 | before | {"session_id": "s5"}
+    versions.append(_version_row("n", "U2", next(ids), 2, alpha, agent="j", **in_s5))
     t = {"user_id": "y", "tombstoned_at": removed}
     versions.append(_version_row("n", "T", next(ids), 2, beta, agent="k", **t))
     # A call removes one row. W expired under p in s1, and q in s2, which holds no W,
@@ -4273,9 +4283,11 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="W"),
         call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="V"),
         call("memory.delete", later, agent="*", user_id="x", session_id="-", memory_key="V2"),
+        call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="U"),
+        call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="U2"),
         call(
             "memory.delete",
-            "2026-01-01 00:00:01",
+            "2025-12-31 23:00:01",
             agent="m",
             user_id="x",
             session_id="sm",
@@ -4310,7 +4322,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
 
     every_a = [(agent, "A") for agent in removals]
-    others = [("c2", "Y"), ("p", "P"), ("p", "V"), ("p", "W")]
+    others = [("c2", "Y"), ("p", "P"), ("p", "U"), ("p", "V"), ("p", "W")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
