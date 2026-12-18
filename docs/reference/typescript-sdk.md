@@ -458,7 +458,10 @@ the server sent):
 - a 2xx whose body is not JSON (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
-  field, but a write was already made without it;
+  field, but a write was already made without it. The fields checked are the op's
+  `appliedFields`. For an op whose `appliedFields` names `audience`, an answer that does
+  not echo the audience the request sent, in the body or in an `X-Loom-Audience` header of
+  the transport's `headers` option, is not applied either;
 - a `baseUrl` that is not an http(s) URL, or that holds a `user:password@`, a query, a
   fragment or an `@` in its path (written `%40`), is refused when the transport is built,
   with an `input` `LoomError`, not retryable, whose message holds no part of it;

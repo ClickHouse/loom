@@ -198,6 +198,23 @@ def test_session_content_table_matches_every_registered_operation() -> None:
     assert set(names) == marked
 
 
+def test_applied_fields_table_is_the_servers_in_order() -> None:
+    # Fails when the table the client checks answers by drifts from the server's: the
+    # client would then miss a field an older server dropped, or name its fields in
+    # another order than every other SDK, which a Go map would not keep.
+    from scripts.codegen.common import applied_fields
+
+    _, client = build_sources()
+    block = client.split("var appliedFieldOperations = map[string][]appliedField{", 1)[1]
+    emitted = {
+        name: re.findall(r'\{"([^"]+)", "([^"]*)"\}', pairs)
+        for name, pairs in re.findall(
+            r'^\s*"([^"]+)":\s*\{(.*)\},$', block.split("\n}", 1)[0], re.M
+        )
+    }
+    assert emitted == {name: list(fields.items()) for name, fields in applied_fields().items()}
+
+
 def test_check_reports_stale_client_without_rewriting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

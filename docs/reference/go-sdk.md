@@ -120,6 +120,16 @@ The SDK automatically retries selected transient errors. For an HTTP error, use 
 
 An operation request that got no answer while the caller's context is live returns `*loom.Error` with `Status` 0 and `Code` `NETWORK`, and `errors.As` also reaches the HTTP client's `*url.Error`. Both name the request address by scheme, host, port, and path, without user information, query, or fragment. A host name with a character outside ASCII is named in its ASCII (`xn--`) form, the name the client connects to. `<server-url>` stands for an address that cannot be shown that way. A call that fails because a session renewal got no answer returns `*loom.Error` with `Code` `AUTH_UNAVAILABLE`, and the `*url.Error` under it names the renewal endpoint the same way.
 
+A 2xx answer that shows the server did not apply a request field the operation checks returns `*loom.Error` with `Code` `loom.CodeNotApplied` (`NOT_APPLIED`), `Category` `dependency`, the HTTP status and `RequestID`. A server a release behind answers a call whose field it does not know without that field: it names the field in `ignored_args`, or answers without the field only a server that applied it sends. `Fields` names the fields, in the order the operation lists them. `Stored` is true when a write was stored without them, so another call writes it again, and `Retryable` is true only when nothing was stored. For an operation whose checked fields include `audience`, an answer that does not echo the audience the request sent, in the body or in an `X-Loom-Audience` request header, is not applied either.
+
+```go
+_, err := client.Erasure.List(ctx, loom.WithInput(loom.ErasureListInput{PersonEmail: loom.Ptr("ada@example.com")}))
+var e *loom.Error
+if errors.As(err, &e) && e.Code == loom.CodeNotApplied {
+	log.Printf("not applied: %v (stored: %v)", e.Fields, e.Stored)
+}
+```
+
 The default policy permits three ordinary attempts, with jittered backoff starting at 100 ms and capped at 5 seconds. Ordinary retry waits and HTTP 429 waits have separate 15-second total budgets. A 429 does not consume an ordinary attempt. Each 429 wait is at most 5 seconds. These budgets exclude request execution time; a context deadline bounds the whole call.
 
 Failed connections can be retried before a request is sent. After an ambiguous failure, automatic retries are limited to replayable writes such as `Set`. Each such call generates one idempotency key and reuses its body and request ID across attempts. Reads and append operations are not resent after an ambiguous failure by default. `RetryTimeoutAlways` explicitly permits these resends and can duplicate writes.

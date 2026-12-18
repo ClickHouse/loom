@@ -434,6 +434,11 @@ func (c *clientTransport) postOnce(
 		// Most often a proxy's page. The call may have run, so it is not retryable.
 		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
+	// A nil *Error is never returned as an error: that error would not be nil.
+	if e := notApplied(op, body, raw, req.Header); e != nil {
+		e.Status, e.RequestID = resp.StatusCode, requestID
+		return e
+	}
 	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, attempts.sent-1))
 	return nil
 }

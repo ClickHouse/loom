@@ -59,7 +59,13 @@ type Error struct {
 	// RetryAfter is how long to wait before resending; zero when the server named no wait.
 	RetryAfter time.Duration
 	// RequestID is the server's X-Request-Id; quote it in a bug report.
-	RequestID      string
+	RequestID string
+	// Fields names the request fields a CodeNotApplied answer shows were not applied, in
+	// the order the operation lists them; nil for every other code.
+	Fields []string
+	// Stored is true when a CodeNotApplied write was stored without Fields: sending it
+	// again writes it again.
+	Stored         bool
 	cause          error
 	retryHint      *time.Duration
 	retryableNamed bool

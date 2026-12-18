@@ -565,3 +565,79 @@ func TestWithRunSharesTheParentsPacingState(t *testing.T) {
 		t.Errorf("the parent's reading of memory.get = %+v", rate)
 	}
 }
+
+// TestAnOlderServerThatDroppedASentFieldIsNotApplied answers as a server a release behind
+// does: it names a field it does not know in ignored_args, or answers without the proof.
+func TestAnOlderServerThatDroppedASentFieldIsNotApplied(t *testing.T) {
+	srv, rec := fakeServer(t, 200, `{"rows":[],"ignored_args":["person_email"]}`, nil)
+	_, err := newClient(srv).Erasure.List(context.Background(),
+		WithInput(ErasureListInput{PersonEmail: Ptr("ada@example.com")}))
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("err = %v, want *Error", err)
+	}
+	want := Error{
+		Op: "erasure.list", Status: 200, Code: CodeNotApplied, Category: CategoryDependency, Retryable: true,
+		RequestID: rec.header.Get("X-Request-Id"), Fields: []string{"person_email"},
+		Message: "erasure.list: this server does not support person_email; it answered without it",
+	}
+	if e.Op != want.Op || e.Status != want.Status || e.Code != want.Code || e.Category != want.Category ||
+		e.Retryable != want.Retryable || e.RequestID != want.RequestID || e.Message != want.Message ||
+		e.Stored || !reflect.DeepEqual(e.Fields, want.Fields) {
+		t.Fatalf("error = %+v, want %+v", *e, want)
+	}
+
+	srv, _ = fakeServer(t, 200, `{"deleted":true,"chunks_tombstoned":1,"ignored_args":["expected_revision"]}`, nil)
+	_, err = newClient(srv).Knowledge.Delete(context.Background(), "https://example.com/a",
+		WithInput(KnowledgeDeleteInput{ExpectedRevision: Some[int64](6)}))
+	if !errors.As(err, &e) || e.Code != CodeNotApplied || !e.Stored || e.Retryable ||
+		!reflect.DeepEqual(e.Fields, []string{"expected_revision"}) {
+		t.Fatalf("err = %v, want a stored NOT_APPLIED naming expected_revision", err)
+	}
+}
+
+// TestAnAppliedAnswerReturnsANilError returns an untyped nil, never a nil *Error, for an
+// answer that applied the sent field and for one whose ignored_args names a field the
+// call did not send.
+func TestAnAppliedAnswerReturnsANilError(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		in         ErasureListInput
+	}{
+		{"applied", `{"rows":[]}`, ErasureListInput{PersonEmail: Ptr("ada@example.com")}},
+		{"not sent", `{"rows":[],"ignored_args":["person_email"]}`, ErasureListInput{Status: Some("done")}},
+	} {
+		srv, _ := fakeServer(t, 200, tc.body, nil)
+		out, err := newClient(srv).Erasure.List(context.Background(), WithInput(tc.in))
+		if err != nil || out == nil {
+			t.Fatalf("%s: out = %v, err = %v, want an answer and a nil error", tc.name, out, err)
+		}
+	}
+	srv, _ := fakeServer(t, 200, `{"deleted":true,"chunks_tombstoned":1,"outcome":"deleted","revision":7}`, nil)
+	out, err := newClient(srv).Knowledge.Delete(context.Background(), "https://example.com/a",
+		WithInput(KnowledgeDeleteInput{ExpectedRevision: Some[int64](6)}))
+	if err != nil || out == nil || !out.Deleted {
+		t.Fatalf("out = %v, err = %v, want the applied answer", out, err)
+	}
+}
+
+func TestTheAudienceHeaderCountsInAnyCase(t *testing.T) {
+	header := http.Header{"x-LOOM-audience": {"group:g1"}}
+	if !audienceSent(header) || audienceSent(http.Header{"X-Loom-Audience": {" "}}) || audienceSent(nil) {
+		t.Fatal("the audience header is read by its name in any case, and only when it is not blank")
+	}
+	request := []byte(`{"query":"q"}`)
+	if e := notApplied("memory.search", request, []byte(`{"results":[]}`), header); e != nil {
+		t.Fatalf("memory.search names no audience in its row, so it is not checked: %v", e)
+	}
+	kept := appliedFieldOperations["memory.search"]
+	appliedFieldOperations["memory.search"] = []appliedField{{"audience", "audience"}}
+	t.Cleanup(func() { appliedFieldOperations["memory.search"] = kept })
+	e := notApplied("memory.search", request, []byte(`{"results":[]}`), header)
+	if e == nil || !reflect.DeepEqual(e.Fields, []string{"audience"}) || e.Stored {
+		t.Fatalf("error = %+v, want audience not applied on a read", e)
+	}
+	if e := notApplied("memory.search", request, []byte(`{"results":[],"audience":["group:g1"]}`), header); e != nil {
+		t.Fatalf("an echoed audience was applied: %v", e)
+	}
+}

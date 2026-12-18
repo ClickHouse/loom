@@ -624,7 +624,10 @@ whose body has neither, or one the SDK raised itself:
 - a 2xx whose body is not a JSON object (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
-  field, but a write was already made without it;
+  field, but a write was already made without it. The fields checked are the op's row of
+  `loom.ops.APPLIED_FIELDS`. For an op whose row names `audience`, an answer that does not
+  echo the audience the request sent, in the body or in an `X-Loom-Audience` header the
+  request carried (from `extra_headers` or the `before_post` hook), is not applied either;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable. So is one that holds an `@`, or
   `%40` in its host part, where it would read as an `@`, with the message

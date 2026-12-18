@@ -99,8 +99,10 @@
 //! one call. The `*_with_options` methods return [`CallResult`] or [`CallFailure`].
 //! Both carry final-attempt metadata; validation failures have no attempt metadata.
 //! The original methods return their typed response and [`Error`].
-//! [`CallMetadata::degraded`] and [`CallMetadata::ignored_args`] hold the notes of a
-//! successful op answer, whether or not its output type declares them.
+//! [`CallMetadata::degraded`] and [`CallMetadata::ignored_args`] hold the notes of an
+//! op answer, whether or not its output type declares them. An answer that shows the
+//! server did not apply a request field the operation checks fails with
+//! [`Error::NotApplied`], and its [`CallFailure`] metadata keeps the notes.
 //!
 //! ```
 //! use clickhouse_loom::{CallFailure, CallOptions, Client, RetryPolicy};
@@ -117,10 +119,34 @@
 //! for note in &result.metadata.degraded {
 //!     println!("degraded: {note}");
 //! }
-//! if !result.metadata.ignored_args.is_empty() {
-//!     println!("not applied: {}", result.metadata.ignored_args.join(", "));
-//! }
 //! # Ok(())
+//! # }
+//! ```
+//!
+//! # Fields a server did not apply
+//!
+//! A server a release behind answers a call whose field it does not know without that
+//! field. For the request fields each operation checks (a filter, a guard, a
+//! read-back switch), the client then returns [`Error::NotApplied`] in place of the
+//! answer: `fields` names them, and `stored` is true when a write was stored without
+//! them, so sending it again writes it again. It is retryable only when nothing was
+//! stored.
+//!
+//! ```
+//! use clickhouse_loom::{CallOptions, Client, Error};
+//! use serde_json::{json, Value};
+//!
+//! # async fn example(client: Client) {
+//! let request = json!({"person_email": "ada@example.com"});
+//! match client.call::<Value>("erasure.list", &request, CallOptions::default()).await {
+//!     Ok(result) => println!("{}", result.data),
+//!     Err(failure) => match &failure.error {
+//!         Error::NotApplied { fields, stored, .. } => {
+//!             println!("not applied: {} (stored: {stored})", fields.join(", "));
+//!         }
+//!         other => println!("{other}"),
+//!     },
+//! }
 //! # }
 //! ```
 //!
@@ -304,6 +330,7 @@ mod knowledge_files;
 mod knowledge_path;
 mod machine;
 mod models;
+mod not_applied;
 mod operations;
 mod retry;
 mod routes;

@@ -1235,6 +1235,8 @@ class Transport:
                 op_path.rsplit("/", 1)[-1],
                 payload,
                 result.data,
+                # What httpx sent: the client's headers, `extra_headers` and the hook's.
+                headers=resp.request.headers,
                 request_id=echoed,
                 status=result.status,
             )

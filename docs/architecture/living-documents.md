@@ -712,11 +712,12 @@ stores the document without one.
 The SDKs tell such an answer by the field only a build that applied the guard sends.
 `server/operations/applied_fields.py` names, per op, the request fields a client checks
 and each one's proof field (`outcome`; `outcomes` for a field of each bulk entry, which no
-`ignored_args` names); the SDK generators copy it into `loom.ops.APPLIED_FIELDS` and each
-TypeScript `OpSpec.appliedFields`, and the Python and TypeScript transports check every
-2xx answer against it. A guarded write answered without its proof, or with the field in
-`ignored_args`, raises `OlderReplicaError`; the write was stored, so the caller reads the
-document back instead of sending it again.
+`ignored_args` names); the SDK generators copy it into each generated SDK's op table, and
+the Python, TypeScript, Ruby, Rust and Go transports check every 2xx answer against it. A
+guarded write answered without its proof, or with the field in `ignored_args`, raises
+`OlderReplicaError` in Python and TypeScript and the not-applied error with `stored` set
+in Ruby, Rust and Go; the write was stored, so the caller reads the document back instead
+of sending it again.
 
 ### Cost
 
