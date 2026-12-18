@@ -6,7 +6,7 @@ rows."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
@@ -14,6 +14,7 @@ from server.core import write_deadline
 from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
 from server.core.repo_base import _CHClient, _default_client
+from server.observability.budget import SPEND_SINCE_SQL
 
 # The roll-up's grain and state columns, and the same
 # aggregation as the refreshable view's SELECT, for the live tail.
@@ -65,7 +66,8 @@ _ENTRY_TYPE = (
 MODEL_ENTRY_SQL: Final = (
     "if(empty(cost_by_model), "
     "[CAST(tuple(toString(model), 'llm', toUInt32(llm_calls), toUInt64(input_tokens), "
-    "toUInt64(0), toUInt64(0), toUInt64(output_tokens), upstream_cost_usd, toUInt32(0)), "
+    "toUInt64(0), toUInt64(0), toUInt64(output_tokens), upstream_cost_usd, "
+    "toUInt32(unpriced_calls)), "
     f"'{_ENTRY_TYPE}')], CAST(cost_by_model, 'Array({_ENTRY_TYPE})'))"
 )
 
@@ -128,6 +130,17 @@ def summary_where(
     return where, params
 
 
+def _select_dims(dims: Iterable[str], *, ts: str = "ts") -> str:
+    """`dims` as a SELECT list, `day` read as the date of `ts`."""
+    return ", ".join(f"toDate({ts}) AS day" if d == "day" else d for d in dims)
+
+
+def _unpriced(include_marked: bool) -> str:
+    """The rows of an op that called a model with no price: a marked op's only with
+    `include_marked`, since a marked op's model goes to a platform admin alone."""
+    return "unpriced_calls > 0" + ("" if include_marked else " AND mirror_marked = 0")
+
+
 async def summary_rows(
     where: str,
     params: dict[str, Any],
@@ -155,12 +168,7 @@ async def summary_rows(
         return list(await ch.query_all(sql, params=params))
     group_by_sql = ", ".join(dims)
     # per-event rows: plain sum/count/quantiles; `day = toDate(ts)` keeps day grouping
-    select_dims_scan = ", ".join(
-        "toDate(ts) AS day"
-        if d == "day"
-        else ("traffic_class AS traffic_class" if d == "traffic_class" else d)
-        for d in dims
-    )
+    select_dims_scan = _select_dims(dims)
     base_select = (
         "sum(upstream_cost_usd)                          AS cost_usd, "
         "sum(toUInt64(input_tokens) + toUInt64(output_tokens)) AS tokens, "
@@ -168,7 +176,8 @@ async def summary_rows(
         "count()                                         AS ops, "
         "countIf(mirror_marked = 0 AND success = false) AS errors, "
         "quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q, "
-        "sum(toUInt64(response_tokens))                  AS response_tokens"
+        "sum(toUInt64(response_tokens))                  AS response_tokens, "
+        "countIf(unpriced_calls > 0)                    AS unpriced_ops"
         + (", " + CACHE_SELECT if include_cache else "")
     )
     sql = f"""
@@ -192,10 +201,11 @@ def _model_scan_sql(
     """The summary grouped by `dims`, `model` among them, one row per model an op called
     (`MODEL_ENTRY_SQL`): `cost_usd`, `tokens` and `embed_tokens` are that model's own;
     `ops`, `errors` and latency are of the ops that called it, so an op of two models
-    counts in both rows. `primary_ops` and `primary_errors` count each op once, under its
-    first entry, the costliest; `response_tokens` and the cache columns count each op's
-    there too."""
-    inner_dims = ", ".join("toDate(ts) AS day" if d == "day" else d for d in dims if d != "model")
+    counts in both rows; `unpriced_ops` are the ops whose calls of that model had no price.
+    `primary_ops`, `primary_errors` and `primary_unpriced_ops` count each op once, under
+    its first entry, the costliest; `response_tokens` and the cache columns count each
+    op's there too."""
+    inner_dims = _select_dims(d for d in dims if d != "model")
     outer_dims = ", ".join("tupleElement(e, 'model') AS model" if d == "model" else d for d in dims)
     selected = (
         f"{outer_dims}, "
@@ -208,16 +218,19 @@ def _model_scan_sql(
         "count() AS ops, "
         "countIf(mirror_marked = 0 AND success = false) AS errors, "
         "quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q, "
+        "countIf(tupleElement(e, 'unpriced') > 0) AS unpriced_ops, "
         "countIf(idx = 1) AS primary_ops, "
         "countIf(idx = 1 AND mirror_marked = 0 AND success = false) AS primary_errors, "
-        "sumIf(toUInt64(response_tokens), idx = 1) AS response_tokens"
+        "sumIf(toUInt64(response_tokens), idx = 1) AS response_tokens, "
+        "countIf(idx = 1 AND unpriced_calls > 0) AS primary_unpriced_ops"
         + (", " + _cache_select("mirror_marked = 0 AND idx = 1") if include_cache else "")
     )
     return f"""
         SELECT {selected}
         FROM (
             SELECT {inner_dims + ", " if inner_dims else ""}latency_ms, success, mirror_marked,
-                   embedding_tokens, response_tokens, empty(cost_by_model) AS legacy,
+                   embedding_tokens, response_tokens, unpriced_calls,
+                   empty(cost_by_model) AS legacy,
                    {MODEL_ENTRY_SQL} AS entries{", args" if include_cache else ""}
             FROM {ALL_EVENTS}
             WHERE org = {{org:String}}
@@ -367,6 +380,38 @@ def _rollup_summary_sql(where: str, *, dims: Sequence[str], include_marked: bool
     """
 
 
+async def unpriced_counts(
+    where: str,
+    params: dict[str, Any],
+    *,
+    dims: Sequence[str],
+    include_marked: bool,
+    ch: _CHClient | None = None,
+) -> dict[tuple[Any, ...], int]:
+    """The ops that called a model with no price, by the roll-up path's `dims` (`day` =
+    toDate(ts)), keyed by their values in `dims` order: the roll-up keeps no such count.
+    Marked ops count only with `include_marked`. No LIMIT: the roll-up keeps its top
+    `SUMMARY_LIMIT` groups by ops, which a cut here by any other order would miss, and
+    the answer holds one row per group of the window at most. `unpriced_calls_idx` skips
+    the granules without an unpriced call, so the statement reads the window's rows only
+    where most ops call a model the table lacks."""
+    ch = ch or _default_client()
+    select_dims = _select_dims(dims)
+    rows = await ch.query_all(
+        f"""
+        SELECT {select_dims + (", " if select_dims else "")}count() AS unpriced_ops
+        FROM {ALL_EVENTS}
+        WHERE org = {{org:String}}
+          AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+          AND {_unpriced(include_marked)}
+          {where}
+        {("GROUP BY " + ", ".join(dims)) if dims else ""}
+        """,
+        params=params,
+    )
+    return {tuple(r[d] for d in dims): int(r["unpriced_ops"]) for r in rows}
+
+
 async def ask_cache_totals(
     where: str, params: dict[str, Any], *, ch: _CHClient | None = None
 ) -> tuple[int, float]:
@@ -390,6 +435,10 @@ async def ask_cache_totals(
     return int(rows[0].get("cache_hits") or 0), float(rows[0].get("cache_saved_usd") or 0.0)
 
 
+# The org-wide budget's window, the last 24 hours; a cap's is `budget.spend_sql`'s.
+_DAY_WINDOW: Final = "ts > now() - INTERVAL 1 DAY"
+
+
 async def org_spend_24h(
     org: str, scope_where: str, scope_params: dict[str, Any], *, ch: _CHClient | None = None
 ) -> tuple[float, int]:
@@ -402,12 +451,50 @@ async def org_spend_24h(
         FROM {ALL_EVENTS}
         WHERE org = {{org:String}}
           AND upstream_cost_usd > 0
-          AND ts > now() - INTERVAL 1 DAY
+          AND {_DAY_WINDOW}
           {scope_where}
         """,
         params={"org": org, **scope_params},
     )
     return float((row or {}).get("spent") or 0.0), int((row or {}).get("ns_count") or 0)
+
+
+async def unpriced_ops_24h(
+    org: str,
+    *,
+    namespace: str | None,
+    user_id: str | None = None,
+    scope_where: str = "",
+    scope_params: dict[str, Any] | None = None,
+    include_marked: bool,
+    ch: _CHClient | None = None,
+) -> int:
+    """The ops that called a model with no price, in the window and scope of the spend
+    `cost.budget_status` reports: the namespace's, or its `user_id`'s, over a cap's window
+    (the current hour and the 24 before it, as `budget.spend_sql` reads), else the
+    caller's scope of the org (`scope_where`) over the last 24 hours, as `org_spend_24h`
+    reads. Marked ops count only with `include_marked`."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    if namespace:
+        window, where = f"ts >= {SPEND_SINCE_SQL}", " AND namespace = {ns:String}"
+        params["ns"] = namespace
+        if user_id:
+            where += " AND user_id = {uid:String}"
+            params["uid"] = user_id
+    else:
+        window, where = _DAY_WINDOW, scope_where
+        params.update(scope_params or {})
+    row = await ch.query_one(
+        f"""
+        SELECT count() AS unpriced_ops
+        FROM {ALL_EVENTS}
+        WHERE org = {{org:String}} AND {window} AND {_unpriced(include_marked)}
+          {where}
+        """,
+        params=params,
+    )
+    return int((row or {}).get("unpriced_ops") or 0)
 
 
 async def insert_turn_usage(rows: list[list[Any]], *, ch: Any = None) -> None:
@@ -473,7 +560,7 @@ async def agent_summary_rows(
     if consumer is not None:
         where += " AND consumer = {consumer:String}"
         params["consumer"] = consumer
-    select_dims = ", ".join("toDate(turn_at) AS day" if d == "day" else d for d in dims)
+    select_dims = _select_dims(dims, ts="turn_at")
     group_by = ", ".join(dims)
     sql = f"""
         SELECT {select_dims + (", " if select_dims else "")}

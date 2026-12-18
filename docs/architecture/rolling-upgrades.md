@@ -10137,6 +10137,18 @@ in ClickHouse as before.
      `tests/unit/test_new_namespace_names.py` checks N's side; the mixed-version gate does
      not check this rule.
 
+493. **N counts unpriced model calls** (no migration: `unpriced_calls` and the `unpriced`
+     element of `cost_by_model` come from rule 469): N fills both on a ledger row for each
+     model call the price table has no entry for, and N's `cost.summary` answers
+     `unpriced_ops` and `total_unpriced_ops`, and its `cost.budget_status` answers
+     `partial` and `unpriced_ops`. N-1 writes 0 in both, so while both builds serve, and
+     over every window that holds an N-1 row afterwards, N's counts and `partial` cover
+     only N's rows. N-1's answers lack the new fields; N's dashboard reads a missing field
+     as absent and shows the spend as before. A rollback leaves the counts N wrote, which
+     N-1 never reads. `tests/unit/test_cost_summary_model_entries.py` and
+     `tests/unit/test_cost_budget_status.py` check N's side; the mixed-version gate checks
+     both builds' answers (`cost_by_model_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -10228,9 +10240,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   knows the fields keeps them (`decision_schema_across`, rule 287);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
-  `cost_by_model` into one row per model whose costs sum to the op's, counting the op
-  once in `total_ops`; the base build reads that row as one op of the same cost
-  (`cost_by_model_across`, rule 469);
+  `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
+  which called an unpriced model, once in `total_ops` and once in `total_unpriced_ops`;
+  the base build reads that row as one op of the same cost. This build answers the
+  namespace's `cost.budget_status` as `partial`, and the base build answers it without
+  the field (`cost_by_model_across`, rules 469 and 493);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

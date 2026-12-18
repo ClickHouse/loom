@@ -1289,6 +1289,11 @@ export interface BudgetStatus {
   over_cap: boolean;
   pct_of_cap: number | null;
   namespaces_with_spend?: number;
+  // An op in the window called a model with no price: the spend is a lower bound. Absent from
+  // a server that does not count unpriced calls.
+  partial?: boolean;
+  // Those ops; null when user spend is withheld.
+  unpriced_ops?: number | null;
 }
 
 /** Current 24h LLM spend vs the effective daily cap for a namespace.

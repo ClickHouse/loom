@@ -2458,7 +2458,10 @@ class Scenario:
     def cost_by_model_across(self) -> None:
         """A ledger row each build wrote reads in N's model breakdown, and a row that
         carries `cost_by_model` reads in both builds' breakdowns. The fake providers
-        report no usage, so the row with two models is inserted as N's writer stores it."""
+        report no usage, so the row with two models is inserted as N's writer stores it,
+        one of them unpriced: N counts the op in `total_unpriced_ops` and answers its
+        namespace's budget as `partial`, and N-1's budget answer has no `partial`, which
+        the dashboard reads as absent."""
         today = datetime.now(UTC).date()
 
         def by_model(reader: str, agent: str) -> dict[str, Any]:
@@ -2495,25 +2498,48 @@ class Scenario:
             self.ch_port,
             "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
             "operation, request_id, latency_ms, success, kind, model, llm_calls, input_tokens, "
-            "output_tokens, embedding_tokens, upstream_cost_usd, cost_by_model) VALUES "
-            "(now64(3), {org:String}, 'mixed', {agent:String}, '-', '-', 'memory.ask', "
-            "{request:String}, 10, true, 'request', 'model-large', 2, 1300, 120, 2000, 0.03, "
+            "output_tokens, embedding_tokens, upstream_cost_usd, unpriced_calls, cost_by_model) "
+            "VALUES (now64(3), {org:String}, 'mixed', {agent:String}, '-', '-', 'memory.ask', "
+            "{request:String}, 10, true, 'request', 'model-large', 3, 1700, 160, 2000, 0.03, 1, "
             "[('model-large', 'llm', 1, 900, 0, 0, 80, 0.024, 0), "
             "('embed-small', 'embedding', 1, 2000, 0, 0, 0, 0.004, 0), "
-            "('model-small', 'llm', 1, 400, 0, 0, 40, 0.002, 0)])",
+            "('model-small', 'llm', 1, 400, 0, 0, 40, 0.002, 0), "
+            "('model-unlisted', 'llm', 1, 400, 0, 0, 40, 0, 1)])",
             {"org": self.org, "agent": agent, "request": uuid.uuid4().hex},
         )
         out = by_model("N", agent)
         costs = {r["model"]: round(r["cost_usd"], 6) for r in out["rows"]}
+        unpriced = {r["model"] for r in out["rows"] if r.get("unpriced_ops")}
         self.check(
-            costs == {"model-large": 0.024, "embed-small": 0.004, "model-small": 0.002}
+            costs
+            == {
+                "model-large": 0.024,
+                "embed-small": 0.004,
+                "model-small": 0.002,
+                "model-unlisted": 0,
+            }
             and out["total_ops"] == 1,
-            f"N splits a row of three models into one row each, the op counted once ({costs})",
+            f"N splits a row of four models into one row each, the op counted once ({costs})",
+        )
+        self.check(
+            unpriced == {"model-unlisted"} and out.get("total_unpriced_ops") == 1,
+            f"N counts the op once as unpriced, under the model with no price ({out['rows']})",
         )
         out = by_model("N-1", agent)
         self.check(
             out["total_ops"] == 1 and round(out["total_cost_usd"], 6) == 0.03,
-            f"N-1 reads the row of three models as one op of its whole cost ({out['rows']})",
+            f"N-1 reads the row of four models as one op of its whole cost ({out['rows']})",
+        )
+        status = {"org": self.org, "namespace": "mixed"}
+        new_status = self.call("N", "cost.budget_status", status)
+        self.check(
+            new_status.get("partial") is True and (new_status.get("unpriced_ops") or 0) >= 1,
+            f"N answers the namespace's budget as partial ({new_status})",
+        )
+        old_status = self.call("N-1", "cost.budget_status", status)
+        self.check(
+            "partial" not in old_status and "over_cap" in old_status,
+            f"N-1 answers the budget without partial, read as absent ({old_status})",
         )
 
     def newer_ledger_warns(self) -> None:

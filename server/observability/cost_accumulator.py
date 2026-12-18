@@ -380,7 +380,9 @@ class _Accumulator:
     # the provider's cache and tokens written to it. Both are subsets of `llm_input_tokens`.
     llm_cache_read_tokens: int = 0
     llm_cache_write_tokens: int = 0
-    # Model calls of a model the price table has no entry for.
+    # Model calls the price table has no entry for under the call's protocol (`is_priced_for`).
+    # `cost_usd` holds $0 for such a call, or the other protocol's rate for a model the
+    # table prices only for that one.
     unpriced_calls: int = 0
     # Per-LLM-model [calls, input, output, cost, cache_read, cache_write, unpriced] in
     # first-call order, so the event row can name the model that carried the op
@@ -488,20 +490,28 @@ class _Accumulator:
         if tokens <= 0:
             return
         cost = embed_cost_usd(model, tokens)
+        unpriced = not is_priced_for(model, embedding=True)
         self.embed_tokens += tokens
         self.cost_usd += cost
+        self.unpriced_calls += unpriced
         tally = self.embed_by_model.setdefault(model or "", [0, 0, 0.0, 0])
         tally[0] += 1
         tally[1] += tokens
         tally[2] += cost
+        tally[3] += unpriced
 
     def add_charge(self, model: str, cost_usd: float) -> None:
-        """One call of `model` at a set price, with no tokens (`report_charge`)."""
+        """One call of `model` at a set price, with no tokens (`report_charge`). On a model
+        the table lacks it counts as unpriced even with a dollar figure: that figure is the
+        caller's reserve, not a price, and `cost_estimated` marks it."""
+        unpriced = not is_priced_for(model, embedding=False)
         self.cost_usd += cost_usd
         self.llm_calls += 1
+        self.unpriced_calls += unpriced
         tally = self.by_model.setdefault(model or "", [0, 0, 0, 0.0, 0, 0, 0])
         tally[0] += 1
         tally[3] += cost_usd
+        tally[6] += unpriced
 
     def add_llm(
         self,
@@ -539,8 +549,10 @@ class _Accumulator:
             cache_creation_5m_tokens=cache_write_5m,
             cache_creation_1h_tokens=cache_write_1h,
         )
+        unpriced = not is_priced_for(model, embedding=False)
         self.cost_usd += cost
         self.llm_calls += 1
+        self.unpriced_calls += unpriced
         tally = self.by_model.setdefault(model or "", [0, 0, 0, 0.0, 0, 0, 0])
         tally[0] += 1
         tally[1] += total_in
@@ -548,6 +560,7 @@ class _Accumulator:
         tally[3] += cost
         tally[4] += cache_read
         tally[5] += cache_write_5m + cache_write_1h
+        tally[6] += unpriced
 
 
 _current: contextvars.ContextVar[_Accumulator | None] = contextvars.ContextVar(

@@ -16,7 +16,7 @@ from server.auth.jwt import AuthInfo
 from server.core import ch as ch_module
 from server.core.ch import CHClient
 from server.core.ch_writes import async_insert_settings
-from server.insights.api.models_cost import CostSummaryInput
+from server.insights.api.models_cost import BudgetStatusInput, CostSummaryInput
 from server.insights.app import cost as handlers
 from server.insights.store import cost
 from server.observability.budget import budget_snapshot
@@ -78,6 +78,7 @@ class CostWorld:
             "upstream_cost_usd": 2,
             "latency_ms": 999999,
             "model": "private",
+            "unpriced_calls": 1,
             "args": {"out_llm_cache_hits": "99", "out_llm_cache_saved_usd": "77"},
         }
         only_marked = {
@@ -289,3 +290,36 @@ async def test_marked_only_totals_have_no_latency_or_cache_samples(
     snapshot = await budget_snapshot(world.org, "notes", for_status=True)
     assert snapshot.spent == 5.25
     assert await cost.org_spend_24h(world.org, "", {}, ch=world.reader) == (10.25, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", [False, True])
+async def test_a_marked_requests_unpriced_count_goes_to_a_platform_admin_alone(
+    world: CostWorld, monkeypatch: pytest.MonkeyPatch, operator: bool
+) -> None:
+    """A namespace-day total and the budget fold a marked request's ops and spend in for
+    every reader, but its unpriced count derives from its model, which goes to a platform
+    admin alone."""
+    await world.insert()
+    await world.fold()
+    if operator:
+        auth = AuthInfo(
+            subject="operator",
+            org=world.org,
+            namespaces=("notes",),
+            roles=(Role.PLATFORM_ADMIN,),
+            is_service_account=False,
+        )
+        monkeypatch.setattr(context, "current_auth", lambda: auth)
+    out = await world.summary(monkeypatch, group_by=["namespace", "day"])
+    assert out.total_ops == 4 and out.total_unpriced_ops == (2 if operator else 0)
+    monkeypatch.setattr(ch_module, "get_client", lambda: world.reader)
+    status = await handlers.handle_budget_status(
+        BudgetStatusInput(org=world.org, namespace="notes")
+    )
+    assert status.spent_24h_usd == 5.25
+    assert (status.partial, status.unpriced_ops) == ((True, 2) if operator else (False, 0))
+    org_wide = await cost.unpriced_ops_24h(
+        world.org, namespace=None, include_marked=operator, ch=world.reader
+    )
+    assert org_wide == (3 if operator else 0)

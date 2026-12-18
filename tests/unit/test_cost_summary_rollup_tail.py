@@ -1,7 +1,8 @@
 """Cost.summary reads the once-a-minute roll-up for the window plus the live
 tail of agent_events the roll-up has not folded, in one statement, so a
-readout is exact at any instant. CH-free: a fake client records the statement
-and answers with merged rows."""
+readout is exact at any instant, and the ops with an unpriced model call, which
+the roll-up does not keep, in one more beside it. CH-free: a fake client records
+the statements and answers with merged rows."""
 
 from __future__ import annotations
 
@@ -39,20 +40,24 @@ def _mark(month: date, mark: datetime, since: datetime = T) -> dict[str, Any]:
 
 
 class _CH:
-    """Answers the marks read with `marks` and the summary with `rows` plus the
-    sentinels its scan saw: `scanned`, one list per attempt (the last repeats)."""
+    """Answers the marks read with `marks`, the summary with `rows` plus the
+    sentinels its scan saw (`scanned`, one list per attempt, the last repeats), and
+    the unpriced ops with `unpriced`. `peak` is the most statements in flight at once."""
 
     def __init__(
         self,
         rows: list[dict[str, Any]],
         marks: list[tuple[date, datetime, datetime]] | None = None,
         scanned: list[list[dict[str, Any]]] | None = None,
+        unpriced: list[dict[str, Any]] | None = None,
     ) -> None:
         self.rows = [{"is_mark": False, **r} for r in rows]
+        self.unpriced = unpriced or []
         self.marks = marks if marks is not None else [(THIS_MONTH, MARK, T)]
         self.scanned = scanned or [[_mark(d, m, t) for d, m, t in self.marks]]
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.mark_reads = 0
+        self.in_flight = self.peak = 0
 
     def rollup_calls(self) -> list[str]:
         return [sql for sql, _ in self.calls if "agent_cost_rollup_daily" in sql]
@@ -63,6 +68,12 @@ class _CH:
 
     async def query_all(self, sql, params=None):
         self.calls.append((" ".join(sql.split()), dict(params or {})))
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        await asyncio.sleep(0)  # the other statements of the read start meanwhile
+        self.in_flight -= 1
+        if "count() AS unpriced_ops" in sql:
+            return self.unpriced
         if "agent_cost_rollup_daily" not in sql:
             return self.rows
         attempt = min(len(self.rollup_calls()) - 1, len(self.scanned) - 1)
@@ -163,6 +174,7 @@ def test_process_dimensions_scan_events_and_name_the_writer(monkeypatch) -> None
                 "ops": 5,
                 "errors": 0,
                 "lat_q": [1.0, 2.0, 3.0],
+                "unpriced_ops": 0,
             },
             {
                 "instance_label": "iso:w6m1:7864",
@@ -173,6 +185,7 @@ def test_process_dimensions_scan_events_and_name_the_writer(monkeypatch) -> None
                 "ops": 1949,
                 "errors": 0,
                 "lat_q": [1.0, 2.0, 3.0],
+                "unpriced_ops": 2,
             },
         ]
     )
@@ -182,6 +195,8 @@ def test_process_dimensions_scan_events_and_name_the_writer(monkeypatch) -> None
     assert "GROUP BY instance_label, build_commit HAVING ops > 0 ORDER BY" in sql
     assert [r.instance_label for r in out.rows] == ["deploy:web:blue", "iso:w6m1:7864"]
     assert out.rows[0].build_commit == "f679c4076" and out.total_cost_usd == 40.2
+    # The scan counts the unpriced ops itself: no other statement runs.
+    assert len(ch.calls) == 1 and out.total_unpriced_ops == 2
 
     ch2 = _CH([])
     _run(monkeypatch, ch2, instance_label="deploy:web:blue")
@@ -223,3 +238,66 @@ def test_the_limit_counts_data_rows_only(monkeypatch) -> None:
     ch = _CH(rows, marks=[(THIS_MONTH, MARK, T), (LAST_MONTH, MARK, T)])
     out = _run(monkeypatch, ch)
     assert len(out.rows) == 5000
+
+
+def test_the_rollup_path_reads_unpriced_ops_by_its_dimensions_and_merges_them(monkeypatch) -> None:
+    day = date(2026, 9, 3)
+    ch = _CH(
+        [{**_row("memory.ask", 4), "day": day}, {**_row("memory.set", 2), "day": day}],
+        unpriced=[
+            {"day": day, "operation": "memory.ask", "unpriced_ops": 3},
+            # A group the roll-up rows do not hold (cut by their limit) is dropped.
+            {"day": day, "operation": "code.ask", "unpriced_ops": 1},
+        ],
+    )
+    out = _run(monkeypatch, ch, agent="a", group_by=["day", "operation"], include_cache=False)
+    (rollup_sql, rollup_params), (sql, params) = ch.calls
+    assert "unpriced_calls > 0" not in rollup_sql
+    assert sql.startswith("SELECT toDate(ts) AS day, operation, count() AS unpriced_ops FROM (")
+    assert "FROM loom.agent_events UNION ALL" in sql and "FROM loom.agent_events_private)" in sql
+    assert (
+        "toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date} AND unpriced_calls > 0 "
+        "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String}"
+    ) in sql
+    # No LIMIT: a cut by any order but the roll-up's could miss one of its groups.
+    assert sql.endswith("GROUP BY day, operation")
+    # The same predicate's parameters, without the roll-up's marks.
+    assert params == {k: v for k, v in rollup_params.items() if k in params}
+    assert set(params) == {"org", "from_d", "to_d", "ns", "agent"}
+    assert [(r.operation, r.unpriced_ops) for r in out.rows] == [
+        ("memory.ask", 3),
+        ("memory.set", 0),
+    ]
+    assert out.total_unpriced_ops == 3
+
+
+@pytest.mark.parametrize("operator", [False, True])
+def test_a_marked_request_counts_as_unpriced_for_a_platform_admin_only(
+    monkeypatch, operator: bool
+) -> None:
+    """A namespace-day total folds a marked request's spend and ops in for every reader,
+    but its model goes to a platform admin alone, and so does its unpriced count."""
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    auth = AuthInfo(
+        subject="reader",
+        org="o",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN if operator else Role.VIEWER,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    ch = _CH([{**_row("memory.ask", 4), "namespace": "n", "day": date(2026, 9, 3)}])
+    _run(monkeypatch, ch, group_by=["namespace", "day"], include_cache=False)
+    (rollup_sql, _), (sql, _) = ch.calls
+    assert "countMerge(marked_ops_state)" in rollup_sql
+    assert ("AND mirror_marked = 0" in sql) is not operator
+
+
+def test_the_unpriced_and_cache_reads_run_beside_the_rollup(monkeypatch) -> None:
+    ch = _CH([], unpriced=[{"operation": "memory.ask", "unpriced_ops": 3}])
+    out = _run(monkeypatch, ch)
+    assert len(ch.calls) == ch.peak == 3
+    # Each row takes its own count, so an empty roll-up answers none.
+    assert out.rows == [] and out.total_unpriced_ops == 0
