@@ -37,13 +37,13 @@ Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
+| `namespace` | `str \| None` | `None` | The namespace counted (embedding stubs, op mix, procedure plane), where the gate admits the caller at viewer; with none, the whole org, counted only for a caller that reads it whole, else each check is `warn` with `data.read`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `checks` | `list[OpsHealthCheck]` | One entry per health check (schema contracts, embedding stubs, parts, op mix, workers, ...), each with its status and, when not `ok`, a suggested repair. |
 | `worker_status` | `dict[str, dict[str, Any]]` | Per background worker in this process: last run time, duration, outcome, the last error's kind (`last_error_kind`), consecutive failures and total runs; empty before any worker has run. |
-| `overall` | `Literal['ok', 'warn', 'fail']` | `fail` when any check failed, else `warn` when any warned, else `ok`. |
+| `overall` | `Literal['ok', 'warn', 'fail']` | `fail` when any check failed, else `warn` when any warned, else `ok`; a count left out for a caller that does not read the whole org (`data.read` `not_permitted`) is not one. |
 
 ## `ops.incidents`
 

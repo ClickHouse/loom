@@ -171,8 +171,8 @@ class Operation:
     retains_no_payload: bool = False
     # False: the replay cache keeps no answer of this idempotent op for a retry, which runs
     # it again (`gates.idempotency_check`). For an answer that must not outlive what it
-    # names in `loom.idempotency`, which is filed under the caller's org: a bundle's part,
-    # a transfer of another org's rows.
+    # names in `loom.idempotency`, which is filed under the org the call acted in: a
+    # bundle's part, a transfer of another org's rows.
     replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the

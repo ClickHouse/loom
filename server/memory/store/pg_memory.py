@@ -57,6 +57,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import hash_text, served_row_value
+from server.core.naming import named
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
@@ -3062,8 +3063,8 @@ async def head_by_key(
     include_tombstoned: bool = False,
     include_expired: bool = True,
 ) -> dict[str, Any] | None:
-    """The head of one key, or None. An agent of '*' reads the namespace's newest
-    head of the key under any agent, as `memory_repo.get_by_key` does."""
+    """The head of one key, or None. An agent of '*' reads the newest head of the key
+    under any agent, of a named user and session, as `memory_repo.get_by_key` does."""
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
     org, ns, agent, uid, sid, memory_key = key
@@ -3072,6 +3073,11 @@ async def head_by_key(
     if agent != "*":
         args += [agent, uid, sid]
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
+    else:
+        for column, value in (("user_id", uid), ("session_id", sid)):
+            if named(value, wildcard=True):
+                args.append(value)
+                where += f" AND {column} = ${len(args)}"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(

@@ -215,7 +215,9 @@ def same_content_words(a: str, b: str) -> bool:
     restatement that adds a negated clause goes to the conflict check too; one negation
     in other words ("does not skip" / "never skips") is the same. Negations are counted,
     not placed: one moved to another clause reads as the same ("never retries uploads but
-    retries downloads" / "retries uploads but does not retry downloads")."""
+    retries downloads" / "retries uploads but does not retry downloads"). Each negation
+    word counts as one "not", so "None of the tests pass" / "Not all of the tests pass"
+    read as the same."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
     if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
         return False

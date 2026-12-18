@@ -349,8 +349,11 @@ carries `conflict_verdict`, up to five `peers`, and a `next` hint.
 - **Thresholds.** With `LOOM_ADAPTIVE_THRESHOLDS` on and a real embedder, the conflict
   and duplicate thresholds come from the embedder's own similarity distribution at boot
   (`server/memory/app/embedder_calibration.py`). The scalars `LOOM_CONFLICT_THRESHOLD`
-  (0.85) and `LOOM_DUPLICATE_THRESHOLD` (0.97) are the fallback. A namespace or memory
-  type can pin its own; `calibration.get` reports which is in force.
+  (0.85) and `LOOM_DUPLICATE_THRESHOLD` (0.97) are the fallback. A namespace's
+  `conflict_threshold`, and a duplicate threshold stored on its row, outrank calibration
+  and the scalars, and a memory type's `dedup_threshold` outranks all of them for the
+  conflict threshold;
+  `calibration.get` reports the calibrated values and which tier set them.
 - **The conflict resolver.** Cosine says two statements are about the same thing, not
   whether they agree. A leader-only worker judges each write with a close peer after it
   lands, one LLM call per row: it retires the older row of an update it is sure of under

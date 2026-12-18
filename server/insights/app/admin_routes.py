@@ -21,7 +21,13 @@ from server.auth import authz
 from server.auth.authz import unwielded_note
 from server.core import pg
 from server.core.ch import set_query_tag
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    NamespaceNotFoundError,
+)
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
@@ -1565,12 +1571,8 @@ async def admin_namespace_adopt(
     from server.identity.app.restricted_access import note_restricted_access
 
     # One 404 for every refusal below, so the answer tells no names apart.
-    not_found = HTTPException(
-        status_code=404,
-        detail={
-            "code": "NAMESPACE_NOT_FOUND",
-            "message": f"{input.namespace!r} is not a namespace of org {input.org!r}",
-        },
+    not_found = NamespaceNotFoundError(
+        f"{quoted_name(input.namespace)} is not a namespace of org {quoted_name(input.org)}"
     )
     # A collection is never adopted (`adopt_namespace`); its name, which may carry
     # an end user's id, gets the same answer as a missing one.

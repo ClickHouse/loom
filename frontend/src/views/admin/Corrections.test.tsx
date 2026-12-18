@@ -224,6 +224,23 @@ describe("The Review queue's Corrections tab", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Fails if two rows to different corrections read the same: two first attempts on one
+  // report from two openers.
+  it("adds the head of the id to two rows that would read the same", async () => {
+    stubOps({
+      list: [
+        page([
+          row("cor-aaaaaaaaaaaaaaaaaaaa-01", { report_ids: ["rep-a"] }),
+          row("cor-ffffffffffffffffffff-01", { report_ids: ["rep-a"] }),
+        ]),
+      ],
+    });
+    seed("writer");
+    render(<CorrectionsPanel />);
+    expect(await screen.findByRole("button", { name: "Incorrect: fact-a · cor-aaaaaaaa" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Incorrect: fact-a · cor-ffffffff" })).toBeVisible();
+  });
+
   // Fails if a row is named by its id in place of the report it was opened on, the names
   // are read a report at a time, or a later attempt, a second report or a correction on no
   // report is not said.
@@ -252,7 +269,7 @@ describe("The Review queue's Corrections tab", () => {
       // A correction opened on no report: the head of its own id.
       "Correction cor-eeeeeeee",
     ]);
-    expect(screen.queryByText(/cor-[0-9a-d]/)).toBeNull();
+    expect(screen.queryByText(/cor-[0-9a-f]{9}/)).toBeNull();
     // One read of the report queue names every row: every state and kind, the most it lists.
     const asked = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/v1/knowledge.reports.list"));
     expect(asked).toHaveLength(1);
