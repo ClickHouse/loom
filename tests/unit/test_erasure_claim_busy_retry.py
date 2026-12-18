@@ -387,10 +387,10 @@ async def test_an_erasure_abandoned_at_the_name_rewrite_does_not_list_it_as_comp
     """A user saga whose checkpoint names the name rewrite and the record of held
     documents, resumed with a name stored on the attempt that spends the budget: the
     rewrite fails, and neither the abandoned row's `steps_completed` nor the
-    `erasure.abandoned` audit row's `completed_steps` lists it. The record of held
-    documents, which the run did not repeat, stays listed. Fails when the terminal row
-    is written from the checkpoint the attempt started from in place of the steps the
-    run ended with."""
+    `erasure.abandoned` audit row's `completed_steps` lists it, nor the record of held
+    documents, which every run runs again and this one did not reach. Fails when the
+    terminal row is written from the checkpoint the attempt started from in place of the
+    steps the run ended with."""
     rows, audits = _recorded(monkeypatch)
     _names_read(monkeypatch)
     abandonments: list[dict[str, Any]] = []
@@ -410,7 +410,7 @@ async def test_an_erasure_abandoned_at_the_name_rewrite_does_not_list_it_as_comp
     failed, abandoned = rows[-2:]
     assert failed["failure_reason"].startswith(STILL_NAMED)
     assert abandoned["failure_reason"].startswith(f"max_attempts (5) exceeded; last: {STILL_NAMED}")
-    kept = sorted([*_before_the_name_rewrite(), "erasure_hold_waits.record"])
+    kept = sorted(_before_the_name_rewrite())
     assert failed["steps_completed"] == kept
     assert abandoned["steps_completed"] == kept and abandoned["current_step"] == len(kept)
     (subject,) = abandonments
@@ -459,13 +459,13 @@ async def test_a_namespace_erasure_abandoned_at_a_step_its_census_reopened_does_
     assert subject["completed_steps"] == kept
 
 
-async def test_a_resume_runs_the_name_rewrite_its_checkpoint_names_and_no_record_again(
+async def test_a_resume_runs_the_name_rewrite_and_the_record_its_checkpoint_names_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The same checkpoint resumed once no document names the user: the rewrite runs
-    again, with one read of the names, the record of held documents does not, and the
-    census completes the saga. Fails when a resume skips a rewrite its checkpoint
-    names, or runs the record of held documents a second time."""
+    again, with one read of the names, the record of held documents runs again after
+    it, and the census completes the saga. Fails when a resume skips a rewrite or a
+    record its checkpoint names."""
     rows, audits = _recorded(monkeypatch)
     named = _names_read(monkeypatch)
     named["stored"] = False
@@ -482,9 +482,10 @@ async def test_a_resume_runs_the_name_rewrite_its_checkpoint_names_and_no_record
     await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
     assert result.completed == 1 and rows[-1]["status"] == "completed"
     assert "erasure.abandoned" not in audits
-    assert named["reads"] == 1 and recorded == []
-    # One checkpoint for each step that ran, the rewrite and the census, then the
-    # terminal row.
-    assert [r["status"] for r in rows] == ["in_progress", "in_progress", "completed"]
-    assert set(rows[0]["steps_completed"]) == set(_past_the_record())
+    assert named["reads"] == 1 and recorded == ["erasure_hold_waits.record"]
+    # One checkpoint for each step that ran, the rewrite, the record and the census,
+    # then the terminal row.
+    assert [r["status"] for r in rows] == [*["in_progress"] * 3, "completed"]
+    assert set(rows[0]["steps_completed"]) == {*_before_the_name_rewrite(), PEOPLE}
+    assert set(rows[1]["steps_completed"]) == set(_past_the_record())
     assert set(rows[-1]["steps_completed"]) == {*_past_the_record(), "verify.residue"}
