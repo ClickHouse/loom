@@ -1050,7 +1050,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   an erasure it would skip. Take it from the backup's own record: the backup tool's, or
   for a ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups`
   lists only the operations since the server last started).
-  `--backup-end` is the time the backup finished, from the same record (`end_time`).
+  `--backup-end` is the time the backup finished, from the same record (`end_time`); a
+  `dev/backup_loom.py` dump's `backup_at` in its manifest is stamped after its last table,
+  its end. When the record gives no exact end, pass a time no earlier: an end too early
+  runs every step of a session erasure whose census fell while the backup ran, which
+  deletes a turn written since, and one too late leaves more of them to the operator. An
+  end before `--point` or after the file's export is refused.
   `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC'), formatDateTime(end_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
   prints both in UTC: the columns read in the server's time zone, with no offset. The
   apply and its dry run refuse a copy that holds a checkpoint of a carried erasure later
@@ -1163,7 +1168,7 @@ whose call gave it the same mark, else by its time; or when a failed apply's cal
 it. The apply also writes each refusal fingerprint the copy does not hold for the
 identity that recorded it, adds a pattern the copy does not hold under its own id and
 author, and revokes a grant the copy holds live, skipping one an earlier entry's revoke
-of the same account took. The erasure runs past the steps the copy's ledger shows done
+of the same account took, which the dry run lists as it would issue it. The erasure runs past the steps the copy's ledger shows done
 more than the clocks' skew before the point, with the counts they saved, and leaves out
 the external backends and a pre-copy of `loom authority migrate`, which the restore did
 not bring back. An erasure

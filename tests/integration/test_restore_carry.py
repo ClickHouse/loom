@@ -804,9 +804,10 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     completion, deletes the turn: its census is later than the point by more than the
     clocks' skew. The copy reads the saga completed before the point and holds the turn,
     so the apply runs every step, which deletes it. Applied again, the record issues
-    nothing, and a turn written to the copy since stays. Within the skew of the point, no
-    clock tells the turn from one written after that census: the apply runs no step and
-    exits 3 while the copy holds it."""
+    nothing, and a turn written to the copy since stays. While the backup may have run,
+    from the skew before the point to the skew after its end, no clock tells the turn from
+    one written after that census: with a point within the skew of the census, or a
+    backup that ran until it, the apply runs no step and exits 3 while the copy holds it."""
     from server.cli import restore_carry
     from server.core import instances
     from server.erasure.api.erasure import ErasureRequestInput
@@ -873,7 +874,8 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
     (carried,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure_id]
     census = datetime.fromisoformat(carried["verified_at"])
-    assert census >= point + timedelta(seconds=CLOCK_MARGIN_S + 1), carried
+    # Past the skew after the backup's end, to the second.
+    assert census >= ended.replace(microsecond=0) + timedelta(seconds=CLOCK_MARGIN_S + 1), carried
 
     for t, rows in backup.items():
         ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})

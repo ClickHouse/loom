@@ -169,7 +169,7 @@ _BELOW = (
     "AND v.memory_key = t.memory_key WHERE v.version < t.version "
     "GROUP BY t.namespace, t.agent, t.user_id, t.session_id, t.memory_key, t.version"
 )
-# The rows of each namespace with each memory id a move named (`duplicate_of`): whether
+# The rows of each identity with each memory id a move named (`duplicate_of`): whether
 # one is a live head, which serves its value, with its hash, the value it serves and the
 # digests of what it holds beside it, or else the row it names in turn, which a later
 # move, or a redirect a move left that was deleted since, still serves from. With its
@@ -180,8 +180,8 @@ _MOVED_TO = (
     "isNull(tombstoned_at) AND isNull(redacted_at) AS live, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory FINAL "
-    "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
-    "{{ids:Array(Tuple(String, String))}}"
+    "WHERE org = {{org:String}} AND (namespace, agent, user_id, session_id, "
+    "toString(memory_id)) IN {{ids:Array(Tuple(String, String, String, String, String))}}"
 )
 # The same of the ids with no live head: a fresh row may have taken a key the id
 # left, a move's on or a delete's, so the last row of the id at each key it held is read
@@ -191,9 +191,10 @@ _MOVED_LEFT = (
     "version, isNotNull(tombstoned_at) AS gone, 0 AS live, "
     "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory_versions FINAL "
-    "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
-    "{{ids:Array(Tuple(String, String))}} ORDER BY version DESC "
-    "LIMIT 1 BY namespace, memory_id, agent, user_id, session_id, memory_key"
+    "WHERE org = {{org:String}} AND (namespace, agent, user_id, session_id, "
+    "toString(memory_id)) IN {{ids:Array(Tuple(String, String, String, String, String))}} "
+    "ORDER BY version DESC LIMIT 1 BY namespace, memory_id, agent, user_id, session_id, "
+    "memory_key"
 )
 # The point refusals of a page of `_UNHASHED`: of each tombstone's own identity and the
 # hash of its value, as `_DELETES` matches them.
@@ -596,10 +597,12 @@ def _add_restore_carry_parser(sub: Any) -> None:
     a.add_argument(
         "--backup-end",
         required=True,
-        help="the time the restored backup finished, from the same record: a session "
+        help="the time the restored backup finished, from the same record (ISO 8601, UTC "
+        "when no offset); when it gives no exact end, a time no earlier: a session "
         "erasure whose census fell while the backup ran, from the clocks' skew before "
         "--point to that after this time, is not carried when the copy holds a row of its "
-        "session, which may be a turn written since. A Lite copy of a stopped directory "
+        "session, which may be a turn written since, and a copy that holds a later "
+        "checkpoint of a carried erasure is refused. A Lite copy of a stopped directory "
         "ends at --point: pass the same time",
     )
     a.add_argument(
@@ -957,22 +960,31 @@ async def _moves(
     }
 
 
-# A `(namespace, memory id)` a move named, and the rows that lead on from one that left:
-# each with the hash the live head it leads to must serve, '' for none.
-_Moved = tuple[str, str]
+# A memory id a move named, under the identity it moved in (namespace, agent, user id and
+# session id), and the rows that lead on from one that left: each with the hash the live
+# head it leads to must serve, '' for none.
+_Moved = tuple[str, str, str, str, str]
 _Hop = tuple[_Moved, str]
+
+
+def _moved(r: dict[str, Any], memory_id: Any) -> _Moved:
+    """`memory_id` under the identity of row `r`."""
+    ns, agent, user_id, session_id = (str(r[c]) for c in _UNHASHED_IDENTITY)
+    return (ns, agent, user_id, session_id, str(memory_id))
 
 
 async def _moved_heads(
     ch: Any, org: str, starts: Collection[_Moved]
 ) -> dict[_Moved, dict[str, Any]]:
-    """The live head each `(namespace, memory id)` a move named leads to in the store, by
-    the rows of that id in its namespace: one live serves the value there, and a row that
+    """The live head each memory id a move named leads to in the store, by the rows of
+    that id under the move's identity: one live serves the value there, and a row that
     left names the one it moved to in turn, if it did (`_hops`). An id whose heads hold no
     live row may have left a key a fresh row took since: its last row at each key is read
-    from the history too (`_MOVED_LEFT`). A namespace restored from another
-    keeps its memory ids, so only the move's own namespace is read. One that leads to no
-    live head, deleted or gone, is left out."""
+    from the history too (`_MOVED_LEFT`). A move writes its row under the source's own
+    identity (`move._destination_input`), and a namespace restored from another, or into
+    itself under another agent, keeps the memory ids under other identities, so only the
+    move's own identity is read. One that leads to no live head, deleted or gone, is left
+    out."""
     from server.core.repo_base import query_all_sliced
     from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
     from server.memory.store.sql import SERVED_VALUE
@@ -986,14 +998,12 @@ async def _moved_heads(
         found: dict[_Moved, list[dict[str, Any]]] = {}
         params = {"org": org, "ids": sorted(frontier)}
         for r in await query_all_sliced(ch, sql, params, "ids"):
-            found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
-        # An id with no live head may have left a key a fresh row took since, beside the
-        # rows another identity holds of it: a namespace restored into itself under another
-        # agent keeps the id there, deleted or moved apart.
+            found.setdefault(_moved(r, r["mid"]), []).append(r)
+        # An id with no live head may have left a key a fresh row took since.
         if missing := sorted(a for a in frontier if not any(r["live"] for r in found.get(a, []))):
             params = {"org": org, "ids": missing}
             for r in await query_all_sliced(ch, history, params, "ids"):
-                found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
+                found.setdefault(_moved(r, r["mid"]), []).append(r)
         left: list[tuple[_Moved, dict[str, Any]]] = []
         for at in frontier:
             rows = found.get(at, [])
@@ -1021,11 +1031,14 @@ async def _hops(
     ch: Any, org: str, left: list[tuple[_Moved, dict[str, Any]]]
 ) -> list[tuple[_Moved, _Hop]]:
     """The row each of `left`, rows that left the store's heads, names (`duplicate_of`),
-    with the hash the live head it leads to must serve. A move's own tombstone (`_moves`)
-    needs none: the value moved on, and what the row it went to holds since is a write a
-    restore loses. Any other, a delete of a duplicate or of a redirect a move left, which
-    nothing stored tells apart, its own value's: a duplicate holds a value of its own, which
-    the head it names need not serve. One that holds no hash of its value leads nowhere."""
+    under the row's own identity, with the hash the live head it leads to must serve. A
+    move's own tombstone (`_moves`) needs none: the value moved on, and what the row it
+    went to holds since is a write a restore loses. Any other, a delete of a duplicate or
+    of a redirect a move left, which nothing stored tells apart, its own value's: a
+    duplicate holds a value of its own, which the head it names need not serve. One that
+    holds no hash of its value leads nowhere, and so does a canonical under another
+    identity, which the read of the row's own does not reach: the apply removes more than
+    the store did rather than serve what it removed."""
     from server.memory.domain.redaction_lineage import is_content_hash
 
     gone = [(_key_version(r, r["version"]), str(r["moved_to"])) for _, r in left if r["gone"]]
@@ -1035,7 +1048,7 @@ async def _hops(
         move = bool(r["gone"]) and _key_version(r, r["version"]) in moves
         need = "" if move else str(r["sha"])
         if move or is_content_hash(need):
-            hops.append((at, ((at[0], str(r["moved_to"])), need)))
+            hops.append((at, (_moved(r, r["moved_to"]), need)))
     return hops
 
 
@@ -1052,9 +1065,9 @@ async def _moved_live(
         return {}
     moves = await _moves(ch, org, tombstones)
     named = dict(tombstones)
-    starts = {(at[0], named[at]) for at in moves}
-    heads = await _moved_heads(ch, org, starts) if starts else {}
-    return {at: head for at in moves if (head := heads.get((at[0], named[at]))) is not None}
+    starts = {at: (*at[:4], named[at]) for at in moves}
+    heads = await _moved_heads(ch, org, set(starts.values())) if starts else {}
+    return {at: head for at, to in starts.items() if (head := heads.get(to)) is not None}
 
 
 async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
@@ -1570,6 +1583,14 @@ async def apply_record(
         return 2
     if backup_end < point:
         print("loom restore-carry: refused: --backup-end is earlier than --point", file=sys.stderr)
+        return 2
+    if backup_end > _instant(header, "exported_at", ""):
+        print(
+            "loom restore-carry: refused: --backup-end is later than the record's export "
+            f"({header['exported_at']}): check it against the backup's own record, in UTC "
+            "when it carries no offset",
+            file=sys.stderr,
+        )
         return 2
     # Each read is of what the copy holds, and a second run must see the first's writes.
     with sequential_reads():

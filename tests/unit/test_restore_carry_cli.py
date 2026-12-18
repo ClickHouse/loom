@@ -1062,6 +1062,9 @@ def test_the_apply_refuses_a_file_that_is_not_a_record_and_a_bad_point(
     early = POINT - timedelta(seconds=1)
     assert _run(record, apply=False, ch=RecordingCH(), backup_end=early) == 2  # before it
     assert "--backup-end is earlier than --point" in capsys.readouterr().err
+    late = NOW + timedelta(seconds=1)  # after the export, which followed the backup
+    assert _run(record, apply=False, ch=RecordingCH(), backup_end=late) == 2
+    assert "--backup-end is later than the record's export" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -4668,7 +4671,10 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     b deleted it, kR moved on to kS and a fresh row took kR: the heads hold the id only as
     b's dead end, so kR's last row is read from the history, and kQ is kept. So is kU,
     whose kV b moved on to kW and then deleted: the heads hold the id only as b's move to
-    a deleted row. Those that name a row are read a page a row."""
+    a deleted row. A move keeps its identity: kY moved to kZ, which moved on to kZ2,
+    deleted since, and b's kZ, the same memory id, moved on to a live kZb: kY's chain
+    under its own identity leads to no live head, and kY, kZ's move and kZ2 are deletes.
+    Those that name a row are read a page a row."""
     from server.core import ch_stream
     from tests.unit import clickhouse_local
 
@@ -4684,6 +4690,8 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     m_k, m_l, m_m, m_l2, m_n, m_o, m_p, m_o2 = (str(uuid.UUID(int=i)) for i in range(90, 98))
     m_q, m_r, m_s, m_r2 = (str(uuid.UUID(int=i)) for i in range(98, 102))
     m_u, m_v, m_w, m_x, m_v2 = (str(uuid.UUID(int=i)) for i in range(102, 107))
+    m_y, m_z, m_z2, m_z3, m_z4, m_zb = (str(uuid.UUID(int=i)) for i in range(107, 113))
+    b = {"agent": "b"}
     duplicate = {"status": "duplicate", "duplicate_of": m_x}
     gone = {"tombstoned_at": "2026-01-01 00:00:02"}
     unhashed = {"value": json.dumps("text g")}
@@ -4718,6 +4726,11 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kW", m_w, 2, beta, agent="b", **gone),
         _version_row("ns1", "kV", m_v2, 3, "d" * 64),
         _version_row("ns1", "kX", m_x, 2, gamma),
+        moved("kY", m_y, 3, beta, m_z),
+        _version_row("ns1", "kZ", m_z3, 3, "d" * 64),
+        _version_row("ns1", "kZ2", m_z2, 2, beta, **gone),
+        _version_row("ns1", "kZ", m_z4, 3, "d" * 64, **b),
+        _version_row("ns1", "kZb", m_zb, 1, beta, **b),
     ]
     versions = [
         _version_row("ns1", "kA", m_a, 1, alpha),
@@ -4751,6 +4764,12 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         moved("kV", m_v, 2, beta, m_x),
         _version_row("ns1", "kW", m_w, 1, beta, agent="b"),
         _version_row("ns1", "kX", m_x, 1, beta),
+        *(_version_row("ns1", "kY", m_y, v, sha) for v, sha in ((1, alpha), (2, beta))),
+        _version_row("ns1", "kZ", m_z, 1, beta),
+        moved("kZ", m_z, 2, beta, m_z2),
+        _version_row("ns1", "kZ2", m_z2, 1, beta),
+        _version_row("ns1", "kZ", m_z, 1, beta, **b),
+        moved("kZ", m_z, 2, beta, m_zb, **b),
         *heads,
     ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
@@ -4770,7 +4789,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
-    assert deleted == ["kB", "kD", "kE", "kF", "kH", "kI", "kN", "kO", "kP"]
+    assert deleted == ["kB", "kD", "kE", "kF", "kH", "kI", "kN", "kO", "kP", "kY", "kZ", "kZ2"]
 
 
 @pytest.mark.skipif(
