@@ -3,11 +3,14 @@ no network, no clock."""
 
 from __future__ import annotations
 
+import argparse
+
 import httpx
 import pytest
 
 from bench import temporal_adr_e2e as e2e
 from bench import temporal_adr_scenario as sc
+from bench.bench_namespaces import _chunk_of, erase_on_exit_sync
 
 # The issue's four axes, by hand: (axis, surface kind, as_of, knowledge) -> ADR ids.
 TRUTH = {
@@ -112,7 +115,10 @@ def test_parsers() -> None:
     assert e2e.serves_value({"found": True, "verdict": "value"})
     assert not e2e.serves_value({"found": True, "verdict": "pending"})
     assert not e2e.serves_value({"found": False})
-    assert e2e.adrs_of_facts({"rows": [{"object": "session"}, {"object": "x"}]}) == {"ADR-01"}
+    assert e2e.adrs_of_facts({"rows": [{"object": "session"}, {"object": "x"}]}) == {
+        "ADR-01",
+        "unknown:x",
+    }
     assert e2e.adrs_of_nodes({"nodes": [{"entity": "visitor"}, {"entity": "conversion"}]}) == {
         "ADR-02"
     }
@@ -211,3 +217,102 @@ def test_a_read_refused_with_another_4xx_fails_its_check_and_a_5xx_stops_the_run
         answering(status)
         with pytest.raises(httpx.HTTPStatusError):
             e2e.run_check(r, r, check)
+
+
+def _setup(
+    *, exists: bool = False, register_fails: bool = False, written: bool = True
+) -> tuple[list[str], list[str]]:
+    """Run the harness's setup against a fake server under its erase-on-exit block and
+    return the ops it posted and the namespaces it asked to erase."""
+    ops: list[str] = []
+    erased: list[str] = []
+
+    def post(op: str, body: dict[str, object]) -> dict[str, object]:
+        op = op.removeprefix("/v1/")
+        ops.append(op)
+        if op == "namespace.get":
+            return {"found": exists}
+        if op == "namespace.register" and register_fails:
+            raise RuntimeError("refused")
+        if op == "erasure.request":
+            erased.extend(_chunk_of(body))
+        if op == "memory.bulk_set" and not written:
+            return {"written": []}
+        return {}
+
+    args = argparse.Namespace(org="o", keep_namespaces=False, settle_timeout_s=0.0)
+    with pytest.raises(RuntimeError), erase_on_exit_sync(post, org="o"):
+        e2e.run(post, args)
+    return ops, erased
+
+
+def test_a_name_that_already_exists_is_neither_registered_written_nor_erased() -> None:
+    ops, erased = _setup(exists=True)
+    assert ops == ["namespace.get"]
+    assert erased == []
+
+
+def test_a_failed_registration_stops_the_run_and_erases_nothing() -> None:
+    ops, erased = _setup(register_fails=True)
+    assert ops == ["namespace.get", "namespace.register"]
+    assert erased == []
+
+
+def test_a_failed_first_write_erases_only_the_two_namespaces_the_run_created() -> None:
+    ops, erased = _setup(written=False)
+    assert ops.count("namespace.register") == 2
+    assert ops.count("memory.bulk_set") == 1
+    memory_ns, facts_ns = erased
+    assert memory_ns.startswith("bench-adr-") and facts_ns == f"{memory_ns}-facts"
+    # A second run mints names of its own.
+    assert _setup(written=False)[1][0] != memory_ns
+
+
+def _facts_reader(rows: list[dict[str, object]]) -> e2e.Reader:
+    by_key = {a.key: a.source_trace for a in sc.ADRS}
+
+    def post(op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "facts.list":
+            return {"rows": rows}
+        key = str(body["memory_key"])
+        return {"found": True, "verdict": "value", "source_trace": by_key[key]}
+
+    return e2e.Reader(post, {"org": "o", "namespace": "n", "agent": "a"}, "2026-12-01T00:00:00Z")
+
+
+def test_an_extra_unsourced_fact_row_fails_the_handoff_and_provenance_checks() -> None:
+    adr = next(a for a in sc.ADRS if a.ingestion == "B")
+    own: dict[str, object] = {"object": adr.obj, "source_keys": [adr.key]}
+    times = {"as_of": sc.AFTER_HANDOFF}
+    assert e2e.read_facts_list(_facts_reader([own]), times) == {adr.id}
+    assert e2e.source_facts_list(_facts_reader([own]), times) == {adr.source_trace}
+
+    extra: dict[str, object] = {"object": "pageview", "source_keys": []}
+    assert e2e.read_facts_list(_facts_reader([own, extra]), times) == {
+        adr.id,
+        "unknown:pageview",
+    }
+    assert e2e.source_facts_list(_facts_reader([own, extra]), times) == {
+        adr.source_trace,
+        "unsourced:pageview",
+    }
+
+
+def test_a_fact_row_sourced_from_another_decision_fails_provenance() -> None:
+    a, b = sc.ADRS
+    swapped: list[dict[str, object]] = [
+        {"object": a.obj, "source_keys": [b.key]},
+        {"object": b.obj, "source_keys": [a.key]},
+    ]
+    got = e2e.source_facts_list(_facts_reader(swapped), {"as_of": sc.AFTER_HANDOFF})
+    assert got == {
+        a.source_trace,
+        b.source_trace,
+        f"not-its-source:{a.obj}",
+        f"not-its-source:{b.obj}",
+    }
+
+
+def test_a_short_ingestion_is_no_written_scenario() -> None:
+    with pytest.raises(RuntimeError, match="not fully written"):
+        e2e.ingest(lambda op, body: {"written": [{"version": 1}]}, {}, [{}, {}])

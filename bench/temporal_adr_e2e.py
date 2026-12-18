@@ -22,7 +22,9 @@ Record time is the server's clock, so the ingestion dates are modelled by the
 order of A and B. A `known_as_of` newer than the settle window answers
 `pending`; the harness polls until it settles, which takes about the window
 (`--settle-timeout-s`). It spends no provider money: it needs a server with any
-embedder, no LLM. Both namespaces it writes are erased on exit.
+embedder, no LLM. It writes only to two namespaces it creates, named from one run id,
+and erases only those on exit: a name that already exists, or a registration that
+fails, stops the run before its first write.
 
 The memory plane is read from the two-ingestion namespace. The facts plane is
 read from a second namespace written once with the final state: re-sending ADR-01
@@ -34,9 +36,10 @@ Run (needs a live control plane + CH):
         --out /tmp/temporal_adr_e2e.csv
 
 Exit 0 when every check passes, 1 when one fails, 2 when the run cannot finish: the
-server is down or answers 5xx or 429, the scenario is not fully written, or a past-time
-read is still `pending` at the settle timeout. A read refused with any other 4xx fails
-its check.
+server is down or answers 5xx or 429, a namespace cannot be claimed, the scenario is not
+fully written, the two ingestions' record stamps leave no `known_as_of` between them, or
+a past-time read is still `pending` at the settle timeout. A read refused with any other
+4xx fails its check.
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ import csv
 import os
 import sys
 import time
+import traceback
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -118,11 +122,10 @@ def serves_value(answer: Mapping[str, Any]) -> bool:
 
 
 def adrs_of_facts(answer: Mapping[str, Any]) -> set[str]:
-    return {
-        sc.ADR_BY_OBJECT[r["object"]]
-        for r in answer.get("rows") or []
-        if r["object"] in sc.ADR_BY_OBJECT
-    }
+    """Every object the answer returns; the subject and relation are the scenario's own,
+    so an object that is no decision is named and fails the comparison."""
+    objects = {r.get("object") for r in answer.get("rows") or []}
+    return {sc.ADR_BY_OBJECT.get(o) or f"unknown:{o}" for o in objects}
 
 
 def adrs_of_nodes(answer: Mapping[str, Any]) -> set[str]:
@@ -252,11 +255,23 @@ def source_memory_search(r: Reader, times: Mapping[str, str]) -> set[str]:
 
 
 def source_facts_list(r: Reader, times: Mapping[str, str]) -> set[str]:
-    """Each fact's `source_keys` resolved to the row's `source_trace` at the same `as_of`."""
+    """Each row's `source_keys` resolved to `source_trace` at the same `as_of`, row by row.
+
+    A row with no source, or whose sources are not its own decision's, is named, so it
+    fails the comparison instead of hiding behind another row's source."""
     body = {**r.scope, "subject": sc.SUBJECT, "relation": sc.RELATION, "limit": 50, **times}
     rows = r.post("facts.list", {**body, "include_sources": True}).get("rows") or []
-    keys = {k for row in rows for k in row.get("source_keys") or []}
-    return {t for k in keys for t in _trace(r, k, times)}
+    found: set[str] = set()
+    for row in rows:
+        obj = row.get("object")
+        traces = {t for k in row.get("source_keys") or [] for t in _trace(r, k, times)}
+        adr = sc.ADR_BY_OBJECT.get(obj)
+        if not traces:
+            traces = {f"unsourced:{obj}"}
+        elif adr is None or traces != {sc.BY_ID[adr].source_trace}:
+            traces.add(f"not-its-source:{obj}")
+        found |= traces
+    return found
 
 
 SOURCE_READERS: dict[str, Callable[[Reader, Mapping[str, str]], set[str]]] = {
@@ -298,9 +313,9 @@ def run_check(memory: Reader, facts: Reader, check: sc.Check) -> dict[str, str]:
 def ingest(post: Post, identity: dict[str, str], entries: list[dict[str, object]]) -> int:
     """Write one ingestion and return its record stamp (the newest `version`)."""
     out = post("memory.bulk_set", {**identity, "entries": entries})
-    versions = [w["version"] for w in out["written"]]
+    versions = [w.get("version") for w in out.get("written") or []]
     if len(versions) != len(entries) or not all(versions):
-        raise RuntimeError(f"ingestion was not fully written: {out['written']}")
+        raise RuntimeError(f"ingestion was not fully written: {out.get('written')}")
     return int(max(versions))
 
 
@@ -371,7 +386,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--base-url", default="http://localhost:7777")
     p.add_argument("--token", default="")
     p.add_argument("--org", default="dev")
-    p.add_argument("--namespace", default=f"bench-adr-{uuid.uuid4().hex[:10]}")
     p.add_argument("--out", default="bench/temporal_adr_e2e.csv")
     p.add_argument(
         "--settle-timeout-s",
@@ -383,23 +397,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def register(post: Post, org: str, namespace: str, *, keep: bool) -> None:
-    remember_bench_namespace(org, namespace)
-    register_bench_namespace_sync(
+def claim(post: Post, org: str, namespace: str, *, keep: bool) -> None:
+    """Register a namespace this run creates, and only then record it for the erase.
+
+    A name that already exists belongs to someone else, and `namespace.register` would
+    update it, so the run stops before it writes or erases anything there."""
+    if post("namespace.get", {"org": org, "namespace": namespace}).get("found") is not False:
+        raise RuntimeError(f"namespace {org}/{namespace} already exists")
+    if not register_bench_namespace_sync(
         post,
         org=org,
         namespace=namespace,
         description="temporal decision timeline",
         keep=keep,
-    )
+    ):
+        raise RuntimeError(f"namespace.register for {org}/{namespace} failed")
+    remember_bench_namespace(org, namespace)
 
 
 def run(post: Post, args: argparse.Namespace) -> list[dict[str, str]] | None:
     """Write both namespaces, wait for the past-time read to settle, run every check."""
-    identity = {"org": args.org, "namespace": args.namespace, "agent": sc.AGENT}
-    facts_identity = {**identity, "namespace": f"{args.namespace}-facts"}
-    register(post, args.org, identity["namespace"], keep=args.keep_namespaces)
-    register(post, args.org, facts_identity["namespace"], keep=args.keep_namespaces)
+    namespace = f"bench-adr-{uuid.uuid4().hex[:12]}"  # both names come from one run id
+    identity = {"org": args.org, "namespace": namespace, "agent": sc.AGENT}
+    facts_identity = {**identity, "namespace": f"{namespace}-facts"}
+    claim(post, args.org, identity["namespace"], keep=args.keep_namespaces)
+    claim(post, args.org, facts_identity["namespace"], keep=args.keep_namespaces)
     memory = write_scenario(post, identity)
     facts = write_facts(post, facts_identity, memory.known_as_of)
     print("facts plane read from a single-ingestion namespace (known two-phase gap)")
@@ -435,8 +457,8 @@ def main() -> int:
         with erase_on_exit_sync(post, org=args.org, keep=args.keep_namespaces):
             try:
                 rows = run(post, args)
-            except (httpx.HTTPError, RuntimeError) as e:
-                # A server that drops or errs, or a scenario not fully written, is no failed check.
+            except Exception as e:  # noqa: BLE001 — an error before the checks are scored is no failed check
+                traceback.print_exc()
                 print(f"run did not finish: {e}", file=sys.stderr)
                 return 2
     if rows is None:
