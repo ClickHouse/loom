@@ -425,11 +425,11 @@ function sectionOf(page: Page, dialog: Locator, heading: string) {
 }
 
 async function checkLayout(page: Page, dialog: Locator, width: number) {
+  await settled(dialog);
   expect(await violations(page)).toEqual([]);
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   if (width === 375) {
-    await settled(dialog);
     for (const button of await dialog.getByRole("button").all()) {
       if (!(await button.isVisible())) continue;
       const box = await boxOf(button);

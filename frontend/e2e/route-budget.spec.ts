@@ -12,7 +12,7 @@ test.beforeAll(({ browser }, testInfo) => warmUp(browser, testInfo));
 const LCP_BUDGET_MS = 2000;
 const LONG_TASK_BUDGET_MS = 1500;
 // Every route makes 11 reads besides its own: the shell's health, whoami, the caller's
-// namespaces and, for a caller who reads the org, the org's namespaces (`namespace.list`),
+// namespaces and, for an org or platform admin, the org's namespaces (`namespace.list`),
 // the header's grants and task counts, and the sidebar's badges (the review counts, the
 // budget, the new clients, whether the namespace holds a watched edge, and the Runs badge).
 // The most a route reads is 15 times, four of them its own: Usage reads that many. The
