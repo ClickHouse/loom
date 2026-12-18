@@ -89,7 +89,8 @@ class _Server:
         import httpx
 
         self.state = state
-        # What `/v1/me/default-namespace` names for the token; `refused` answers it 503.
+        # What `/v1/me/default-namespace` names for the token; `refused` answers it 503
+        # and `end-user` 403, as the route answers an end user's token.
         self.default = default
         self.asked = 0
         self.uploads: list[dict[str, Any]] = []
@@ -111,6 +112,8 @@ class _Server:
             self.asked += 1
             if self.default == "refused":
                 return httpx.Response(503, json={"detail": {"code": "BACKEND_UNAVAILABLE"}})
+            if self.default == "end-user":
+                return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
             answer = {"org": "clickhouse", "namespace": self.default, "readable": []}
             return httpx.Response(200, json=answer)
         if op == "knowledge.upload":
@@ -154,12 +157,12 @@ def _no_poll_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("loom.knowledge.asyncio.sleep", _sleep)
 
 
-def _fake_jwt() -> str:
-    # Minimum viable JWT _resolve_identity accepts: org=clickhouse, namespaces=[team].
+def _fake_jwt(org: str | None = "clickhouse") -> str:
+    # Minimum viable JWT _resolve_identity accepts: org (none when None), namespaces=[team].
     import base64
     import json
 
-    payload = {"org": "clickhouse", "namespaces": ["team"]}
+    payload: dict[str, Any] = {"namespaces": ["team"], **({"org": org} if org else {})}
     payload_b64 = (
         base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).rstrip(b"=").decode("ascii")
     )
@@ -478,3 +481,27 @@ def test_a_dry_run_asks_no_default_and_a_refused_lookup_says_why(
     assert loom_ingest.main([str(doc), *token]) == 2
     assert server.uploads == []
     assert capsys.readouterr().err.startswith("✗ the token's default namespace: ")
+
+
+def test_an_org_less_token_ingests_in_the_org_the_server_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a token that names no org stops at "JWT did not carry an org" before
+    the server is asked, or when an end user's token, which the route refuses, ends in a
+    traceback rather than the line that says to pass --namespace."""
+    doc = tmp_path / "n.txt"
+    doc.write_text("hello")
+    token = ["--base-url", "http://x", "--token", _fake_jwt(org=None)]
+    server = _Server(monkeypatch, default="personal-ada")
+    assert loom_ingest.main([str(doc), *token]) == 0
+    assert (server.ingests[0]["org"], server.ingests[0]["namespace"]) == (
+        "clickhouse",
+        "personal-ada",
+    )
+    capsys.readouterr()
+    server = _Server(monkeypatch, default="end-user")
+    assert loom_ingest.main([str(doc), "--base-url", "http://x", "--token", _fake_jwt()]) == 2
+    assert server.uploads == []
+    err = capsys.readouterr().err
+    assert "this token may not ask the server for its default namespace" in err
+    assert err.endswith("; pass --namespace\n")

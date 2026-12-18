@@ -509,17 +509,20 @@ loom call <op> --help
 loom call --list [PREFIX]
 ```
 
-An op name is sent as `POST /v1/<op>` with the org of the token unless `--org` gives
-one. An op that takes a namespace is sent the one `--namespace` gives, or, with none, the
-token's default namespace: the one a call that names none lands in over MCP, which the
-command asks the server for (`GET /v1/me/default-namespace`) and names on standard error.
-It is never the `*` of a claim. A code or tracker op gets no default, as over MCP: a code
-op's namespace comes from the code plane, and a tracker op names its tracker index. A
-token whose org is `*`, or that names none, acts in the org the server answers for it
-unless `--org` gives one. A token with no default namespace, a call in an org other than
-the one the server answers, or a server that answers the route 404 sends no namespace,
-and the command says on standard error to pass `--namespace`; any other refusal of the
-route fails the command. A name the installed SDK's
+An op name is sent as `POST /v1/<op>` with the org of the token unless `--org`, or an
+`org` in the body, gives one. An op that takes a namespace is sent the one `--namespace`
+gives, or, with none, the token's default namespace: the one a call that names none lands
+in over MCP, which the command asks the server for (`GET /v1/me/default-namespace`) and
+names on standard error. It is never the `*` of a claim. A code or tracker op gets no
+default, as over MCP: a code op's namespace comes from the code plane, and a tracker op
+names its tracker index. A token whose org is `*`, or that names none, acts in the org the
+route answers for it unless the call names one, whatever namespace the call names, and the
+command names that org on standard error; so do the commands that share the session of
+`loom proposals` and `loom curator`, and `loom copy-rule`. A token with no default
+namespace, a call in an org other than the one the route answers, a server that answers
+the route 404, or a token the route refuses 403 (an end user's) sends no namespace, and
+the command says on standard error to pass `--namespace`; any other refusal of the route
+fails the command. A name the installed SDK's
 op table lacks is refused (exit 2) with a line that names `loom call --list` and
 `loom call /v1/<name>`. A target that starts with `/` is sent as given, as a GET without a
 body and a POST with one: its `name=text` is sent as text and its `name:=json` as a JSON

@@ -196,6 +196,11 @@ def test_a_call_that_names_no_namespace_takes_the_one_the_server_names(
         ((200, {"org": "agt", "namespace": "", "readable": []}), "reads none in agt"),
         # A server older than the route.
         ((404, {"detail": "Not Found"}), "this server does not say where a call"),
+        # A token the route does not serve, such as an end user's.
+        (
+            (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "end-user token"}}),
+            "this token may not ask the server for its default namespace",
+        ),
     ],
 )
 def test_with_no_default_the_call_names_no_namespace_and_says_to_pass_one(
@@ -242,6 +247,19 @@ def test_a_code_or_tracker_call_gets_no_default_namespace(wire, capsys, monkeypa
     assert capsys.readouterr().err == ""
 
 
+def test_the_cli_defaults_the_namespace_of_the_ops_mcp_fills() -> None:
+    """Fails when `loom call` fills the namespace of an op MCP leaves to the caller (a
+    tracker op, `arg_check.asks_namespace`, or a code op) or leaves one MCP fills."""
+    import typing
+
+    from server.transport.arg_check import asks_namespace
+
+    for op, spec in ops.OPS.items():
+        takes = "namespace" in typing.get_type_hints(getattr(ops, spec.input))
+        mcp_fills = takes and not (asks_namespace(op) or op.startswith("code."))
+        assert cli._takes_default_namespace(op) == mcp_fills, op
+
+
 @pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])
 def test_a_star_or_org_less_token_acts_in_the_org_the_server_answers(
     wire, capsys, monkeypatch, org: str | None
@@ -254,7 +272,54 @@ def test_a_star_or_org_less_token_acts_in_the_org_the_server_answers(
     assert cli.main(SET) == 0
     sent = wire.seen[1][2]
     assert (sent["org"], sent["namespace"]) == ("signups", "personal-ada")
-    assert "namespace personal-ada, this token's default" in capsys.readouterr().err
+    assert capsys.readouterr().err == (
+        "loom call: org signups, this token's; namespace personal-ada, this token's default "
+        "(--namespace names another)\n"
+    )
+
+
+_SIGNUPS = (200, {"org": "signups", "namespace": "personal-ada", "readable": []})
+
+
+@pytest.mark.parametrize(
+    ("argv", "cmd"),
+    [
+        ([*SET, "--namespace", "b"], "loom call"),
+        (["call", "namespace.list_mine"], "loom call"),
+        (["call", "code.search", "query=x"], "loom call"),
+        (["proposals", "show", "ref-1", "--namespace", "b"], "loom proposals show"),
+    ],
+    ids=["named-namespace", "no-namespace-op", "code-op", "proposals-show"],
+)
+def test_a_star_token_acts_in_the_servers_org_whatever_namespace_the_run_names(
+    wire, capsys, monkeypatch, argv: list[str], cmd: str
+) -> None:
+    """Fails when a `*` token's run that names its namespace, or runs an op that takes no
+    default, sends org `*` where a run that defaults its namespace acts in the org the
+    server answers: `loom worklist` reads org signups and prints `loom proposals show
+    REF --namespace b`, which then read org `*` and missed the rows."""
+    _signed_in(monkeypatch, sub="ada@example.test", org="*", namespaces=["*"], roles=["admin"])
+    wire.queue = [_SIGNUPS]
+    cli.main(argv)
+    assert wire.seen[0] == ("GET", DEFAULT_ROUTE, None)
+    assert [body["org"] for _, _, body in wire.seen[1:]] == ["signups"] * (len(wire.seen) - 1)
+    assert len(wire.seen) > 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"{cmd}: org signups, this token's (--org names another)\n")
+
+
+def test_a_run_that_names_its_org_asks_no_org_of_the_server(wire, capsys, monkeypatch) -> None:
+    """Fails when a `--data` body's `org` counts for less than `--org`: the run names its
+    org, so a `*` token's call keeps it and the token's default, in another org, is not
+    taken."""
+    _signed_in(monkeypatch, sub="ada@example.test", org="*", namespaces=["*"], roles=["admin"])
+    wire.queue = [_SIGNUPS]
+    cli.main([*SET, "--data", '{"org": "oth"}'])
+    assert wire.seen[1][2]["org"] == "oth" and "namespace" not in wire.seen[1][2]
+    assert "default namespace is in org signups, not oth" in capsys.readouterr().err
+    wire.seen.clear()
+    cli.main([*SET, "--org", "oth", "--namespace", "b"])
+    assert [(path, body["org"]) for _, path, body in wire.seen] == [("/v1/memory.set", "oth")]
 
 
 def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire, capsys) -> None:

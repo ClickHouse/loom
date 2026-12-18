@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from loom import _checkout
 from loom.cli_declaration import agent_options
-from loom.cli_default_namespace import default_namespace
+from loom.cli_default_namespace import command_name, take_identity
 from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
 
@@ -778,9 +778,9 @@ async def docs_session(
     defaults_namespace: bool = True,
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given (as `loom call` reads them; the default namespace is said on standard
-    error unless `quiet`), labelled `consumer` ('' leaves the label to the token), closed
-    on the way out."""
+    unless given (`take_identity`; the namespace only when `defaults_namespace`, and a
+    line on standard error unless `quiet`), labelled `consumer` ('' leaves the label to
+    the token), closed on the way out."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -793,23 +793,17 @@ async def docs_session(
         **agent_options(),
     )
     try:
-        claims = agent.transport.token_claims()
-        agent.org = args.org or (claims.org if claims else None) or "dev"
-        if args.namespace or not defaults_namespace:
-            agent.namespace = args.namespace or ""
-        else:
-            agent.namespace = await default_namespace(
-                agent, _command_name(args), org_named=bool(args.org), quiet=quiet
-            )
+        await take_identity(
+            agent,
+            command_name(args),
+            org=args.org or "",
+            namespace=args.namespace or "",
+            defaults=defaults_namespace,
+            quiet=quiet,
+        )
         yield agent
     finally:
         await agent.close()
-
-
-def _command_name(args: argparse.Namespace) -> str:
-    """`loom <command> <action>` as the run named them, for a line the command prints."""
-    words = ("loom", getattr(args, "cmd", None), getattr(args, "action", None))
-    return " ".join(word for word in words if isinstance(word, str) and word)
 
 
 def say(key: str, /, **fields: object) -> None:

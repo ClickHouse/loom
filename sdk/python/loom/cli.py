@@ -252,7 +252,7 @@ from loom import (
     ops,
 )
 from loom.cli_declaration import agent_options, answer_hint, scope
-from loom.cli_default_namespace import default_namespace
+from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
@@ -430,18 +430,20 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     )
     try:
         if not args.target.startswith("/"):
-            # The identity an op needs, from the token unless given.
-            claims = agent.transport.token_claims()
-            agent.org = args.org or (claims.org if claims else None) or "dev"
-            if not (args.namespace or "namespace" in (body or {})) and _takes_default_namespace(
-                args.target
-            ):
-                agent.namespace = await default_namespace(
-                    agent, "loom call", org_named=bool(args.org)
-                )
+            # The identity an op needs, from the token unless given; the body's merges
+            # over it.
+            named = body or {}
+            await take_identity(
+                agent,
+                "loom call",
+                org=args.org or str(named.get("org") or ""),
+                namespace=args.namespace or "",
+                defaults="namespace" not in named and _takes_default_namespace(args.target),
+            )
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
-            body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
+            tokenless = agent.transport.token_claims() is None
+            body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
             if label:
                 # The transport's hook is what labels a call the SDK makes inside a run.

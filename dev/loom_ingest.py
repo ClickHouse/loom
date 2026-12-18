@@ -123,8 +123,8 @@ def _resolve_token(args: argparse.Namespace) -> str:
 
 
 def _resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
-    """Org + namespace from the CLI, the org falling back to the token's claims. The
-    namespace is "" when not given: the server names the token's default."""
+    """Org + namespace from the CLI, the org falling back to the token's claims. Either is
+    "" when neither names it: the server names the token's (`take_identity`)."""
     if args.org and args.namespace:
         return args.org, args.namespace
     from loom.token import decode_token_claims
@@ -133,11 +133,7 @@ def _resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
     if claims is None:
         print("Could not decode the token as a JWT. Pass --org and --namespace.", file=sys.stderr)
         sys.exit(2)
-    org = args.org or claims.org
-    if not org:
-        print("JWT did not carry an org. Pass --org.", file=sys.stderr)
-        sys.exit(2)
-    return org, args.namespace or ""
+    return args.org or claims.org or "", args.namespace or ""
 
 
 def _parse_s3_uri(uri: str) -> tuple[str, str]:
@@ -342,18 +338,23 @@ async def _ingest_all(
     args: argparse.Namespace, uris: list[str], token: str, org: str, namespace: str
 ) -> int:
     from loom import Agent
-    from loom.cli_default_namespace import default_namespace
+    from loom.cli_default_namespace import take_identity
     from loom.errors import LoomError
 
     failures = 0
     async with Agent(org, namespace, "loom-ingest", base_url=args.base_url, api_key=token) as agent:
-        if not (agent.namespace or args.dry_run):
+        if not args.dry_run:
             try:
-                agent.namespace = await default_namespace(
-                    agent, "loom-ingest", org_named=bool(args.org)
+                await take_identity(
+                    agent, "loom-ingest", org=args.org or "", namespace=namespace, fallback_org=""
                 )
             except LoomError as e:
                 print(f"✗ the token's default namespace: {e}", file=sys.stderr)
+                return 2
+            if not agent.org:
+                print(
+                    "The token names no org and the server named none. Pass --org.", file=sys.stderr
+                )
                 return 2
             if not agent.namespace:
                 return 2

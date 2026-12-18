@@ -86,7 +86,6 @@ from typing import Any
 
 from loom import cli_output
 from loom.cli_curator import _line, _plural, _session, _session_options
-from loom.cli_default_namespace import default_namespace
 from loom.cli_output import notes
 from loom.cli_proposals import _age
 
@@ -513,11 +512,7 @@ async def _call(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
 ) -> tuple[dict[str, Any], str]:
     """The answer and the namespace it is of: `--namespace`, else the token's default."""
-    async with _session(args, base_url) as agent:
-        if not args.namespace:
-            agent.namespace = await default_namespace(
-                agent, "loom worklist", org_named=bool(args.org)
-            )
+    async with _session(args, base_url, defaults_namespace=True) as agent:
         answer: dict[str, Any] = await agent.call(OP, body)
         return answer, agent.namespace
 

@@ -376,11 +376,17 @@ def test_identity_is_the_tokens_org_and_the_default_the_server_names(repo: Path,
     assert demo.jwt_claims("not-a-jwt") == {}
 
 
-def test_a_star_org_token_takes_the_org_the_server_answers(repo: Path, serve) -> None:
+@pytest.mark.parametrize("namespace", [None, "b"], ids=["defaulted", "named"])
+def test_a_star_org_token_takes_the_org_the_server_answers(
+    repo: Path, serve, namespace: str | None
+) -> None:
+    """Fails when a `*` token's demo acts in org `*` where its namespace is named and in
+    the server's org where it is defaulted."""
     tok = _jwt({"org": "*", "namespaces": ["*"]})
     fake = serve(fake_llm=True, default=(200, {"org": "signups", "namespace": "personal-ada"}))
-    assert demo._cmd_demo(_args(token=tok)) == 0
-    assert (fake.posts[0][1]["org"], fake.posts[0][1]["namespace"]) == ("signups", "personal-ada")
+    assert demo._cmd_demo(_args(token=tok, **({"namespace": namespace} if namespace else {}))) == 0
+    body = fake.posts[0][1]
+    assert (body["org"], body["namespace"]) == ("signups", namespace or "personal-ada")
 
 
 @pytest.mark.parametrize(
@@ -388,8 +394,9 @@ def test_a_star_org_token_takes_the_org_the_server_answers(repo: Path, serve) ->
     [
         ((200, {"org": "acme", "namespace": "", "readable": ["a", "b"]}), "in org acme"),
         ((404, {}), "does not answer it"),
+        ((403, {"detail": {"code": "AUTH_INSUFFICIENT"}}), "this token may not ask it"),
     ],
-    ids=["no-default", "older-server"],
+    ids=["no-default", "older-server", "end-user-token"],
 )
 def test_a_token_with_no_default_is_told_to_pass_a_namespace(
     repo: Path, serve, capsys, default: tuple[int, dict[str, Any]], said: str

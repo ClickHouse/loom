@@ -99,23 +99,28 @@ def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> 
 def resolve_identity(args: argparse.Namespace, token: str, base_url: str) -> tuple[str, str, str]:
     """org, namespace and why there is none: the flags; else with a token its org and the
     namespace the server names as its default (`GET /v1/me/default-namespace`, never
-    `*`), a `*` or org-less token taking the org the server answers for it; else the
-    stock single-user pair `dev/local`. The namespace is '' when the token has none, and
-    the third value then says why."""
+    `*`), a `*` or org-less token taking the org the server answers for it whatever
+    namespace the flags name; else the stock single-user pair `dev/local`. The namespace
+    is '' when the token has none, and the third value then says why."""
     claims = jwt_claims(token) if token else {}
     token_org = str(claims.get("org") or "")
     org = args.org or token_org or "dev"
-    if args.namespace or not token:
+    switches = bool(token) and not args.org and token_org in ("", "*")
+    if not token or (args.namespace and not switches):
         return org, args.namespace or "local", ""
     route = "GET /v1/me/default-namespace"
     status, answer = _get_json(f"{base_url}/v1/me/default-namespace", token)
-    if status == 404:
-        return org, "", f"{route}: this server does not answer it — pass --namespace."
+    answered = str(answer.get("org") or "") if status == 200 else ""
+    if answered and switches:
+        org = answered
+    if args.namespace:
+        return org, args.namespace, ""
+    if status in (403, 404):
+        # 404: a server older than the route; 403: a token it does not serve (an end user's).
+        why = "this server does not answer it" if status == 404 else "this token may not ask it"
+        return org, "", f"{route}: {why} — pass --namespace."
     if status != 200:
         return org, "", _explain_http(route, status, answer, base_url)
-    answered = str(answer.get("org") or "")
-    if answered and not args.org and token_org in ("", "*"):
-        org = answered
     namespace = str(answer.get("namespace") or "") if answered == org else ""
     if not namespace:
         return org, "", f"this token has no default namespace in org {org} — pass --namespace."
