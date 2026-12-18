@@ -14044,25 +14044,28 @@ type MemoryProvenanceLink struct {
 
 // MemoryProvenanceOutput is the response from memory.provenance.
 type MemoryProvenanceOutput struct {
-	IgnoredArgs      *[]string               `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string      `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                   `json:"mirrored,omitempty"`
-	Degraded         *[]string               `json:"degraded,omitempty"`
-	Found            bool                    `json:"found"`
-	SourceTrace      *string                 `json:"source_trace,omitempty"`
-	SourceKind       *string                 `json:"source_kind,omitempty"`
-	Actor            *string                 `json:"actor,omitempty"`
-	SourceClass      *string                 `json:"source_class,omitempty"`
-	SourceLabel      *string                 `json:"source_label,omitempty"`
-	ThreadID         *string                 `json:"thread_id,omitempty"`
-	ThreadExists     *bool                   `json:"thread_exists,omitempty"`
-	ThreadTitle      *string                 `json:"thread_title,omitempty"`
-	Agent            *string                 `json:"agent,omitempty"`
-	SessionID        *string                 `json:"session_id,omitempty"`
-	RunID            *string                 `json:"run_id,omitempty"`
-	WrittenAt        *string                 `json:"written_at,omitempty"`
-	SourceResourceID *string                 `json:"source_resource_id,omitempty"`
-	Links            *[]MemoryProvenanceLink `json:"links,omitempty"`
+	IgnoredArgs         *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                   `json:"mirrored,omitempty"`
+	Degraded            *[]string               `json:"degraded,omitempty"`
+	Found               bool                    `json:"found"`
+	SourceTrace         *string                 `json:"source_trace,omitempty"`
+	SourceKind          *string                 `json:"source_kind,omitempty"`
+	Actor               *string                 `json:"actor,omitempty"`
+	SourceClass         *string                 `json:"source_class,omitempty"`
+	SourceLabel         *string                 `json:"source_label,omitempty"`
+	ThreadID            *string                 `json:"thread_id,omitempty"`
+	ThreadExists        *bool                   `json:"thread_exists,omitempty"`
+	ThreadTitle         *string                 `json:"thread_title,omitempty"`
+	Agent               *string                 `json:"agent,omitempty"`
+	SessionID           *string                 `json:"session_id,omitempty"`
+	RunID               *string                 `json:"run_id,omitempty"`
+	WrittenAt           *string                 `json:"written_at,omitempty"`
+	SourceResourceID    *string                 `json:"source_resource_id,omitempty"`
+	Links               *[]MemoryProvenanceLink `json:"links,omitempty"`
+	CopiedFromNamespace *string                 `json:"copied_from_namespace,omitempty"`
+	CopiedFromMemoryID  *string                 `json:"copied_from_memory_id,omitempty"`
+	CopiedFromKey       *string                 `json:"copied_from_key,omitempty"`
 }
 
 // MemoryRecallInput is the request to memory.recall.

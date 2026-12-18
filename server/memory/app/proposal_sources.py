@@ -1,10 +1,11 @@
 """Whether the source each listed proposal states can still be read by the caller.
 
 A proposal's `source_trace` is what its writer stated: a conversation, a reviewed
-learning, a run, two sessions compared, an imported document. Loom stores it and does
-not verify that the text came from it. For the rows of one page this module reads, once
-a kind, which of the stated references exist where the caller may read them, each kind
-through the function its own read op uses and inside the request's `(org, namespace)`.
+learning, a run, two sessions compared, an imported document, a memory of another
+namespace. Loom stores it and does not verify that the text came from it. For the rows
+of one page this module reads, once a kind, which of the stated references exist where
+the caller may read them, each kind through the function its own read op uses and inside
+the request's `(org, namespace)`, except a memory's, read in the namespace it names.
 
 A source that does not exist and one the caller may not read are one state,
 `unavailable`, which serves no reference. A kind whose read op refuses the caller is
@@ -17,6 +18,8 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 
+import server.memory.store as memory_repo
+from server.auth.authz import Role, row_in_scope
 from server.core import ch_params
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import conversations, document_reads
@@ -77,6 +80,24 @@ async def _documents(org: str, namespace: str, refs: list[str], scope: ReadFilte
     return found
 
 
+async def _memories(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
+    """The `<namespace>/<key>` references whose key is live in a namespace the caller
+    reads, under any agent, user and session its read scope reaches. Not the request's
+    namespace: the one each reference names, which `memory.get` would read."""
+    found: set[str] = set()
+    reads: dict[str, bool] = {}
+    for ref in refs:
+        named, _, key = ref.partition("/")
+        if named not in reads:
+            reads[named] = await row_in_scope(org, named, Role.VIEWER, hides_answer=False)
+        if not reads[named]:
+            continue
+        at = memory_repo.Identity(org=org, namespace=named, agent="*", user_id="*", session_id="*")
+        if await memory_repo.get_by_key(at, key, scope=scope, include_expired=False) is not None:
+            found.add(ref)
+    return found
+
+
 _Read = Callable[[str, str, list[str], ReadFilters], Awaitable[set[str]]]
 # One read a kind of `LOOKUP_KINDS`.
 _READS: dict[str, _Read] = {
@@ -85,6 +106,7 @@ _READS: dict[str, _Read] = {
     "run": _runs,
     "contrast": _contrasts,
     "document": _documents,
+    "memory": _memories,
 }
 
 

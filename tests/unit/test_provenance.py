@@ -218,6 +218,7 @@ def test_trace_conventions_imply_a_class() -> None:
     assert prov.class_from_trace("observe.record") == "observed"
     assert prov.class_from_trace("consolidate.dense") == "derived"
     assert prov.class_from_trace("okf:root/path.md") == "imported"
+    assert prov.class_from_trace("memory:team-a/deploy-window") == "imported"
     assert prov.class_from_trace("clickgap://finding/detected") == ""
     assert prov.class_from_trace("") == ""
 
@@ -296,6 +297,9 @@ _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
         ("memory.consolidate", "consolidated", ()),
         ("profile.fold:preferences", "consolidated", ()),
         ("myapp://finding/detected", "app", ()),
+        # The namespace ends at the first `/`; the key keeps the rest.
+        ("memory:team-a/deploy/window", "memory", ("team-a/deploy/window",)),
+        ("memory:team-a/https://x", "memory", ("team-a/https://x",)),
         ("  conversation:t-1  ", "conversation", ("t-1",)),
     ],
 )
@@ -345,6 +349,9 @@ def test_no_trace_is_not_recorded() -> None:
         ("curated_doc://#Deploys", "document"),
         ("conversation:" + "t" * 513, "conversation"),
         ("contrast:s-bad<" + "s" * 513, "contrast"),
+        ("memory:team-a", "memory"),
+        ("memory:team-a/", "memory"),
+        ("memory:/deploy-window", "memory"),
     ],
 )
 def test_a_trace_that_names_nothing_has_no_reference(trace: str, kind: str) -> None:

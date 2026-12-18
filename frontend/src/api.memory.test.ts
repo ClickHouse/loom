@@ -397,8 +397,9 @@ describe("proposeMemoryTo", () => {
   };
 
   // Fails when the proposal is written live, under the source row's writer, over another
-  // proposal of the key, without the fields the row carries, or with a source the other
-  // namespace's review cannot read.
+  // proposal of the key, without the fields the row carries, or with a source other than
+  // the row it was proposed from: the row's own source is one the other namespace's review
+  // cannot read.
   it("writes the row as a namespace-wide proposal in the other namespace, under the same key", async () => {
     vi.stubGlobal("localStorage", {
       getItem: vi.fn(() => null),
@@ -414,7 +415,7 @@ describe("proposeMemoryTo", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const { proposeMemoryTo } = await import("./api");
-    expect(await proposeMemoryTo("dev", "ops", "deploy/freeze", row)).toMatchObject({ status: "proposed" });
+    expect(await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", row)).toMatchObject({ status: "proposed" });
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("/v1/memory.set");
     expect(JSON.parse(String(init?.body))).toEqual({
@@ -429,6 +430,7 @@ describe("proposeMemoryTo", () => {
       entities: ["deploy"],
       confidence: 0.8,
       sensitivity: "medium",
+      source_trace: "memory:team/deploy/freeze",
       source_class: "imported",
       valid_at: "2026-09-01T00:00:00Z",
       proposed: true,

@@ -90,7 +90,7 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Pr
     setBusy(true);
     setError(null);
     try {
-      const r = await proposeMemoryTo(source.org, target, memoryKey, row);
+      const r = await proposeMemoryTo(source.org, source.namespace, target, memoryKey, row);
       // A namespace that already holds the fact absorbs the write as a restatement.
       if (r.status === "proposed") toast(waits(target), "ok", { action: openProposals(target, memoryKey) });
       else toast(`${target} already holds this memory: nothing waits for review.`, "info");

@@ -113,7 +113,7 @@ describe("ProposeToNamespaceDialog", () => {
     const onClose = open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
-    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "ops", "deploy/freeze", ROW));
+    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "team", "ops", "deploy/freeze", ROW));
     expect(onClose).toHaveBeenCalled();
     const [said, kind, opts] = vi.mocked(toast).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([

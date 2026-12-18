@@ -48,13 +48,34 @@ _SOURCE_LABELS = {
 }
 
 
-def _source_label(kind: str, source_trace: str) -> str:
-    """The words for a source of `kind` stated by `source_trace`."""
+def _source_label(kind: str, source_trace: str, copied_from: str = "") -> str:
+    """The words for a source of `kind` stated by `source_trace`, of a row copied from the
+    namespace `copied_from` ("" for no copy)."""
     trace = source_trace.strip()
     if kind == "app":
         scheme, _, rest = trace.partition("://")
         return f"{scheme} · {rest}" if rest else scheme
+    if kind == "memory":
+        namespace, _, key = trace.removeprefix("memory:").strip().partition("/")
+        return f"From {namespace} · {key}" if key else "From a memory of another namespace"
+    if kind == "manual" and copied_from:
+        return f"Copied from {copied_from}"
     return _SOURCE_LABELS.get(kind, trace)
+
+
+async def _copied_key(org: str, namespace: str, memory_id: str, scope: ReadFilters) -> str:
+    """The key of the memory `memory_id` of `namespace` a copy was made from, while it is
+    live there and the caller reads that namespace; "" otherwise, so the answer confirms
+    nothing of a namespace the caller does not read."""
+    import server.memory.store as memory_repo
+    from server.auth.authz import Role, row_in_scope
+
+    if not (namespace and memory_id):
+        return ""
+    if not await row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
+        return ""
+    source = await memory_repo.get_by_id(memory_id, scope=scope, org=org, namespace=namespace)
+    return source.memory_key if source is not None else ""
 
 
 _EVIDENCE_SCOPE_BY_SUPPORT = {
@@ -330,11 +351,15 @@ async def handle_memory_provenance(
     source_trace = trace_body(getattr(row, "source_trace", ""))
     source = classify_trace(source_trace)
     thread_id = source.refs[0] if source.kind == "conversation" and source.refs else ""
+    copied_from = getattr(row, "cross_promoted_from_namespace", "") or ""
+    copied_id = str(getattr(row, "cross_promoted_from_memory_id", "") or "")
 
-    # The thread check and the edge read are independent: read side by side.
+    # The thread check, the copy's source and the edge read are independent: read side
+    # by side.
     ch2 = _get_client()
-    (thread_exists, thread_title), edge_rows = await asyncio.gather(
+    (thread_exists, thread_title), copied_key, edge_rows = await asyncio.gather(
         _live_thread(input, thread_id, scope),
+        _copied_key(input.org, copied_from, copied_id, scope),
         # Authored derivation edges (memory.link → loom.operator_edges), both ways.
         ch2.query_all(
             "SELECT from_key, to_key, relation, label, explanation, evidence, "
@@ -373,7 +398,7 @@ async def handle_memory_provenance(
         links=links,
         source_trace=source_trace,
         source_kind=source.kind,
-        source_label=_source_label(source.kind, source_trace),
+        source_label=_source_label(source.kind, source_trace, copied_from),
         thread_id=thread_id,
         thread_exists=thread_exists,
         thread_title=thread_title,
@@ -383,4 +408,7 @@ async def handle_memory_provenance(
         written_at=str(getattr(row, "created_at", "") or ""),
         actor=getattr(row, "actor", "") or "",
         source_class=getattr(row, "source_class", "") or "",
+        copied_from_namespace=copied_from,
+        copied_from_memory_id=copied_id if copied_from else "",
+        copied_from_key=copied_key,
     )

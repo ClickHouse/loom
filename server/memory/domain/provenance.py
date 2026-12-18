@@ -70,6 +70,8 @@ _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     ("reflection:", "derived"),
     ("okf:", "imported"),
     ("curated_doc://", "imported"),
+    # A memory of another namespace its writer took the text from (`memory:<ns>/<key>`).
+    ("memory:", "imported"),
 )
 
 
@@ -81,7 +83,7 @@ _REF_MAX_CHARS = 512
 
 # The kinds whose references a read can look up.
 LOOKUP_KINDS: Final[frozenset[str]] = frozenset(
-    {"conversation", "learning", "run", "contrast", "document"}
+    {"conversation", "learning", "run", "contrast", "document", "memory"}
 )
 # What a read of a stated source answers; "" when the state could not be read.
 SourceState = Literal["readable", "unavailable", "none", "not_recorded", ""]
@@ -118,6 +120,14 @@ def _contrast_refs(text: str) -> tuple[str, ...]:
     return refs if all(r and r != "-" for r in refs) else ()
 
 
+def _memory_ref(text: str) -> str:
+    """`<namespace>/<key>` as a reference: '' unless both are named. A namespace name holds
+    no `/`, so the key is everything after the first one."""
+    ref = _ref(text)
+    namespace, _, key = ref.partition("/")
+    return ref if namespace and key else ""
+
+
 def _document_refs(text: str) -> tuple[str, ...]:
     """The address of `<address>#<heading>`: the text up to the first `#`."""
     address = _ref(text.partition("#")[0])
@@ -147,6 +157,9 @@ def classify_trace(source_trace: str) -> TraceSource:
         return TraceSource("contrast", _contrast_refs(s.removeprefix("contrast:")))
     if s.startswith("curated_doc://"):
         return TraceSource("document", _document_refs(s.removeprefix("curated_doc://")))
+    if s.startswith("memory:"):
+        ref = _memory_ref(s.removeprefix("memory:"))
+        return TraceSource("memory", (ref,) if ref else ())
     if s.startswith(("extract:", "pipeline:set_from_messages")):
         return TraceSource("extracted", ())
     if s.startswith("observe"):

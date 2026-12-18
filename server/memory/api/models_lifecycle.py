@@ -517,7 +517,7 @@ class MemoryProvenanceOutput(BaseModel):
     found: bool
     # The row's raw `source_trace` as written; empty for a memory added manually.
     source_trace: str = ""
-    # conversation | learning | run | contrast | document | extracted | observed |
+    # conversation | learning | run | contrast | document | memory | extracted | observed |
     # consolidated | app | manual | other (derived at read time from the source_trace
     # convention, as the `source.kind` of `memory.proposals`)
     source_kind: str = ""
@@ -545,6 +545,12 @@ class MemoryProvenanceOutput(BaseModel):
     source_resource_id: str = ""
     # Authored "derived_from"/etc. edges (memory.link) touching this memory.
     links: list[MemoryProvenanceLink] = Field(default_factory=list)
+    # The namespace and id of the memory this one was copied from (`memory.copy_to`,
+    # `memory.cross_promote`, a copy rule's run); both "" for a memory no copy created.
+    copied_from_namespace: str = ""
+    copied_from_memory_id: str = ""
+    # That memory's key while it is live where the caller reads it; "" otherwise.
+    copied_from_key: str = ""
 
 
 # ============================================================

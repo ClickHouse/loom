@@ -404,7 +404,12 @@ on every row from the token and the operation. The `source_class` values are in
   turns is in the caller's [session reach](../../architecture/security.md#session-reach),
   and when the namespace directory or the thread could not be read, which `degraded` names
   as `thread_unread`);
-- the authored links (`memory.link`) touching the row.
+- the authored links (`memory.link`) touching the row;
+- for a copy (`memory.copy_to`, `memory.cross_promote`, a copy rule's run),
+  `copied_from_namespace` and `copied_from_memory_id`, the lineage the copy stores, and
+  `copied_from_key`, the source's key while it is live in a namespace the caller reads
+  ("" otherwise). A copy carries its source's trace, so one of a memory added by hand is
+  labelled "Copied from <namespace>".
 
 The first rule that matches the trace names the kind. The `source` of a listed
 [proposal](writing.md#proposals) names its `kind` by the same rules.
@@ -417,6 +422,7 @@ The first rule that matches the trace names the kind. The `source` of a listed
 | `run:<run>`                                               | `run`          |
 | `contrast:<session><<session>`                            | `contrast`     |
 | `curated_doc://<address>#<heading>`                       | `document`     |
+| `memory:<namespace>/<key>`                                | `memory`       |
 | `extract:...`, `pipeline:set_from_messages`               | `extracted`    |
 | `observe...`                                              | `observed`     |
 | `consolidate...`, `memory.consolidate`, `profile.fold...` | `consolidated` |

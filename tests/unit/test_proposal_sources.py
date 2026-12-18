@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.authz import Role
 from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import conversations as conversations_app
@@ -174,6 +175,41 @@ async def test_a_source_that_is_absent_reads_unavailable_with_no_ref(
         ("conversation", (), "unavailable"),
         ("contrast", ("s-1-bad", "s-1-good"), "readable"),
         ("contrast", (), "unavailable"),
+    ]
+
+
+async def test_a_memory_is_readable_where_the_caller_reads_its_namespace_and_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stated memory of another namespace is served `readable` to a caller
+    who may not read that namespace, or whose key is not live there, or when the key is
+    read in the request's namespace, or a namespace's role is asked once a reference."""
+    asked: list[str] = []
+    keys: list[tuple[str, str, str, ReadFilters]] = []
+
+    async def _reads(org: str, namespace: str, role: Role, **_: Any) -> bool:
+        assert (org, role) == ("o", Role.VIEWER)
+        asked.append(namespace)
+        return namespace != "secret"
+
+    async def _head(identity: Any, key: str, *, scope: ReadFilters, **_: Any) -> Any:
+        keys.append((identity.namespace, identity.agent, key, scope))
+        return object() if key != "gone" else None
+
+    monkeypatch.setattr(proposal_sources, "row_in_scope", _reads)
+    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    traces = ["memory:team-a/deploy/window", "memory:team-a/gone", "memory:secret/plan"]
+    assert await _read([*traces, "memory:team-a", "memory:/k"], _OWN_USER) == [
+        ("memory", ("team-a/deploy/window",), "readable"),
+        ("memory", (), "unavailable"),
+        ("memory", (), "unavailable"),
+        ("memory", (), "none"),
+        ("memory", (), "none"),
+    ]
+    assert asked == ["team-a", "secret"]
+    assert keys == [
+        ("team-a", "*", "deploy/window", _OWN_USER),
+        ("team-a", "*", "gone", _OWN_USER),
     ]
 
 

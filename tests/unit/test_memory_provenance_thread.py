@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.authz import Role
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import conversations as conversations_app
@@ -37,6 +38,7 @@ _TRACES = {
     "memory.consolidate": "consolidated",
     "profile.fold:preferences": "consolidated",
     "myapp://finding/detected": "app",
+    "memory:team-a/deploy/window": "memory",
     "decision": "other",
 }
 
@@ -78,9 +80,10 @@ def provenance(monkeypatch: pytest.MonkeyPatch) -> Any:
         trace: str,
         scope: ReadFilters = WHOLE_NAMESPACE,
         reach: Callable[[str], Reach] = everyone,
+        **row: Any,
     ) -> Any:
         async def _row(*_a: Any, **_k: Any) -> Any:
-            return SimpleNamespace(source_trace=trace, source_resource_id="")
+            return SimpleNamespace(source_trace=trace, source_resource_id="", **row)
 
         async def _reach(org: str, namespaces: list[str]) -> Reach:
             return reach(*namespaces)
@@ -191,7 +194,70 @@ async def test_provenance_and_the_listing_answer_the_same_kind(provenance: Any) 
         "": "Added manually",
         "run:r-1": "From a run",
         "myapp://finding/detected": "myapp · finding/detected",
+        "memory:team-a/deploy/window": "From team-a · deploy/window",
         "decision": "decision",
     }
     for trace, label in labels.items():
         assert (await provenance(_CH(), trace)).source_label == label
+
+
+_SOURCE_ID = "6f1c2a9e-0d4b-4e8a-9b7c-2a1d3e4f5a6b"
+
+
+async def test_a_copy_names_the_namespace_and_key_it_was_copied_from(
+    provenance: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy whose trace names no source reads "Added manually", or when the
+    namespace and id its lineage stores are not served: `memory.copy_to` keeps them."""
+    asked: list[tuple[str, str, str]] = []
+
+    async def _source(memory_id: str, *, org: str, namespace: str, **_: Any) -> Any:
+        asked.append((org, namespace, memory_id))
+        return SimpleNamespace(memory_key="release-process")
+
+    monkeypatch.setattr("server.memory.store.get_by_id", _source)
+    out = await provenance(
+        _CH(),
+        "",
+        cross_promoted_from_namespace="team-a",
+        cross_promoted_from_memory_id=_SOURCE_ID,
+    )
+    assert out.source_kind == "manual" and out.source_label == "Copied from team-a"
+    assert (out.copied_from_namespace, out.copied_from_memory_id, out.copied_from_key) == (
+        "team-a",
+        _SOURCE_ID,
+        "release-process",
+    )
+    assert asked == [("o", "team-a", _SOURCE_ID)]
+
+    plain = await provenance(_CH(), "")
+    assert plain.source_label == "Added manually" and plain.copied_from_namespace == ""
+    assert asked == [("o", "team-a", _SOURCE_ID)]
+
+
+async def test_a_copy_names_no_key_of_a_namespace_the_caller_does_not_read(
+    provenance: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the source's key is read for a caller who may not read its namespace:
+    the answer would confirm what that namespace holds. The namespace, stored on the copy,
+    is still served."""
+    roles: list[tuple[str, Role]] = []
+
+    async def _no_read(org: str, namespace: str, role: Any, **_: Any) -> bool:
+        roles.append((namespace, role))
+        return False
+
+    async def _never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the source was read")
+
+    monkeypatch.setattr("server.auth.authz.row_in_scope", _no_read)
+    monkeypatch.setattr("server.memory.store.get_by_id", _never)
+    out = await provenance(
+        _CH(),
+        "conversation:t-1",
+        cross_promoted_from_namespace="team-a",
+        cross_promoted_from_memory_id=_SOURCE_ID,
+    )
+    assert out.source_label == "From a conversation"
+    assert (out.copied_from_namespace, out.copied_from_key) == ("team-a", "")
+    assert roles == [("team-a", Role.VIEWER)]
