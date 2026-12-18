@@ -1613,7 +1613,7 @@ runs to its end.
 After the rollback, an index another Loom instance shipped stays at its last applied
 shipment: the pending batches are not applied and expire, both operations answer as
 unknown, and the older build's workers take the entry over as the paragraph above says
-(rule 457).
+(rule 468).
 Before rolling a prepared cell (one with a `loom.cell_first` row) back to a build
 without the [cell](../architecture/cells.md) org triggers, stop every pod of the newer
 build, then run only the trigger drop of
