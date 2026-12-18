@@ -445,7 +445,8 @@ async def test_a_diagnostic_reads_the_restricted_rows_of_its_orgs_in_one_stateme
 ) -> None:
     """One statement names every org that has no snapshot, however many they are. A second
     diagnostic inside the snapshot's lifetime sends none, and neither does the gate's read
-    of an org, one the statement answered no row for included."""
+    of an org, one the statement answered no row for included. A diagnostic over those
+    orgs and one more names that one alone, and answers the pairs of them all."""
     caller = verify_token(_token())
     for count in (1, 10, 100):
         nc.reset()
@@ -463,6 +464,13 @@ async def test_a_diagnostic_reads_the_restricted_rows_of_its_orgs_in_one_stateme
             assert await nc.restricted_set(org) == held
             assert nc.may_be_closed(org, "club") is (org in directory.rows)
         assert len(directory.sent) == 1
+        # An org with no snapshot beside the fresh ones; it sorts before them.
+        directory.rows["added"] = [("vault", True, False)]
+        assert await admin_routes.hidden_namespaces(caller, [*orgs, "added"]) == [
+            ("added", "vault"),
+            *hidden,
+        ]
+        assert len(directory.sent) == 2 and _orgs_of(directory.sent[-1]) == ["added"]
 
 
 async def test_a_failed_read_serves_the_last_snapshots_or_answers_503_after_one_statement(
@@ -470,7 +478,8 @@ async def test_a_failed_read_serves_the_last_snapshots_or_answers_503_after_one_
 ) -> None:
     """With the directory down, a diagnostic reads its orgs in one statement and answers
     from their lapsed snapshots; an org that has none answers 503 after that one
-    statement, with no check started."""
+    statement, with no check started. The failed read keeps no snapshot for that org: once
+    the directory reads again, one statement names it with the lapsed ones."""
     caller = verify_token(_token())
     orgs = [f"org{i:02d}" for i in range(10)]
     for org in orgs:
@@ -486,6 +495,14 @@ async def test_a_failed_read_serves_the_last_snapshots_or_answers_503_after_one_
     with pytest.raises(BackendUnavailableError):
         await admin_routes.hidden_namespaces(caller, [*orgs, "unseen"])
     assert len(directory.sent) == 1
+    assert "unseen" not in nc._cache and "unseen" not in nc._closed
+
+    directory.sent.clear()
+    directory.down = False
+    directory.rows = {"unseen": [("vault", True, False)]}
+    every = [*orgs, "unseen"]
+    assert await admin_routes.hidden_namespaces(caller, every) == [("unseen", "vault")]
+    assert [_orgs_of(params) for params in directory.sent] == [every]
 
 
 _NAMESPACE_ROWS = (

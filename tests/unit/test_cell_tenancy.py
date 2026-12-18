@@ -1197,6 +1197,47 @@ def test_an_unreadable_restricted_set_answers_503_before_any_check(
     assert asked == []
 
 
+def test_an_unreadable_verdict_ends_the_other_verdicts_of_the_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first verdict that cannot be read fails the diagnostic with its 503 and cancels
+    the verdicts still running, which would otherwise go on reading for an answer nobody
+    gets."""
+    from server.auth import authz
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    waiting: list[str] = []
+    cancelled: list[str] = []
+
+    async def _restricted(orgs: list[str]) -> dict[str, frozenset[str]]:
+        return {org: frozenset({"vault"}) for org in orgs}
+
+    async def _verdict(auth: Any, role: Role, org: str, namespace: str) -> bool:
+        if org == "a-unreadable":
+            raise errors.BackendUnavailableError("the grant cannot be read yet")
+        waiting.append(org)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(org)
+            raise
+        return False
+
+    monkeypatch.setattr(namespace_classification, "restricted_sets", _restricted)
+    monkeypatch.setattr(authz, "restricted_verdict", _verdict)
+    orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
+
+    async def _read() -> None:
+        with pytest.raises(errors.BackendUnavailableError):
+            await admin_routes.hidden_namespaces(_auth("ops", Role.PLATFORM_ADMIN), orgs)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert waiting and cancelled == waiting
+
+    asyncio.run(_read())
+
+
 def test_the_org_checks_of_one_read_share_one_scim_read_of_the_subject(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

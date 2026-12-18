@@ -739,3 +739,24 @@ async def test_the_restricted_sets_of_several_orgs_are_the_head_of_each(
     head["fail"] = True
     with pytest.raises(ClassificationUnavailable):
         await namespace_classification.restricted_sets(["acme", "initech"])
+
+
+async def test_the_heads_of_several_orgs_are_read_a_bounded_number_at_once(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each org's head is a statement on the Postgres pool: one read of the restricted
+    sets of several orgs reads `_HEADS_AT_ONCE` heads at a time, not all of them at once."""
+    running = peak = 0
+
+    async def select(columns: Any, where: str, org: str, *names: Any) -> list[dict[str, Any]]:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return []
+
+    monkeypatch.setattr(namespace_classification.pg_registry, "select", select)
+    orgs = [f"org-{i:02}" for i in range(3 * namespace_classification._HEADS_AT_ONCE)]
+    assert await namespace_classification.restricted_sets(orgs) == dict.fromkeys(orgs, frozenset())
+    assert peak == namespace_classification._HEADS_AT_ONCE
