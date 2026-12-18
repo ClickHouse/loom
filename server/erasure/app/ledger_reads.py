@@ -36,10 +36,13 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 
 def pg_in_use_heads() -> frozenset[str]:
-    """The state tables whose Postgres heads `pg_holds_namespace` reads under the Postgres
-    authority (`steps_pg.PG_IN_USE_LIVE`), so the ClickHouse check leaves their mirrors
-    out; none under ClickHouse-only."""
-    return frozenset(steps_pg.PG_IN_USE_LIVE) if pg.enabled() else frozenset()
+    """The census and state tables whose rows `pg_holds_namespace` reads in Postgres under
+    the Postgres authority, so the ClickHouse check leaves them out: the heads of
+    `steps_pg.PG_IN_USE_LIVE`, whose mirrors' read would wait on the org's deliveries, and
+    the tables of `steps_pg.PG_IN_USE_FROZEN`. None under ClickHouse-only."""
+    if not pg.enabled():
+        return frozenset()
+    return frozenset(steps_pg.PG_IN_USE_LIVE) | steps_pg.PG_IN_USE_FROZEN
 
 
 async def pg_holds_org(org: str) -> bool:

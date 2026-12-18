@@ -2970,13 +2970,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
-# document sources, push setup, mirrors, jobs, learnings queue, thread heads,
-# working-memory blocks, conflict allowlist pairs or shared heads live in, which the in-use
-# check reads, each with the condition that makes its row hold the name ('' for every row).
-# A redaction's row is not among them: it would hold the namespace in use for the journal's
-# horizon after its last memory went. The journal is: a namespace whose memories all left
-# their heads holds its revisions there alone, and a read of it plans and locks every hourly
-# partition (storage-authority.md, "The journal and the vector stage").
+# document sources, push setup, mirrors, jobs, learnings queue, thread heads, working-memory
+# blocks, conflict allowlist pairs or shared heads live in, which the in-use check reads,
+# each with the condition that makes its row hold the name ('' for every row). A redaction's
+# row is not among them: it would hold the namespace in use for the journal's horizon after
+# its last memory went. The journal is: a namespace whose memories all left their heads
+# holds its revisions there alone, and a read of it plans and locks every hourly partition
+# (storage-authority.md, "The journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -3027,6 +3027,9 @@ def _label_actors(spellings: Sequence[str]) -> list[str]:
 PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
     "loom.code_repos": ("active", pg_code_repos.STEP),
 }
+# The tables of PG_IN_USE_TABLES whose ClickHouse rows stay as the first boot's copy left
+# them: the in-use check leaves their ClickHouse legs out.
+PG_IN_USE_FROZEN = frozenset({_SOURCES, _PUSH, _MIRRORS})
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:

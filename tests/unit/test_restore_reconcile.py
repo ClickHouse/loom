@@ -1374,7 +1374,7 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
         seen.append("copy")
         return 2
 
-    async def registry(ch: Any) -> int:
+    async def registry(ch: Any, past_batches: Any) -> int:
         seen.append("registry")
         return 3
 

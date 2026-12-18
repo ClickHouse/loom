@@ -42,7 +42,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import ch_params, leases, pg, pg_cursors, pg_mirrors, pg_registry
+from server.core import ch_params, leases, pg, pg_cursors, pg_registry
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT

@@ -400,10 +400,11 @@ async def _copy_source_registry(ch: Any, steps: list[StepTime]) -> None:
     """The first boot's copies of the document-source registry, its push setups and the
     mirrors, before anything reads them: after a restore to before one passed, it runs
     again."""
+    from server.erasure.store import org_deletions
     from server.knowledge.app import sources_boot
 
     with _timed(steps, "source_registry") as step:
-        step.rows = await sources_boot.copy_after_restore(ch)
+        step.rows = await sources_boot.copy_after_restore(ch, org_deletions.past_batches)
     print(f"source registry: {step.rows} rows copied from ClickHouse")
 
 

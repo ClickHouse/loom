@@ -21,8 +21,7 @@ import pytest
 
 from server.core import boot_copies, mode_steps, pg, pg_code_repos
 from server.core.errors import ValidationError
-from server.erasure.domain.scopes import Unfinished
-from server.erasure.store import steps_pg
+from server.erasure.store import org_deletions, steps_pg
 from server.knowledge.app import sources_boot
 from server.knowledge.domain.source_push import PushRegistration
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY, KnowledgeSource
@@ -262,7 +261,7 @@ async def test_the_first_boot_copies_each_key_s_newest_row(
         ("heads_copied:knowledge_source_push", sources_boot.push_step),
         ("heads_copied:knowledge_mirrors", sources_boot.mirrors_step),
     ):
-        await mode_steps.run_once(name, make(ch, Unfinished()))
+        await mode_steps.run_once(name, make(ch, org_deletions.past_batches))
         assert await mode_steps.open_steps([name]) == []
 
     rows = await pg.fetch(

@@ -27,9 +27,8 @@ from server.cli import instance_export, secrets
 from server.core import authority_copy, boot_copies, mode_steps, pg, pg_code_repos, pg_cursors
 from server.core import ch as ch_client
 from server.core.errors import ValidationError
-from server.erasure.app import saga_steps
+from server.erasure.app import ledger_reads, saga_steps
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS
-from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import census, mutations, org_scope, steps_pg
 from server.identity.store import namespace_census
 from server.knowledge.app import sources_boot
@@ -215,6 +214,10 @@ def test_the_first_boot_copies_the_three_tables_last() -> None:
     )
 
 
+async def _no_deletions() -> frozenset[str]:
+    return frozenset()
+
+
 def _run(step: mode_steps.Step) -> tuple[list[Any], Any]:
     async def go() -> tuple[list[Any], Any]:
         inserted: list[Any] = []
@@ -254,7 +257,7 @@ def test_the_copy_walks_from_its_cursor_and_leaves_what_postgres_cannot_store(
     monkeypatch.setattr(boot_copies, "walk", walk)
     monkeypatch.setattr(pg_knowledge_mirrors, "copy", copy)
 
-    inserted, last = _run(sources_boot.mirrors_step(object(), Unfinished()))
+    inserted, last = _run(sources_boot.mirrors_step(object(), _no_deletions))
 
     # The row keeps its ClickHouse version's time, to the microsecond.
     assert copied == [(ORG, NS, "acl-1", False, at)]
@@ -265,6 +268,46 @@ def test_the_copy_walks_from_its_cursor_and_leaves_what_postgres_cannot_store(
         ("loom.knowledge_mirrors", key, None),
         ("loom.knowledge_mirrors", key, cursor),
     ]
+
+
+def test_the_copy_leaves_out_the_orgs_past_their_deletion_s_postgres_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row copied after an org's deletion passed its Postgres batches would outlive the
+    deletion, and its count would send the org round again."""
+    row = {"namespace": NS, "deleted": False, "version": 1}
+    cursor = json.dumps(["gone", NS, "acl-2"])
+    pages = {
+        None: (
+            [{**row, "org": ORG, "mirror": "acl-1"}, {**row, "org": "gone", "mirror": "acl-2"}],
+            cursor,
+        ),
+        cursor: ([{**row, "org": "gone", "mirror": "acl-3"}], None),
+    }
+
+    async def walk(ch: Any, table: str, key: Any, columns: Any, after: Any) -> Any:
+        return pages[after]
+
+    reads: list[str] = []
+
+    async def past_batches() -> frozenset[str]:
+        reads.append("read")
+        return frozenset({"gone"})
+
+    copied: list[Any] = []
+
+    async def copy(conn: Any, rows: list[Any]) -> int:
+        copied.extend(rows)
+        return len(rows)
+
+    monkeypatch.setattr(boot_copies, "walk", walk)
+    monkeypatch.setattr(pg_knowledge_mirrors, "copy", copy)
+
+    inserted, last = _run(sources_boot.mirrors_step(object(), past_batches))
+
+    assert [(org, mirror) for org, _, mirror, _, _ in copied] == [(ORG, "acl-1")]
+    assert inserted == [1, 0] and last == cursor
+    assert reads == ["read"]  # once, on the first page
 
 
 def test_the_registry_and_push_copies_keep_each_row_s_columns(
@@ -303,8 +346,8 @@ def test_the_registry_and_push_copies_keep_each_row_s_columns(
     monkeypatch.setattr(pg_sources, "copy", copy_sources)
     monkeypatch.setattr(pg_source_push, "copy", copy_push)
 
-    _run(sources_boot.sources_step(object(), Unfinished()))
-    _run(sources_boot.push_step(object(), Unfinished()))
+    _run(sources_boot.sources_step(object(), _no_deletions))
+    _run(sources_boot.push_step(object(), _no_deletions))
 
     assert copied == {"sources": [source], "push": [(push, at)]}
 
@@ -442,7 +485,9 @@ def test_the_postgres_steps_mark_themselves_and_replay_counts_their_later_writes
 
 def test_the_in_use_check_reads_the_three_tables_in_postgres(fake_pg: FakePG) -> None:
     ch = RecordingCH(strict=False)
-    asyncio.run(namespace_census.in_use(ORG, NS, ["loom.knowledge_source_push", "loom.x"], ch=ch))
+    heads = ledger_reads.pg_in_use_heads()
+    tables = ["loom.knowledge_source_push", "loom.x"]
+    asyncio.run(namespace_census.in_use(ORG, NS, tables, ch=ch, heads=heads))
     (probe,) = [s.sql for s in ch.calls]
     assert "loom.x" in probe and not any(t in probe for t in TABLES)
 

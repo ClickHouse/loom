@@ -207,6 +207,7 @@ async def test_a_restore_to_before_the_copy_copies_again_and_asks_full_listings(
     """Postgres put back to before the copies ended: they run again, and a source whose
     1.4 row ClickHouse wrote past the point gets a full request; one written before the
     point gets none."""
+    from server.erasure.store import org_deletions
     from server.knowledge.app import restore_reconcile, sources_boot
 
     org = unique_org("sync-state-restore")
@@ -248,7 +249,7 @@ async def test_a_restore_to_before_the_copy_copies_again_and_asks_full_listings(
     pg_cursors._done.clear()
     assert await source_states_boot.copy_at_boot(ch) >= 2
     # The registry is a Postgres table too, copied again before the reconcile reads it.
-    assert await sources_boot.copy_after_restore(ch) >= 2
+    assert await sources_boot.copy_after_restore(ch, org_deletions.past_batches) >= 2
     changed = await store.sources_changed_since(point.replace(tzinfo=UTC), ch=ch)
     assert [s.name for s in changed if s.org == org] == ["drive"]
     await restore_reconcile.request_full_listings(point.replace(tzinfo=UTC), apply=True, ch=ch)

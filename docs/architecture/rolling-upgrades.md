@@ -9239,25 +9239,26 @@ before.
 
 454. **The document-source registry, its push setup and the mirrors live in Postgres under
      the Postgres authority** (`loom.knowledge_sources`, `loom.knowledge_source_push` and
-     `loom.knowledge_mirrors`, Postgres migration `100_knowledge_sources.sql`): N keeps one
+     `loom.knowledge_mirrors`, Postgres migration `102_knowledge_sources.sql`): N keeps one
      Postgres row per source name, per source's push setup and per mirror, rewritten in
      place, and reads them there; an `add` that would replace an active source with another
      answers `SOURCE_EXISTS` from its upsert. A namespace erasure retires the Postgres rows
-     in `pg_knowledge_sources.retire`, deletes the push setup in `pg_source_push.delete`
-     and forgets the mirrors in `pg_knowledge_mirrors.forget`. N's first boot runs the
-     steps `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     in `pg_knowledge_sources.retire`, deletes the push setup in `pg_source_push.delete` and
+     forgets the mirrors in `pg_knowledge_mirrors.forget`. N's first boot runs the steps
+     `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, which copy each key's newest ClickHouse row into
-     Postgres and leave the ClickHouse rows in place, read by no request and still reached
-     by the ClickHouse erasure steps, an owner's deletion and `loom secrets reseal`. A
-     Postgres restore takes the registry back with it, so
-     `loom reconcile --restored postgres` runs the three steps again when the restore took
-     back their records, deletes again the worker source rows of each deleted owner whose
-     accounts it deletes again, and sets the mirror latch again while ClickHouse holds a
-     document under a mirror's name. N-1 writes these tables in ClickHouse alone, where N
-     does not read them: N is the first release after 1.4, whose upgrade is a full stop, so
-     no N-1 process runs beside N. Under the ClickHouse authority N sends the statements
-     N-1 sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables, so
-     a source added on N is not seen by N-1. `tests/unit/test_knowledge_sources_pg.py`,
+     Postgres, except the rows of an org whose deletion has passed its Postgres batches, and
+     leave the ClickHouse rows in place, read by no request and still reached by the
+     ClickHouse erasure steps, an owner's deletion and `loom secrets reseal`. A Postgres
+     restore takes the registry back with it, so `loom reconcile --restored postgres` runs
+     the three steps again when the restore took back their records, deletes again the
+     worker source rows of each deleted owner whose accounts it deletes again, and sets the
+     mirror latch again while ClickHouse holds a document under a mirror's name. N-1 writes
+     these tables in ClickHouse alone, where N does not read them: N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under the
+     ClickHouse authority N sends the statements N-1 sends. A rollback is the full stop's
+     restore: N-1 ignores the Postgres tables, so a source added on N is not seen by N-1.
+     `tests/unit/test_knowledge_sources_pg.py`,
      `tests/unit/test_knowledge_sources_ch_path.py` and
      `tests/integration/test_knowledge_sources_pg.py` check the paths; the mixed-version
      gate does not check this rule.

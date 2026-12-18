@@ -131,11 +131,11 @@ class IdentityDirectory:
         skip_request_traces: bool = False,
     ) -> bool:
         """A configured code-plane entry or tracker namespace is in use before its
-        registry row or first row lands; any other name when Postgres holds a row of it (a
-        mirror's head in place of its ClickHouse leg) or `namespace_census.in_use` finds a
-        row (in the census tables not in `skip` nor, with `skip_request_traces`, in
-        `namespace_census.REQUEST_TRACES`), read sequentially: one another replica wrote a
-        moment ago counts."""
+        registry row or first row lands; any other name when Postgres holds a row of it (in
+        place of the ClickHouse legs `ledger_reads.pg_in_use_heads` names) or
+        `namespace_census.in_use` finds a row (in the census tables not in `skip` nor, with
+        `skip_request_traces`, in `namespace_census.REQUEST_TRACES`), read sequentially: one
+        another replica wrote a moment ago counts."""
         if self.code_entry(org, namespace) is not None:
             return True
         if tracker_namespace(org, namespace) is not None:

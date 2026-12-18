@@ -24,6 +24,7 @@ import pytest
 
 from server.cli import instance_export, secrets
 from server.core import pg
+from server.erasure.app import ledger_reads
 from server.erasure.store import census
 from server.identity.store import namespace_census
 from server.knowledge.domain.source_push import PushRegistration
@@ -134,8 +135,9 @@ CALLS: dict[str, Call] = {
     ),
     "worker_account_residue": lambda ch: census.worker_account_residue(ORG, ["c1"], ch=ch),
     "connected_restore_residue": lambda ch: census.connected_restore_residue(ch=ch),
+    # As the directory calls it, with the tables Postgres answers for under its authority.
     "namespace_in_use": lambda ch: namespace_census.in_use(
-        ORG, NS, ["loom.knowledge_source_push"], ch=ch
+        ORG, NS, ["loom.knowledge_source_push"], ch=ch, heads=ledger_reads.pg_in_use_heads()
     ),
     "export_left_behind": lambda ch: instance_export._left_behind(ch, [ORG], None),
     "export_left_behind_only": lambda ch: instance_export._left_behind(ch, [ORG], {ORG: [NS]}),

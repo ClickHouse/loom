@@ -657,22 +657,27 @@ def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
     return pg_code_repos.copy_step(ch, org_deletions.past_batches)
 
 
+# The source registry's steps copy the rows of unfinished erasures too, and leave out the
+# orgs whose deletion has passed its Postgres batches (`server.knowledge.app.sources_boot`).
 def _knowledge_sources(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
     from server.knowledge.app import sources_boot
 
-    return sources_boot.sources_step(ch, unfinished)
+    return sources_boot.sources_step(ch, org_deletions.past_batches)
 
 
 def _knowledge_source_push(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
     from server.knowledge.app import sources_boot
 
-    return sources_boot.push_step(ch, unfinished)
+    return sources_boot.push_step(ch, org_deletions.past_batches)
 
 
 def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
     from server.knowledge.app import sources_boot
 
-    return sources_boot.mirrors_step(ch, unfinished)
+    return sources_boot.mirrors_step(ch, org_deletions.past_batches)
 
 
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs

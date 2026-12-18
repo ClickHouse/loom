@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_LIVE, PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import PG_IN_USE_FROZEN, PG_IN_USE_LIVE, PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.test_migrations_additive import _without_comments
@@ -330,3 +330,10 @@ def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> Non
     `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_in_use_heads`)."""
     assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
     assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
+
+
+def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:
+    """Under Postgres the ClickHouse statement leaves out each table whose ClickHouse rows
+    the first boot's copy froze, and `pg_holds_namespace` reads its Postgres rows."""
+    assert PG_IN_USE_FROZEN <= set(PG_IN_USE_TABLES)
+    assert PG_IN_USE_FROZEN <= set(STATE_TABLES) | set(namespace_tables())

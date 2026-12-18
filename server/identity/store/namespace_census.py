@@ -9,7 +9,7 @@ from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, pg, pg_mirrors, pg_registry
+from server.core import ch_names, pg_mirrors, pg_registry
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
@@ -128,12 +128,6 @@ STATE_TABLES: dict[str, str] = {
     f" AND {LIVE_SESSION_ROWS}",
 }
 
-# Under the Postgres authority these are Postgres tables, whose live rows
-# `steps_pg.PG_IN_USE_TABLES` reads; their ClickHouse rows stay as the copy left them.
-PG_HELD: frozenset[str] = frozenset(
-    {"loom.knowledge_sources", "loom.knowledge_source_push", "loom.knowledge_mirrors"}
-)
-
 # The census tables a request writes a row about itself in, under the name it names,
 # registered or not: a latency reading, an exposure, a search's trace. They record that
 # a request ran, not what the namespace holds, so a workload trust makes an agent's
@@ -169,21 +163,16 @@ async def in_use(
     never another org's. On a replicated or shared table, each table read under
     `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
 
-    A state table in `heads` is left out: the caller read its Postgres head instead (under
-    the Postgres authority, `steps_pg.PG_IN_USE_LIVE`), since a read of its mirror would
-    wait on the org's deliveries of it. Under the Postgres authority the tables of `PG_HELD`
-    are left out too."""
+    A table in `heads` is left out: the caller read its rows in Postgres instead (under the
+    Postgres authority, `ledger_reads.pg_in_use_heads`)."""
     ch = ch or _default_client()
-    held = PG_HELD if pg.enabled() else frozenset()
     branches = [
-        f"(SELECT 1 FROM {t} {cond} LIMIT 1)"
-        for t, cond in STATE_TABLES.items()
-        if t not in heads and t not in held
+        f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items() if t not in heads
     ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [
-        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables if table not in held
+        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables if table not in heads
     ]
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await ch.query_one(

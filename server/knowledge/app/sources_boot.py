@@ -12,10 +12,12 @@ text Postgres cannot store is left in ClickHouse and counted in the log. A copie
 keeps its ClickHouse version's time as its `written_at`, so a restore's replay does not
 count it as written after an erasure.
 
-Each step copies the rows of an unfinished erasure's scope too, an abandoned one's
-included: a resumed saga's `pg_knowledge_sources.retire`, `pg_source_push.delete` and
+Each step copies the rows of an unfinished erasure's scope too, an abandoned one's included:
+a resumed saga's `pg_knowledge_sources.retire`, `pg_source_push.delete` and
 `pg_knowledge_mirrors.forget` reach them in Postgres, so a copy that left them out would
-free a name that saga has not retired yet.
+free a name that saga has not retired yet. A step leaves out the rows of an org whose
+deletion has passed its Postgres batches (`past_batches`, read once): the deletion would
+delete no row copied now, and its count would find it.
 
 None clears anything. Under the Postgres authority no request reads the copied rows
 again; the erasure steps still retire, delete or forget them there, and a Postgres restore
@@ -31,12 +33,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import boot_copies, mode_steps, pg
-from server.erasure.domain.scopes import Unfinished
 from server.knowledge.store import pg_knowledge_mirrors, pg_source_push, pg_sources
 
 log = logging.getLogger("loom.knowledge.sources_boot")
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+# Reads the orgs whose open deletion has passed its Postgres batches
+# (`server.erasure.store.org_deletions.past_batches`).
+PastBatches = Callable[[], Awaitable[frozenset[str]]]
 
 
 class Table(NamedTuple):
@@ -70,9 +75,16 @@ def _step(
     storable: Callable[[dict[str, Any]], bool],
     copy: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
     ch: Any,
+    past_batches: PastBatches,
 ) -> mode_steps.Step:
+    deleting: frozenset[str] | None = None
+
     async def page(after: Any) -> mode_steps.Page:
+        nonlocal deleting
+        if deleting is None:
+            deleting = await past_batches()
         rows, last = await boot_copies.walk(ch, table.name, table.key, table.columns, after)
+        rows = [r for r in rows if r["org"] not in deleting]
         kept = [r for r in rows if storable(r)]
         if len(kept) < len(rows):
             log.warning(
@@ -112,15 +124,15 @@ async def _copy_mirrors(conn: Any, rows: list[dict[str, Any]]) -> int:
     return await pg_knowledge_mirrors.copy(conn, found)
 
 
-def sources_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
+def sources_step(ch: Any, past_batches: PastBatches) -> mode_steps.Step:
     """`heads_copied:knowledge_sources`: each source name's newest registry row."""
-    del unfinished  # copied too: see the module's docstring
-    return _step("document sources", SOURCES, pg_sources.storable, pg_sources.copy, ch)
+    return _step(
+        "document sources", SOURCES, pg_sources.storable, pg_sources.copy, ch, past_batches
+    )
 
 
-def push_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
+def push_step(ch: Any, past_batches: PastBatches) -> mode_steps.Step:
     """`heads_copied:knowledge_source_push`: each source's newest push setup."""
-    del unfinished  # copied too: see the module's docstring
     columns = (*pg_source_push.COLUMNS, "source_class")
     return _step(
         "source push setups",
@@ -128,34 +140,35 @@ def push_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         lambda r: _texts(r, columns),
         _copy_push,
         ch,
+        past_batches,
     )
 
 
-def mirrors_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
+def mirrors_step(ch: Any, past_batches: PastBatches) -> mode_steps.Step:
     """`heads_copied:knowledge_mirrors`: each mirror's newest row, live or forgotten."""
-    del unfinished  # copied too: see the module's docstring
     return _step(
         "mirrors",
         MIRRORS,
         lambda r: _texts(r, ("org", "namespace", "mirror")),
         _copy_mirrors,
         ch,
+        past_batches,
     )
 
 
 # The steps above by their names in `boot.MODE_STEPS`, in its order.
-STEPS: dict[str, Callable[[Any, Unfinished], mode_steps.Step]] = {
+STEPS: dict[str, Callable[[Any, PastBatches], mode_steps.Step]] = {
     "heads_copied:knowledge_sources": sources_step,
     "heads_copied:knowledge_source_push": push_step,
     "heads_copied:knowledge_mirrors": mirrors_step,
 }
 
 
-async def copy_after_restore(ch: Any) -> int:
+async def copy_after_restore(ch: Any, past_batches: PastBatches) -> int:
     """`loom reconcile --restored postgres --apply`, before it reads a source: each step
     whose record the restore took back runs again, as the next boot would run it, so the
     reconcile finds the sources ClickHouse kept. The rows copied."""
     copied = 0
     for name, make in STEPS.items():
-        copied += await mode_steps.run_once(name, make(ch, Unfinished()))
+        copied += await mode_steps.run_once(name, make(ch, past_batches))
     return copied

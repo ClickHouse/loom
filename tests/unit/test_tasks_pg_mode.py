@@ -791,7 +791,6 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.cli import instance_export
-    from server.core import pg_code_repos
     from server.knowledge.store import pg_sources
 
     async def counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
