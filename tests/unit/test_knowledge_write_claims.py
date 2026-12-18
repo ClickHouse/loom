@@ -13,13 +13,19 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
     KnowledgeDedupResolveInput,
     KnowledgeDeleteInput,
     KnowledgeUpdateMetadataInput,
+    KnowledgeUpsertInput,
 )
 from server.knowledge.app import (
     datasets,
@@ -515,3 +521,76 @@ def test_a_write_nested_in_a_claim_of_its_source_raises(monkeypatch: pytest.Monk
 
     with pytest.raises(source_claims.ClaimNested):
         asyncio.run(nested())
+
+
+async def _upsert_at(uri: str, **kw: Any) -> Any:
+    body = KnowledgeUpsertInput(
+        org="o", namespace="n", source_uri=uri, content=f"text of {uri}", title="T"
+    )
+    return await kh.handle_knowledge_upsert(body, **kw)
+
+
+def test_a_write_that_replaces_a_document_holds_both_addresses_from_its_read_to_its_insert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write that replaces a live document under another address reads that
+    document again, or inserts its row, without the claim of the former address beside
+    its own: a user erasure waits on the claims of the addresses it rewrote, the former
+    one among them, and would find it free while this write holds the names it read."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_upsert_at(OTHER))
+    former = store.documents[OTHER]
+    get_one = documents_repo.get_one
+    at_read: list[set[str]] = []
+
+    async def read(org: str, ns: str, uri: str, **kw: Any) -> Any:
+        if uri == OTHER and store.claims.held:  # the former document, read under the claim
+            at_read.append(set(store.claims.held))
+        return await get_one(org, ns, uri, **kw)
+
+    monkeypatch.setattr(documents_repo, "get_one", read)
+    store.at_insert.clear()
+    takes = len(store.claims.takes)
+    out = asyncio.run(_upsert_at(URI, moved_from=former))
+    both = {_name(URI), _name(OTHER)}
+    assert out.outcome == "published" and at_read == [both]
+    assert store.at_insert and all(held == both for held in store.at_insert)
+    [take] = store.claims.takes[takes:]
+    assert set(take.names) == both and take.settle_writes
+    assert store.claims.held == set()
+
+
+def test_a_holder_of_the_former_address_makes_the_write_answer_busy_with_nothing_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write that replaces a live document under another address stores its
+    row while another writer holds the claim of the former address, or answers another
+    refusal than the one a busy claim of its own address gives."""
+    from server.knowledge.app import source_claims
+
+    store = _Claimed(monkeypatch)
+    asyncio.run(_upsert_at(OTHER))
+    former = store.documents[OTHER]
+    documents, chunks = dict(store.documents), list(store.chunks)
+    store.claims.busy.add(_name(OTHER))
+    store.at_insert.clear()
+    with pytest.raises(OverloadedError) as busy:
+        asyncio.run(_upsert_at(URI, moved_from=former))
+    assert busy.value.extra == {
+        "retry_after_s": source_claims.BUSY_RETRY_AFTER_S,
+        "reason": "source_busy",
+    }
+    assert store.at_insert == [] and store.claims.held == set()
+    assert store.documents == documents and store.chunks == chunks
+
+
+def test_a_write_that_replaces_no_document_takes_the_claim_of_its_own_address_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write that names no replaced document takes a claim name more than
+    its own address's: it would wait on, and be refused for, a document it never reads."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_upsert_at(OTHER))
+    takes = len(store.claims.takes)
+    asyncio.run(_upsert_at(URI))
+    assert [take.names for take in store.claims.takes[takes:]] == [[_name(URI)]]
