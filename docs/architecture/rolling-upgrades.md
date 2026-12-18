@@ -9811,14 +9811,14 @@ in ClickHouse as before.
      `tests/unit/test_copy_rule_run.py` and `tests/unit/test_copy_rule_unattended.py` check
      N's side; the mixed-version gate does not check this rule.
 
-468. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+479. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `267_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `271_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes, and
      its answers do not say that a shipment is half applied. So while any live replica's
-     schema version is below 267, or no heartbeat has been read, N refuses
+     schema version is below 271, or no heartbeat has been read, N refuses
      `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
      fleet is on N. The apply worker asks the same check before it takes a batch,
      because a replica of N-1 can join after a batch was staged, as in a rollback: a
@@ -9840,17 +9840,17 @@ in ClickHouse as before.
      while N-1 lacks the migration, and `tests/unit/test_code_paths_apply.py` checks
      that the worker takes no batch then and finishes one it has begun.
 
-469. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
-     `104_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
+480. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
+     `108_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
      `code.paths_ingest` batch as a `loom.jobs` row of kind `code_paths`, with a hash row
      per part (rule 408) and its header in `loom.job_headers`, and its `code_paths_apply`
      claims those jobs; it writes no `code_paths_batches` row and takes no start or part
-     lease for a batch. N-1 has no shipped index (rule 468): it neither stages nor
+     lease for a batch. N-1 has no shipped index (rule 479): it neither stages nor
      applies a batch, so N has no batch to carry, and N refuses an upload while a
      replica of N-1 is live. Parts go to the document bucket under the job's own prefix
      with `document_object_store=s3`, else to `code_paths_parts`, as for a compiler-tier
      job (rule 408). Under the ClickHouse authority the tables, the leases and the worker
-     are rule 468's. A rollback leaves the jobs, which N-1 does not read, and the bucket's
+     are rule 479's. A rollback leaves the jobs, which N-1 does not read, and the bucket's
      lifecycle rule expires their objects. `tests/integration/test_code_paths_jobs_pg.py`
      checks the jobs; the mixed-version gate does not check this rule.
 
@@ -9924,7 +9924,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the base build has no stewardship ops);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 468);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 479);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
