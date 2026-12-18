@@ -11,7 +11,8 @@ taking a namespace up and joining one.
 
 `list` prints one line for each namespace you reach: your role on it, its kind and
 whether it is in your sessions. A join request that waits for an admin is printed as
-`<role> requested, waiting`, not as a role you hold.
+`<role> requested, waiting`, not as a role you hold. `list --all` prints every namespace
+of the org, for an org admin.
 
 `show` prints the settings a namespace's row holds, one line a field, each value as the
 token that sets it: the owner, the tags, the visibility, the retention, the review rule,
@@ -66,12 +67,12 @@ from loom import cli_output
 from loom._person_only import person_only_reason, require_terminal
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _plural, _session, _session_options
-from loom.cli_declaration import agent_options
 from loom.cli_fields import forms
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
 from loom.cli_skill import _shown
 from loom.cli_suites import _ask
+from loom.token import TokenClaims, role_on, role_satisfies
 
 OP = "namespace.list_mine"
 # Every namespace of the org, for an org admin (`list --all`).
@@ -110,11 +111,11 @@ APPLIED_TARGETS = ("namespace.guide", "namespace.category")
 MAX_APPLIED = 20
 _HEADER = ("NAMESPACE", "ROLE", "KIND", "IN YOUR SESSIONS")
 _ALL_HEADER = ("NAMESPACE", "KIND", "VISIBILITY", "OWNER")
-# Under the list of a token that names `*`, whose claim reaches more than the rows.
-_STAR_NOTE = (
-    "Your token names `*`, so it reaches namespaces this list leaves out; an org admin "
-    "lists every namespace of the org with `{listing}`."
-)
+# On standard error after the list of a token that names `*`, whose claim reaches more
+# than the rows: `{listing}` for a token `namespace.list` admits, else `{show}` and `{org}`.
+_STAR_HEAD = "Your token names `*`, so it reaches namespaces this list leaves out"
+_STAR_LISTS = _STAR_HEAD + "; `{listing}` lists every namespace of the org."
+_STAR_SHOWS = _STAR_HEAD + "; `{show}` reads one by name, and an org admin of {org} lists them all."
 # What the last column prints for the served `in_sessions`; anything else is a dash.
 _SAYS = {True: "yes", False: "no"}
 # The keys of an answer that `notes` prints on standard error.
@@ -175,14 +176,18 @@ approved yet, the state could not be read, or the server serves no such field.
 When a row reads `no`, the output ends with the command that takes the first such
 namespace up. A namespace a client token inherits from the person who made it is taken
 up by that person, not by the token, so such a row is named in no command. A token that
-names `*` reaches namespaces it holds no grant on, which the list leaves out; a line
-under it says so.
+names `*` reaches namespaces it holds no grant on, which the list leaves out; a line on
+standard error says so, and names `--all` for a token that may run it and
+`loom namespace show NAMESPACE` for any other.
 
 `--all` lists every namespace of the org instead, from `namespace.list`, which needs an
-org admin: one line each with its kind, its visibility and its owner, in name order,
-collections and the restricted namespaces you cannot read left out.
+org admin of that org (a token of the org itself, not `*`) or a platform admin: one line
+each with its kind, its visibility and its owner, in name order, collections and the
+restricted namespaces you cannot read left out. What a page could not read is printed
+on standard error after the list.
 
-`--json` prints the rows as the server answered them.
+`--json` prints the rows as the server answered them; what goes to standard error is
+the same.
 """
 
 _SHOW_DOC = """Print the settings a namespace's row holds.
@@ -416,7 +421,10 @@ def add_parser(sub: Any) -> None:
     actions = p.add_subparsers(dest="action", required=True)
     listing = actions.add_parser(
         "list",
-        help="one line for each namespace you reach, with whether it is in your sessions",
+        help=(
+            "one line for each namespace you reach, with whether it is in your sessions; "
+            "--all: every namespace of the org"
+        ),
         description=_LIST_DOC,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -479,39 +487,31 @@ def _json(shown: object) -> str:
 
 async def _mine(
     args: argparse.Namespace, base_url: str | None
-) -> tuple[str, list[Any], dict[str, Any], bool]:
-    """The org asked about, the rows listed for it, the last answer and whether the token
-    names `*`: what `namespace.list_mine` answers, or with `--all` every page of
-    `namespace.list`."""
-    from loom.agent import Agent
+) -> tuple[str, dict[str, Any], TokenClaims | None]:
+    """The org asked about, what `namespace.list_mine` answers for it and the token's
+    claims (None without a token)."""
+    # Neither op names a namespace.
+    async with _session(argparse.Namespace(**{**vars(args), "namespace": ""}), base_url) as agent:
+        answer: dict[str, Any] = await agent.call(OP, {})
+        return agent.org, answer, agent.transport.token_claims()
 
-    agent = Agent(
-        args.org or "",
-        "",
-        "loom-cli",
-        base_url=base_url,
-        profile=args.profile,
-        **agent_options(),
-    )
-    try:
-        # The org, from the token unless given, as `loom call` reads it; neither op names
-        # a namespace.
-        claims = agent.transport.token_claims()
-        agent.org = args.org or (claims.org if claims else None) or "dev"
-        star = claims is not None and "*" in claims.namespaces
-        if not args.all:
-            answer: dict[str, Any] = await agent.call(OP, {})
-            return agent.org, _served_rows(answer), answer, star
+
+async def _every(
+    args: argparse.Namespace, base_url: str | None
+) -> tuple[str, list[Any], list[dict[str, Any]]]:
+    """The org asked about, every row `namespace.list` answers for it, page by page, and
+    each page's answer."""
+    async with _session(argparse.Namespace(**{**vars(args), "namespace": ""}), base_url) as agent:
         rows: list[Any] = []
+        answers: list[dict[str, Any]] = []
         body: dict[str, Any] = {"limit": ALL_PAGE}
         while True:
-            answer = await agent.call(ALL_OP, body)
+            answer: dict[str, Any] = await agent.call(ALL_OP, body)
+            answers.append(answer)
             rows += _served_rows(answer)
             if not answer.get("next_cursor"):
-                return agent.org, rows, answer, star
+                return agent.org, rows, answers
             body["cursor"] = answer["next_cursor"]
-    finally:
-        await agent.close()
 
 
 def _served_rows(answer: Mapping[str, Any]) -> list[Any]:
@@ -599,20 +599,35 @@ def render_all(org: str, rows: list[Any]) -> str:
 
 
 def _list(args: argparse.Namespace, base_url: str | None) -> int:
-    org, rows, answer, star = asyncio.run(_mine(args, base_url))
-    # `--json` prints the rows alone, so the answer's notes are printed with it too.
     session = cli_output.session_words(args)
-    if args.json:
-        text = _json(rows)
-    elif args.all:
-        text = render_all(org, rows)
-    else:
-        text = render(org, rows, session)
-        if star:
-            listing = cli_output.printed_command(["loom", "namespace", "list", "--all"], session)
-            text += "\n" + _STAR_NOTE.format(listing=listing)
-    _say(text, answer)
+    if args.all:
+        org, rows, answers = asyncio.run(_every(args, base_url))
+        print(_json(rows) if args.json else render_all(org, rows))
+        sys.stdout.flush()
+        cli_output.print_notes(*answers)
+        return 0
+    org, answer, claims = asyncio.run(_mine(args, base_url))
+    rows = _served_rows(answer)
+    # `--json` prints the rows alone, so the answer's notes are printed with it too.
+    _say(_json(rows) if args.json else render(org, rows, session), answer)
+    if claims is not None and "*" in claims.namespaces:
+        print(_star_note(claims, org, session), file=sys.stderr)
     return 0
+
+
+def _star_note(claims: TokenClaims, org: str, session: Sequence[str]) -> str:
+    """What a list leaves out for a token that names `*`, and the step it can run: `--all`
+    where `namespace.list` admits it (a platform admin, or an org admin of a token of one
+    org), else reading one namespace by name."""
+    role = role_on(claims)
+    lists = role_satisfies(role, "platform_admin") or (
+        role_satisfies(role, "org_admin") and claims.org not in (None, "", "*")
+    )
+    if lists:
+        listing = cli_output.printed_command(["loom", "namespace", "list", "--all"], session)
+        return _STAR_LISTS.format(listing=listing)
+    show = cli_output.printed_command(["loom", "namespace", "show", "NAMESPACE"], session)
+    return _STAR_SHOWS.format(show=show, org=_line(org))
 
 
 def _value(value: object) -> str:
