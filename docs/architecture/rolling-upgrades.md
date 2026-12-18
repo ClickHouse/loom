@@ -56,8 +56,10 @@ unexpired revocation is copied, its text stored escaped so none is skipped, and 
 stops if a page's revocations did not all land. OAuth clients registered within 90 days,
 unexpired refresh grants and owed revocations are copied, then ClickHouse's partition of
 refresh grants is dropped, so no identity provider token sealed under a root a later reseal
-retires stays in ClickHouse. ClickHouse-only reads and writes those tables in ClickHouse as
-before.
+retires stays in ClickHouse. SCIM users are copied whole, deactivated and deleted ones too,
+their text stored escaped, since a deactivated row is what keeps an email with no account
+out; the boot stops if a page's users did not all land. ClickHouse-only reads and writes
+those tables in ClickHouse as before.
 
 ## The rules
 
@@ -6567,7 +6569,7 @@ before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-five steps:
+     the start runs them first. N names these thirty-six steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6595,8 +6597,9 @@ before.
      `table_copied:revoked_tokens`, which copies every unexpired revocation,
      `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
      owed revocations and drops ClickHouse's partition of refresh grants,
-     `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
-     catalog's and upload records' copies (rule 417),
+     `table_copied:scim_users`, which copies every SCIM user, deactivated and deleted ones
+     too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
+     document catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
      projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
      webhook events of the last 3 days not yet delivered (rule 432),
@@ -9659,7 +9662,50 @@ before.
      `tests/unit/test_org_host_server.py` check N's side; the mixed-version gate does not
      check this rule.
 
-471. **An org other than a token's own decides the token's names by the person's
+471. **`namespace.list_mine` says whether it read the token's roles** (`token_roles_read`;
+     no migration, no stored form): N's answer is true where the gate answered `token_role`
+     on each row it asks about (a `jwt` row, and every row but a pending one of a scoped or
+     delegated token), so a null there is no role; N-1 sends no such field. N's command line
+     prints such a grant row as `admin (token: none)` only on an answer that says true, so
+     an answer from N-1, or from an older server, prints the grant's role alone, as before.
+     N's MCP form writes `token_role: "none"` on those rows from the same answer it shapes,
+     so each build's MCP answer is its own. N-1's command line ignores the field. A rollback
+     leaves nothing behind. `tests/unit/test_list_mine_inherited.py` and
+     `tests/unit/test_cli_namespace.py` check N's side; the mixed-version gate does not check
+
+472. **A CLI command that names no namespace, or runs on a `*` token, asks the server where
+     it lands** (`GET /v1/me/default-namespace`; no migration, no stored form): N answers
+     where a call from the bearer's token that names no namespace lands, the namespace MCP
+     fills in (`caller_home.default_and_readable`, in an org this cell answers for:
+     `caller_home.answers_here`). N's Python SDK commands that default a namespace
+     (`loom call` on an op that is not a code or tracker op, `loom worklist`,
+     `loom skill list`, `check` and `show`, `loom docs` except `from-code`, and the commands
+     that share its session except `loom catch-up` and `loom why`), `loom demo` and the
+     `dev/loom_ingest.py` script send that namespace. They name it on standard error
+     (`loom demo` on standard output, beside the org), except `loom runs`, `loom runs show`,
+     `loom questions` and `loom skill show --builtin`, which read it quietly beside their
+     own output, and a `loom docs` document target, which asks for it only when it names no
+     namespace of its own. A `*` or org-less token whose run names no org acts in the org
+     the route answers whatever namespace the run names, in these commands, in
+     `loom copy-rule` and in the commands that share the session of `loom proposals` and
+     `loom curator`. A code op, and a tracker op whose org is optional, is sent with no org
+     for such a token, so the server takes the code plane's (`LOOM_CODE_ORG`), as over MCP;
+     `loom pointers`, `loom catch-up`, `loom why`, `loom docs from-code` and the repository
+     listing of `loom docs` (`code.repos`) do the same, and `loom docs` reads a repository's
+     documents in the org of the repository's row. With no token these calls name `dev`. N-1
+     answers the route 404: an N command whose request reaches an N-1 replica says the
+     server does not say where such a call lands and sends no namespace, which an op that
+     needs one refuses, so the person passes `--namespace` (`loom demo` and the script stop
+     with exit 2 instead), and a `*` token's command sends org `*` as N-1's CLI does. N
+     answers an end user's token 403 on the route, which N's commands take as no default.
+     Any other refusal of the route fails the command. N-1's CLI sends the token's first
+     claimed namespace, `*` included, and the token's org, `*` included, to both builds.
+     Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_me_default_namespace.py`, `tests/unit/test_sdk_cli.py`,
+     `tests/unit/test_cli_demo.py` and `tests/unit/test_loom_ingest.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+473. **An org other than a token's own decides the token's names by the person's
      account** (`scim.refuses_auth`, on a cell that requires SCIM provisioning; no
      migration, no stored form): on N an org other than a token's own decides a name of
      the token (its subject, creator, parents and bearer, where one is neither an
@@ -9673,7 +9719,7 @@ before.
      `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
      mixed-version gate does not check this rule.
 
-472. **An org other than a token's own admits only a token issued after the person's
+474. **An org other than a token's own admits only a token issued after the person's
      newest link, and a session ends at its refresh once its account names another
      address** (`scim.refuses_auth` and `scim.refuses_subject`, on a cell that requires
      SCIM provisioning; no migration, no stored form): on N an org other than a token's

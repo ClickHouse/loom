@@ -354,17 +354,30 @@ def test_a_waiting_kind_prints_its_whole_reason(
     assert "token cannot." in reason
 
 
-def test_without_a_namespace_it_reads_the_tokens_first(
+def test_without_a_namespace_it_reads_the_tokens_default_and_says_so(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `--namespace` is required, or its default is not the token's first
-    namespace, which `loom call` reads, in the call and in the printed commands."""
-    server = _wired(monkeypatch, tmp_path, _Server())
-    claims = base64.urlsafe_b64encode(json.dumps({"namespaces": ["team-a", "b"]}).encode())
-    monkeypatch.setenv("LOOM_API_KEY", "e30." + claims.decode().rstrip("=") + ".sig")
-    assert cli.main(["worklist", "--org", "acme"]) == 0
-    assert server.calls == [{"org": "acme", "namespace": "team-a", "kinds": []}]
-    assert "proposals show REF --namespace team-a --org acme" in capsys.readouterr().out
+    """Fails when `--namespace` is required, or its default is the token's first claim and
+    not the namespace the server names for the token (its `saves_to` here), in the call and
+    in the printed commands, or when the command does not say which namespace it read."""
+    worklist = _Server()
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/me/default-namespace":
+            return httpx.Response(200, json={"org": "acme", "namespace": "b", "readable": []})
+        return worklist(request)
+
+    _wired(monkeypatch, tmp_path, server)
+    claims = {"namespaces": ["team-a", "b"], "saves_to": "b", "org": "acme"}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    assert cli.main(["worklist"]) == 0
+    assert worklist.calls == [{"org": "acme", "namespace": "b", "kinds": []}]
+    printed = capsys.readouterr()
+    assert "proposals show REF --namespace b" in printed.out
+    assert printed.err.splitlines()[0] == (
+        "loom worklist: namespace b, this token's default (--namespace names another)"
+    )
 
 
 def test_a_kind_that_was_not_read_is_named_with_its_cause_and_no_number(

@@ -1078,8 +1078,8 @@ once that upstream changes after the memory was written or last confirmed
 ([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 The dashboard shows the notes in the Review queue's **Upstream changes** tab and in the
 memory's drawer, and warns before a change that would raise them. Reading the notes takes
-the viewer role; settling one takes the writer role (`memory.link`), and a viewer sees the
-actions unavailable.
+the viewer role; settling one takes the writer role (`memory.link`, and `memory.set_aside`
+for **Set this aside too**), and a viewer sees the actions unavailable.
 
 **The tab.** The Review queue shows **Upstream changes** under To decide while the
 worklist counts a changed upstream, when that count could not be read or was cut short
@@ -1090,44 +1090,63 @@ first, with "3 of 12 changed upstreams" above them and "Older ones show here as 
 are settled." when the list is cut. A group's header names the upstream, what happened
 to it, who did it and when, how many memories rest on it and the row that replaced it. A
 change kind without a wording of its own is printed as words, never as its wire name:
-`set_aside` reads "was set aside on 15 Dec". Inside a group the memories are split by
-the text of the upstream they last stood behind, and each step has **Compare** (the text
-they stood behind, beside the text now or what replaced it, for a revision, a
-supersession or a retirement), **Open upstream**, and, with two memories or more, its
-actions for all of them. The tab prints its days in UTC, and a time beside a day ("3 Dec
-15:30 UTC") wherever two texts of one day would otherwise read the same. A revision's
-**Compare** labels its two versions **Before** and **After**, each with its writer and
-its written time in UTC. Each memory's row has the settles its entry offers, **Edit**
-and **Open**:
+`set_aside` reads "was set aside on 15 Dec". Under a refuted or set-aside upstream the
+header is followed by a note that quotes the upstream's text, cut at 80 characters, or names
+its key when the text cannot be read:
+
+- `Rests on "Ledger p99 stays under 50 ms", refuted by exp:latency-run on 14 Dec. Does
+this still hold?`, naming the experiment, or "its writer" when its writer stated it;
+- `Rests on "Use the ledger cache", set aside on 15 Dec (a premise changed), though it may
+still be right. Is this still needed?`, with the reason's words, or the note's first
+  words for the reason other.
+
+Inside a group the memories are split by the text of the upstream they last stood behind,
+and each step has **Compare** (the text they stood behind, beside the text now or what
+replaced it, for a revision, a supersession or a retirement), **Open upstream**, and, with
+two memories or more, its actions for all of them. The tab prints its days in UTC, and a
+time beside a day ("3 Dec 15:30 UTC") wherever two texts of one day would otherwise read
+the same. A revision's **Compare** labels its two versions **Before** and **After**, each
+with its writer and its written time in UTC. Each memory's row has the settles its entry
+offers, **Edit** and **Open**:
 
 - **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
 - **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to
   the row that replaced it.
 - **Still holds; keep resting on {key}** re-affirms a replaced upstream where it is.
 - **No longer rests on {key}** removes the link.
+- **Set this aside too**, on a requirement, hypothesis, experiment or decision that is
+  neither refuted nor set aside, sets the memory aside (`memory.set_aside`) with the reason
+  premise, "a premise changed", and the upstream's key as its note. The memories that rest
+  on it then get a set-aside note of their own, so a change moves one step at a time. It
+  always asks first: "Set decisions/ledger aside because a premise changed?" With two
+  memories or more in a step, the step offers it only when every one of them qualifies.
 
 None of them marks the text verified. A settle over more than one memory, one that also
-settles rows of other writers at the key, and a removal ask first; the confirm says how many
-rows it settles and how many of them other writers wrote. A bulk settle shows its progress,
-then announces "12 re-affirmed, 1 refused" and lists each refusal: the link was removed, or
-what replaced the upstream changed since the page loaded. Settled memories leave the list at
-once, focus moves to the next row's **Open**, and the list is read again in the background.
+settles rows of other writers at the key, a removal and a set-aside ask first; the confirm
+of an edge settle says how many rows it settles and how many of them other writers wrote. A
+bulk settle shows its progress, then announces "12 re-affirmed, 1 refused" (or "3 set
+aside") and lists each refusal: the link was removed, what replaced the upstream changed
+since the page loaded, or the server's reason for a set-aside. Settled memories leave the
+list at once, focus moves to the next row's **Open**, and the list is read again in the
+background.
 **Show only this upstream** lists one group's memories,
 `/admin/review_queue?tab=upstream&upstream=<key>`, with **Back to all upstreams**. A server
 a release behind lists nothing: "This list becomes available when every server runs this
 release."
 
-**The drawer.** A memory with upstream notes has an **Upstream changes** section that names
-each changed upstream, with **Open upstream**, **Compare** and the same settles. **Still
-true** and **Save** on an edit settle every note of the row without a question per
-upstream: Still true's confirm says which notes go, and a line above **Save** says what an
-edit settles (opened with **Edit** from a group of the tab, it names the other upstreams the
-memory rests on). For an upstream replaced at another key, a ticked **Rest on {key} instead
-of {upstream}** re-points the edge first, so its next change is watched. When a re-point
-leaves the edge on the old key because other rows replaced it too, the tab and the section
-offer **Rest on {key} too** for each of them. A row whose upstream notes could not be read
-says "Could not check what this rests on." A superseded memory's status names the row that
-superseded it.
+**The drawer.** A memory with upstream notes has an **Upstream changes** section that
+names each changed upstream, with the same notes, **Open upstream**, **Compare** and the
+same settles. After **Set this aside too** it announces the memory's new label, such as
+`decisions/ledger (set aside: a premise changed, "hyp:x", 15 Dec)`, and focus moves to the
+memory's status under Metadata. **Still true** and **Save** on an edit settle every note
+of the row without a question per upstream: Still true's confirm says which notes go, and
+a line above **Save** says what an edit settles (opened with **Edit** from a group of the
+tab, it names the other upstreams the memory rests on). For an upstream replaced at
+another key, a ticked **Rest on {key} instead of {upstream}** re-points the edge first, so
+its next change is watched. When a re-point leaves the edge on the old key because other
+rows replaced it too, the tab and the section offer **Rest on {key} too** for each of
+them. A row whose upstream notes could not be read says "Could not check what this rests
+on." A superseded memory's status names the row that superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
 confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the
@@ -1163,7 +1182,10 @@ A memory recorded as a requirement, hypothesis or experiment, and a decision whi
 set aside, is served with its kind and status (`kind_state`). Its drawer shows them as one
 badge beside the key, such as **hypothesis · refuted**, followed for a refuted hypothesis by
 its label, "(refuted by exp:latency-run, 14 Dec)". A set-aside memory's words follow its
-status under Metadata: `Active · set aside: a premise changed, "hyp:x", 15 Dec`. On the
+status under Metadata: `Active · set aside: a premise changed, "hyp:x", 15 Dec`, followed
+by **Restore**, which asks "Bring decisions/ledger back?" and takes the set-aside away
+(`memory.set_aside` with `restore`): the status stays, the notes the set-aside raised on the
+memories resting on it clear, and the notes it settled on this memory show again. On the
 Memories page, in the list and in a search, a refuted or set-aside memory carries the same
 label as a badge, so a memory nobody pursues any more never reads as current. A memory of
 no kind, and a decision that is not set aside, carry no badge: a decision's stage is its

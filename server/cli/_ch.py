@@ -361,6 +361,11 @@ async def check_acceptance(
         await check_orgs(named)
 
 
+class ClickHouseUnreachable(SystemExit):
+    """An operator command found no ClickHouse at the configured address: it exits with
+    the address and the reason, not with the driver's traceback."""
+
+
 class ModeStepsOpen(SystemExit):
     """A command would run an erasure saga before the first boot under the Postgres
     authority passed its one-time steps: it exits with the message."""
@@ -412,7 +417,15 @@ async def connect_verified(ch: CHClient) -> None:
     from server.core.pg_profile import check_configured
 
     if not ch.connected:
-        await ch.connect()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure is one line, not a traceback
+            from server.settings import settings
+
+            raise ClickHouseUnreachable(
+                f"  ✗ could not connect to ClickHouse at {settings.ch_host}:{settings.ch_port} "
+                f"({e}): run this where the deployment's LOOM_CH_* settings are set"
+            ) from None
     try:
         await check_configured(ch)
     except BaseException:  # Keep the pairing failure while closing its clients.

@@ -16275,6 +16275,7 @@ export interface MineEntry {
 
 export interface NamespaceListMineOutput {
   rows: MineEntry[];
+  token_roles_read?: boolean;
 }
 
 export interface NamespaceListOntologyInput {

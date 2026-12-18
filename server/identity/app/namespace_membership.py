@@ -912,13 +912,12 @@ async def handle_namespace_list_mine(
                 )
             )
 
-        if auth is not None:
-            await _say_token_roles(auth, input.org, out_rows)
+        read = auth is not None and await _say_token_roles(auth, input.org, out_rows)
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)
         if input.include_review_counts:
             await _say_review_counts(input.org, out_rows)
-        return NamespaceListMineOutput(rows=out_rows)
+        return NamespaceListMineOutput(rows=out_rows, token_roles_read=read)
 
 
 def asks_token_role(auth: Any, role: str, status: str) -> bool:
@@ -929,18 +928,20 @@ def asks_token_role(auth: Any, role: str, status: str) -> bool:
     return role == "jwt" or (bool(auth.has_ns_roles() or auth.creator) and status != "pending")
 
 
-async def _say_token_roles(auth: Any, org: str, rows: list[_MineEntry]) -> None:
-    """Sets `token_role` on each row `asks_token_role` names. Every other row keeps None."""
+async def _say_token_roles(auth: Any, org: str, rows: list[_MineEntry]) -> bool:
+    """Sets `token_role` on each row `asks_token_role` names. Every other row keeps None.
+    False when the gate could not answer, and every row keeps None."""
     asked = [r for r in rows if asks_token_role(auth, r.role, r.status)]
     held = await _held_roles(auth, org, [r.namespace for r in asked])
     for r in asked:
-        r.token_role = held.get(r.namespace)
+        r.token_role = (held or {}).get(r.namespace)
+    return held is not None
 
 
-async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str]:
+async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str] | None:
     """For each of `namespaces` the gate admits the token at, the highest of admin, writer
     and viewer it admits; a namespace it admits at none (a restricted one, a collection no
-    grant reaches) is left out. {} when the gate could not answer, noted: the list answers
+    grant reaches) is left out. None when the gate could not answer, noted: the list answers
     without."""
     from server.auth.authz import CachedGate
     from server.auth.directory import repositories_read_once
@@ -960,7 +961,7 @@ async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, s
             "namespace.list_mine: token roles unread (%s); none served", e
         )
         degradations.partial("namespace.list_mine", "token_roles_unread", e)
-        return {}
+        return None
     return held
 
 
