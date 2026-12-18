@@ -18,7 +18,8 @@ from server.cli import lite
 from server.cli._paths import write_private
 from server.cli.lite_service import _TIMEOUT, ServiceError, _Config, _installed, _State
 
-_LOGIN = ["-I", "-m", "server.cli._lite_windows"]
+# Ignore PYTHON* and the working directory while keeping pip's user site.
+_LOGIN = ["-E", "-P", "-m", "server.cli._lite_windows"]
 
 
 def _shortcut(python: Path | None) -> None:

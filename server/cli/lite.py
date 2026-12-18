@@ -183,13 +183,19 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
         return True
     print(f"Fetching the local embedding model {alias} into {where} (once)…", flush=True)
     if service_stop is not None:
-        with _child(
-            "server.embedding.local_models",
-            ["fetch", alias],
-            env,
-            stdout=subprocess.DEVNULL,
-            stderr=sys.stderr,
-        ) as proc:
+        # Reap the downloader before removing its own unfinished files. Keep
+        # them on the model's volume so a verified file can land atomically.
+        where.mkdir(parents=True, exist_ok=True)
+        with (
+            tempfile.TemporaryDirectory(dir=where) as staging,
+            _child(
+                "server.embedding.local_models",
+                [staging, "fetch", alias],
+                env,
+                stdout=subprocess.DEVNULL,
+                stderr=sys.stderr,
+            ) as proc,
+        ):
             while proc.poll() is None:
                 if service_stop.is_file():
                     _stop([proc])
@@ -254,10 +260,11 @@ class _Extractor:
             "LOOM_EXTRACTOR_PRIVATE_DIR": str(self.log.parent),
         }
         if _WINDOWS:
+            # Python locates packages installed with pip --user under APPDATA.
             env.update(
                 {
                     k: os.environ[k]
-                    for k in ("SYSTEMROOT", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP")
+                    for k in ("SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP")
                     if k in os.environ
                 }
             )

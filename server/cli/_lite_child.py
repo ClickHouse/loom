@@ -38,4 +38,8 @@ if __name__ == "__main__":
     if target == "server.cli":
         write_private(Path(os.environ["LOOM_CHDB_PATH"]) / "lite.pid", str(os.getpid()))
     threading.Thread(target=_wait_for_stop, args=(target,), daemon=True).start()
+    if target == "server.embedding.local_models":
+        from server.embedding import local_models
+
+        raise SystemExit(local_models.main(sys.argv[2:], staging=Path(sys.argv[1])))
     runpy.run_module(target, run_name="__main__", alter_sys=True)

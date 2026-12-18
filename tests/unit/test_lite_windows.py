@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -15,6 +16,25 @@ from server.cli import _lite_windows as windows
 from server.cli import lite
 from server.cli import lite_service as service
 from server.cli._paths import write_private
+
+
+def test_sign_in_and_extractor_can_import_a_per_user_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flags = windows._LOGIN[: windows._LOGIN.index("-m")]
+    probe = "from sys import flags as f; print(f.ignore_environment, f.safe_path, f.no_user_site)"
+    result = subprocess.check_output([sys.executable, *flags, "-c", probe], text=True)
+    assert result.strip() == "1 True 0"
+
+    child = Mock()
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite, "_child", child)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOOM_JWT_SECRET", "private")
+    lite._Extractor(tmp_path / "extractor.log").start()
+    env = child.call_args.args[2]
+    assert env["APPDATA"] == str(tmp_path)
+    assert "LOOM_JWT_SECRET" not in env
 
 
 @pytest.fixture
@@ -250,10 +270,20 @@ def test_stop_during_model_download_closes_the_pipe_and_reaps_the_child(
     monkeypatch.setattr(lite, "_child", child)
     monkeypatch.setattr(lite, "_WINDOWS", True)
     monkeypatch.setattr(lite.signal, "signal", lambda *args: None)
-    monkeypatch.setattr(lite.time, "sleep", lambda seconds: request.touch())
+
+    def interrupt(seconds: float) -> None:
+        staging = Path(child.call_args.args[1][0])
+        (staging / "model.partial").write_bytes(b"partial")
+        (staging.parent / "other.partial").touch()
+        request.touch()
+
+    monkeypatch.setattr(lite.time, "sleep", interrupt)
     with pytest.raises(KeyboardInterrupt):
         lite._fetch_model(settings, {}, request)
     assert child.call_args.kwargs["stderr"] is sys.stderr
     assert child.call_args.args[0] == "server.embedding.local_models"
+    staging = Path(child.call_args.args[1][0])
+    assert not staging.exists()
+    assert (staging.parent / "other.partial").exists()
     proc.stdin.close.assert_called_once()
     proc.wait.assert_called_once()

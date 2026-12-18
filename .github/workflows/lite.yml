@@ -238,22 +238,20 @@ jobs:
         with:
           name: lite-dist
           path: dist
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: false
-      - name: Install the wheel entry point and read a failed start's log
+          python-version: "3.13"
+      - name: Install the wheel for this user and read a failed start's log
         shell: bash
         run: |
-          uv venv --python 3.13 .venv
-          uv pip install --only-binary :all: dist/clickhouse_loom_server-*.whl
-          uv pip install --no-deps dist/clickhouse_loom_lite-*.whl
-          .venv/Scripts/python.exe -c 'from pathlib import Path; data = Path("service data"); data.mkdir(mode=0o700); (data / "loom.env").write_text("LOOM_ADOPTION_TELEMETRY_ENABLED=invalid\n")'
-          lite=.venv/Scripts/clickhouse-loom-lite.exe
+          python -m pip install --user --only-binary :all: dist/clickhouse_loom_server-*.whl
+          python -m pip install --user --no-deps dist/clickhouse_loom_lite-*.whl
+          python -c 'from pathlib import Path; data = Path("service data"); data.mkdir(mode=0o700); (data / "loom.env").write_text("LOOM_ADOPTION_TELEMETRY_ENABLED=invalid\n")'
+          lite=$(python -c 'import sysconfig; from pathlib import Path; print((Path(sysconfig.get_path("scripts", scheme="nt_user")) / "clickhouse-loom-lite.exe").as_posix(), end="")')
           test ! -e "$USERPROFILE/.loom/service/windows.json"
           trap '"$lite" service uninstall' EXIT
           if "$lite" service install --path "service data"; then exit 1; fi
-          .venv/Scripts/python.exe -c 'from pathlib import Path; from win32com.shell import shell; assert (Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Startup)) / "ClickHouse Loom Lite.lnk").is_file()'
+          python -c 'from pathlib import Path; from win32com.shell import shell; assert (Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Startup)) / "ClickHouse Loom Lite.lnk").is_file()'
           "$lite" service logs | grep 'valid boolean'
           "$lite" service uninstall
           trap - EXIT

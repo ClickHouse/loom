@@ -83,6 +83,22 @@ def test_a_fetched_file_that_is_not_the_pinned_one_never_lands(
     assert list((tmp_path / "toy" / "r1").iterdir()) == []  # nor its temp file
 
 
+def test_service_download_stages_only_unverified_bytes(
+    toy: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staging = tmp_path / "download"
+    staging.mkdir()
+
+    def observe(url: str, timeout: float) -> io.BytesIO:
+        assert len(list(staging.glob("*.partial"))) == 1
+        return io.BytesIO(_BODY[url.rsplit("/", 1)[1]])
+
+    monkeypatch.setattr(local_models._OPENER, "open", observe)
+    where = local_models.model_dir("toy", staging=staging)
+    assert (where / "model.onnx").read_bytes() == b"weights"
+    assert not list(staging.iterdir())
+
+
 def test_a_download_cut_off_leaves_nothing_behind(
     toy: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
