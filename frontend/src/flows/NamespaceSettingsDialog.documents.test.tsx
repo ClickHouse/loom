@@ -126,7 +126,7 @@ it("says so when the server ignores the rules", async () => {
   await act(async () => fireEvent.click(within(section).getByRole("button", { name: "Protect every document here" })));
   await settle();
   expect(within(screen.getByTestId("ns-documents")).getByRole("alert")).toHaveTextContent(
-    "This server does not set document rules yet.",
+    "Not applied by this server: Protected prefixes. Try again after the upgrade.",
   );
 });
 

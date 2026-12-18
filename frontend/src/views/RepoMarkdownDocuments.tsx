@@ -35,14 +35,19 @@ import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { isOpAbsent } from "../lib/opAbsent";
 import { docsText } from "../lib/docsText";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError, requireApplied } from "../lib/notApplied";
 
 const MARKDOWN_DOCUMENTS = "Markdown files as documents";
 const OFF_CONFIRM = "The documents made from this repository's files are removed from search.";
 // The op's bound on the option's globs, and on the exclusion globs.
 const MAX_PATHS = 20;
 const MAX_EXCLUDE = 20;
-const ANCHOR_FIELDS = ["auto_anchors", "auto_anchor_exclude", "body_marks"];
+// The words each anchor field's control shows, for a save an older server ignored.
+const ANCHOR_LABELS = {
+  auto_anchors: docsText("ui.settings.auto_anchors"),
+  auto_anchor_exclude: docsText("ui.settings.excluded_paths"),
+  body_marks: docsText("ui.settings.body_marks"),
+};
 
 /** The option as the form holds it: the globs one per line. The anchor options are null
  *  where the server serves none. */
@@ -143,6 +148,8 @@ export function RepoMarkdownDocuments({
   const [draft, setDraft] = useState<Option>(saved);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  // A save an older server answered without an anchor field: the form stays as edited.
+  const [unapplied, setUnapplied] = useState("");
   const [absent, setAbsent] = useState(false);
   const id = useId();
   const toggle = useRef<HTMLButtonElement>(null);
@@ -198,31 +205,32 @@ export function RepoMarkdownDocuments({
       }))
     )
       return;
-    await store(() =>
-      setCodeRepoDocuments(org, namespace, {
-        enabled: draft.enabled,
-        paths,
-        link_template: link,
-        ...anchorOptions({ ...draft, exclude: excluded.join("\n") }),
-      }),
+    const anchor = anchorOptions({ ...draft, exclude: excluded.join("\n") });
+    await store(
+      () => setCodeRepoDocuments(org, namespace, { enabled: draft.enabled, paths, link_template: link, ...anchor }),
+      Object.keys(anchor),
     );
   };
 
   // Writes the option and takes the answer as stored; null from a turn-on the person
-  // cancelled. A field the server ignored is said, and the answer is still what it stored.
-  const store = async (write: () => Promise<(StoredOption & { ignored_args?: string[] }) | null>) => {
+  // cancelled. An answer that names a field of `sent` (the anchor fields the write carried)
+  // as ignored is no success: the form keeps the draft and says what was not applied.
+  const store = async (
+    write: () => Promise<(StoredOption & { ignored_args?: string[] }) | null>,
+    sent: readonly string[] = [],
+  ) => {
     setSaving(true);
     setError("");
+    setUnapplied("");
     try {
       const out = await write();
       if (!out) return;
       justStored.current = true;
+      requireApplied("code.repo.set_documents", out, sent, { labels: ANCHOR_LABELS });
       const stored = storedOf(out);
       const next = optionOf(stored);
       setSaved(next);
       setDraft(next);
-      const ignored = notApplied(out, ANCHOR_FIELDS);
-      if (ignored.length) setError(docsText("ui.not_saved_write", { field: ignored[0] }));
       toast(
         next.enabled
           ? `The next ingest pass of ${repo} brings its Markdown files over as documents`
@@ -231,7 +239,8 @@ export function RepoMarkdownDocuments({
       );
       onSaved(stored);
     } catch (e) {
-      if (isOpAbsent(e)) setAbsent(true);
+      if (e instanceof NotAppliedError) setUnapplied(e.message);
+      else if (isOpAbsent(e)) setAbsent(true);
       else setError(humanizeError(e));
     } finally {
       setSaving(false);
@@ -356,6 +365,7 @@ export function RepoMarkdownDocuments({
       {saved.enabled && <PassLine entry={entry} />}
       {effects && <p className="text-xs text-text-muted">{effects}</p>}
       {effects && !editable && <p className="text-xs text-text-muted">{docsText("ui.repo.ask_admin", { repo })}</p>}
+      {unapplied && <Alert role="status" state="warning" size="small" text={unapplied} />}
       {error && <Alert role="alert" state="danger" size="small" text={error} />}
       {editable && (
         <div className="flex flex-wrap items-center gap-2">

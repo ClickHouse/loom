@@ -26,7 +26,7 @@ import { oneOf } from "../lib/oneOf";
 import { ApiError } from "../lib/errors";
 import { asSentence, humanizeError } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
-import { Loading, Unavailable } from "../components/ui";
+import { Alert, Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
@@ -37,13 +37,34 @@ import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 import { SqlAccessLine } from "./SqlAccessLine";
 import { NamespaceAnchorSettings } from "../components/docs/NamespaceAnchorSettings";
 import { docsText } from "../lib/docsText";
-import { notApplied } from "../lib/notApplied";
+import { notApplied, notAppliedLine, requireApplied } from "../lib/notApplied";
 
 // What a turn-on of the review rule is told while a rollout is under way.
 const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
 // The server's words for a turn-on refused until every replica enforces the rule
 // (server/identity/app/namespace.py).
 const ROLLOUT_REFUSAL = "not every replica enforces the review policy";
+
+// The words each field's control shows, for the line of a save that an older server
+// answered without the field.
+const NAMESPACE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  description: "Description",
+  captured_conflict_policy: "Captured-memory conflicts",
+  captured_conflict_confidence: "Minimum confidence",
+  visibility: "Visibility",
+  daily_cost_cap_usd: "Daily cost cap (USD)",
+  daily_user_cost_cap_usd: "Daily cap per user (USD)",
+  budget_alert_inbox: "Budget warning inbox",
+  join_policy: "How people join",
+  requires_approval: "Require approval for viewer (read-only) joins too",
+  capture_generation_io: "Record what I search and what I store, for debugging",
+  proposal_policy: "Proposals",
+  coverage_sweep: "Coverage sweep",
+  user_corrections: "User corrections",
+  curator_mode: "Curator",
+  document_review: docsText("ui.review.agent_drafts"),
+  protected_prefixes: docsText("ui.review.prefixes"),
+};
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -97,6 +118,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const capDraft = capEdit?.key === key ? capEdit.text : null;
   const [captureConfidenceEdit, setCaptureConfidenceEdit] = useState<{ key: string; text: string } | null>(null);
   const captureConfidenceDraft = captureConfidenceEdit?.key === key ? captureConfidenceEdit.text : null;
+  // The line of the last save an older server answered without a field it sent.
+  const [unapplied, setUnapplied] = useState<string | null>(null);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -104,6 +127,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       // blur (overlay click, parent-driven close) must not bring it back on reopen.
       setCapEdit(null);
       setCaptureConfidenceEdit(null);
+      setUnapplied(null);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -160,17 +184,18 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     setSaving(true);
     try {
       const answer = await reregisterNamespace({ org, namespace }, ns, patch);
-      // A field the server ignored was not saved: the caller says so.
-      if (!notApplied(answer, Object.keys(patch)).length) toast("Settings saved", "ok");
+      // A field the server ignored was not saved: no success is said, and its draft stays.
+      const missed = notApplied(answer, Object.keys(patch));
+      if (!missed.length) toast("Settings saved", "ok");
       const next = await getNamespace({ org, namespace });
       // The dialog moved to another namespace while this save was in flight.
       if (keyRef.current !== savedKey) return answer;
       setLoaded({ key: savedKey, info: next });
-      if (patch.description !== undefined) {
+      if (patch.description !== undefined && !missed.includes("description")) {
         setDescDraft(next?.description || "");
         setDescDirty(false);
       }
-      if (patch.captured_conflict_confidence !== undefined) {
+      if (patch.captured_conflict_confidence !== undefined && !missed.includes("captured_conflict_confidence")) {
         setCaptureConfidenceEdit(null);
       }
       return answer;
@@ -181,10 +206,19 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       setSaving(false);
     }
   };
-  const save = async (patch: Partial<NamespaceRegisterFields>) => {
+  // Saves `patch` and returns the fields the server answered without, which the dialog's
+  // warning names; none for a save that was applied, failed or answered after the dialog
+  // moved on.
+  const saveMissed = async (patch: Partial<NamespaceRegisterFields>): Promise<string[]> => {
+    const savedKey = key;
     const answer = await register(patch);
-    const field = answer ? notApplied(answer, Object.keys(patch))[0] : undefined;
-    if (field) toast(docsText("ui.not_saved_write", { field }), "info");
+    if (!answer || keyRef.current !== savedKey) return [];
+    const missed = notApplied(answer, Object.keys(patch));
+    setUnapplied(missed.length ? notAppliedLine(missed, { labels: NAMESPACE_FIELD_LABELS }) : null);
+    return missed;
+  };
+  const save = async (patch: Partial<NamespaceRegisterFields>) => {
+    await saveMissed(patch);
   };
 
   // The review rule's own save: a refusal is answered in words for the control to show
@@ -232,8 +266,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       if (stored && patch) {
         const r = await reregisterNamespace({ org, namespace }, stored, patch);
         // A server a release behind names the document rule fields among those it ignored.
-        if (notApplied(r, Object.keys(patch)).length) refused = docsText("ui.review.rules_unknown");
-        else toast("Settings saved", "ok");
+        requireApplied("namespace.register", r, Object.keys(patch), { labels: NAMESPACE_FIELD_LABELS });
+        toast("Settings saved", "ok");
       }
     } catch (e) {
       refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
@@ -255,8 +289,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const commitCap = async () => {
     if (capDraft === null || !ns) return;
     const v = Number(capDraft);
+    // A cap the server answered without stays typed under the dialog's warning.
     if (capDraft.trim() !== "" && Number.isFinite(v) && v >= 0 && v !== (ns.daily_cost_cap_usd ?? 0)) {
-      await save({ daily_cost_cap_usd: v });
+      if ((await saveMissed({ daily_cost_cap_usd: v })).length) return;
     }
     setCapEdit(null);
   };
@@ -271,7 +306,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       value <= 1 &&
       value !== (ns.captured_conflict_confidence ?? 0.98)
     ) {
-      await save({ captured_conflict_confidence: value });
+      if ((await saveMissed({ captured_conflict_confidence: value })).length) return;
     }
     setCaptureConfidenceEdit(null);
   };
@@ -616,6 +651,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
             {/* Read-only, for every kind of namespace: who reads it through the SQL views. */}
             <SqlAccessLine key={`${key}:${open}`} org={org} namespace={namespace} />
+
+            {unapplied && <Alert role="status" state="warning" text={unapplied} />}
 
             <div className="mt-2 border-t border-border pt-4">
               <div className="mb-2 text-xs font-medium text-danger">Danger zone</div>

@@ -8,6 +8,7 @@ import {
   parseKnowledgeSourceLinks,
   updateKnowledgeSource,
   type KnowledgeSourceParsedLink,
+  type KnowledgeSourceUpdateChanges,
 } from "../api/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
@@ -19,21 +20,22 @@ import {
   channelName,
   detailsHidden,
   hasMiningSwitch,
-  MEMBERS_NOTIFIED_NOT_APPLIED,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   okChannelNames,
   slackChannelsOf,
   slackRefusalLines,
+  SOURCE_FIELD_LABELS,
   sourceItemText,
   sourceLinkProblems,
   sourceLinks,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError, requireApplied } from "../lib/notApplied";
 import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useStore } from "../lib/state";
+import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 
@@ -109,6 +111,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     null,
   );
   const [error, setError] = useState<string | null>(null);
+  // A save an older server answered without a field it sent: the review stands.
+  const [unapplied, setUnapplied] = useState<string | null>(null);
   // A refused slack check or save, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
@@ -146,6 +150,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     running.current = true;
     setBusy(save ? "save" : "preview");
     setError(null);
+    setUnapplied(null);
     setRefusal(null);
     try {
       if (!save) {
@@ -164,7 +169,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           await checkChannels(controller.signal);
         }
       } else {
-        const out = await updateKnowledgeSource({ org, namespace }, source.name, {
+        const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
           ...(selected.length ? { remove_items: selected } : {}),
           // A channel is removed by its id alone: its `read_from` is the server's.
@@ -173,13 +178,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             : {}),
           ...switched,
           ...(slack && links.length ? { members_notified: true } : {}),
-        });
+        };
+        const out = await updateKnowledgeSource({ org, namespace }, source.name, body);
         if (!current()) return;
-        if (slack && links.length && notApplied(out, ["members_notified"]).length) {
-          // An older build served the call without the statement: the dialog stays.
-          setError(MEMBERS_NOTIFIED_NOT_APPLIED);
-          return;
-        }
+        // An older build served the call without the statement: the dialog stays.
+        requireApplied("knowledge.source.update", out, Object.keys(body), { labels: SOURCE_FIELD_LABELS });
         onUpdated();
         // The notice says whether a language model reads the channels: a switch alone
         // rewrote it after the members were told (added channels showed it before).
@@ -192,6 +195,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       }
     } catch (e) {
       if (!current()) return;
+      if (e instanceof NotAppliedError) {
+        setUnapplied(e.message);
+        return;
+      }
       const lines = slack ? slackRefusalLines(e) : null;
       if (save && refused(e)) {
         // A refusal wrote nothing: the review stands and the error says what to change.
@@ -442,6 +449,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {unapplied && <Alert role="status" state="warning" text={unapplied} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

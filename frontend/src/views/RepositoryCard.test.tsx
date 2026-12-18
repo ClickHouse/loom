@@ -1541,7 +1541,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
       ...stored({ auto_anchors: false, auto_anchor_exclude: ["docs/archive/**"], body_marks: "demote" }),
       ignored_args: ["auto_anchor_exclude"],
     });
-    const { section } = mountWith(anchored);
+    const { section, code } = mountWith(anchored);
     const auto = within(section()).getByRole("switch", { name: "Automatic anchors" });
     expect(auto).toBeChecked();
     await user.click(auto);
@@ -1556,9 +1556,10 @@ describe("RepositoryCard — Markdown files as documents", () => {
       auto_anchor_exclude: ["docs/archive/**"],
       body_marks: "demote",
     });
-    expect(await within(section()).findByRole("alert")).toHaveTextContent(
-      "auto_anchor_exclude was not saved: this server does not support it.",
+    expect(await within(section()).findByRole("status")).toHaveTextContent(
+      "Not applied by this server: Excluded paths. Try again after the upgrade.",
     );
+    expect(code.onDocumentsChanged).not.toHaveBeenCalled();
   });
 
   it("sends no anchor option to a server that serves none", async () => {

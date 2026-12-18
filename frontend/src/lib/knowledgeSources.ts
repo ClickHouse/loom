@@ -1310,11 +1310,6 @@ export function retireRetentionLines(days: number, changes: readonly PendingChan
   return lines;
 }
 
-/** The answer of a server a release behind, which added a source without the retention it
- *  was sent: no value is shown as saved. */
-export const RETENTION_NOT_APPLIED =
-  "This server can't apply retention yet. Open Privacy and retention… after the upgrade.";
-
 /** Privacy and retention…'s words, by step. */
 export const PRIVACY_WORDS = {
   title: "Privacy and retention",
@@ -1351,8 +1346,6 @@ export const OPTOUT_WORDS = {
   cleared:
     "Loom stops removing threads for the reaction. Removals waiting on a legal hold are cancelled when the hold ends; removed threads come back at their channel's next read.",
   scope: "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
-  notApplied:
-    "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
 } as const;
 
 /** A reaction as the server stores it (`slack.optout_name`): colons and spaces stripped,
@@ -2397,15 +2390,34 @@ export function slackErrorShown(
 export const READ_AGAIN_NOT_APPLIED =
   "The server that answered did not apply read_again: a Loom process runs an older build; retry once the rollout is done.";
 
-/** The answer a server that did not apply the members' statement gave: an older build
- *  names it in `ignored_args`. */
-export const MEMBERS_NOTIFIED_NOT_APPLIED =
-  "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.";
+/** The words a source form shows for each field an older server may not apply. */
+export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  repo: "the repository",
+  members_notified: "the statement that members were told",
+  recording_links: "recording links",
+  retention: "retention",
+  optout_reaction: "the opt-out reaction",
+};
 
-/** The answer of a server that added a recording source without the links switch the form
- *  sent on: a build a release behind names `recording_links` in `ignored_args`. */
-export const RECORDING_LINKS_NOT_APPLIED =
-  "Added without recording links: the server that answered does not support them yet. Turn them on once every replica runs this build.";
+/** The next step after an add stored without the field: the source exists, so adding it
+ *  again answers 409. */
+export const SOURCE_FIELD_THEN: Readonly<Record<string, string>> = {
+  repo: "Set it on the source after the upgrade.",
+  members_notified: "Confirm it from Edit items… once every replica runs this build.",
+  recording_links: "Turn recording links on once every replica runs this build.",
+  retention: "Open Privacy and retention… after the upgrade.",
+};
+
+/** The fields of an add that an older server may store the source without: each of the
+ *  four the form sends with a value the server's default does not give (a repository, the
+ *  members' statement, links on, a retention). One left at the default is not counted: the
+ *  source stands as asked without it. */
+export function sourceAddSent(f: SourceForm): string[] {
+  const body: Record<string, unknown> = sourceAddBody("", "", f, false);
+  return ["repo", "members_notified", "recording_links", "retention"].filter(
+    (k) => body[k] !== undefined && body[k] !== false,
+  );
+}
 
 /** The add form's Recording links switch: its label and its help. */
 export const RECORDING_LINKS_LABEL = "Recording links";

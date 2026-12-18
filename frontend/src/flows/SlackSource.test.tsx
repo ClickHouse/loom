@@ -188,6 +188,25 @@ describe("adding a slack source", () => {
     });
   });
 
+  // Fails when an add an older server stored without the statement reads as a success, or
+  // offers a retry of an add the server would now refuse.
+  it("says an add stored without the statement, with the step that confirms it", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addAnswer(dryRun),
+      ...(dryRun ? {} : { ignored_args: ["members_notified"] }),
+    }));
+    await fillSlack();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    const line = await screen.findByText(
+      "Added without the statement that members were told. Confirm it from Edit items… once every replica runs this build.",
+    );
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add source" })).toBeNull();
+  });
+
   it("ties each slack field to its help, and a changed contact clears the statement", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addAnswer(dryRun));
     await fillSlack();
@@ -516,11 +535,12 @@ describe("editing a slack source's channels", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(
-      await screen.findByText(
-        "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.",
-      ),
-    ).toBeInTheDocument();
+    const line = await screen.findByText(
+      "Not applied by this server: the statement that members were told. Try again after the upgrade.",
+    );
+    // A warning beside the review, not a failure: the review stands to save again.
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
   });
 });

@@ -128,7 +128,12 @@ Commands fall into three kinds:
     `not applied by the server: <field>, ...` for a field the server served the call without
     and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
     answer printed holds both, and `knowledge source search --json`, which prints the `live`
-    section alone, prints the lines too. `ingest-transcript`, `import-native-memory`,
+    section alone, prints the lines too. A field that `knowledge source add` or
+    `knowledge source update` sent and the server served the call without is no such note:
+    after the answer the command prints
+    `not applied by this server: <field>, ...; try again after the upgrade` (after an add,
+    which made the source, `...; the server stored the source without it`, then how to set
+    the field after the upgrade) and exits 1. `ingest-transcript`, `import-native-memory`,
     `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error
     after its own output, one line for each distinct note its answers carried and the
@@ -538,6 +543,11 @@ the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` pr
 
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.
+A field the SDK must see applied (a filter or a confirm the op's
+`server/operations/applied_fields.py` entry names) prints no answer: the command prints
+`loom call: not applied by this server: <field>; try again after the upgrade`, or, for a
+write the server made without it, `...; the server stored the call without it`, and exits 1.
+The `loom docs` commands print their own line for such a field and exit 2.
 The exit code is 0 when the server answered, 1 when it refused the call or the call
 failed (one line `loom call: <message>` and the refusal's detail lines on standard
 error), and 2 for a usage error, which is refused before any request. The detail lines

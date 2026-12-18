@@ -29,11 +29,10 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
-import { docsText } from "../lib/docsText";
 import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { notApplied } from "../lib/notApplied";
+import { notApplied, NotAppliedError } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
@@ -62,19 +61,19 @@ import {
   formFollowStore,
   KIND_FORM,
   KIND_OPTIONS,
-  MEMBERS_NOTIFIED_NOT_APPLIED,
   missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
   probeCount,
-  RECORDING_LINKS_NOT_APPLIED,
-  RETENTION_NOT_APPLIED,
   retiredMessage,
   retireRetentionLines,
   sharedOnlyKind,
   slackFormChange,
+  SOURCE_FIELD_LABELS,
+  SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
+  sourceAddSent,
   sourceFormFingerprint,
   sourceFormProblems,
   sourceFormTouched,
@@ -359,6 +358,9 @@ function SourceRegistration({
   } | null>(null);
   const [busy, setBusy] = useState<"check" | "add" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // An add an older server stored without some of the fields it was sent: the source
+  // exists, so the dialog says what it lacks and offers Close, never Add again.
+  const [addedWithout, setAddedWithout] = useState<NotAppliedError | null>(null);
   const set: SetField = (key, value) => {
     // The credential and last error belong to the kind and account mode they were entered for.
     const switched = (key === "kind" && value !== form.kind) || key === "credentialMode";
@@ -517,19 +519,25 @@ function SourceRegistration({
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
-        // A server a release behind adds the source without the repository it ignored.
-        const [unsaved] = notApplied(out, ["repo"]);
-        if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
-        if (notApplied(out, ["members_notified"]).length) toast(MEMBERS_NOTIFIED_NOT_APPLIED, "info");
-        // A server a release behind adds a recording source without the links it was sent.
-        if (form.kind === "recording" && form.recordingLinks && notApplied(out, ["recording_links"]).length)
-          toast(RECORDING_LINKS_NOT_APPLIED, "info");
-        // A server a release behind adds the source without the retention it was sent: it
-        // keeps every document, and nothing says the retention was saved.
-        if (notApplied(out, ["retention"]).length) toast(RETENTION_NOT_APPLIED, "info");
-        // A server a release behind drops `retention.follow_store` without naming it (it is
-        // nested): the reloaded source says whether it follows Zoom's deletions.
-        else if (formFollowStore(form)) void followStoreRead(out.name);
+        // A server a release behind adds the source without the fields it does not read.
+        const missed = notApplied(out, sourceAddSent(form));
+        // It also drops `retention.follow_store` without naming it (the key is nested): the
+        // reloaded source says whether it follows Zoom's deletions.
+        if (!missed.includes("retention") && formFollowStore(form)) void followStoreRead(out.name);
+        if (missed.length) {
+          // A source kept without its retention or its links switch holds what the person
+          // asked to delete or keep private: a failure, not a warning.
+          const governance = missed.includes("retention") || missed.includes("recording_links");
+          setAddedWithout(
+            new NotAppliedError("knowledge.source.add", missed, {
+              governance,
+              stored: "Added",
+              labels: SOURCE_FIELD_LABELS,
+              then: SOURCE_FIELD_THEN,
+            }),
+          );
+          return;
+        }
         onOpenChange(false);
       }
     } catch (e) {
@@ -550,6 +558,23 @@ function SourceRegistration({
       if (mounted.current) setBusy(null);
     }
   };
+
+  if (addedWithout !== null)
+    return (
+      <DialogFrame
+        open={open}
+        onOpenChange={onOpenChange}
+        width={560}
+        title={destination ? "Add a document source" : `Add a document source · ${label}`}
+        footer={<CancelButton label="Close" />}
+      >
+        {addedWithout.governance ? (
+          <ErrorNote>{addedWithout.message}</ErrorNote>
+        ) : (
+          <Alert role="status" state="warning" text={addedWithout.message} />
+        )}
+      </DialogFrame>
+    );
 
   // The same frame as the form, so the dialog stays open, with its opener, when the form shows.
   if (closed !== null)

@@ -1202,8 +1202,8 @@ def test_an_older_server_or_a_refusal_changes_nothing(
     code, out, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
     assert code == 1 and out == ""
     assert err.strip() == (
-        "The server that answered did not apply optout_reaction: a Loom process runs an older "
-        "build; retry once the rollout is done."
+        "loom sources: not applied by this server: confirm, optout_reaction; "
+        "try again after the upgrade"
     )
     scope = _refused(422, "BAD_CONFIG", reason="scope_missing")
     scope[1]["detail"]["message"] = "optout_reaction: the token lacks reactions:read"

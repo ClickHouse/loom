@@ -605,7 +605,11 @@ describe("SourcePrivacyDialog: links", () => {
   // Fails when a links change that was not applied is toasted or flips the switch, or a
   // refusal is worded as one of retention.
   it.each([
-    ["an answer that did not apply it", null, "does not support recording links yet"],
+    [
+      "an answer that did not apply it",
+      null,
+      "Not applied by this server: recording links. Try again after the upgrade.",
+    ],
     ["BAD_KIND", refused(422, "BAD_KIND"), "does not support recording links yet"],
     ["AUTH_INSUFFICIENT", refused(403, "AUTH_INSUFFICIENT"), "Only a namespace admin can change recording links."],
   ])("words links not changed: %s", async (_case, error, line) => {
@@ -619,6 +623,27 @@ describe("SourcePrivacyDialog: links", () => {
     const { user, onChanged } = open();
     await user.click(await screen.findByRole("switch", { name: "Recording links" }));
     expect(await screen.findByText(new RegExp(line.replace(/[.]/g, "\\.")))).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Recording links" })).not.toBeChecked();
+    expect(toast).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when a confirmed links change the server did not apply closes the step, flips
+  // the switch, toasts or tells the parent it changed.
+  it("keeps the confirm step open when the confirmed change was not applied", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { transcripts: 1030 }))
+      .mockResolvedValueOnce({ name: NAME, ignored_args: ["recording_links"] } as never);
+    const { user, onChanged } = open();
+    await user.click(await screen.findByRole("switch", { name: "Recording links" }));
+    await user.type(await screen.findByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Turn on links" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not applied by this server: recording links. Try again after the upgrade.",
+    );
+    expect(screen.getByRole("heading", { name: `Turn on recording links for ${NAME}?` })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` })).toHaveValue(NAME);
     expect(screen.getByRole("switch", { name: "Recording links" })).not.toBeChecked();
     expect(toast).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
@@ -1084,11 +1109,7 @@ describe("SourcePrivacyDialog: a Slack source", () => {
       refused(422, "BAD_CONFIG", { reason: "scope_missing", scope: "reactions:read" }),
       "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
     ],
-    [
-      "an older build",
-      null,
-      "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
-    ],
+    ["an older build", null, "Not applied by this server: the opt-out reaction. Try again after the upgrade."],
     [
       "an invalid name",
       refused(
@@ -1111,6 +1132,26 @@ describe("SourcePrivacyDialog: a Slack source", () => {
     await user.click(screen.getByRole("button", { name: "Save reaction" }));
     expect(await screen.findByText(line)).toBeInTheDocument();
     expect(field()).toHaveValue("x");
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when a confirmed reaction the server did not apply closes the step, toasts or
+  // tells the parent it changed.
+  it("keeps the confirm step open when the confirmed reaction was not applied", async () => {
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { documents: 1234 }))
+      .mockResolvedValueOnce({ name: NAME, ignored_args: ["optout_reaction"] } as never);
+    const { user, onChanged } = await openSlack();
+    await user.type(field(), "no_entry_sign");
+    await user.click(screen.getByRole("button", { name: "Save reaction" }));
+    await user.type(await screen.findByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Set reaction" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not applied by this server: the opt-out reaction. Try again after the upgrade.",
+    );
+    expect(screen.getByRole("heading", { name: "Set :no_entry_sign: as the opt-out reaction?" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` })).toHaveValue(NAME);
+    expect(toast).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
   });
 

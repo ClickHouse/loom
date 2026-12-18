@@ -179,7 +179,7 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect("curator_mode" in registered()[0]).toBe(false);
   });
 
-  it("says a field the server ignored was not saved, in place of Settings saved", async () => {
+  it("says a field the server ignored was not applied, in place of Settings saved", async () => {
     await open();
     await userEvent.click(screen.getByLabelText("Require approval for viewer (read-only) joins too"));
     await settle();
@@ -188,10 +188,35 @@ describe("NamespaceSettingsDialog curator mode", () => {
     ignoring = ["requires_approval"];
     await userEvent.click(screen.getByLabelText("Require approval for viewer (read-only) joins too"));
     await settle();
-    expect(toast).toHaveBeenCalledExactlyOnceWith(
-      "requires_approval was not saved: this server does not support it.",
-      "info",
-    );
+    expect(toast).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByText(
+          "Not applied by this server: Require approval for viewer (read-only) joins too. Try again after the upgrade.",
+        )
+        .closest('[role="status"]'),
+    ).not.toBeNull();
+  });
+
+  // Fails when a description the server answered without is toasted as saved, or its
+  // draft is reset to the stored text.
+  it("keeps a description the server did not apply typed, with the line and no Settings saved", async () => {
+    await open();
+    ignoring = ["description"];
+    const field = screen.getByLabelText("Description");
+    await userEvent.clear(field);
+    await userEvent.type(field, "what billing knows");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(registered().at(-1)).toMatchObject({ description: "what billing knows" });
+    expect(toast).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByText("Not applied by this server: Description. Try again after the upgrade.")
+        .closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(screen.getByLabelText("Description")).toHaveValue("what billing knows");
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
   });
 
   // Fails when the note or an unmet entry appears only after the save, when a met entry or

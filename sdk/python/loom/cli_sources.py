@@ -149,10 +149,6 @@ _OPTOUT_CLEARED: Final = (
     "when the hold ends; removed threads come back at their channel's next read."
 )
 _NOTICE_CHANGED: Final = "The notice changed. Post the new text in each channel:"
-_OPTOUT_NOT_APPLIED: Final = (
-    "The server that answered did not apply optout_reaction: a Loom process runs an older "
-    "build; retry once the rollout is done."
-)
 _CONFIRM_WITH_CLEAR: Final = (
     "loom sources optout-reaction: --confirm goes with --reaction: clearing needs no confirm"
 )
@@ -922,8 +918,12 @@ async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
             answer: Mapping[str, Any] | int = (
                 await send("") if args.clear else await _optout_confirmed(send, args)
             )
-        except NotAppliedError:
-            print(_OPTOUT_NOT_APPLIED, file=sys.stderr)
+        except NotAppliedError as e:
+            # The update carries the reaction alone, so it changed nothing: the next step is
+            # to ask again after the upgrade, whatever the error counts as stored.
+            fields = ", ".join(e.fields) or "optout_reaction"
+            line = cli_output.NOT_APPLIED_LINE.format(fields=fields, then=cli_output.THEN_RETRY)
+            print(f"loom sources: {line}", file=sys.stderr)
             return EXIT_REFUSED
         except LoomError as e:
             message = e.detail.get("message") if isinstance(e.detail, Mapping) else None
