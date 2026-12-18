@@ -10034,7 +10034,7 @@ in ClickHouse as before.
      `tests/integration/test_record_schemas_pg.py` check the paths; the mixed-version gate
      does not check this rule.
 
-473. **A legal hold on a mirrored source or a repository's documents**
+488. **A legal hold on a mirrored source or a repository's documents**
      (`273_legal_hold_targets.sql`, no statement). N projects a namespace's active holds
      onto its mirror (their source targets keep the mirror's copies), reading which
      namespace a mirror belongs to from the mirror registry where the deployment keeps
@@ -10053,7 +10053,7 @@ in ClickHouse as before.
      `tests/unit/test_legal_hold_ops.py` and `tests/unit/test_legal_holds_domain.py`
      check the gate and the N-1 reader; the mixed-version gate does not check this rule.
 
-488. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
+489. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
      no migration, no stored form): N's `loom migrate`, and a boot of N that applies
      migration files, adds `content_text` and `context_text` to the table's
      `exclude_materialize_skip_indexes_on_merge` after the files when the setting is off
@@ -10069,6 +10069,20 @@ in ClickHouse as before.
      `tests/unit/test_chunks_text_index_merges.py`, `tests/unit/test_knowledge_lexical_sql.py`
      and `tests/integration/test_text_index_merges.py` check N's side; the mixed-version
      gate does not check this rule.
+
+490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
+     its field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N
+     holds the tables, the `record.publish` publisher that sends a job's rows to
+     `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that
+     order, the retention sweep of its finished jobs (`swept_record_jobs`), the erasure
+     step `pg_records.delete`, and the Postgres steps of a redaction and of the decision
+     purge. No record write of N commits a head or a job yet: under the Postgres
+     authority a record write inserts into ClickHouse as N-1 does, and the new steps find
+     nothing. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N. Under the ClickHouse authority N sends the statements N-1
+     sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables.
+     `tests/unit/test_pg_records.py` and `tests/integration/test_pg_records.py` check the
+     paths; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth.directory import directory
-from server.core import cell, instances, leases, org_admins, org_names, org_registry, pg_registry
+from server.core import cell, instances, leases, org_admins, org_names, org_registry, pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
@@ -78,16 +78,12 @@ _LIST = (
     "AND claimed_at IS NULL AND owner_claim_expires_at < {before:DateTime64(3)})) "
     "ORDER BY org LIMIT {limit:UInt32}"
 )
-
-
 # The orgs holding a namespace registry row, live or not, with no row here: an org with no
 # row serves as its tokens' claim, so it is in use and unlisted until org.create registers it.
-def _unregistered(source: str) -> str:
-    """The orgs of the registry's `source` with no row here, in name order."""
-    return (
-        f"SELECT DISTINCT org FROM {source} WHERE org NOT IN (SELECT org FROM {TABLE}) "
-        "ORDER BY org LIMIT {limit:UInt32}"
-    )
+_UNREGISTERED = (
+    f"SELECT DISTINCT org FROM loom.namespaces WHERE org NOT IN (SELECT org FROM {TABLE}) "
+    "ORDER BY org LIMIT {limit:UInt32}"
+)
 
 
 def _now() -> datetime:
@@ -403,12 +399,12 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
 
 
 async def unregistered(limit: int = _LIST_MAX) -> list[str]:
-    """The orgs in use with no row here (`_unregistered`), in name order, at most `limit`.
-    Under Postgres the registry's orgs owing a delivery are read from its head."""
-    with pg_registry.patching(("org",)) as patch:
-        params: dict[str, Any] = {"limit": limit}
-        source = await patch.source(params, unpatched="loom.namespaces")
-        rows = await get_client().query_all(_unregistered(source), params=params)
+    """The orgs in use with no row here (`_UNREGISTERED`), in name order, at most `limit`.
+    Empty under Postgres, where `loom.namespaces` is the registry head's mirror and no org
+    directory is kept here."""
+    if pg.enabled():
+        return []
+    rows = await get_client().query_all(_UNREGISTERED, params={"limit": limit})
     return [str(r["org"]) for r in rows]
 
 
