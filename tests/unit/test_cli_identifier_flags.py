@@ -33,6 +33,9 @@ EXCEPTIONS = frozenset(
         # They pick a document of a saved preview by the NS/ADDRESS token the preview printed.
         ("loom erasure speaker preview", "--skip-document"),
         ("loom erasure speaker erase", "--keep-title"),
+        # A switch that names no source: the deployment's own stores, moved away from,
+        # serve again.
+        ("loom deployment move", "--release-source"),
     }
 )
 
