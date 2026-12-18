@@ -38,7 +38,7 @@ stored session is used only for the server it signed in to. `loom.whoami()` asks
 who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
 else the server `loom login` signed in to, else localhost, as `loom call` picks
 it; with `profile` named, who that session is. A session is asked at its own server,
-however the address writes it. The answer names a session in `profile`, and any other
+however an address the transport takes writes it. The answer names a session in `profile`, and any other
 credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
 no `profile`. A refused session names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
@@ -77,10 +77,12 @@ an error message, the lines `loom.login()` prints and the `server` of
 address to give where it can tell one, and otherwise says how to write the
 address. A bot login (`loom.machine.MachineLogin`) is refused when it is built
 for a server address the transport refuses, with the transport's `input`
-`LoomError` under the subject `MachineLogin: server`; `loom.login()` and
-`loom.credentials.org_server()` build no sign-in client for such an address and
-raise the same error under the subject `server`. A session stored under such an
-address is sent nothing: reading its token, renewing it, `loom.whoami()`, a call
+`LoomError` under the subject `MachineLogin: server`;
+`loom.credentials.org_server()` builds no sign-in client for such an address and
+raises the same error under the subject `server`, and so does `loom.login()` for
+an address that passes its own refusal and is no http(s) URL with a host. A
+session stored under an address the transport refuses
+is sent nothing: reading its token, renewing it, `loom.whoami()`, a call
 through it, `Agent(profile=...)` and a `loom` command that takes it raise an
 `AuthInvalid` that names the `loom login` to run, and `loom.logout()` forgets it
 here, asks the server nothing and returns `False`.

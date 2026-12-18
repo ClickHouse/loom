@@ -1429,14 +1429,16 @@ def test_a_session_whose_profile_signed_in_again_names_the_one_address_once(serv
 
 
 def test_a_session_refused_to_another_host_names_its_server_address_alone(server) -> None:
-    """Fails when the refusal to send a session to another host holds the query or the
-    fragment of the session's address."""
-    credentials._save("default", _STORED, _TOKENS, session="s")
-    auth = credentials.StoredLogin("default", _STORED)
+    """Fails when the refusal to send a session to another host holds more of the
+    session's address than scheme, host, port and path."""
+    # The refusal comes before the session's token is read, so it is also built from an
+    # address with a `user:password@`, which `stored_login` hands back as stored.
+    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    auth = credentials.StoredLogin("default", _ADDRESS)
     with pytest.raises(AuthInvalid) as refused:
         auth._token(httpx.Request("GET", "https://other.example/v1/ping"))
     assert str(refused.value) == f"refusing to send {_SHOWN}'s session to other.example"
-    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _STORED
+    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _ADDRESS
 
 
 def test_a_refresh_past_its_deadline_names_the_server_address_alone(server, monkeypatch) -> None:
@@ -2451,4 +2453,27 @@ def test_whoami_sends_the_key_to_no_address_a_call_refuses(
     monkeypatch.setenv("LOOM_BASE_URL", address)
     assert cli.main(["whoami"]) == 1
     assert "base_url must be an http(s) URL" in capsys.readouterr().err
+    assert server.sent == []
+
+
+@pytest.mark.parametrize("signed_in", [True, False], ids=["a session for the server", "none"])
+def test_whoami_looks_up_no_session_for_an_address_a_call_refuses(
+    server, monkeypatch, capsys, signed_in: bool
+) -> None:
+    """Fails when `whoami()` or `loom whoami`, given a `server=` or a LOOM_BASE_URL that
+    holds a `user:password@`, asks the session stored for that server who it is, or says
+    the profile is not signed in, in place of the refusal `loom call` gives."""
+    address = "https://ci:made-up@loom.example"
+    said = "Transport: base_url must be an http(s) URL without user:password@"
+    if signed_in:
+        credentials._save("default", _SERVER, _TOKENS, session="s")
+    with pytest.raises(LoomError) as refused:
+        credentials.whoami(server=address)
+    assert type(refused.value) is LoomError and str(refused.value) == said
+    monkeypatch.setenv("LOOM_BASE_URL", address)
+    with pytest.raises(LoomError) as refused:
+        credentials.whoami()
+    assert type(refused.value) is LoomError and str(refused.value) == said
+    assert cli.main(["whoami"]) == 1
+    assert capsys.readouterr().err == f"loom whoami: {said}\n"
     assert server.sent == []
