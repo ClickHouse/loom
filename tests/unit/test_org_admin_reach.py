@@ -335,6 +335,28 @@ async def test_an_unread_grant_elsewhere_leaves_a_sure_refusal_a_404(erase, monk
         assert "restricted" not in str(unread.value)
 
 
+async def test_a_star_claim_naming_a_repository_whose_grant_is_gone_erases_none_of_it(
+    erase, monkeypatch
+):
+    """A `*` claim reads every repository but one it also names, which the gate caps at
+    the subject's live grant there (`authz.claim_cap`): with that grant gone, the org
+    admin's erasure naming it answers as an unknown namespace, a sure refusal. The same
+    claim without the name erases it."""
+    from server.core import grant_cache
+    from server.core.errors import NamespaceNotFoundError
+    from tests.unit.principals import acting_as
+
+    capped = AsyncMock(return_value=grant_cache.GrantMap({REPO: 0}))
+    monkeypatch.setattr(grant_cache, "grant_map", capped)
+    with acting_as(_org_admin(namespaces=("*", REPO))):
+        for scope_type, named in [("namespace", REPO), ("namespace_list", [STANDARD, REPO])]:
+            with pytest.raises(NamespaceNotFoundError):
+                await erase(scope_type, named)
+    with acting_as(_org_admin(namespaces=("*",))):
+        with pytest.raises(_Admitted):
+            await erase("namespace_list", [STANDARD, REPO])
+
+
 async def test_an_unread_grant_map_leaves_a_sure_refusal_after_it_a_404(erase, monkeypatch):
     """A repository whose grant map could not be read answers the gate's 503 alone, and a
     name refused for sure after it is still a 404."""

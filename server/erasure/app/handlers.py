@@ -141,7 +141,8 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     names = _named_namespaces(input)
     gate = authz.CachedGate(auth, input.org)
     unverified = False
-    # A store that could not be read: raised once no name is refused for sure.
+    # A store that could not be read: raised once no name is refused for sure, and after
+    # the retryable 403 of a name left undecided.
     outage: ClassificationUnavailable | BackendUnavailableError | None = None
     with repositories_read_once(names):
         for ns in names:
