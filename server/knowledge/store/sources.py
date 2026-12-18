@@ -1290,7 +1290,8 @@ async def slack_team_ids(
     most: a source's row's and its sync state's copy, the empty one left out. On ClickHouse
     one statement over both tables, each leg on its sorting-key prefix; the prefix's colon
     keeps out the governance, exclusions and retirement rows. In Postgres mode the rows
-    are the namespace's source heads and the copies its heads of loom.cursors."""
+    are the namespace's rows of the Postgres registry, active or removed, and the copies
+    its heads of loom.cursors."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
         configs = await pg_sources.configs(org, namespace)
