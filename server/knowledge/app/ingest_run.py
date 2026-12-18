@@ -1371,7 +1371,7 @@ async def _recut_rows(
     from server.knowledge.store import chunks as chunks_repo
 
     live, embedder = r.live, get_embedder()
-    turn_map = await discussion_writes.carried_map(live, live.content, json_object(live.metadata))
+    turn_map = (await discussion_writes.head_maps([live])).get(live.source_uri)
     shape = replace(window_settings.stored_shape(dict(live)), turns=turn_spans(turn_map))
     chunks = await plan_text(
         live.content,

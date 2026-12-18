@@ -18,7 +18,6 @@ from server.knowledge.domain.chunking import (
     MIN_WINDOW_TOKENS,
     TurnSpan,
     Window,
-    chunk_context,
     chunk_document,
     embedding_text,
     window_plan,
@@ -286,20 +285,45 @@ def test_a_turn_longer_than_a_window_is_cut_into_parts_that_name_its_speaker() -
 
 def test_a_context_names_eight_speakers_then_how_many_more() -> None:
     names = [f"p{i}" for i in range(12)]
-    expected = "Speakers: p0, p1, p2, p3, p4, p5, p6, p7 and 4 more"
-    assert chunk_context("Standup", "", "", speakers=names) == f"Standup\n{expected}"
     text, spans = _chat(*[(n, "hi") for n in names])
-    (window,) = _turned(text, spans, 200)
-    assert window.header == expected and window.speakers == tuple(names)
+    (window,) = _turned(text, spans, 200, header="Standup")
+    assert window.header == "Standup\nSpeakers: p0, p1, p2, p3, p4, p5, p6, p7 and 4 more"
+    assert window.speakers == tuple(names)
 
 
 def test_an_empty_label_and_a_repeat_are_left_out_of_the_speakers() -> None:
-    assert chunk_context("", "", "", speakers=["", "ana", "ben", "ana"]) == "Speakers: ana, ben"
-    text, spans = _chat(("", "joined the channel"), ("ana", "hi"), ("ana", "again"))
+    text, spans = _chat(
+        ("", "joined the channel"), ("ana", "hi"), ("ben", "hello"), ("ana", "again")
+    )
     (window,) = _turned(text, spans, 64, header="Channel")
-    assert window.header == "Channel\nSpeakers: ana" and window.speakers == ("ana",)
+    assert window.header == "Channel\nSpeakers: ana, ben" and window.speakers == ("ana", "ben")
     (alone,) = _turned(*_chat(("", "joined the channel")), 64, header="Channel")
     assert alone.header == "Channel" and alone.speakers == ()
+
+
+def test_a_long_context_is_cut_before_its_speakers_line() -> None:
+    text, spans = _chat(("ana", "one two"), ("ben", "three four"))
+    (window,) = _turned(text, spans, 64, header="Operations\n" + "background " * 40)
+    assert window.header.startswith("Operations\nbackground")
+    assert window.header.endswith(f"{TRUNCATION_MARK}\nSpeakers: ana, ben")
+    assert window.speakers == ("ana", "ben")
+    assert TokenEmbedder().count_tokens(window.header) <= 64 * HEADER_MAX_SHARE
+    # A line longer than half a window alone is the part that is cut.
+    name = " ".join(["Ana"] * 20)
+    first, *_ = _turned(*_chat((name, "hi")), 32, header="Operations")
+    assert first.header.startswith("Speakers: Ana") and first.header.endswith(TRUNCATION_MARK)
+    assert first.speakers == (name,)
+
+
+def test_a_window_that_would_end_where_the_last_one_did_is_skipped() -> None:
+    # Three short turns fit together; the long one fits alone and not after a short one.
+    text, spans = _chat(*[("ana", "one two")] * 3, ("ben", "word " * 30))
+    windows = _turned(text, spans, 40)
+    assert [(w.start, w.end) for w in windows] == [
+        (0, spans[3].char_start),
+        (spans[3].char_start, len(text)),
+    ]
+    assert windows[-1].speakers == ("ben",)
 
 
 def test_turns_crossing_a_passage_apart_are_clipped_to_it() -> None:

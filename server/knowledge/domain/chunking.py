@@ -41,7 +41,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, TypedDict
 
-from server.core.token_counter import TokenCounter, fit_text, longest_fit
+from server.core.token_counter import TRUNCATION_MARK, TokenCounter, fit_text, longest_fit
 from server.knowledge.domain.content_class import ContentClass
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.hidden_text import blank_ranges
@@ -172,30 +172,13 @@ def turn_spans(turn_map: TurnMap | None) -> tuple[TurnSpan, ...]:
     return tuple(TurnSpan(t.char_start, t.char_end, t.speaker) for t in turn_map.turns)
 
 
-def chunk_context(
-    title: str, description: str, breadcrumb: str, speakers: Sequence[str] = ()
-) -> str:
+def chunk_context(title: str, description: str, breadcrumb: str) -> str:
     """What a chunk is about beyond its own text: the document title, description and
-    the chunk's section breadcrumb, one per line, the empty ones left out, then a
-    `Speakers: A, B` line when `speakers` names any (`_with_speakers`). Both search legs
-    read it: it heads the embedded text and the lexical leg scores it. A first heading
-    that repeats the title stays; the repeat acts as a title boost."""
+    the chunk's section breadcrumb, one per line, the empty ones left out. Both search
+    legs read it: it heads the embedded text and the lexical leg scores it. A first
+    heading that repeats the title stays; the repeat acts as a title boost."""
     parts = [p.strip() for p in (title, description, breadcrumb)]
-    return _with_speakers("\n".join(p for p in parts if p), speakers)
-
-
-def _with_speakers(context: str, speakers: Sequence[str]) -> str:
-    """`context` with a last line naming `speakers` in the order they first appear, an
-    empty label left out, at most MAX_HEADER_SPEAKERS of them and then how many more;
-    `context` alone when none is named."""
-    names = list(dict.fromkeys(s for s in speakers if s))
-    if not names:
-        return context
-    more = len(names) - MAX_HEADER_SPEAKERS
-    line = "Speakers: " + ", ".join(names[:MAX_HEADER_SPEAKERS])
-    if more > 0:
-        line += f" and {more} more"
-    return f"{context}\n{line}" if context else line
+    return "\n".join(p for p in parts if p)
 
 
 def embedding_text(context: str, text: str) -> str:
@@ -210,6 +193,39 @@ def fit_header(header: str, counter: TokenCounter, budget_tokens: int) -> str:
     if not header:
         return header
     return fit_text(header, counter, int(budget_tokens * HEADER_MAX_SHARE))[0]
+
+
+def _speakers_line(speakers: tuple[str, ...]) -> str:
+    """`Speakers: A, B` naming `speakers` (distinct labels, in the order they first speak),
+    at most MAX_HEADER_SPEAKERS and then how many more; '' for none."""
+    if not speakers:
+        return ""
+    line = "Speakers: " + ", ".join(speakers[:MAX_HEADER_SPEAKERS])
+    more = len(speakers) - MAX_HEADER_SPEAKERS
+    return f"{line} and {more} more" if more > 0 else line
+
+
+def _fit_context(
+    header: str, speakers: tuple[str, ...], counter: TokenCounter, budget_tokens: int
+) -> str:
+    """`header` and then the line naming `speakers` (`_speakers_line`), in at most half a
+    window: where `fit_header` would cut the line off the tail, this cuts `header` before
+    it, so the context names every speaker its window holds. The line is cut only when it
+    alone passes half a window."""
+    line = _speakers_line(speakers)
+    if not header or not line:
+        return fit_header(header or line, counter, budget_tokens)
+    whole, cap = f"{header}\n{line}", int(budget_tokens * HEADER_MAX_SHARE)
+    if (n := counter.count_tokens(whole)) <= cap:
+        return whole
+    tail = f"{TRUNCATION_MARK}\n{line}"
+    k = longest_fit(
+        lambda k: counter.count_tokens(header[:k] + tail) <= cap,
+        -1,
+        len(header),
+        len(header) * cap // n,
+    )
+    return header[:k] + tail if k >= 0 else fit_text(line, counter, cap)[0]
 
 
 def _clipped(turns: Sequence[TurnSpan], start: int, end: int) -> list[TurnSpan]:
@@ -332,8 +348,8 @@ def _turned(
     (in its offsets, `_units`): each holds whole units, from a turn's start (or the
     segment's) to the next turn's start (or the segment's end), as many as fit, and the
     next one starts `share` of its units later. A unit that does not fit alone is cut into
-    plain windows that name its speaker. Each window's context is `header` with a line
-    naming its speakers (`_with_speakers`), cut to half a window (`fit_header`): the line
+    plain windows that name its speaker. Each window's context is `header` and then a line
+    naming its speakers, cut to half a window in `header` first (`_fit_context`): the line
     counts toward the budget. At most one past `max_windows`."""
     units = _units(len(seg), turns)
     ends = [b for _, b, _ in units]
@@ -342,9 +358,7 @@ def _turned(
 
     def context(speakers: tuple[str, ...]) -> str:
         if (found := contexts.get(speakers)) is None:
-            found = contexts[speakers] = fit_header(
-                _with_speakers(header, speakers), counter, budget
-            )
+            found = contexts[speakers] = _fit_context(header, speakers, counter, budget)
         return found
 
     def fits(k: int) -> bool:

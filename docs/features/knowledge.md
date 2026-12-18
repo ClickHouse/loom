@@ -80,19 +80,19 @@ document quotation spans to `memory.evidence`.
    windows overlap ([Chunking](../architecture/chunking.md)). A chat's or a meeting
    transcript's windows hold whole turns, so each starts and ends at a turn boundary
    ([turn-snapped windows](../architecture/chunking.md#turn-snapped-windows)). A
-   document with no headings is windowed over its whole text. Headings follow CommonMark's block
-   rules: `#` lines and a line over an underline of three or more `=` or `-` (a
-   shorter one is text here), plus one-line `<h1>` to `<h6>`; a list item, a
-   thematic break and any line inside a fenced code block or an HTML block are
+   document with no headings is windowed over its whole text. Headings follow
+   CommonMark's block rules: `#` lines and a line over an underline of three or more
+   `=` or `-` (a shorter one is text here), plus one-line `<h1>` to `<h6>`; a list
+   item, a thematic break and any line inside a fenced code block or an HTML block are
    never headings.
 3. **Indexes each chunk with its context.** A chunk's context is the title, the
    `description` and its heading breadcrumb ("Deploy > Rollback > Cloud"), and for a
    chat or a transcript the speakers it holds (`Speakers: Ana, Ben`), stored with the
-   chunk. The vector is computed over the context prepended to the chunk
-   text, and the lexical leg scores the context's words with the text's. The stored
-   chunk text stays unchanged, so snippets read naturally, while both legs know where
-   the passage sits: a "Refunds" section of the "Lantern handbook" matches a query
-   naming Lantern, though the section never does.
+   chunk. The vector is computed over the context prepended to the chunk text, and the
+   lexical leg scores the context's words with the text's. The stored chunk text stays
+   unchanged, so snippets read naturally, while both legs know where the passage sits:
+   a "Refunds" section of the "Lantern handbook" matches a query naming Lantern, though
+   the section never does.
 4. **Serves it through search, outline and whole-document reads**, described below.
 
 A fixed window can cut a procedure in half and embed the second half without its heading. Chunking on headings keeps
