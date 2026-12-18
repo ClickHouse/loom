@@ -934,8 +934,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   value; once a redaction replaced that value, any such tombstone in a scope with a point
   refusal is read as a delete. Neither holds for the tombstone `memory.move` wrote of the
   key it moved, whose row names the row it moved to (`duplicate_of`) where the version
-  below it names none or another, when that row, followed through each later move in
-  its namespace, leads to a live head the store still serves: the writer deleted no value
+  below it names none or another, when that row, followed through each later move under
+  the identity it moved in (or the one other agent or session of the writer that holds the
+  row a merge named), leads to a live head the store still serves: the writer deleted no value
   of that key, and a copy from before the move keeps the key, whatever value it holds
   there. A delete of a duplicate, or of the redirect a move left, whatever its status
   since, keeps the row's `duplicate_of` on both versions and reads as a delete; nothing
@@ -1052,7 +1053,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   lists only the operations since the server last started).
   `--backup-end` is the time the backup finished, from the same record (`end_time`); a
   `dev/backup_loom.py` dump's `backup_at` in its manifest is stamped after its last table,
-  its end. When the record gives no exact end, pass a time no earlier: an end too early
+  its end; the dump records no start, so its `--point` is a time noted before starting it. When the record gives no exact end, pass a time no earlier: an end too early
   runs every step of a session erasure whose census fell while the backup ran, which
   deletes a turn written since, and one too late leaves more of them to the operator. An
   end before `--point` or after the file's export is refused.
