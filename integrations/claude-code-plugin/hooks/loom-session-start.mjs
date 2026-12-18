@@ -292,7 +292,7 @@ async function main() {
       token = created;
     } else {
       if (refusal) process.stdout.write(refusedStartOutput(refusal, { systemMessage: ownsMcpEntry() }));
-      else if (firstSessionNotice) process.stdout.write(`${firstSessionNotice}\n`);
+      else if (firstSessionNotice) process.stdout.write(sessionStartOutput(`${firstSessionNotice}\n`));
       scheduleExit(0);
       return;
     }

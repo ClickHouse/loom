@@ -6,13 +6,12 @@ import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRoleRead } from "
 import { openNewDialog } from "../lib/newDialogs";
 import { isMemoryNamespace } from "../lib/namespace";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { useStore, viewHref, type AdminBadges } from "../lib/state";
+import { loadPath, useStore, type AdminBadges } from "../lib/state";
 import {
   adminItems,
   DOCS_LINK,
   groupAdminItems,
   NavBadge,
-  NavDot,
   railGroups,
   reviewEntry,
   SETTINGS_ITEM,
@@ -82,7 +81,11 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
   // The same rules as the header's New: a read-only role, or no namespace picked, sees both
   // unavailable with the reason, Document goes while the Library shows a collection (its
   // own Add document adds there), and a code or tracker namespace takes neither.
-  const reason = !namespace ? NO_NAMESPACE_PICKED : canWrite(role) ? null : needsRole("writer", namespace);
+  const reason = !namespace
+    ? NO_NAMESPACE_PICKED
+    : canWrite(role)
+      ? null
+      : needsRole("writer", namespace, whoami, role);
   const offersNew = !namespace || isMemoryNamespace(namespace, myNamespaces);
   const add = (which: "memory" | "document") => {
     onClose();
@@ -135,7 +138,7 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
               return (
                 <a
                   key={m.id}
-                  href={viewHref(m.id)}
+                  href={loadPath(m.id)}
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                     e.preventDefault();
@@ -151,7 +154,6 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                   {!!m.badge && (
                     <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} label={m.badgeLabel} />
                   )}
-                  {m.dot && <NavDot label={m.dot} collapsed={false} />}
                 </a>
               );
             })}

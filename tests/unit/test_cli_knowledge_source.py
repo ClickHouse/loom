@@ -883,7 +883,7 @@ def test_the_commands_a_listing_prints_name_no_option_the_run_was_not_given(
     accepts a held retirement or in the call that records results: the server `connect`
     resolved, or the org of the token."""
     home = empty_home(monkeypatch, tmp_path)
-    sign_in(home, default=("https://user:secret@loom.example", jwt({"org": "acme"})))
+    sign_in(home, default=("https://loom.example", jwt({"org": "acme"})))
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, _held_answer()))
     args = _parsed(["list", "--namespace", "docs"])
     assert args.func(args) == 0

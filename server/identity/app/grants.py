@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache
+from server.core import grant_cache, pg, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.identity.api.models_grants import (
@@ -90,13 +90,17 @@ async def _enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
 
     if role == _jp.CODE_MEMBER_ROLE:
         return
-    row = await get_client().query_one(
-        """
-        SELECT ifNull(kind, 'memory') AS kind FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    if pg.enabled():
+        rows = await pg_registry.select(("kind",), "org = $1 AND namespace = $2", org, namespace)
+        row = rows[0] if rows else None
+    else:
+        row = await get_client().query_one(
+            """
+            SELECT ifNull(kind, 'memory') AS kind FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     kind = str((row or {}).get("kind") or "memory")
     ceiling = _jp.code_role_ceiling_violation(kind, role)
     if ceiling:
@@ -392,14 +396,14 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` with no admin a flat token's claim reaches at admin, as the
     gate's `can_write` reads it (`write_namespaces`, else `namespaces`): None (every one)
-    for a claim of `*`, and for a token whose platform authority reaches past its claim
-    (`authz.platform_reach`) unless it names `write_namespaces`, which hold even that
+    for a claim of `*`, and for a token whose platform or org admin authority reaches past
+    its claim (`authz.own_reach`) unless it names `write_namespaces`, which hold even that
     authority; [] for a claim of no namespace, or a token of another org that no such
     authority carries, which admit nothing. The statement then reads no namespace the
     gate would refuse for the claim alone."""
     from server.auth import authz
 
-    platform = not auth.write_namespaces and authz.platform_reach(auth, org)
+    platform = not auth.write_namespaces and authz.own_reach(auth, org)
     if auth.org not in ("*", org) and not platform:
         return []
     names = list(auth.write_namespaces or auth.namespaces)

@@ -74,7 +74,8 @@ def refusal(
         msg = RESERVED_REFUSED
     else:
         msg = (
-            f"No access: {subject or 'this token'} cannot read the index {where}. Every "
+            f"No access: {quoted_name(subject) if subject else 'this token'} cannot read the "
+            f"index {where}. Every "
             f"code/tracker tool on it, on any Loom connection using this credential, will "
             f"refuse the same way — do not retry; fall back to local grep/Read. To get access: "
             f"{_ways_in(subject, namespace)}."

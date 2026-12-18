@@ -15,7 +15,8 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
-sensitivity. `auth_on` tells whether the server checks bearers.
+sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
+namespace registry rows where the server keeps them.
 """
 
 from __future__ import annotations
@@ -193,12 +194,17 @@ def ch_target() -> dict[str, Any]:
     """Connection arguments for the explicitly configured store; skips without one."""
     if not ch_target_configured():
         pytest.skip(NO_CH_TARGET)
+    from server.settings.catalog import ClickHouseSettings
+
     port = int(os.environ.get("LOOM_CH_PORT", "8123"))
     return {
         "host": os.environ["LOOM_CH_HOST"],
         "port": port,
         "username": os.environ.get("LOOM_CH_USER", "loom"),
-        "password": os.environ.get("LOOM_CH_PASSWORD", ""),
+        # The server's own default, so a run that sets no password logs in as the server does.
+        "password": os.environ.get(
+            "LOOM_CH_PASSWORD", ClickHouseSettings.model_fields["ch_password"].default
+        ),
         "database": os.environ.get("LOOM_CH_DATABASE", "loom"),
         "secure": port == 8443 or os.environ.get("LOOM_CH_SECURE", "").lower() == "true",
     }
@@ -212,6 +218,21 @@ def ch_client_from_env(**kwargs: Any) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(**{**ch_target(), **kwargs})
+
+
+async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+    """Namespace registry rows as a server stores them: under the Postgres authority in
+    the head, with one pass of the mirror's sender in this process, since a test's own
+    database has no sender process; else in `loom.namespaces` through `ch`, a
+    `server.core.ch` client."""
+    from server.core import grant_cache, pg, pg_mirrors, pg_registry
+
+    if pg.enabled():
+        async with grant_cache.writing() as w:  # a write that does not wait for its sender
+            await pg_registry.put(w, rows)
+        await pg_mirrors.send_pass(pg_registry.TABLE)
+    else:
+        await ch.insert("loom.namespaces", rows)
 
 
 def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
@@ -429,3 +450,31 @@ def decides_as_single_user(base_url: str) -> bool:
         and reachable_only_locally()
         and is_loopback_host(urlsplit(base_url).hostname or "")
     )
+
+
+def require_independent_review(client: Any, org: str, namespace: str) -> None:
+    """Store `review_policy = 'independent'` for a namespace, as a person's turn-on stores
+    it on a server that requires sign-in; a server without sign-in, as CI's main pass
+    runs, refuses the turn-on itself. A namespace with no record gets one that holds the
+    rule and nothing else, so no grant is made. `client` is the sync `ch_client`."""
+    params = {"org": org, "ns": namespace}
+    where = "WHERE org = {org:String} AND namespace = {ns:String}"
+    [(registered,)] = client.query(
+        f"SELECT count() FROM loom.namespaces FINAL {where}", parameters=params
+    ).result_rows
+    if registered:
+        client.command(
+            "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
+            f"updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL {where}",
+            parameters=params,
+        )
+    else:
+        client.command(
+            "INSERT INTO loom.namespaces (org, namespace, owner_email, review_policy) "
+            "VALUES ({org:String}, {ns:String}, '', 'independent')",
+            parameters=params,
+        )
+    stored = client.query(
+        f"SELECT toString(review_policy) FROM loom.namespaces FINAL {where}", parameters=params
+    ).result_rows
+    assert stored == [("independent",)], stored

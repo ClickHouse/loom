@@ -47,6 +47,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 from server.observability import degradations
@@ -173,7 +174,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def _no_mirror(src: KnowledgeSource) -> bool:
         return False
 
+    async def _no_entry(src: KnowledgeSource) -> None:
+        return None
+
     monkeypatch.setattr(app, "_queue_retirement", _no_mirror)
+    monkeypatch.setattr(app, "_queue_removal", _no_entry)
 
     async def _probe(
         kind: str, config: dict[str, Any], credential: str, *, items: Any = None
@@ -2258,6 +2263,26 @@ def test_an_unknown_repo_is_quoted_without_any_part_of_its_user_info(
     assert fake.probes == [] and fake.rows == {}
 
 
+def test_an_unknown_repo_whose_reduction_holds_an_at_sign_is_not_named(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal names a source's `repo` by a reduction that holds an `@`:
+    the text before it can be a part of a user info."""
+
+    async def unknown(org: str, ref: str) -> None:
+        return None
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_add(_add(repo="ci:made/up@git.example/acme/nothing"))
+        )
+    assert refused.value.message == (
+        "repo: the repository named is unknown to this server, or you cannot read it"
+    )
+    assert fake.probes == [] and fake.rows == {}
+
+
 def test_a_filter_names_no_person() -> None:
     # An owner email would stay in the registry after the person's erasure.
     with pytest.raises(BadConfigError, match="unknown"):
@@ -3427,6 +3452,16 @@ class _Governed:
             src, rule, actor="human:ana@acme.com", version=2
         )
 
+    def profile_row(self, src: KnowledgeSource, kind: str, rule_id: str) -> None:
+        """An active profile row of the source's live id: a JSON value, no match keys."""
+        from server.knowledge.domain.source_rules import Rule
+        from server.knowledge.store import source_rules as rules_store
+
+        rule = Rule(rule_id, kind, {"pattern": "ACME-[0-9]+"}, (), "", "", datetime.now(UTC))
+        self.rules[(src.name, rule_id)] = rules_store.rule_row(
+            src, rule, actor="human:ana@acme.com", version=2
+        )
+
     def pending(self, src: KnowledgeSource, change_id: str, **over: Any) -> None:
         at = datetime.now(UTC).replace(microsecond=0)
         self.changes[change_id] = {
@@ -3511,12 +3546,15 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         g.log("insert states")
         return written
 
-    async def read_rules(org: str, ns: str, names: Any, **_: Any) -> list[dict[str, Any]]:
+    async def read_rules(
+        org: str, ns: str, names: Any, *, with_profile: bool = False, **_: Any
+    ) -> list[dict[str, Any]]:
         g.log("read rules")
         return [
             dict(r)
             for r in g.rules.values()
             if r["source_name"] in names and r["state"] == "active"
+            if with_profile or not is_profile_kind(r["kind"])
         ]
 
     async def insert_rules(rows: Any, **_: Any) -> None:
@@ -3864,6 +3902,25 @@ def test_dropping_governance_sends_the_same_statements_for_any_count(
     # Each written row's version is newer than any it replaces.
     assert all(r["version"] > 3 for r in governed.controls.values())
     assert all(r["version"] > 1 for r in governed.changes.values())
+
+
+def test_dropping_governance_blanks_a_removed_source_s_profile_rows_with_its_rules(
+    governed: _Governed,
+) -> None:
+    (src,) = _sources(1, "served")
+    governed.rule(src, "r_1", "salary")
+    governed.profile_row(src, "profile", "p_profile")
+    governed.profile_row(src, "reference", "p_reference_a")
+    asyncio.run(app._drop_governance(ORG, NS, [src]))
+    assert governed.count_of("insert rules") == 1
+    assert {
+        rule_id: (r["kind"], r["state"], r["value"], r["match_keys"])
+        for (_, rule_id), r in governed.rules.items()
+    } == {
+        "r_1": ("title_contains", "removed", "{}", []),
+        "p_profile": ("profile", "removed", "{}", []),
+        "p_reference_a": ("reference", "removed", "{}", []),
+    }
 
 
 def test_dropping_governance_of_sources_with_none_sends_only_the_reads(

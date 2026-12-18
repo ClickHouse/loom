@@ -58,6 +58,7 @@ _READ = {
     "memory.changes",
     "namespace.history_coverage",
     "memory.lineage",
+    "memory.chain",
     "memory.provenance",
     "memory.stack",
     "memory.aggregate",
@@ -112,6 +113,8 @@ _ANNOTATE = {
     "memory.lock",
     "memory.unlock",
     "memory.set_aside",
+    # A person's verdict on suggested links and kinds: an accept writes the edge or the kind
+    "memory.suggestion_decide",
     # Records which memories a repository's instruction files carry; writes no memory row
     "memory.instructions_sync",
     # Pins a correction the user gave in two sessions, writing its row when none states it

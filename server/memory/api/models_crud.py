@@ -293,7 +293,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
     # The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that
     # changed after it was written or last confirmed: at most 10, newest change first,
-    # one per edge and changed row. Left out when none changed.
+    # one per edge, changed row and change. A row revised and then refuted or set aside
+    # lists both. Left out when none changed.
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
@@ -568,8 +569,9 @@ class MemorySetInput(_Identity):
     # committing to a key.
     dry_run: bool = False
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
-    # and live only once a human administrator who is not its proposer accepts it
-    # (`memory.proposal_decide`). `memory.proposals` lists it with the graded
+    # and live only once a human administrator accepts it (`memory.proposal_decide`):
+    # its proposer only on their own call, where the namespace's `review_policy` is
+    # `off`. `memory.proposals` lists it with the graded
     # runs that used it; under an owner-set `auto` policy, `run.grade` rejects
     # it once its failed graded runs reach `reject_after_fails` (0 = never),
     # and no policy accepts it. A proposal never retires, supersedes or
@@ -622,8 +624,9 @@ class MemorySetOutput(BaseModel):
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
     # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
     content_sha256: str = ""
-    # The written row's lifecycle status (`active`, `duplicate`, `proposed`);
-    # "" on a write that stored no row (merge, dry run).
+    # The written row's lifecycle status (`active`, `conflicted`, `duplicate`,
+    # `proposed`), as stored once the conflict check flagged it; "" on a write that
+    # stored no row (merge, dry run).
     status: str = ""
     # Set when this write was tagged status='duplicate': memory_id of the
     # canonical semantically-identical row. Empty for non-duplicate writes.
@@ -655,8 +658,9 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.set with pinned=true on a merge the store has seen before, who
-    # decides a row stored as a proposal, "" otherwise.
+    # conflict, the key to read on a merge into another key, memory.set with
+    # pinned=true on a merge the store has seen before, who decides a row stored as a
+    # proposal, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -664,7 +668,8 @@ class MemorySetOutput(BaseModel):
     # Echo of the request's dry_run so a tool-call transcript is unambiguous.
     dry_run: bool = False
     # One line per thing the writer should know about the write: a shape of the value
-    # to fix on the agent's side (base64, JSON inside a string, an oversized value), and
+    # to fix on the agent's side (base64, JSON inside a string, an oversized value),
+    # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
     # proposal. A line may begin with its code and a colon. The write succeeded
     # regardless; this is advice, not a verdict.
@@ -732,10 +737,12 @@ class MemoryDeleteOutput(BaseModel):
     # number that no row carries.
     version: int
     # False when no live row of this key exists for the caller's user under any agent or
-    # session — already deleted, or never written.
+    # session (under the `*` agent with a session named, in that session) — already
+    # deleted, or never written.
     found: bool = True
     # When nothing was deleted, why, and the user_id the key is live under when the call
-    # named no user; "" when a row was deleted.
+    # named no user (under the `*` agent with a session named, in that session); "" when a
+    # row was deleted.
     next: str = ""
     # Consolidated summaries built from this row (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
@@ -762,7 +769,8 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value."""
+    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+    An `agent` of `*` answers 422: name the agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str

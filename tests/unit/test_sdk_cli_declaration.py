@@ -469,6 +469,9 @@ def test_every_function_that_chooses_text_or_json_reaches_the_notes() -> None:
 # The commands with no `--json`, each with what it prints of an answer's notes.
 _NO_JSON = {
     "call": "prints the answer as JSON, then the line of ignored fields",
+    "memory get": "runs as `call memory.get`",
+    "memory set": "runs as `call memory.set`",
+    "memory search": "runs as `call memory.search`",
     "login": "signs in and prints no op's answer",
     "logout": "signs out and prints no op's answer",
     "whoami": "prints the stored session as JSON",
@@ -485,6 +488,7 @@ _NO_JSON = {
     "curator reminders": "prints the row it sends, then the notes of the write",
     "copy-rule schedule": "prints the notes through cli_copy_rule._show",
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
+    "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
 }
 
@@ -542,6 +546,7 @@ _NO_SESSION = {
     "cli_namespace._set": _SUBJECT,
     "cli_proposals._named": _SENTENCE,
     "cli_review._review": _SENTENCE,
+    "cli_skill._preview": _SENTENCE,
 }
 
 _PRINTERS = {

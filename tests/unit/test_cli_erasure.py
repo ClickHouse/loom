@@ -4,6 +4,7 @@ refusal's exit."""
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shlex
@@ -374,14 +375,15 @@ def test_a_refusal_exits_1_with_the_servers_words(
     refusal = {
         "detail": {
             "code": "AUTH_INSUFFICIENT",
-            "message": "Previewing an erasure needs admin on eng.",
+            "message": "Previewing an erasure needs admin on 'eng'.",
         }
     }
     wired((403, refusal))
     code, out, err = _run(capsys, "--namespace", "eng", "--email", "ana@acme.com")
     assert (code, out) == (1, "")
     assert (
-        err.strip() == "loom erasure: AUTH_INSUFFICIENT: Previewing an erasure needs admin on eng."
+        err.strip()
+        == "loom erasure: AUTH_INSUFFICIENT: Previewing an erasure needs admin on 'eng'."
     )
 
 
@@ -458,11 +460,15 @@ def test_erase_sends_the_saved_preview_with_the_flags(
 ) -> None:
     path = _saved(tmp_path, _answer(FULL))
     spy = erase_spy({"erasure_id": "3f1c", "status": "in_progress"})
+    asked: list[str | None] = []
     monkeypatch.setattr(
-        "loom.credentials.whoami", lambda profile=None: {"subject": "dana@acme.com"}
+        "loom.credentials.whoami",
+        lambda profile=None, server=None: asked.append(server) or {"subject": "dana@acme.com"},
     )
     code, out, err = _erase(
         capsys,
+        "--server",
+        "https://loom.example",
         "--preview-file",
         str(path),
         "--keep-title",
@@ -480,12 +486,53 @@ def test_erase_sends_the_saved_preview_with_the_flags(
     assert call["include_naming_decisions"] is True
     assert call["retitle_later"] is False
     assert call["requester"] == "dana@acme.com"
+    # The requester is who the server the erasure goes to verifies the caller as.
+    assert asked == ["https://loom.example"]
     assert call["reference"] == "PRIV-4411"
     assert out.splitlines()[-1] == (
         f"Erasure 3f1c (PRIV-4411) started. Deleted {path}. Follow it with: "
-        "loom erasure status 3f1c"
+        "loom erasure status 3f1c --server https://loom.example"
     )
     assert not path.exists()
+
+
+def test_erase_asks_the_session_at_the_server_written_otherwise(
+    erase_spy: Any,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erase without --requester refuses the session `loom call` sends
+    because LOOM_BASE_URL or --server writes the session's server otherwise: another
+    host case, the default port, a trailing slash."""
+    import httpx
+    from loom import credentials
+
+    monkeypatch.setattr(credentials, "CREDENTIALS_FILE", tmp_path / "credentials")
+    for var in ("LOOM_API_KEY", "LOOM_CLIENT_ID", "LOOM_PROFILE", "LOOM_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    tokens = {"access_token": "a1", "refresh_token": "r1", "expires_in": 3600}
+    credentials._save("default", "https://loom.example", tokens, session="s")
+    asked: list[str] = []
+
+    def whoami(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers["authorization"])
+        return httpx.Response(200, json={"subject": "dana@acme.com"})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        credentials.httpx,
+        "Client",
+        lambda *a, **kw: real(*a, **{**kw, "transport": httpx.MockTransport(whoami)}),
+    )
+    spy = erase_spy({"erasure_id": "3f1c", "status": "in_progress"})
+    monkeypatch.setenv("LOOM_BASE_URL", "https://Loom.example:443/")
+    for server in ((), ("--server", "https://LOOM.example/")):
+        path = _saved(tmp_path, _answer(FULL))
+        code, _, err = _erase(capsys, *server, "--preview-file", str(path), "--confirm", "erase")
+        assert (code, err) == (0, "")
+        assert spy.calls[-1]["requester"] == "dana@acme.com"
+    assert asked == ["Bearer a1"] * 2
 
 
 def test_erase_sends_the_removal_request_it_answers(
@@ -750,6 +797,90 @@ def test_status_of_a_hashed_requester_reads_the_person(
     assert out.splitlines()[-1] == "Left behind: nothing"
 
 
+USER_STATUS = {
+    "found": True,
+    "erasure_id": "9a0b",
+    "scope_type": "user_id",
+    "scope_value": "ben@adm.test",
+    "requester": "human:annadmin",
+    "status": "completed",
+    "requested_at": "2026-12-03T10:12:00",
+    "completed_at": "2026-12-03T10:12:05",
+    "failure_reason": "",
+    "residue": {},
+    "waiting_on_holds": [],
+    "memories_written_left": [
+        {"namespace": "team-x", "memories": 2},
+        {"namespace": "team-y", "memories": 1},
+    ],
+    "memories_written_left_truncated": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("over", "last"),
+    [
+        (
+            {},
+            "Not erased: 3 memories ben@adm.test wrote under their own account, filed under "
+            "another user id, usually '-' (team-x 2, team-y 1); a namespace erasure removes "
+            "them",
+        ),
+        (
+            {"memories_written_left_truncated": True},
+            "Not erased: 3 memories ben@adm.test wrote under their own account, filed under "
+            "another user id, usually '-' (team-x 2, team-y 1, and more namespaces); a "
+            "namespace erasure removes them",
+        ),
+        (
+            {"memories_written_left": None},
+            "Not erased: unknown; the memories this person wrote under their own account "
+            "could not be counted",
+        ),
+        ({"memories_written_left": []}, "Left behind: nothing filed under this user id"),
+    ],
+)
+def test_a_user_erasures_status_says_what_the_person_wrote_is_not_erased(
+    wired: Any, capsys: pytest.CaptureFixture[str], over: dict[str, Any], last: str
+) -> None:
+    """Fails when the status of a user erasure says nothing is left behind, or says
+    nothing of the memories the person wrote under their own account while they stay:
+    its residue line speaks of what is filed under the user id only."""
+    wired((200, {**USER_STATUS, **over}))
+    assert cli.main(["erasure", "status", "9a0b"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1] == last
+    assert "Left behind: nothing filed under this user id" in out
+    assert "Left behind: nothing" not in out
+
+
+@pytest.mark.parametrize(
+    ("change", "last"),
+    [
+        (
+            {"waiting_on_holds": [], "holds_partial": True},
+            "Left behind: nothing in the namespaces whose holds you can read",
+        ),
+        ({"waiting_on_holds": [], "status": "in_progress", "completed_at": None}, None),
+        ({"waiting_on_holds": [], "status": "failed"}, None),
+        # The hold read failed, or the server predates the hold fields.
+        ({"waiting_on_holds": None}, None),
+    ],
+)
+def test_status_says_nothing_is_left_only_once_it_knows(
+    wired: Any, capsys: pytest.CaptureFixture[str], change: dict[str, Any], last: str | None
+) -> None:
+    """Fails when "Left behind: nothing" reads for an erasure still running or failed, an
+    answer without the hold fields, or holds the reader can read only some of."""
+    status = {**STATUS, "deleted_documents_purged": 0, **change}
+    if status["waiting_on_holds"] is None:
+        del status["waiting_on_holds"]
+    wired((200, status))
+    cli.main(["erasure", "status", "3f1c2b7e"])
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("Left behind")] == ([last] if last else [])
+
+
 def test_list_by_email_refuses_an_answer_that_did_not_filter_by_it(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -929,3 +1060,199 @@ def test_suppressions_remove_of_an_unknown_entry_exits_1(
         capsys, "remove", "sx_000000000000", "--namespace", "eng", "--confirm", "sx_000000000000"
     )
     assert (code, out, err) == (1, "", "loom erasure: no entry sx_000000000000 in eng\n")
+
+
+def _scoped(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
+    code = cli.main(["erasure", *argv])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+HELD = {
+    "erasure_id": "9a1b",
+    "status": "completed",
+    "steps": [],
+    "requested_at": "2026-12-03T10:12:00",
+    "completed_at": "2026-12-03T10:13:00",
+    "residue_count": 0,
+    "residue": {},
+    "failure_reason": "",
+    "held_skipped": 1,
+    "waiting_on_holds": [{"hold_id": "H-1", "namespace": "team-x", "documents": 1, "turns": 0}],
+}
+
+
+@pytest.mark.parametrize(
+    ("flags", "scope_type", "scope_value", "words"),
+    [
+        (
+            ["--user-id", "u-42"],
+            "user_id",
+            "u-42",
+            "Erases every row filed under user id u-42 in every namespace of org dev on "
+            "http://example.invalid. What the person wrote under their own account is filed "
+            'under another user id and stays: the "Not erased" line counts it. Nothing can be '
+            "restored.",
+        ),
+        (
+            ["--namespace", "team-x"],
+            "namespace",
+            "team-x",
+            "Erases every memory, document, conversation and event in namespace team-x of org "
+            "dev on http://example.invalid. Nothing can be restored.",
+        ),
+        (
+            ["--namespace", "team-x", "--namespace", "team-y", "--namespace", "team-x"],
+            "namespace_list",
+            '["team-x", "team-y"]',
+            "Erases every memory, document, conversation and event in 2 namespaces of org dev on "
+            "http://example.invalid: team-x, team-y. Nothing can be restored.",
+        ),
+    ],
+)
+def test_request_sends_the_scope_and_says_what_it_erases_and_what_a_hold_keeps(
+    wired: Any, capsys: pytest.CaptureFixture[str], flags, scope_type, scope_value, words
+) -> None:
+    wire = wired((200, HELD))
+    argv = ["request", *flags, "--requester", "dpo@acme.com", "--reference", "PRIV-9"]
+    code, out, err = _scoped(capsys, *argv, "--confirm", "erase")
+    assert (code, err) == (0, "")
+    [(op, body)] = wire.calls
+    assert op == "erasure.request"
+    assert (body["scope_type"], body["scope_value"]) == (scope_type, scope_value)
+    assert (body["requester"], body["reference"]) == ("dpo@acme.com", "PRIV-9")
+    lines = out.splitlines()
+    assert lines[0] == words
+    assert lines[1].startswith(f"Erasure 9a1b {scope_type}")
+    assert lines[1].endswith(" · PRIV-9")
+    nothing = "nothing filed under this user id" if scope_type == "user_id" else "nothing"
+    assert lines[-1] == f"Left behind: {nothing} outside legal holds · 1 document waits on H-1"
+
+
+def test_request_names_the_org_it_sends_to_before_the_word_is_asked(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the sentence a person confirms leaves out the org or the server, or when
+    the erasure goes to another org than the one it named."""
+    wire = wired((200, HELD))
+    argv = ["request", "--user-id", "u-42", "--requester", "r", "--confirm", "erase"]
+    code, out, _ = _scoped(capsys, *argv, "--org", "acme", "--server", "http://other.invalid")
+    assert code == 0
+    assert out.splitlines()[0] == (
+        "Erases every row filed under user id u-42 in every namespace of org acme on "
+        "http://other.invalid. What the person wrote under their own account is filed under "
+        'another user id and stays: the "Not erased" line counts it. Nothing can be restored.'
+    )
+    [(_, body)] = wire.calls
+    assert body["org"] == "acme"
+
+
+class _Tty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_request_under_json_prints_only_the_answer_on_stdout(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, typed: bool
+) -> None:
+    """Fails when the sentence or the prompt reaches stdout under --json, where a script
+    parses the answer of an erasure that already ran."""
+    wired((200, HELD))
+    argv = ["request", "--user-id", "u-42", "--requester", "r", "--json"]
+    if typed:
+        monkeypatch.setattr("sys.stdin", _Tty("erase\n"))
+    else:
+        argv += ["--confirm", "erase"]
+    code, out, err = _scoped(capsys, *argv)
+    assert code == 0
+    assert json.loads(out) == HELD
+    assert err.startswith("Erases every row filed under user id u-42 in every namespace of org")
+    assert err.endswith("Type erase to confirm: " if typed else "Nothing can be restored.\n")
+
+
+def test_request_needs_the_confirm_word_and_sends_nothing_without_it(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired()
+    code, _, err = _scoped(capsys, "request", "--user-id", "u-42", "--requester", "r")
+    assert (code, err) == (2, "loom erasure: request needs --confirm erase\n")
+    code, _, _ = _scoped(
+        capsys, "request", "--user-id", "u-42", "--requester", "r", "--confirm", "yes"
+    )
+    assert code == 2 and wire.calls == []
+
+
+def test_request_names_the_status_command_while_running_and_exits_1_when_it_failed(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    running = {**HELD, "status": "in_progress", "completed_at": None}
+    del running["held_skipped"], running["waiting_on_holds"]
+    failed = {**running, "status": "failed", "failure_reason": "memory.delete: TIMEOUT"}
+    wired((200, running), (200, failed))
+    argv = ["request", "--namespace", "team-x", "--requester", "r", "--confirm", "erase"]
+    code, out, _ = _scoped(capsys, *argv, "--org", "acme")
+    assert code == 0
+    assert out.splitlines()[-1] == "Follow it with: loom erasure status 9a1b --org acme"
+    code, out, _ = _scoped(capsys, *argv)
+    assert code == 1
+    assert "Failure: memory.delete: TIMEOUT" in out.splitlines()
+
+
+def test_export_writes_a_private_file_and_prints_its_counts(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    out_file = tmp_path / "u-42.json"
+    answer = {
+        "scope_type": "user_id",
+        "scope_value": "u-42",
+        "counts": {"memory": 3, "knowledge": 0, "conversations": 12, "audit_log": 1},
+        "memory": {"rows": [], "count": 3, "truncated": True},
+        "conversations": {"rows": [], "count": 12, "truncated": False},
+    }
+    wire = wired((200, answer))
+    argv = ["export", "--user-id", "u-42", "--requester", "r", "--section-limit", "3"]
+    code, out, err = _scoped(capsys, *argv, "--out", str(out_file))
+    assert (code, err) == (0, "")
+    [(op, body)] = wire.calls
+    assert op == "erasure.export"
+    assert (body["scope_type"], body["scope_value"], body["section_limit"]) == (
+        "user_id",
+        "u-42",
+        3,
+    )
+    assert stat.S_IMODE(os.stat(out_file).st_mode) == 0o600
+    assert json.loads(out_file.read_text()) == answer
+    assert out.splitlines() == [
+        f"Exported to {out_file}: memory 3, knowledge 0, conversations 12, conversation "
+        "threads 0, agent events 0, audit log 1",
+        "Stopped at the limit in memory: raise --section-limit for the rest",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["file", "link"])
+def test_export_refuses_a_file_that_exists_and_sends_nothing(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path, kind: str
+) -> None:
+    """Fails when an export overwrites a file, or writes through a link to another file."""
+    wire = wired()
+    target = tmp_path / "elsewhere.json"
+    out_file = tmp_path / "u-42.json"
+    if kind == "file":
+        out_file.write_text("{}")
+    else:
+        out_file.symlink_to(target)
+    argv = ["export", "--user-id", "u-42", "--requester", "r", "--out", str(out_file)]
+    code, _, err = _scoped(capsys, *argv)
+    assert (code, err) == (2, f"loom erasure: {out_file} exists: name a new file\n")
+    assert wire.calls == [] and not target.exists()
+    assert kind == "link" or out_file.read_text() == "{}"
+
+
+def test_export_refuses_a_section_limit_out_of_range(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    wire = wired()
+    argv = ["export", "--namespace", "eng", "--out", str(tmp_path / "x.json")]
+    code, _, err = _scoped(capsys, *argv, "--section-limit", "0")
+    assert (code, err, wire.calls) == (2, "loom erasure: --section-limit takes 1 to 100000\n", [])

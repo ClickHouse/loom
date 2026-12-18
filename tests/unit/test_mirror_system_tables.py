@@ -54,6 +54,7 @@ SITES = {
     "server/memory/store/code_links.py::sweep_page": "the code-link and event-ref tables",
     "server/memory/store/code_links.py::_drop_unlinkable": "the code-link and event-ref tables",
     "server/memory/store/code_links.py::_drop_unlinkable_pg": "the code-link and event-ref tables",
+    "server/memory/store/pg_shared.py::_delete_counted": "the shared copies and their vectors",
     "server/storage/retention_overrides.py::compute_alters": "retention targets, no mirror",
     "server/storage/retention_overrides.py::installed_ttl": "retention targets, no mirror",
     "server/storage/retention_overrides.py::apply": "retention targets, no mirror",
@@ -67,9 +68,17 @@ SITES = {
 SKIP_SITES: set[str] = set()
 
 # The modules that read a mirror's ClickHouse rows as they stand, with no barrier: the boot
-# copy reads the table it copies to its head, and the held-bytes meter counts rows: a stale
-# row holds as many bytes as a fresh one.
-SOURCE_READERS = {"server/core/pg_copy.py", "server/insights/store/usage.py"}
+# copies read the tables they copy to their heads, and the held-bytes meter counts rows: a
+# stale row holds as many bytes as a fresh one.
+SOURCE_READERS = {
+    "server/core/pg_code_repos.py",
+    "server/core/pg_registry.py",
+    "server/insights/store/usage.py",
+}
+
+# The modules that declare scopes for their callers: the registry's `skipping` and
+# `patching`, whose sites the registry's census lists (tests/unit/test_moved_access_tables.py).
+_SCOPE_HELPERS = {"server/core/pg_mirrors.py", "server/core/pg_registry.py"}
 
 _KEYWORD = re.compile(r"\b(FROM|JOIN|INTO|UPDATE|TABLE)\s*$", re.IGNORECASE)
 
@@ -188,7 +197,7 @@ def test_only_the_listed_scans_skip_owing_orgs() -> None:
     for path, _, tree in _server_modules():
         bindings = _bindings(tree)
         for fn in _functions(tree):
-            if _calls(bindings, fn, "skip") and path != "server/core/pg_mirrors.py":
+            if _calls(bindings, fn, "skip") and path not in _SCOPE_HELPERS:
                 skipping.add(f"{path}::{fn.name}")
     assert skipping <= SKIP_SITES, (
         "only a scan whose deferral admits, deletes, keeps and records nothing for good "

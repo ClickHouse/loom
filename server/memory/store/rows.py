@@ -755,6 +755,11 @@ def build_embedding_row(**overrides: Any) -> dict[str, Any]:
     return row
 
 
+# The row's dates and concepts that a copy's search document, and one a Postgres lane
+# publishes, carry beyond `search_document_row`'s.
+ROW_SIGNALS = ("concepts", "temporal_anchor", "temporal_confidence", "mentioned_at")
+
+
 def search_document_row(
     memory_row: Mapping[str, Any],
     *,
@@ -914,6 +919,29 @@ def build_entity_summary_row(**overrides: Any) -> dict[str, Any]:
     if not row.get("version"):
         row["version"] = next_version()
     return row
+
+
+# Every persisted column of loom.shared, in DDL order. `ch.insert` takes its
+# column list from the row, and FINAL serves the DDL default of a column the
+# newest version omits over the value the promotion wrote.
+SHARED_PERSISTED_COLS: tuple[str, ...] = (
+    "org",
+    "namespace",
+    "memory_key",
+    "value",
+    "memory_type",
+    "confidence",
+    "promoted_from",
+    "promotion_event",
+    "promoted_from_candidate_id",
+    "promoted_by",
+    "rationale",
+    "promoted_at",
+    "reversible_until",
+    "superseded_by",
+    "tombstoned_at",
+    "version",
+)
 
 
 def parse_memory_value(raw: Any) -> Any:
@@ -1164,3 +1192,4 @@ register(
     key=(*_KEY_PREFIX, "entity", "embedding_model"),
     columns=ENTITY_SUMMARY_PERSISTED_COLS,
 )
+register("loom.shared", key=("org", "namespace", "memory_key"), columns=SHARED_PERSISTED_COLS)

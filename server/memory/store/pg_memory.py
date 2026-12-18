@@ -57,6 +57,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import hash_text, served_row_value
+from server.core.naming import named
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
@@ -89,7 +90,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.review_policy import Rules
 from server.memory.domain.search_types import RowKey
-from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
 from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
@@ -879,6 +880,14 @@ JOIN unnest($1::text[], $2::text[], $3::uuid[]) AS w(org, namespace, memory_id)
 USING (org, namespace, memory_id)
 WHERE e.erased_at > now() - make_interval(hours => $4))
 """
+
+# `reads.WILDCARD_KEY_ORDER` over the heads: the head a read under the wildcard agent
+# answers a key with, a live served head before any other, then the newest.
+WILDCARD_KEY_ORDER = (
+    "(row->>'tombstoned_at' IS NULL AND coalesce(row->>'status', 'active') IN "
+    f"({', '.join(map(repr, SERVED_STATUSES))})) DESC, "
+    "version DESC, row->>'created_at' DESC"
+)
 
 # A head `c` (`HEAD_COLUMNS`) with the usage fold's counters beside it as columns
 # (`fold_usage`), which `_counted` lays over the decoded row, so the stored row is sent
@@ -3062,8 +3071,9 @@ async def head_by_key(
     include_tombstoned: bool = False,
     include_expired: bool = True,
 ) -> dict[str, Any] | None:
-    """The head of one key, or None. An agent of '*' reads the namespace's newest
-    head of the key under any agent, as `memory_repo.get_by_key` does."""
+    """The head of one key, or None. An agent of '*' reads the key under any agent, of a
+    named user and session, a served head first and then the newest
+    (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does."""
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
     org, ns, agent, uid, sid, memory_key = key
@@ -3072,11 +3082,15 @@ async def head_by_key(
     if agent != "*":
         args += [agent, uid, sid]
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
+    else:
+        for column, value in (("user_id", uid), ("session_id", sid)):
+            if named(value, wildcard=True):
+                args.append(value)
+                where += f" AND {column} = ${len(args)}"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
-            f"SELECT * FROM loom.memory_current WHERE {where} "
-            "ORDER BY version DESC, row->>'created_at' DESC LIMIT 1"
+            f"SELECT * FROM loom.memory_current WHERE {where} ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1"
         ),
         *args,
     )
@@ -3093,9 +3107,10 @@ async def heads_for_identity(
 ) -> dict[str, dict[str, Any]]:
     """The live head of each key, by memory_key, with the identity's axes opened as
     `memory_repo.get_many_by_keys` opens them: '*' opens an axis, and under the wildcard
-    agent so does a user or session of '-'. Where several identities hold a key, the
-    newest head answers; `retained_only` leaves out a 'high' head past its retention
-    window first, as ClickHouse's bulk read does."""
+    agent so does a user or session of '-'. Where several identities hold a key, a
+    served head answers first, then the newest (`WILDCARD_KEY_ORDER`); `retained_only`
+    leaves out a 'high' head past its retention window first, as ClickHouse's bulk read
+    does."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3115,7 +3130,7 @@ async def heads_for_identity(
     rows = await pg.fetch(
         _counted_pick(
             f"SELECT DISTINCT ON (memory_key) * FROM loom.memory_current WHERE {where} "
-            "ORDER BY memory_key, version DESC, row->>'created_at' DESC"
+            f"ORDER BY memory_key, {WILDCARD_KEY_ORDER}"
         ),
         *args,
     )
@@ -4066,10 +4081,10 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
 
 
 async def status_before(
-    key: IdentityKey, memory_id: str, version: int
+    key: IdentityKey, memory_id: str, version: int, *, skipping: tuple[str, ...]
 ) -> tuple[int, str, bool] | None:
     """The journal's newest revision of `key` holding `memory_id` below `version` whose
-    status is not `superseded`: its version, its status, and whether it answers
+    status is not in `skipping`: its version, its status, and whether it answers
     `history.status_before` alone, which a revision above its namespace's journal floor
     does (every later revision of the key is in the journal too). None for none."""
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -4078,7 +4093,7 @@ async def status_before(
         f"SELECT version, {status} AS status, seq > {_floor('$1', '$2')} AS whole "
         "FROM loom.memory_journal WHERE org = $1 AND memory_id = $7 AND namespace = $2 "
         "AND agent = $3 AND user_id = $4 AND session_id = $5 AND memory_key = $6 "
-        f"AND version < $8 AND {status} <> 'superseded' ORDER BY version DESC LIMIT 1",
+        f"AND version < $8 AND {status} <> ALL($9::text[]) ORDER BY version DESC LIMIT 1",
         org,
         namespace,
         agent,
@@ -4087,6 +4102,7 @@ async def status_before(
         memory_key,
         UUID(memory_id),
         version,
+        list(skipping),
     )
     return None if r is None else (int(r["version"]), r["status"], bool(r["whole"]))
 
@@ -4983,11 +4999,13 @@ async def redact(
         )
         heads = await _with_keys(conn, locked)
         live = None
+        live_sha = ""
         for stored in heads:
             row = decode_head(stored)
             _lock.assert_unlocked(_hydrate(row), "delete", op="memory.redact")
             if identity_key(row) == key and row.get("tombstoned_at") is None:
                 live = (UUID(str(row["memory_id"])), int(row["version"]))
+                live_sha = str(row.get("content_sha256") or "")
         if live != checked:
             raise AdmissionContendedError("the memory was written while it was redacted")
         # Then the namespace's generation, before the deliveries, in a commit's lock order:
@@ -5094,10 +5112,29 @@ async def redact(
             f"SELECT memory_id, version FROM loom.memory_journal WHERE {_REDACTED_EVER})",
             *redacted_args,
         )
-        # The memory's content in the jobs that carry it; their runs may still send the old
-        # text until their leases end.
+        # The memory's content in the jobs that carry it, a pending shared copy of any of
+        # its versions included; their runs may still send the old text until their leases
+        # end.
         job_leases = await jobs.scrub_memory(conn, org, namespace, mid)
+        await _redact_shared(conn, key, [*history, *delivered], int(version), live_sha)
     return [float(r["left_s"]) for r in leases] + job_leases, copies
+
+
+async def _redact_shared(
+    conn: Any, key: IdentityKey, versions: Sequence[Version], version: int, live_sha: str
+) -> None:
+    """The shared heads promoted from the redacted key: those whose row is the redacted
+    version's copy (its text read from `versions`, the journal's and ClickHouse's) are
+    scrubbed, unless the key's live head still holds the text (as ClickHouse's scrub of the
+    copies spares them then), and every head the key's entry names gets a job built from it
+    as it now stands (`pg_shared.redact`)."""
+    from server.memory.domain.promotion_source import promotion_source
+    from server.memory.store import pg_shared
+
+    redacted = next((str(v.content_sha256) for v in versions if v.version == version), "")
+    if redacted == live_sha:
+        redacted = ""  # the text is still live: no copy is scrubbed
+    await pg_shared.redact(conn, key[0], promotion_source(*key), redacted, REDACTED_VALUE)
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:

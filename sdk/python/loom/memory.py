@@ -277,6 +277,7 @@ class _SetCoalescer:
         for listed in res.get("skipped_checks_required") or []:
             held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
         proposed = {str(key) for key in res.get("proposed") or []}
+        conflicted = {str(key) for key in res.get("conflicted") or []}
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -319,6 +320,11 @@ class _SetCoalescer:
             if waits and str(row["memory_key"]) in proposed:
                 row["status"] = "proposed"
                 row["advisories"] = [_REVIEW_ADVISORY, *(row.get("advisories") or [])]
+            elif row["version"] and str(row["memory_key"]) in conflicted:
+                # The status the row holds, as memory.set alone answers it.
+                row["status"] = "conflicted"
+            elif row["version"] and row["conflict_verdict"] == "duplicate":
+                row["status"] = "duplicate"
             fut.set_result(row)
         return unchecked, checked
 
@@ -1133,8 +1139,9 @@ class MemoryClient:
 
         `proposed=True` stores the fact as a proposal (`status: "proposed"`):
         not served by default, served to a read that passes `include_proposed`,
-        live once a human administrator who is not its proposer accepts it
-        (`memory.proposal_decide`); a key that holds an accepted fact raises a
+        live once a human administrator accepts it (`memory.proposal_decide`):
+        its proposer only from the dashboard, the CLI or an SDK, where the
+        namespace's `review_policy` is `off`; a key that holds an accepted fact raises a
         `LoomError` with code `KEY_HOLDS_FACT` (409). `citations` go only with
         `proposed` (422 otherwise), at most 10, each `{"ref": {"key": <a
         knowledge hit's source_uri>, "version": <its revision>}, "quote": "<the

@@ -13,8 +13,10 @@ from typing import Any
 from uuid import UUID
 
 from server.core import pg, usage_counters
+from server.core.ch import sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
+from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
@@ -64,6 +66,14 @@ from server.memory.store.sql import (
 )
 from server.observability import degradations
 
+# A row a read serves: undeleted, and `active` or `conflicted`.
+SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
+
+# The order a read under the wildcard agent picks a key's row by (`get_by_key`,
+# `get_many_by_keys`; Postgres: `pg_memory.WILDCARD_KEY_ORDER`): a served row before
+# any other, then the newest.
+WILDCARD_KEY_ORDER = f"({SERVED_ROWS}) DESC, version DESC, created_at DESC"
+
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
 _LOCATE_COLUMNS = "memory_id, version, agent, user_id, session_id, memory_key"
@@ -81,11 +91,19 @@ _BULK_FETCH_WHOLE_SQL = (
 )
 
 
+def _reads_a_miss_again() -> bool:
+    """A miss is read again with sequential consistency, unless the read already had it:
+    inside a `sequential_reads()` scope every statement carries the setting, so the second
+    read would be the same statement."""
+    return read_your_writes_enabled() and not sequential_reads_active()
+
+
 async def _point_lookup(
     ch: _CHClient, sql: str, params: dict[str, Any], *, fresh: bool, strong: bool = False
 ) -> dict[str, Any] | None:
     """One point lookup; on a miss, one more with sequential consistency when
-    `fresh` says the row may have been written moments ago.
+    `fresh` says the row may have been written moments ago and the first read did
+    not already have it (`_reads_a_miss_again`).
 
     `strong` reads with sequential consistency FIRST. A miss is not the only
     way a lagging replica lies: a row that was just re-versioned can come
@@ -97,7 +115,7 @@ async def _point_lookup(
     if strong and read_your_writes_enabled():
         return await ch.query_one(sql.rstrip() + "\n        " + _SEQUENTIAL + "\n", params=params)
     row = await ch.query_one(sql, params=params)
-    if row is None and fresh and read_your_writes_enabled():
+    if row is None and fresh and _reads_a_miss_again():
         row = await ch.query_one(sql.rstrip() + "\n        " + _SEQUENTIAL + "\n", params=params)
     return row
 
@@ -115,6 +133,11 @@ async def get_by_key(
     include_expired: bool = True,
 ) -> MemoryRow | None:
     """Return the active memory at this identity + key, or None.
+
+    Under the wildcard agent several agents may hold the key: a live served row
+    (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
+    one, the newest first within each, so an op that names a key and no agent acts on
+    the row a read serves, not on a namesake a resolve retired after it.
 
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
@@ -161,14 +184,19 @@ async def get_by_key(
         "sid": identity.session_id,
         "key": memory_key,
     }
-    # Wildcard agent ⇒ namespace-wide lookup, matching how memory.list /
-    # memory.search treat `*` ("drop the per-agent filter"). Used by the
-    # dashboard search re-fetch to hydrate a hit whose writer agent the caller
-    # doesn't know. Ambiguity across agents sharing a key is resolved to the
-    # most-recently-written row.
+    # Wildcard agent ⇒ the key under any agent: a served row first, then the most
+    # recently written (`WILDCARD_KEY_ORDER`). A named user or session still filters,
+    # as `get_many_by_keys` reads them; '-' and '*' open the axis.
     if identity.agent == "*":
-        identity_clause = ""
-        order_clause = "ORDER BY version DESC, created_at DESC"
+        identity_clause = "".join(
+            f" AND {column} = {{{param}:String}}"
+            for column, param, value in (
+                ("user_id", "uid", identity.user_id),
+                ("session_id", "sid", identity.session_id),
+            )
+            if named(value, wildcard=True)
+        )
+        order_clause = f"ORDER BY {WILDCARD_KEY_ORDER}"
     else:
         identity_clause = (
             "AND agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}"
@@ -438,7 +466,7 @@ async def namespaces_of_id(
     if pg.enabled():
         return await pg_memory.namespaces_of_id(org, memory_id)
     live = _live_namespaces(await live_heads(org, [memory_id], strong=strong, ch=ch))
-    if not live and not strong and read_your_writes_enabled():
+    if not live and not strong and _reads_a_miss_again():
         live = _live_namespaces(await live_heads(org, [memory_id], strong=True, ch=ch))
     return live
 
@@ -1435,11 +1463,11 @@ async def get_many_by_keys(
     if identity.session_id != "*" and not (wildcard_agent and identity.session_id == "-"):
         session_clause = "AND session_id = {sid:String}"
         params["sid"] = identity.session_id
-    # With any axis open, several identities may hold the same key: the
-    # newest row per key answers, the way `get_by_key`'s wildcard read orders
-    # (version DESC, created_at DESC) and takes one.
+    # With any axis open, several identities may hold the same key: one row per
+    # key answers, picked as `get_by_key`'s wildcard read picks it
+    # (`WILDCARD_KEY_ORDER`), so memory.bulk_get answers each key as memory.get does.
     one_per_key = (
-        "ORDER BY memory_key ASC, version DESC, created_at DESC LIMIT 1 BY memory_key"
+        f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
         else ""
     )
@@ -1480,7 +1508,8 @@ async def get_many_by_keys(
     # read once more with sequential consistency. Keys the caller never wrote
     # cost that one extra read; correctness of the ones it did wins.
     wanted = {k for k in memory_keys if k}
-    if len({r["memory_key"] for r in rows}) < len(wanted) and read_your_writes_enabled():
+    # A strong read located them sequentially already: its miss is final.
+    if len({r["memory_key"] for r in rows}) < len(wanted) and not strong and _reads_a_miss_again():
         again = await ch.query_all(sequential_sql, params=params)
         # A consistent read can only add rows; never let it shrink the answer.
         if len(again) >= len(rows):
@@ -1491,7 +1520,10 @@ async def get_many_by_keys(
     # a version row from each — so the fetch takes whole rows (every column
     # the builder carries forward), never bulk_get's subset: a missing column
     # is zeroed or refused. Same pairs, no FINAL.
-    fetch_sql = _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}" if strong else _BULK_FETCH_SQL
+    whole = _BULK_FETCH_WHOLE_SQL + (
+        f"\n        {_SEQUENTIAL}" if read_your_writes_enabled() else ""
+    )
+    fetch_sql = whole if strong else _BULK_FETCH_SQL
 
     async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
@@ -2383,19 +2415,16 @@ async def usage_totals_by_id(
 # (`served_status_sql`, as the search legs read it: not a duplicate, superseded,
 # proposed or rejected row). Expiry and validity follow `memory.list` and `memory.get`:
 # a row past `expires_at` or `valid_to` is served until the sweep, so it counts.
-_SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
-
-
 async def live_tally(
     org: str, namespace: str, *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """The namespace's memory rows inside `scope` (`_SERVED_ROWS`), and the newest write
+    """The namespace's memory rows inside `scope` (`SERVED_ROWS`), and the newest write
     among them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_SERVED_ROWS}"
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS}"
         + scope_and(scope, params),
         params,
     )
@@ -2440,7 +2469,7 @@ async def identity_tally(
     rows = await ch.query_all(
         f"SELECT {column} AS name, count() AS n, count() OVER () AS total "
         "FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_SERVED_ROWS} "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS} "
         f"AND {_NAMED[column]}{scope_and(scope, params)} "
         f"GROUP BY {column} ORDER BY n DESC, name LIMIT {{lim:UInt32}}",
         params,

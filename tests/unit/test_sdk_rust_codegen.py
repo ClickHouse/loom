@@ -480,6 +480,22 @@ def test_session_content_table_matches_every_registered_operation(monkeypatch) -
     assert set(names) == marked
 
 
+def test_applied_fields_table_is_the_servers_in_order(monkeypatch) -> None:
+    # Fails when the table the client checks answers by drifts from the server's: the
+    # client would then miss a field an older server dropped, or name its fields in
+    # another order than every other SDK.
+    from scripts.codegen.common import applied_fields
+
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    start = "pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[\n"
+    rows = gen.build().split(start, 1)[1].split("\n];", 1)[0]
+    emitted = {
+        name: re.findall(r'\("([^"]+)", "([^"]*)"\)', pairs)
+        for name, pairs in re.findall(r'^\("([^"]+)", &\[(.*)\]\),$', rows, re.M)
+    }
+    assert emitted == {name: list(fields.items()) for name, fields in applied_fields().items()}
+
+
 def test_digest_session_is_a_filter_and_decision_run_is_authorship() -> None:
     facts = gen.operation_facts()
     digest = next(line for line in facts.splitlines() if line.startswith('("memory.digests",'))

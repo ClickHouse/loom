@@ -551,9 +551,14 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     """The registry census, the bench-gc
     candidate read and the first-write existence read, each with its real
     parameter types."""
+    from server.auth.jwt import AuthInfo
     from server.identity.app import namespace_autoregister
     from server.identity.store import namespace_census
+    from server.operations.base import Role
 
+    writer = AuthInfo(
+        subject="s", org="o", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
     ch = _StubCHWithOne()
     await namespace_census.unregistered_live(org="o", ch=ch)
     await namespace_census.bench_gc_candidates(
@@ -561,7 +566,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     )
     namespace_autoregister.forget_all()
     await namespace_autoregister.ensure_registered(
-        "o", "lme-z", subject="s", op_name="memory.set", ch=ch
+        "o", "lme-z", auth=writer, op_name="memory.set", ch=ch
     )
     statements = [
         (sql, params)
@@ -1025,6 +1030,44 @@ async def test_traffic_class_statements_pass_the_analyzer(ch_client) -> None:
         except Exception as exc:  # pragma: no cover - the assertion message is the point
             raise AssertionError(
                 f"traffic-class statement #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
+            ) from exc
+
+
+async def test_the_model_scan_passes_the_analyzer(ch_client) -> None:
+    """`cost.summary` grouped by `model`, alone and with `day` and the cache totals,
+    passes `EXPLAIN QUERY TREE` with plain WHERE, and runs."""
+    from datetime import date
+
+    from server.insights.api.models_cost import CostSummaryInput
+    from server.insights.app import cost as cost_h
+
+    ch = _RecordingCH()
+    cost_h.get_client = lambda: ch  # type: ignore[assignment]
+    try:
+        for group_by, include_cache in ((["model"], False), (["day", "model"], True)):
+            await cost_h.handle_cost_summary(
+                CostSummaryInput(
+                    org="analyzer-model",
+                    namespace="n",
+                    from_date=date(2026, 9, 1),
+                    to_date=date(2026, 9, 14),
+                    group_by=group_by,  # type: ignore[arg-type]
+                    include_cache=include_cache,
+                )
+            )
+    finally:
+        from server.core.ch import get_client as _real
+
+        cost_h.get_client = _real  # type: ignore[assignment]
+    assert len(ch.calls) == 2
+    for i, (sql, params) in enumerate(ch.calls):
+        assert "ARRAY JOIN" in sql and "PREWHERE" not in sql.upper()
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(sql, parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"model scan #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
             ) from exc
 
 

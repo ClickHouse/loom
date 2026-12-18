@@ -1,9 +1,9 @@
 """knowledge.move: documents moved to another namespace of the org, each with its chunks
 and their vectors, its original file, its tables and its metadata. The source keeps the
-document deleted, and `knowledge.restore` there answers `moved` from the call's own audit
-row (`_audit_moved`): it is restored, or moved back, from where it went. The ordering, a
-cut-off move and an erasure meanwhile are in docs/architecture/failure-and-recovery.md,
-"Knowledge move"."""
+document deleted, and `knowledge.restore` there answers `moved` from the move's own audit
+row, written right after each document's tombstone (`_audit_moved`): it is restored, or
+moved back, from where it went. The ordering, a cut-off move and an erasure meanwhile are
+in docs/architecture/failure-and-recovery.md, "Knowledge move"."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ from server.knowledge.domain.discussion import (
     section_map,
 )
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
-from server.knowledge.domain.legal_holds import HoldsUnreadable
+from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import blobs, discussion_turns
 from server.knowledge.store import chunks as chunks_repo
@@ -177,8 +177,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         if admission.held:
             raise document_gate.refusal(admission)
         # A few sources at a time, each under its own claims. A failure that is not one
-        # source's (`_BUSY`) is raised once every source has answered, so the moves that
-        # finished are audited.
+        # source's (`_BUSY`) is raised once every source has answered, so the others still
+        # move.
         slots = asyncio.Semaphore(_AT_ONCE)
 
         reasons: dict[str, MoveReason] = {}
@@ -198,11 +198,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
                 except Exception as e:  # noqa: BLE001 — raised below, after the others
                     failures.append((uri, e))
 
-        try:
-            await asyncio.gather(*(one(u) for u in uris))
-        finally:
-            # A cancel of the request too: the moves that were made are audited.
-            await _audit_moved(input, to, [u for u in uris if u in moved])
+        await asyncio.gather(*(one(u) for u in uris))
     if failures:
         _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(
@@ -228,8 +224,9 @@ def _raise_first(
     moved: set[str],
 ) -> NoReturn:
     """Raise the call's first failure; the others are logged. A hold refusal here was met
-    under one document's claims, by a hold placed, or the holds unread, since the call's
-    check: it refused that document alone, and its words say what the call moved."""
+    for one document: under its claims, by a hold placed, or the holds unread, since the
+    call's check, or by waiting erasures that could not be read (`_erasing`). It refused
+    that document alone, and its words say what the call moved."""
     for _, e in failures[1:]:
         log.warning("knowledge.move: another source failed too", exc_info=e)
     uri, first = failures[0]
@@ -272,23 +269,18 @@ async def _judge_move(
     )
 
 
-async def _audit_moved(input: KnowledgeMoveInput, to: str, moved: list[str]) -> None:
-    """The row where they went, run to its end however the request ends: the transport
-    writes its row under the source only for a call that answers."""
-    if not moved:
-        return
+async def _audit_moved(doc: DocumentRow, to: str) -> None:
+    """The move's own row where the document went, naming where it came from: the
+    transport writes its row under the source only for a call that answers."""
     from server.observability import audit
 
-    await to_its_end(
-        audit.emit(
-            event_type="knowledge.move",
-            org=input.org,
-            namespace=to,
-            actor=writer_actor(),
-            subject={"from_namespace": input.namespace, "source_uris": moved},
-            request_id=request_id_var.get() or "",
-        ),
-        name=f"knowledge.move audit {to}",
+    await audit.emit(
+        event_type="knowledge.move",
+        org=doc.org,
+        namespace=to,
+        actor=writer_actor(),
+        subject={"from_namespace": doc.namespace, "source_uris": [doc.source_uri]},
+        request_id=request_id_var.get() or "",
     )
 
 
@@ -432,9 +424,13 @@ async def _claimed(
         # one or an earlier move's, already: read again before the source goes.
         erased = await _erasing(doc, arrived, dst, started)
         unchanged = not erased and await _head_is(doc)
-    except BaseException:  # a cancel too: a copy whose source stays live goes
+    except BaseException as e:  # a cancel too: a copy whose source stays live goes
         if copy is not None:
             await _take_back_held(copy)
+            # Unread waiting erasures count as an erasure owed. A cancel or another
+            # failure requests no reset: nothing says an erasure is owed.
+            if isinstance(e, HoldsUnreadableError):
+                await chunk_writes.reset_after_erasure(org, dst)
         raise
     if erased or not unchanged:
         # Taken back before the delete: the document stays where it was.
@@ -447,7 +443,7 @@ async def _claimed(
     # meanwhile: a tombstone that lands is a move made, and a refused one takes the copy
     # back.
     await to_its_end(
-        _delete_and_record(doc, moved, copy, _arrival(copy, now_there)),
+        _delete_and_record(doc, dst, moved, copy, _arrival(copy, now_there)),
         name=f"knowledge.move delete {uri}",
     )
     if kept_out is not None:
@@ -717,10 +713,15 @@ async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
 
 
 async def _delete_and_record(
-    doc: DocumentRow, moved: set[str], copy: _Copy | None, arrival: WriteContext | None
+    doc: DocumentRow,
+    dst: str,
+    moved: set[str],
+    copy: _Copy | None,
+    arrival: WriteContext | None,
 ) -> None:
-    """Delete the source and record it moved; then the effects of the document where it
-    went (`arrival`) and of its tombstone, once the move stands."""
+    """Delete the source and record it moved, with the move's own row right after its
+    tombstone; then the effects of the document where it went (`arrival`) and of its
+    tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
     # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
@@ -731,6 +732,11 @@ async def _delete_and_record(
             await _remove_copy(copy)
         raise
     moved.add(doc.source_uri)
+    # Under the claims, within a moment of the tombstone it counts for
+    # (`deletions.removal_events`), or never: a row written once the claims are given up
+    # could land after a move back and a delete, and name that delete a move. A row that
+    # failed (audit writes fail open) leaves a plain delete.
+    await _audit_moved(doc, dst)
     if deleted and arrival is not None and arrival.row is not None:
         # the code state and the sources go with the text: the arrival's parse then finds
         # its anchors and open marks, and the source's tombstone none left to close
@@ -836,11 +842,18 @@ async def _arrived_s(doc: DocumentRow) -> int:
 async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bool:
     """Whether an unfinished erasure may reach the document where it is (unfinished when
     its text was written there, `arrived`) or the place it goes (unfinished when the move
-    `started`), as `knowledge.restore` reads the ledger."""
+    `started`), as `knowledge.restore` reads the ledger, or an erasure waits on either
+    address (`legal_holds.erasure_owed`, one read for both). A legal hold's release leg
+    runs a waiting erasure at the address alone: a copy carried away keeps what the leg
+    rewrites, and a document brought there is deleted with what the leg deletes.
+    HoldsUnreadableError when the waiting erasures cannot be read."""
     for ns, since in ((doc.namespace, arrived), (dst, started)):
         rows = await ledger_reads.unfinished_reaching(
             doc.org, ns, doc.user_id, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
         )
         if any(may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), ns) for r in rows):
             return True
-    return False
+    try:
+        return bool(await legal_holds.erasure_owed(doc.org, [doc.namespace, dst], [doc.source_uri]))
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("move")) from e

@@ -40,6 +40,8 @@ _CROSS_CHECKED = {
     "workers_child_pg_pool_max_size",
     # 0 or at least 31, so its sweep value is refused (test_usage_window.py).
     "retention_memory_usage_events_days",
+    # 0 or at least 7, so its sweep value 1 is refused (test_tasks_pg_mode.py).
+    "retention_ended_tasks_days",
     # Its sweep value would exceed half the pass deadline (test_conflict_resolver.py).
     "memory_conflict_resolver_burst_seconds",
     # Checked against each other (test_model_calls_switch.py).
@@ -104,8 +106,10 @@ def _bounded(f: FieldInfo, value: float) -> bool:
     return True
 
 
-# Strings of one fixed form (a field pattern), given a valid value of that form.
+# Values of one fixed form (a field pattern, or a number range with a gap), given a valid
+# value of that form.
 _VALID = {
+    "embedding_max_input_tokens": 8192,  # 0 or at least 64
     "cell_router_token": "lcr_" + "0" * 128,
     "router_operator_sha256": "0" * 64,
     "router_operator_token": "lco_" + "0" * 128,

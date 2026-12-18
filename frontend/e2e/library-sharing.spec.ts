@@ -50,7 +50,7 @@ async function open(
     }
     await route.fulfill({ json: { rows } });
   });
-  await page.goto(`/library?collection=${collection}`);
+  await page.goto(`/documents?collection=${collection}`);
 }
 
 const header = (page: Page) => page.getByRole("group", { name: "Who can see it" });

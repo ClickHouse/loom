@@ -1,7 +1,7 @@
 import { Suspense, lazy, useState } from "react";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { runsBadgeLabel } from "../api/runsNeedYou";
-import { useStore, viewHref } from "../lib/state";
+import { loadPath, useStore } from "../lib/state";
 import { MAIN, NavBadge, type NavItem } from "./Sidebar";
 import { ACTIVE, PRIMARY_IDS, primaryView } from "./mobileTabs";
 
@@ -38,7 +38,7 @@ export function MobileNav() {
           return (
             <a
               key={p.id}
-              href={viewHref(p.id)}
+              href={loadPath(p.id)}
               onClick={(e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                 e.preventDefault();

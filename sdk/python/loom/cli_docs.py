@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from loom import _checkout
 from loom.cli_declaration import agent_options
+from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
 
 if TYPE_CHECKING:
@@ -609,7 +610,7 @@ def common_options(namespace_help: str) -> argparse.ArgumentParser:
     common.add_argument("--org", help="its org (default: the token's)")
     common.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
     )
     common.add_argument(
         "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"

@@ -41,7 +41,8 @@ flowchart LR
    ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 2. **Ledger row.** When the op finishes, the accumulator drains into its `agent_events`
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
-   `llm_calls`, plus identity, latency and outcome ([the ledger](./telemetry.md#the-ledger)).
+   `llm_calls`, `unpriced_calls` and `cost_by_model`, plus identity, latency and outcome
+   ([the ledger](./telemetry.md#the-ledger)).
 3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
@@ -84,6 +85,15 @@ sums recorded cost estimates, excluding those cache savings.
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
 same shape, more reads. Per-row `cache_hits` are filled only on the scan path.
+
+Grouped by `model`, each model an op called gets its own spend and tokens, read from the
+ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
+stronger one books each model's share under that model, and its embedding calls under
+the embedding model, whose `embed_tokens` they fill. An op of two models counts in both
+rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
+model, which also carries its `cache_hits`. An op that called no model reads under `''`.
+A row without `cost_by_model` (written by a build that does not fill it) books its whole
+spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
 `traffic_class` is a token claim (`production`, `interactive`, `bench`); `instance_label`
 is the process that wrote the row. A bench run with a service-account token is
@@ -172,7 +182,7 @@ A token pinned to one user cannot select another user's status. Caps and routing
 recorded estimated cost even when the response withholds its amount.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
-a collection, `collection.budget_set` or the Library's **Budget…**) to an existing task
+a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task
 inbox owned by that namespace. Empty disables warnings. A point budget check or
 `cost.budget_status` poll sends `budget.warning` when the observed spend reaches
 `LOOM_COST_BUDGET_ALERT_SHARE` (default 0.8) of a cap. Namespace checks warn for the

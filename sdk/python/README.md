@@ -62,7 +62,7 @@ Full guide: [docs/reference/python-sdk.md](https://github.com/ClickHouse/loom/bl
 
 ## Every op by name, any op by call, a probe before you rely
 
-`loom.ops` is generated from the server's operation registry: `OPS` (name → idempotency, required role, maturity, latency budget, audit, read-only, client timeout), `OpName`, and one `TypedDict` per request / response (`MemorySearchInput`, …) with `Required[...]` on the fields the server requires — names for your editor and type checker while the SDK stays dict-in / dict-out. `MemorySearchBody` is the same shape with the identity keys (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`) optional: what you write when `agent.call` stamps the identity for you.
+`loom.ops` is generated from the server's operation registry: `OPS` (name → idempotency, required role, maturity, latency budget, audit, read-only, client timeout, `every_agent` for a read whose `agent` defaults to every agent's rows), `OpName`, and one `TypedDict` per request / response (`MemorySearchInput`, …) with `Required[...]` on the fields the server requires — names for your editor and type checker while the SDK stays dict-in / dict-out. `MemorySearchBody` is the same shape with the identity keys (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`) optional: what you write when `agent.call` stamps the identity for you.
 
 `agent.client` has one method per served op, generated from the same registry: the group is the op name's first segment and the method the rest with `.` → `_`, so `tracker.source.add` is `agent.client.tracker.source_add({...})`. It takes the op's `<Op>Body`, returns its `<Op>Output`, and passes `user_id=`, `session_id=`, `timeout_s=` and the other `agent.call` options through. The TypeScript SDK exposes the same ops at the same group, camel-cased: `loom.tracker.sourceAdd({...})`; a unit test fails when the two differ.
 
@@ -72,7 +72,7 @@ from loom.ops import OPS, MemorySearchBody
 body: MemorySearchBody = {"query": "deploy window", "top_k": 5, "exclude_keys": ["seen_1"]}
 out = await agent.call(
     "memory.search", body, user_id="u-42"
-)  # identity stamped; Idempotency-Key when OPS says idempotent
+)  # identity stamped; a read-only op such as this one gets no Idempotency-Key
 p = await agent.probe(
     ops=["memory.ask", "context.pack"], fields={"memory.search": ["exclude_keys"]}
 )
@@ -84,7 +84,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 `await agent.capabilities()` pairs `ops.capabilities` with what the bearer token itself says (`roles` / `ns_roles`, decoded, not verified) so an integration does not poll ops its token cannot call: `caps.can_call("conflicts.list")` is `True` / `False` when known and `None` when the SDK cannot tell — then make the call; `await agent.can_call(op)` answers for the Agent's namespace; `caps.callable()` lists every served op the token may call. Cached 60 s.
 
-`agent.call_with_meta(...)` is the same call returning a `CallResult`: `.data`, `.request_id` (finds the call in the server's ledger), `.schema_version`, `.server_timing_ms`, `.rate_limit` and `.attempts`. Every request identifies itself (`User-Agent` / `X-Loom-SDK: loom-py/<version>`, `X-Loom-Runtime`, `X-Loom-Retry-Count`); `Retry-After` is honoured as seconds or an HTTP-date. A header of a call or of a stream whose name is not an HTTP token, or whose value is not printable ASCII text with no space at either end, is refused before anything is sent, with an `input` `LoomError`, not retryable, that names the argument to fix and holds no header name a caller wrote and no header value. The credential never appears in `repr(agent.transport)` (it shows `api_key=…1234`), and a blank `LOOM_API_KEY` is treated as unset. The package ships `py.typed` and passes `mypy --strict`.
+`agent.call_with_meta(...)` is the same call returning a `CallResult`: `.data`, `.request_id` (finds the call in the server's ledger), `.schema_version`, `.server_timing_ms`, `.rate_limit` and `.attempts`. Every request identifies itself (`User-Agent` / `X-Loom-SDK: loom-py/<version>`, `X-Loom-Runtime`, `X-Loom-Retry-Count`); `Retry-After` is honoured as seconds or an HTTP-date. A header of a call or of a stream whose name is not an HTTP token, or whose value is not printable ASCII text with no space at either end, is refused before anything is sent, with an `input` `LoomError`, not retryable, that names the argument to fix and holds no header name a caller wrote and no header value. So is a header named as one the connection keeps for itself (`Host`, `Connection`, `Content-Length` and six more, which the [reference](https://github.com/ClickHouse/loom/blob/main/docs/reference/python-sdk.md#errors) lists). The credential never appears in `repr(agent.transport)` (it shows `api_key=…1234`), and a blank `LOOM_API_KEY` is treated as unset. The package ships `py.typed` and passes `mypy --strict`.
 
 ## Give your agent the guide
 
@@ -155,7 +155,7 @@ async with agent.session("thread-42", user_id="u1") as s:
     await s.note(blob["pointer"])
 ```
 
-`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
+`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
 
 An explicit code namespace offers a read-only code lookup before the memory tools.
 The model chooses `symbol`, `search`, `callers` or `impact`; tenant scope and request

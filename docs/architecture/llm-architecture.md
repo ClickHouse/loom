@@ -96,8 +96,8 @@ process keeps one session whose inference holds every thread the process has.
 
 ### Protocol and paths
 
-The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
-`async embed_many(texts)`.
+The `Embedder` protocol is `model_name`, `dim`, `max_input_tokens`, `count_tokens(text)`,
+`async embed(text)` and `async embed_many(texts)`.
 
 | Path                 | Sends                      | Used by                                                                  |
 | -------------------- | -------------------------- | ------------------------------------------------------------------------ |
@@ -129,6 +129,45 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   `LOOM_CODE_SEARCH_VECTOR_MODELS`. A secondary embedder never falls back to the fake; a
   missing key raises.
 
+### Input limits
+
+Every embedder counts an input's tokens its own way (`count_tokens`) and states the most
+one input may hold (`max_input_tokens`). Nothing past the limit is cut silently:
+
+| Embedder   | Counts with                                        | Limit                                                                                                   |
+| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| local      | the model's own tokenizer, special tokens counted  | pinned per model (`PinnedModel.max_input_tokens`): 512 for `bge-small` and `bge-base`, 256 for `minilm` |
+| openai     | cl100k (tiktoken), else about 4 characters a token | 8191, the stated limit: cl100k is the model's own tokenizer                                             |
+| gemini     | the same                                           | 0.8 of the stated 2048                                                                                  |
+| bedrock    | the same                                           | 0.8 of the stated 128,000                                                                               |
+| compatible | the same                                           | 0.8 of `LOOM_EMBEDDING_MAX_INPUT_TOKENS`; none when it is 0                                             |
+| fake       | the same                                           | 8191                                                                                                    |
+
+The 0.8 is a class constant (`COUNT_SHARE`): a provider whose tokenizer is not cl100k can
+count more tokens than Loom does for the same text, and every reader of the limit keeps
+that margin. The image build checks each local pin against the model's tokenizer files
+(`python -m server.embedding.local_models fetch`); the limit is known without the files,
+which only a count reads.
+
+- **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
+  before any call, never cutting it. A provider's answer to a request of one input whose
+  own words name its length (a bare 400 does not) is refused the same way, as that
+  input's failure, never retried. Its answer to a request of several inputs does not say
+  which one, so it is raised as the provider's error; `_provider.length_refusal` names
+  both kinds of length answer to a caller that sends many inputs. The Bedrock client
+  keeps none of the provider's words, so for `bedrock` the check before the call is the
+  only refusal. Each refusal counts `loom.embed.inputs_refused{model}`.
+- **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt and a
+  knowledge-gap head are cut to the limit before they are sent: the longest head that
+  holds the mark `…[truncated for embedding]` within the limit by the embedder's own
+  count (`server/core/token_counter.py`, `fit_text`). A document window and the sentence
+  window a search narrows a hit to, both sized in characters rather than in the
+  embedder's tokens, take the same cut. A cut counts its text many times, so a batch is
+  cut on a worker thread, off the event loop (`documents.fit_inputs`). Only what is
+  embedded is cut; the stored text keeps its whole content. Each cut counts
+  `loom.embed.inputs_cut{path}`, `path` naming who sent it (`query`, `memory`, `code`,
+  `tracker`, `conversation`, `knowledge`).
+
 ### Provider calls
 
 OpenAI and Gemini share `server/embedding/_provider.py`:
@@ -136,7 +175,7 @@ OpenAI and Gemini share `server/embedding/_provider.py`:
 | Concern      | Behaviour                                                                                                                                                                                                                   |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504; `LOOM_EMBEDDING_RETRY_ATTEMPTS` (3) attempts, exponential backoff (0.5 s base, `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` cap, 10 s).                                   |
-| Input guard  | Inputs are token-counted first (8191 tokens for OpenAI, 2048 for Gemini); an oversize input raises instead of being truncated.                                                                                              |
+| Input guard  | Inputs are token-counted first against the embedder's limit ([input limits](#input-limits)); an oversize input raises instead of being truncated.                                                                           |
 | Output guard | An empty vector, a width mismatch or a non-finite value raises `MalformedEmbedding`.                                                                                                                                        |
 | Timeouts     | The shared HTTP client's `LOOM_HTTP_CLIENT_TIMEOUT_S` (20 s; `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S`, 5 s, to connect). A search's embeds have their own bound: see [Search embeddings](failure-and-recovery.md#backpressure). |
 | Health       | Calls report to `/v1/health`. A cancellation is not a provider failure.                                                                                                                                                     |
@@ -221,7 +260,7 @@ calibration has no confidence scale. The 10th-percentile cap describes the probe
 pairs, not the namespace: it places no bound on how often search abstains for a function the
 sample did not draw, or for a query whose correct hit never enters the candidate set.
 
-Each search resolves thresholds in three tiers:
+Each search, and each write's conflict check, resolves thresholds in three tiers:
 
 1. a per-namespace calibration (`loom.namespace_calibration_result`, written by
    `code.calibrate`);
@@ -229,10 +268,19 @@ Each search resolves thresholds in three tiers:
 3. the scalar settings (`LOOM_MEMORY_SEARCH_MIN_SIMILARITY`,
    `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`, `LOOM_MEMORY_SEARCH_HYDE_FALLBACK_THRESHOLD`,
    `LOOM_MEMORY_SEARCH_QUERY_REWRITE_THRESHOLD`, `LOOM_LLM_RERANK_SKIP_ABOVE`,
-   `LOOM_CONFLICT_THRESHOLD`).
+   `LOOM_CONFLICT_THRESHOLD`, `LOOM_DUPLICATE_THRESHOLD`).
 
-`calibration.get` and `/v1/health` (`adaptive_thresholds`) show what is in force;
-`adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates.
+Under the Postgres authority both calibrations are Postgres rows,
+`loom.namespace_calibration` and `loom.embedder_calibration`, written by version and read by
+key ([storage layout](storage-layout.md#how-a-table-moves)).
+
+`calibration.get` shows the thresholds these tiers give a namespace and the tier that set
+them, and `/v1/health` (`adaptive_thresholds`) the cluster calibration;
+`adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates. A
+search's `min_similarity`, or the namespace's default for it, outranks the noise floor; a
+memory type's `dedup_threshold` and the namespace's `conflict_threshold` outrank the
+tiers' conflict threshold; and a duplicate threshold stored on the namespace row outranks
+the tiers' duplicate threshold.
 
 - Every replica serves one calibration. At boot a replica adopts the
   `loom.embedder_calibration` row of its embedder and probes only when there is none
@@ -844,8 +892,13 @@ set `loom.embed.cost_unknown` or `loom.embed.usage_unknown` when price or usage 
 unavailable. Treat those gaps as unknown when comparing total deployment cost.
 
 The op's `loom.agent_events` row carries `upstream_cost_usd`, `embedding_tokens`,
-`input_tokens`, `output_tokens`, `llm_calls` and the dominant model (`emit_agent_event`
-in `server/observability/ledger.py`). Cache savings appear per answer
+`input_tokens`, `output_tokens`, `llm_calls`, the dominant model (`model`, the LLM model
+it spent most on) and `cost_by_model` (`emit_agent_event` in
+`server/observability/ledger.py`). `cost_by_model` holds one entry per model the op
+called, LLM or embedder, costliest first: its calls, its uncached input, cache reads and
+writes, its output and its cost (`_Accumulator.breakdown`). Past eight models the rest
+fold into one `(other)` entry, and the entries' costs sum to `upstream_cost_usd` to the
+micro-dollar. Cache savings appear per answer
 (`llm_cache_saved_usd` on `memory.ask`) and in the event's `args`
 (`out_llm_cache_saved_usd`). See [cost and usage](../features/observability/cost-and-usage.md).
 

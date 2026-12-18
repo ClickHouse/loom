@@ -9,8 +9,9 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
+from server.memory.api.models_common import set_next_hint
 from server.memory.app.conflicts import resolver_mark
-from server.memory.app.set_commit import peer_id_in_read_scope, set_next, set_peers
+from server.memory.app.set_commit import peer_id_in_read_scope, set_peers
 from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import kept_versions
 
@@ -214,7 +215,7 @@ def _stamp_result(result: Any, v: Any, verdict: str) -> None:
     peers = set_peers(v)
     result.conflict_verdict = verdict
     result.peers = peers
-    result.next = set_next(verdict, peers)
+    result.next = set_next_hint(verdict, peers)
     if verdict == "rejected":
         blocker = str(getattr(v, "pinned_blocker_id", "") or "")
         result.pinned_blocker_id = peer_id_in_read_scope(v, blocker)

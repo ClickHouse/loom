@@ -631,8 +631,9 @@ async def _ask_merge(llm: Any, cluster: list[dict[str, Any]]) -> tuple[Any, str,
             failure_reason = f"{type(e).__name__}: {e}"
         except Exception as e:  # noqa: BLE001 — recorded, never silent
             failure_reason = error_summary(e)
-    # A merge that drops a date, quantity, identifier, name or negation one source
-    # carried cannot answer every question the sources answered. Descriptive
+    # A merge that drops a date, quantity, identifier or name one source carried, or
+    # holds fewer of a negation than one (every negation word counts as one "not", a form
+    # of stop or quit as that word), cannot answer every question the sources answered. Descriptive
     # similarity chose the cluster; this is the decision-side check before the sources
     # are lost.
     refused_lossy = ""
@@ -811,7 +812,9 @@ async def _write_canonical(
     sensitivity = _summary_sensitivity(cluster, canonical_value)
     high = sensitivity == "high"
     try:  # before any key is claimed or read
-        embedding = None if high else await document_vector(embedder, canonical_value)
+        embedding = (
+            None if high else await document_vector(embedder, canonical_value, path="memory")
+        )
     except Exception as e:  # re-raised: the cluster is recorded as failed
         log.warning("consolidate: the summary's embed failed: %s", error_summary(e))
         raise _EmbedFailed() from e

@@ -137,7 +137,7 @@ import {
   STILL_TRUE_TITLE,
   stillTrueMessage,
 } from "../lib/outOfDate";
-import { hasWriterClaim } from "../lib/role";
+import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
 import { historyChange, previousVersion } from "../lib/historyChange";
@@ -202,6 +202,9 @@ import {
   type OpenRow,
 } from "./UpstreamChangesSection";
 import { RestsOnPicker } from "./RestsOnPicker";
+import { SectionEmpty } from "./SectionEmpty";
+import { WhyPanel } from "./WhyPanel";
+import { kindLabel, pursuit, setAsideWords } from "../lib/kinds";
 import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
@@ -242,7 +245,7 @@ const AskToRemoveDialog = lazy(() =>
 // The served revisions of the memory are read when their section opens: the chunk loads then.
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
 
-type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links";
+type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links" | "why";
 const SECTIONS_KEY = "loom_inspector_sections_v1";
 const SECTIONS_KEPT_MS = 7 * 24 * 3600_000;
 // Set when the server answered that it does not know the served-revisions read: the
@@ -256,6 +259,7 @@ const CLOSED: Record<SectionId, boolean> = {
   evidence: false,
   served: false,
   links: false,
+  why: false,
 };
 
 /** The versions one read of the History section asks for. */
@@ -325,10 +329,6 @@ function memoryLine(key: string, agent: string | undefined, identity: Identity):
     named(identity.session_id) ? `session ${exact(identity.session_id ?? "")}` : "",
   ].filter(Boolean);
   return `memory ${exact(key)}${under.length ? ` (${under.join(", ")})` : ""}`;
-}
-
-function SectionEmpty({ children }: { children: React.ReactNode }) {
-  return <div className="text-xs text-text-muted">{children}</div>;
 }
 
 interface InspectorProps {
@@ -454,10 +454,10 @@ export function MemoryInspector({
   const [renaming, setRenaming] = useState(false);
   const [namespaceTags, setNamespaceTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState("");
-  // The drawer reads what is open. History, related, provenance, lineage, evidence and
-  // links are disclosures, closed by default; a section reads once when it is opened, and which
-  // ones a person keeps open is remembered for the session so their next card opens the
-  // same way.
+  // The drawer reads what is open. History, related, provenance, lineage, evidence, links
+  // and why are disclosures, closed by default; a section reads once when it is opened (why
+  // at each opening, as its panel mounts with it), and which ones a person keeps open is
+  // remembered for the session so their next card opens the same way.
   const [sections, setSections] = useState<Record<SectionId, boolean>>(
     // Over the closed set: a state remembered before a section existed holds no entry for it.
     () => ({ ...CLOSED, ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS) }),
@@ -1773,6 +1773,7 @@ export function MemoryInspector({
     menuId,
   );
   const scopeText = detail?.found ? scopeBadge(detail) : "";
+  const kindState = detail?.found ? detail.kind_state : undefined;
 
   return (
     <Dialog.Root
@@ -1824,6 +1825,19 @@ export function MemoryInspector({
                 decision={detail?.memory_type === "decision" ? detail : undefined}
               />
               {detail?.stage === "undecided" && <UndecidedBadge />}
+              {kindState && (
+                <>
+                  <Badge
+                    size="sm"
+                    state={pursuit(kindState) ? "warning" : "neutral"}
+                    text={[kindState.kind, kindState.status].filter(Boolean).join(" · ")}
+                  />
+                  {/* A set-aside row's words are in its Status row. */}
+                  {pursuit(kindState) === "refuted" && (
+                    <span className="text-xs text-text-muted">{kindLabel(kindState)}</span>
+                  )}
+                </>
+              )}
               {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
@@ -1919,7 +1933,7 @@ export function MemoryInspector({
                 )}
                 {renaming && (
                   <RenameForm
-                    identity={identity}
+                    identity={rowIdentity(identity, detail)}
                     fromKey={memoryKey}
                     mustRedirect={deleteLocked}
                     onCancel={() => setRenaming(false)}
@@ -2094,7 +2108,10 @@ export function MemoryInspector({
                         )}
                       </>
                     ) : (
-                      <Row label="Status" value={statusLabel(detail.status)} />
+                      <Row
+                        label="Status"
+                        value={[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
+                      />
                     )}
                     <Row label="Created" value={detail.created_at ? relativeTime(detail.created_at) : "—"} />
                     {detail.updated_at && detail.updated_at !== detail.created_at && (
@@ -2688,6 +2705,17 @@ export function MemoryInspector({
                   )}
                 </Disclosure>
 
+                <Disclosure id="why" title="Why" icon="tree-structure" open={sections.why} onToggle={toggleSection}>
+                  <WhyPanel
+                    // Keyed by the memory, so another one opened reads its own chain, why first, and by
+                    // its status, as only a live row has a chain: a row restored in place reads it again.
+                    key={`${identity.namespace}/${memoryKey}/${detail.status ?? ""}`}
+                    scope={identity}
+                    memoryKey={memoryKey}
+                    onOpen={openRow}
+                  />
+                </Disclosure>
+
                 {/* A check binds content the namespace shares: one user's or one session's
                     memory and a sensitive one have none, as they take no steward. A trunk's
                     review takes none either. */}
@@ -2801,7 +2829,14 @@ export function MemoryInspector({
               )}
             </footer>
           )}
-          <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
+          <CopyToNamespaceDialog
+            open={copyOpen}
+            onOpenChange={setCopyOpen}
+            source={identity}
+            memoryKey={memoryKey}
+            // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
+            searchable={detail?.memory_type !== "episodic" && detail?.sensitivity !== "high"}
+          />
           {proposing && (
             <ProposeToNamespaceDialog
               onClose={() => setProposing(null)}
@@ -2937,9 +2972,10 @@ function shortUrl(u: string): string {
 }
 
 /** One grouped "Provenance" block: where a memory came from and what led to it —
- *  Source (origin/stage or conversation), Trigger (run_id), Cited source, and
- *  authored derived_from/etc. Links. Renders nothing when there's no signal. A pull
- *  request cited (`pr:`) is a link to it, with the decision's outcome quote under it. */
+ *  Source (origin/stage or conversation), the memory a copy wrote the key from (which later
+ *  writes to the key keep), Trigger (run_id), Cited source, and authored derived_from/etc.
+ *  Links. Renders nothing when there's no signal. A pull request cited (`pr:`) is a link to
+ *  it, with the decision's outcome quote under it. */
 function ProvenanceSection({
   provenance,
   quote = null,
@@ -2962,7 +2998,8 @@ function ProvenanceSection({
   const cited = p.source_resource_id;
   const pr = cited ? prCitationUrl(cited) : null;
   const links = p.links || [];
-  if (!showSource && !trig && !cited && links.length === 0) return null;
+  const copiedFrom = p.copied_from_namespace ?? "";
+  if (!showSource && !copiedFrom && !trig && !cited && links.length === 0) return null;
 
   const isUrl = (s: string) => /^https?:\/\/\S+$/i.test(s);
 
@@ -3005,6 +3042,14 @@ function ProvenanceSection({
                   )}
                 </>
               )}
+            </dd>
+          </>
+        )}
+        {copiedFrom && (
+          <>
+            <dt className="text-text-muted">Key copied from</dt>
+            <dd className="break-all font-mono">
+              {p.copied_from_key ? `${copiedFrom} · ${p.copied_from_key}` : copiedFrom}
             </dd>
           </>
         )}
@@ -3281,7 +3326,7 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
 const RESTING_COUNTED = 1000;
 
 /** The documents resting on a decision that the caller reads, up to 20, each opening in
- *  the Library, then how many more there are. */
+ *  Documents, then how many more there are. */
 function RestingDocuments({ docs, total }: { docs: readonly RestingDocument[]; total: number }) {
   const counted = (n: number) => `${fmtInt(n)}${total >= RESTING_COUNTED ? "+" : ""}`;
   const more = total - docs.length;

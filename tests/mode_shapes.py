@@ -128,7 +128,7 @@ _USER_ERASURE = "erasure.request.user_id"
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
-_HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
+_HEADS = ("document heads in Postgres", "N+2")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -141,45 +141,20 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
-        ["final:namespaces"],
-        _SETTINGS,
-    ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE, "memory.promote"), ["final:namespace_types"], _SETTINGS),
-    # The review policy's read, by its caller, and bulk_set's settings reads.
-    *_allowed(_SET, _seq("memory.app.write._review_outcome", "namespaces"), _SETTINGS),
-    *_allowed(_UPDATE, _seq("memory.app.update._commit_revision", "namespaces"), _SETTINGS),
+    # bulk_set's type settings read.
     *_allowed(
-        ("memory.amend",), _seq("memory.app.amend.handle_memory_amend", "namespaces"), _SETTINGS
+        ("memory.bulk_set",), _seq("memory.app.bulk_set._bulk_phases", "namespace_types"), _SETTINGS
     ),
-    *_allowed(
-        ("memory.bulk_set",),
-        [
-            *_seq("memory.app.bulk_set._bulk_review", "namespaces"),
-            *_seq("memory.app.bulk_set._bulk_namespace_row", "namespaces"),
-            *_seq("memory.app.bulk_set._bulk_phases", "namespace_types"),
-        ],
-        _SETTINGS,
-    ),
-    *_allowed(
-        ("memory.promote",),
-        _seq("memory.app.review_routes.refuse_non_person", "namespaces"),
-        _SETTINGS,
-    ),
-    *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
-    *_allowed(
-        ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
-    ),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
     # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
         (_USER_ERASURE,),
         [
-            *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
+            *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections"),
             *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
             *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
         ],
@@ -191,7 +166,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
             "final:collections",
             "final:principal_groups",
             *_seq("auth.aliases.spellings", "namespaces"),
-            *_seq("identity.store.invites.made_by", "namespace_invites"),
         ],
         _SETTINGS,
     ),
@@ -199,7 +173,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         (_USER_ERASURE,),
         [
             "final:documents",
-            "final:shared",
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "documents"),
             *_seq("erasure.store.steps_pg.documents_in_clickhouse", "documents"),
         ],
@@ -208,18 +181,17 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # A thread read's conversation retention window.
     *_allowed(
         ("conversation.get",),
-        _seq("knowledge.app.conversations.handle_conversation_get", "namespaces", "org_retention"),
+        _seq("knowledge.app.conversations.handle_conversation_get", "org_retention"),
         _SETTINGS,
     ),
-    # Reads a process caches: namespace kinds, retention stamps, capture consent and a
-    # caller's aliases.
+    # Reads a process caches: retention stamps, capture consent and a caller's aliases.
     *_allowed(
         ANY,
         [
-            *_seq("identity.app.namespace_kinds._read", "namespaces"),
-            *_seq("identity.app.retention_stamp._read", "namespaces", "org_retention"),
-            "final:namespaces",
-            "final:sso_links",
+            *_seq("identity.app.retention_stamp._read", "org_retention"),
+            # The namespace registry's mirror reads, behind its barrier.
+            *_seq("observability.capture_consent._read", "namespaces"),
+            *_seq("auth.aliases._rows", "namespaces", "sso_links"),
         ],
         _SETTINGS,
         sent_by="some_request",
@@ -245,7 +217,13 @@ P_KEPT: tuple[Kept, ...] = (
     # other cases send it, the new keys of `memory.set`'s own never.
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
-    *_kept((*_DELETE, "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    *_kept((*_DELETE, *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    # A demote's send reads the key's live shared vectors to retire them.
+    *_kept(
+        ("memory.demote",),
+        _seq("memory.app.shared_publish._retired_vectors", "memory_embeddings"),
+        _REWRITE,
+    ),
     *_kept(_REDACT, ["final:memory_chunks"], _REWRITE),
     *_kept(_DELETE, _seq("memory.app.set_chunks._key_chunks", "memory_chunks"), _REWRITE),
     # A delete_version's check reads the key's history above the version it removed.
@@ -260,6 +238,9 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.curation._kept_set_chunks", "memory_chunks"),
             *_seq("memory.app.curation._scrub_shared_copies", "shared", "shared_versions"),
             *_seq("memory.store.redaction.delete_code_answers_by_key", "code_answers"),
+            # The suggestions bound to the redacted text, which it drops and then purges.
+            *_seq("memory.app.link_suggestions.scrub_redacted", "memory_suggestions"),
+            *_seq("memory.store.link_suggestions.purge_redacted_text", "memory_suggestions"),
         ],
         _REWRITE,
     ),
@@ -279,6 +260,27 @@ P_KEPT: tuple[Kept, ...] = (
         (*_SET, _PROPOSED),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
+    ),
+    *_kept(
+        _UPDATE, _seq("memory.app.update._update_conflict_check", "memory_embeddings"), _VECTORS
+    ),
+    # A request whose admission claims a delivery no lane has sent: the audit rows and
+    # search documents an earlier attempt may have stored.
+    *_kept(
+        (
+            *_SET,
+            _PROPOSED,
+            *_UPDATE,
+            "memory.bulk_set",
+            "memory.delete_version.head",
+            "memory.search",
+        ),
+        [
+            *_seq("memory.store.pg_publish.insert_audit_rows", "audit_log"),
+            *_seq("memory.store.pg_publish.held_document_keys", "memory_embeddings"),
+        ],
+        _BARRIER,
+        sent_by="raced",
     ),
     *_kept(
         ("memory.set.if_match", "memory.pin", *_UPDATE),
@@ -385,6 +387,29 @@ P_KEPT: tuple[Kept, ...] = (
         ],
         _CH_ROWS,
     ),
+    # The inbox and its poster policies stay in ClickHouse in both modes, and only the
+    # tasks are Postgres rows: a create reads both, and a registration the row it replaces.
+    *_kept(
+        ("task.create",),
+        [
+            *_seq("tasks.app.common._inbox_row", "task_inboxes"),
+            *_seq("tasks.app.trust._decide_mode", "task_poster_policies"),
+        ],
+        _CH_ROWS,
+    ),
+    *_kept(
+        ("inbox.register",),
+        _seq("tasks.app.inboxes.handle_inbox_register", "task_inboxes"),
+        _CH_ROWS,
+    ),
+    # A claim, a pull and a heartbeat read the inbox through the process's copy
+    # (`repo.fetch_inbox_row_cached`), so the request that finds it cold sends the read.
+    *_kept(
+        ("task.claim", "task.pull", "task.heartbeat"),
+        _seq("tasks.app.common._inbox_row", "task_inboxes"),
+        _CH_ROWS,
+        sent_by="some_request",
+    ),
     # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
@@ -443,23 +468,24 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
-    # A thread's turns, their embeddings and the evidence its window reads; its head comes
-    # from Postgres.
+    # A thread's turns, the projection's tombstones that leave its compacted turns out,
+    # their embeddings and the evidence its window reads; its head comes from Postgres.
     *_kept(
         ("conversation.get",),
         _seq(
             "knowledge.app.conversations.handle_conversation_get",
             "conversation_embeddings",
+            "conversation_states",
             "conversations",
             "memory_evidence",
         ),
         _CH_ROWS,
     ),
     # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the shared definitions and entity names it scans.
+    # the entity names it scans.
     *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
-    *_kept(("memory.search",), ["final:shared", "final:entity_summaries"], _SCAN),
+    *_kept(("memory.search",), ["final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
     # caches the read for a namespace, so the search that finds it cold sends it.
     *_kept(
@@ -507,7 +533,6 @@ P_KEPT: tuple[Kept, ...] = (
             "memory_reinforcement",
             "memory_user_corrections",
             "session_summaries",
-            "shared",
         ),
         _BARRIER,
         sent_by="raced",
@@ -527,6 +552,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_evidence",
                     "memory_extraction_queue",
                     "memory_user_corrections",
+                    "shared",
                 )
             ],
             *_seq("core.vectors.index.state.fill_wait_seconds", "memory_vector_state"),
@@ -577,6 +603,10 @@ P_KEPT: tuple[Kept, ...] = (
                 "learnings_supporters",
             ),
             *_seq("erasure.store.steps_ledgers.drop_instance_transfers", "instance_transfer_orgs"),
+            *_seq(
+                "erasure.store.steps_ledgers._delete_user_keys_with_older_owner",
+                "conversation_embeddings",
+            ),
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
@@ -666,8 +696,8 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, or the copy of the memory rows that search and advice
-# read in both modes: an agent's mentor profile, a namespace's search calibration and
-# the spellings of a search's words (for a minute).
+# read in both modes: an agent's mentor profile and the spellings of a search's words
+# (for a minute).
 CACHED_SCANS: frozenset[str] = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
@@ -701,13 +731,6 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " countIf((memory_type = 'episodic') AND (length(value) > _CAST(1, 'UInt32')))"
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
-        "SELECT embedder_model, similar_p10, similar_p25, similar_p50, similar_p75,"
-        " distractor_p50, distractor_p90, noise_floor, rerank_skip_above,"
-        " hyde_fallback_threshold, query_rewrite_threshold, abstain_threshold,"
-        " conflict_threshold, duplicate_threshold, similar_pairs_n, distractor_pairs_n,"
-        " rule_paraphrase_p10, rule_distractor_p90, instruction_close_threshold"
-        " FROM loom.namespace_calibration_result FINAL"
-        " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
     )
 )

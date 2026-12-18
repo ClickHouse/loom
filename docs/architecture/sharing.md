@@ -22,7 +22,7 @@ flowchart LR
   `loom.collections` naming its parent. `collection.create` makes one (the creator holds
   `admin`), `collection.move` puts it under another collection or detaches it,
   `collection.list` lists the ones the caller can read, each with the caller's role there
-  and its title and description (the dashboard's Library shows them). With
+  and its title and description (the dashboard's Documents page shows them). With
   `include_document_counts=true`, each returned collection also carries its direct live
   document count, excluding child collections. Counts read the same current document
   metadata as `knowledge.list`, which can lag a commit awaiting publication. Without
@@ -41,7 +41,7 @@ flowchart LR
   as a collection. Each `list_mine` row also carries the directory's `title`. A refusal
   on a collection says "cannot access the collection 'org/name'", chosen by the prefix
   alone, so it reads the same whether or not the collection exists. The dashboard never
-  shows a collection as a namespace: the Library lists them, the token form and Flow give
+  shows a collection as a namespace: the Documents page lists them, the token form and Flow give
   them a Collections heading of their own, and admin Users tags each grant on one inline
   ("collection Research · writer"), each by its title, and another person's own collection
   as "personal collection".
@@ -133,7 +133,7 @@ visibility or login state. `namespace.register` refuses collection names. Budget
 and admission guards read the same directory columns for collections as for other
 namespaces; the operation changes no spend events or enforcement thresholds. Both
 adjacent builds read the same stored fields, so the operation requires no schema change.
-The Library's collection menu provides the same budget controls.
+The Documents page's collection menu provides the same budget controls.
 
 ## Identity
 
@@ -180,7 +180,8 @@ An end-user token is served by the op endpoint and `knowledge.download`; MCP, `/
 the admin routes and the task watch refuse it (403). A trusted caller
 (`LOOM_TRUSTED_CALLERS`) acts for Loom subjects only and cannot assert a subject spelled
 like a grant principal (`user:`, `group:`, `agent:`, `everyone`, in any case, bare or
-after a `/`). One user is cut off by revoking their tokens (`loom revoke-token --subject
+after a `/`), nor `-`, which stands for no caller. One user is cut off by revoking their
+tokens (`loom revoke-token --subject
 <org>/user:<id>`, the org named: `user:<id>` names one person per org, so a bare id
 revokes no end user's token) and grants, or by erasing them. `/oauth/revoke` revokes
 nothing for an end-user token: its `jti` is its issuer's to choose, and the revocation
@@ -248,7 +249,7 @@ The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set
 only to an address an account of the namespace's org signs in with, whatever its domain.
 An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
-notice that links to the page that shows the namespace: the Library for a collection,
+notice that links to the page that shows the namespace: Documents for a collection,
 Repositories for a code namespace, the bug board for a tracker namespace, Memories for
 any other. Any other address gets no email: Loom knows no one there, and the inviter
 passes the link on.
@@ -461,7 +462,8 @@ personal collection: it goes only with its user's erasure). An accept or an invi
 already past its maker check as that step runs can still write their id, as a grant's
 issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
 nobody, since the step revokes the user's grants first. The request ledger keeps the
-user's calls for cost with their `user:<id>` subject scrubbed, and the user's newest-call
+user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
+has its `user:<id>` audience scrubbed and keeps its caller's identity. The user's newest-call
 row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
 later under the same id starts with none. Collections that hold other writers' documents
 stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
@@ -562,8 +564,9 @@ One text serves agents and people, so there is no second copy to drift.
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
 - **Letting the directory row's owner decide a request on a namespace with no admin.** The
-  owner of a row registered by a first write is whoever wrote first, often a harness or a
-  bot, and holds no admin grant, so it could not approve the request it was shown.
+  owner of a row registered by a first write is the person whose own token wrote first, or
+  nobody for a service account's token, and holds no admin grant, so they could not approve
+  the request they were shown.
 - **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
   nobody, and the deployment's operators would become the inbox of every org's requests.
 - **Filing a request on a restricted namespace with no admin.** Nobody could see or decide

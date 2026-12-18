@@ -418,8 +418,10 @@ export async function getProvenance(id: Identity, memoryKey: string): Promise<Me
 }
 
 // Self-service copy of a memory into another namespace (memory.copy_to).
-// Non-destructive: the source stays put; the target row is re-embedded under
-// the target namespace's own embedder. Needs WRITER on the target namespace.
+// Non-destructive: the source stays put; the copy is embedded in the call, so a
+// search finds it once the call answers. A 'high' or episodic copy is never searched;
+// a profile copy is not embedded, and loom_search's profile leg finds it as it finds
+// any profile section. Needs WRITER on the target namespace.
 export async function copyMemoryTo(
   source: Identity,
   memoryKey: string,
@@ -441,17 +443,20 @@ export async function copyMemoryTo(
   });
 }
 
-/** Propose a row read with `getMemory` to another namespace (memory.set with `proposed`), under
- *  the same key: served there only once an administrator of it accepts it. The proposal is
- *  namespace-wide, as memory.copy_to files a copy, and carries the row's value and
- *  `rowFields`, declared `imported` as a copy is stored, less the row's source: a
- *  conversation or a document of the row's own namespace, which the review of the other one
- *  reads there and would call unreadable. `absent` refuses a key whose namespace-wide row
- *  there is not deleted (a proposal, a rejected or a retired row), rather than writing a new
- *  version over it; an accepted fact under the key is refused with `KEY_HOLDS_FACT`. `status`
- *  is `proposed`, or another status when the namespace already holds the fact. */
+/** Propose a row of `fromNamespace` read with `getMemory` to another namespace (memory.set with
+ *  `proposed`), under the same key: served there only once an administrator of it accepts it.
+ *  The proposal is namespace-wide, as memory.copy_to files a copy, and carries the row's value
+ *  and `rowFields`, declared `imported` as a copy is stored. Its source is the row itself,
+ *  `memory:<namespace>/<key>`, which the review of the other namespace reads; none for a
+ *  `fromNamespace` of null, whose name the proposal must not state. Never the row's own
+ *  source, a conversation or a document of the row's namespace, which that review reads
+ *  there and would call unreadable. `absent` refuses a key whose namespace-wide row there is
+ *  not deleted (a proposal, a rejected or a retired row), rather than writing a new version
+ *  over it; an accepted fact under the key is refused with `KEY_HOLDS_FACT`. `status` is
+ *  `proposed`, or another status when the namespace already holds the fact. */
 export async function proposeMemoryTo(
   org: string,
+  fromNamespace: string | null,
   toNamespace: string,
   key: string,
   row: MemoryDetail,
@@ -464,6 +469,7 @@ export async function proposeMemoryTo(
     memory_key: key,
     value: row.value,
     ...fields,
+    ...(fromNamespace ? { source_trace: `memory:${fromNamespace}/${key}` } : {}),
     source_class: "imported",
     proposed: true,
     if_match_sha256: "absent",

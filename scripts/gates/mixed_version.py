@@ -75,11 +75,18 @@ Then it writes from each build and reads from the other, and checks:
   knows `cursor`, holds the older of two documents and not the newer from a
   build that knows the field, and is named in `ignored_args` by one that does
   not;
+- N lists `knowledge.get` over MCP as `loom_fetch` and not as
+  `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
+  `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
+  `loom_fetch` as an unknown tool unless it lists it;
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
   not live are stored by neither on N, which answers `outcome: conflict` with
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
   `expected_revision` names it in `ignored_args` on the upsert and answers neither
   `outcome` nor `outcomes` (skipped where it answers `outcome` without the guard);
+- a publication the Python SDK writes on one build reads as absent on the other until
+  its marker lands, then as complete with every part at revision 1, and its parts pass
+  `published_only` there;
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
@@ -92,6 +99,10 @@ Then it writes from each build and reads from the other, and checks:
   after N set an override of the withhold setting;
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
+- `cost.summary` grouped by `model` on N books the ledger row of an op each build
+  served, which named no model, under `''`, and splits a row written with
+  `cost_by_model` into one row per model whose costs sum to the op's, counting the op
+  once in `total_ops`; a base build reads that row too and counts it once;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -443,6 +454,33 @@ class Server:
             raise AssertionError(f"{self.name} {op}: {r.status_code} {r.text[:400]}")
         return dict(r.json())
 
+    def mcp(
+        self, token: str, method: str, params: dict[str, Any], toolset: str = "all"
+    ) -> dict[str, Any]:
+        """The `result` of one JSON-RPC request on `/mcp?toolset=...`, sent with a fresh
+        `Mcp-Session-Id` as an MCP client's request after its `initialize`."""
+        sent = {
+            "Authorization": f"Bearer {token}",
+            "Mcp-Session-Id": uuid.uuid4().hex,
+            "Accept": "application/json, text/event-stream",
+        }
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        try:
+            r = httpx.post(
+                f"{self.url}/mcp",
+                params={"toolset": toolset},
+                json=body,
+                headers=sent,
+                timeout=CALL_TIMEOUT_S,
+            )
+        except httpx.TimeoutException as e:
+            raise AssertionError(
+                f"{self.name} {method}: no answer in {CALL_TIMEOUT_S:.0f} s"
+            ) from e
+        if r.status_code != 200 or "result" not in r.json():
+            raise AssertionError(f"{self.name} {method}: {r.status_code} {r.text[:400]}")
+        return dict(r.json()["result"])
+
     def page_assets(self) -> list[str]:
         """The `/assets/...` files this replica's dashboard page names."""
         page = httpx.get(f"{self.url}/", timeout=30).text
@@ -547,12 +585,15 @@ class Scenario:
         self.glossary_across()
         self.search_by_date_across()
         self.search_cursor_across()
+        self.fetch_tool_rename_across()
         self.guarded_writes_across()
+        self.publication_across()
         self.stored_length_across()
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
+        self.cost_by_model_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -1509,6 +1550,99 @@ class Scenario:
                 f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
 
+    def fetch_tool_rename_across(self) -> None:
+        """`knowledge.get` over MCP by its tool name, of one document N added. N lists it
+        as `loom_fetch` and not by its former name `loom_knowledge_get`, and answers a call
+        to the former name as it answers `loom_fetch`. A base build serves the former name;
+        it answers `loom_fetch` as an unknown tool, unless it lists it."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://fetch-tool"
+        text = "The ferry leaves the north pier on the hour."
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        arguments = {"namespace": scope["namespace"], "source_uri": uri}
+
+        def listed(build: str) -> set[str]:
+            tools = self.builds[build].mcp(self.token, "tools/list", {}).get("tools") or []
+            return {str(t.get("name")) for t in tools}
+
+        def fetched(build: str, tool: str) -> dict[str, Any]:
+            params = {"name": tool, "arguments": arguments}
+            return self.builds[build].mcp(self.token, "tools/call", params)
+
+        def served(out: dict[str, Any]) -> bool:
+            body = out.get("structuredContent") or {}
+            return out.get("isError") is False and text in str(body.get("content") or "")
+
+        try:
+            new = listed("N")
+            self.check(
+                "loom_fetch" in new and "loom_knowledge_get" not in new,
+                "N lists loom_fetch and not loom_knowledge_get",
+            )
+            current, former = fetched("N", "loom_fetch"), fetched("N", "loom_knowledge_get")
+            self.check(
+                served(current) and former == current,
+                "N answers loom_knowledge_get with the document, as it answers loom_fetch",
+            )
+            self.check(
+                served(fetched("N-1", "loom_knowledge_get")), "N-1 serves loom_knowledge_get"
+            )
+            out = fetched("N-1", "loom_fetch")
+            if "loom_fetch" in listed("N-1"):
+                self.check(served(out), "N-1 serves loom_fetch, which it lists")
+                return
+            refusal = out.get("structuredContent") or {}
+            self.check(
+                out.get("isError") is True and refusal.get("code") == "UNKNOWN_OP",
+                "N-1 answers loom_fetch, which it does not list, as an unknown tool",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def publication_across(self) -> None:
+        """A publication the Python SDK writes on each build and reads on the other: the
+        helper sends only ops and fields both builds serve."""
+        for writer, reader in (("N-1", "N"), ("N", "N-1")):
+            absent, complete, kept = asyncio.run(self.published_across(writer, reader))
+            self.check(
+                absent, f"a publication {writer} wrote without its marker reads absent on {reader}"
+            )
+            self.check(complete, f"a publication {writer} completed reads complete on {reader}")
+            self.check(kept, f"{reader} keeps the parts of a publication {writer} completed")
+
+    async def published_across(self, writer: str, reader: str) -> tuple[bool, bool, bool]:
+        """(absent before the marker, complete after it, every part kept by
+        `published_only`) as `reader` reads a publication `writer` wrote."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent
+
+        publication_id = f"gate-{writer.lower()}"
+        parts = {f"gate://{publication_id}/{n}": f"{writer} part {n}" for n in ("a", "b")}
+        hits = [
+            {"source_uri": uri, "tags": [f"publication:{publication_id}"], "revision": 1}
+            for uri in parts
+        ]
+        on = {label: self.builds[label].url for label in (writer, reader)}
+        async with (
+            Agent(**self.ident, base_url=on[writer], api_key=self.token) as w,
+            Agent(**self.ident, base_url=on[reader], api_key=self.token) as r,
+        ):
+            pub = w.publication(publication_id)
+            for uri, text in parts.items():
+                await pub.add(uri, text)
+            absent = await r.publication(publication_id).read() is None
+            await pub.complete()
+            got = await r.publication(publication_id).read()
+            complete = got is not None and [p.revision for p in got.parts] == [1, 1]
+            kept = await r.published_only(hits) == hits
+        return absent, complete, kept
+
     def guarded_writes_across(self) -> None:
         """On each build, a `knowledge.upsert` and then a `knowledge.bulk_add` entry with
         `expected_revision: 5` over a document N wrote at revision 1. A build that knows
@@ -1591,8 +1725,9 @@ class Scenario:
         """A namespace whose `decision` schema N-1 registered with the fields it knows:
         N's `decision.record` and `decision.outcome` add the optional provenance fields to
         that schema, never a second schema of the name, and N-1 records into it after
-        them. What N reads of its decision after N-1 records an outcome on it is printed,
-        not checked: a base build that knows the fields keeps them (rule 287)."""
+        them. N reads the decision's record as `memory.chain`'s seed (rule 449); what it
+        reads after N-1 records an outcome on it is printed, not checked: a base build that
+        knows the fields keeps them (rule 287)."""
         scope = {"org": self.org, "namespace": "mixed-decisions"}
         token = mint(self.org, scope["namespace"])
         decision = {
@@ -1622,8 +1757,9 @@ class Scenario:
         answered("N", "decision.outcome", outcome)
         answered("N-1", "decision.record", {**decision, "scenario": "which image N-1 pins next"})
         answered("N-1", "decision.outcome", {**outcome, "realized_outcome": "held again"})
-        chain = answered("N", "decision.chain", {**scope, "memory_key": key})
-        seed = chain.get("seed_decision") or {}
+        why = {**scope, "memory_key": key, "direction": "why", "depth": 1}
+        seed = answered("N", "memory.chain", why).get("seed_decision") or {}
+        self.check(seed.get("memory_key") == key, "N reads the decision's record as the seed")
         print(f"  after an N-1 outcome N reads answered_via {seed.get('answered_via', '')!r}")
         listed = answered("N", "memory_schema.list", scope)
         schemas = [s for s in listed.get("schemas") or [] if s.get("name") == "decision"]
@@ -2189,6 +2325,67 @@ class Scenario:
             if time.monotonic() > deadline:
                 raise RuntimeError(f"carrying processes never acknowledged the columns: {behind}")
             time.sleep(0.5)
+
+    def cost_by_model_across(self) -> None:
+        """A ledger row each build wrote reads in N's model breakdown, and a row that
+        carries `cost_by_model` reads in both builds' breakdowns. The fake providers
+        report no usage, so the row with two models is inserted as N's writer stores it."""
+        today = datetime.now(UTC).date()
+
+        def by_model(reader: str, agent: str) -> dict[str, Any]:
+            body = {
+                "org": self.org,
+                "namespace": "mixed",
+                "from_date": (today - timedelta(days=1)).isoformat(),
+                "to_date": today.isoformat(),
+                "group_by": ["model"],
+                "agent": agent,
+            }
+            deadline = time.monotonic() + SETTLE_S
+            while True:
+                out = self.call(reader, "cost.summary", body)
+                if out["rows"] or time.monotonic() > deadline:
+                    return out
+                time.sleep(0.5)
+
+        for writer in self.builds:
+            agent = "cost_" + uuid.uuid4().hex
+            self.call(
+                writer,
+                "memory.set",
+                {**self.ident, "agent": agent, "memory_key": "cost/" + writer, "value": "v"},
+            )
+            out = by_model("N", agent)
+            booked = [(r["model"], r["ops"]) for r in out["rows"]]
+            self.check(
+                booked == [("", 1)] and out["total_ops"] == 1,
+                f"N books the op {writer} served, which called no model, under '' ({booked})",
+            )
+        agent = "cost_" + uuid.uuid4().hex
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, model, llm_calls, input_tokens, "
+            "output_tokens, embedding_tokens, upstream_cost_usd, cost_by_model) VALUES "
+            "(now64(3), {org:String}, 'mixed', {agent:String}, '-', '-', 'memory.ask', "
+            "{request:String}, 10, true, 'request', 'model-large', 2, 1300, 120, 2000, 0.03, "
+            "[('model-large', 'llm', 1, 900, 0, 0, 80, 0.024, 0), "
+            "('embed-small', 'embedding', 1, 2000, 0, 0, 0, 0.004, 0), "
+            "('model-small', 'llm', 1, 400, 0, 0, 40, 0.002, 0)])",
+            {"org": self.org, "agent": agent, "request": uuid.uuid4().hex},
+        )
+        out = by_model("N", agent)
+        costs = {r["model"]: round(r["cost_usd"], 6) for r in out["rows"]}
+        self.check(
+            costs == {"model-large": 0.024, "embed-small": 0.004, "model-small": 0.002}
+            and out["total_ops"] == 1,
+            f"N splits a row of three models into one row each, the op counted once ({costs})",
+        )
+        out = by_model("N-1", agent)
+        self.check(
+            out["total_ops"] == 1 and round(out["total_cost_usd"], 6) == 0.03,
+            f"N-1 reads the row of three models as one op of its whole cost ({out['rows']})",
+        )
 
     def newer_ledger_warns(self) -> None:
         sql(

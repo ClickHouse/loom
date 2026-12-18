@@ -26,6 +26,7 @@ import { checkOpName } from "./address.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
+import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
 import { envVar, scriptName } from "./runtime.js";
 import { Session, type SessionOptions } from "./session.js";
 import { AgentTools, type AgentToolsOptions } from "./tools.js";
@@ -173,9 +174,9 @@ export class Agent {
    * for every op; the ones you pass in `body` win. A read whose `agent` defaults to
    * every agent's rows (`memory.search`, `memory.ask`, `OpSpec.everyAgent`) is sent
    * `"*"` there, not this Agent's name, unless `scope.agentId` or the body names one.
-   * A `scope.runId` also labels the call (`X-Loom-Run-Id`), so an op with no `run_id` field is recorded under
-   * the run; `opts.runId` labels a call without putting the run in its body,
-   * where on a read it would filter to the run's own rows.
+   * A `scope.runId` also labels the call (`X-Loom-Run-Id`), so an op with no
+   * `run_id` field is recorded under the run; `opts.runId` labels a call without
+   * putting the run in its body, where on a read it would filter to the run's own rows.
    */
   async call<K extends OpName>(name: K, body: Body<K>, scope: Scope = {}, opts?: CallOptions): Promise<OpOutput<K>> {
     // Before the mentor brief can start: a refused name sends nothing.
@@ -276,5 +277,22 @@ export class Agent {
   /** Loom's verbs as the model's tools, bound to a scope: see `AgentTools`. */
   tools(scope: Scope = {}, opts: AgentToolsOptions = {}): AgentTools {
     return new AgentTools(this, scope, opts);
+  }
+
+  /**
+   * A set of writes readers see whole or not at all, in `opts.namespace` (by default this
+   * Agent's): parts first, then a marker at `opts.markerUri` (by default `publication/<id>`).
+   * See `Publication`.
+   */
+  publication(publicationId: string, opts: PublicationOptions = {}): Publication {
+    return new Publication(this, publicationId, opts);
+  }
+
+  /**
+   * `hits` less each one tagged `publication:<id>` whose publication has no marker or lists
+   * another revision of it: see `publishedOnly`.
+   */
+  publishedOnly<H extends object>(hits: readonly H[], opts: { namespace?: string } = {}): Promise<H[]> {
+    return publishedOnly(this, hits, opts);
   }
 }

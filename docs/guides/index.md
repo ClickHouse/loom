@@ -13,6 +13,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
 - [Best memory MCP server for coding agents in 2026](best-memory-mcp-server-for-coding-agents.md).
+- [Local memory server for coding agents that runs without Docker](local-memory-server-without-docker.md).
+  ClickHouse Loom on embedded chDB (`loom lite`) for one machine.
 - [Share memory across Claude Code, Codex and Cursor](shared-memory-claude-code-codex-cursor.md) on one self-hosted MCP server.
 - [Add ClickHouse Loom to AGENTS.md and CLAUDE.md](../features/integrations/agent-instructions.md).
   Paste the block a repository's instruction file should carry.
@@ -105,3 +107,6 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   repository to measure handoffs, required checks, rework, and cost.
 - [Evaluate shared agent memory and code intelligence](../getting-started/evaluate.md).
   Check recall, namespace isolation, and code lookup against your workload.
+- [Measure what an agent's reads cost](measure-agent-read-cost.md). Split an agent's
+  exported spans into tokens, time and cost per component, offline, before and after a
+  change to its read path.

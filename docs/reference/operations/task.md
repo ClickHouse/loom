@@ -329,7 +329,7 @@ Record a progress note on a claimed task without extending its lease.
 | --- | --- | --- |
 | `tasks` | `list[TaskPayload]` | The tasks claimed (or listed, for `triage`), by priority then age; empty when nothing arrived in time. |
 | `waited_ms` | `int` | Milliseconds the call spent, long-poll wait included. |
-| `backend` | `str` | The lease arbiter that took the claims: `keeper` or `log`. |
+| `backend` | `str` | The lease arbiter that took the claims: `keeper`, or `postgres` under the Postgres authority. |
 | `note` | `str` | An empty todo pull says how many wait in triage. |
 
 ## `task.reassign`
@@ -393,7 +393,7 @@ A deferred task back to ``todo`` now, ahead of its ``resume_at``.
 
 ## `task.unblock`
 
-Owner side, or the poster when the task is blocked on the sender.
+Move a blocked task back to todo; the inbox's owner side, or the poster when the task is blocked on the sender, may call it.
 
 `POST /v1/task.unblock` · MCP `loom_task_unblock` · role `writer` · write · not listed under the MCP `all` toolset
 

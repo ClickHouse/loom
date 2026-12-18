@@ -227,9 +227,10 @@ def reading(scope: Scope) -> Iterator[None]:
 
 def source_read() -> contextlib.AbstractContextManager[None]:
     """A read of a mirror's ClickHouse rows as they stand, with no barrier: the boot
-    copy's read of the table it copies to its head, and the held-bytes meter's row count,
-    which a stale row does not change. Only the modules the census lists in
-    SOURCE_READERS enter it (tests/unit/test_mirror_system_tables.py)."""
+    copy's read of the table it copies to its head (`server.core.pg_registry.copy_step`),
+    and the held-bytes meter's row count, which a stale row does not change. Only the
+    modules the census lists in SOURCE_READERS enter it
+    (tests/unit/test_mirror_system_tables.py)."""
     return reading(Scope("source"))
 
 
@@ -358,11 +359,22 @@ async def behind(names: Sequence[str], params: dict[str, Any]) -> str:
     return org_registry.ch_refused_sql(scope.column, owing, params, BEHIND_PARAM)
 
 
+# The modules a mirror read passes through on its way from its site.
+_NOT_SITES = (
+    "server.core.ch",
+    "server.core.pg_mirrors",
+    "server.core.pg_registry",
+    "contextlib",
+    "asyncio",
+)
+
+
 def _site() -> str:
-    """`<module>.<function>` of the nearest caller outside the client and this module."""
+    """`<module>.<function>` of the nearest caller outside the client, this module and the
+    registry's helpers."""
     frame = sys._getframe(1)
     while frame.f_back is not None and str(frame.f_globals.get("__name__", "")).startswith(
-        ("server.core.ch", "server.core.pg_mirrors", "contextlib", "asyncio")
+        _NOT_SITES
     ):
         frame = frame.f_back
     module = str(frame.f_globals.get("__name__", "?")).removeprefix("server.")
@@ -405,6 +417,48 @@ async def landed(org: str, seqs: Sequence[int]) -> None:
         if time.monotonic() >= until:
             raise pg_lease.PublicationPending()
         await asyncio.sleep(POLL_S)
+
+
+# not a setting: head rows a page of a rebuild reads and sends
+_REBUILD_PAGE = 1000
+
+
+async def rebuild(
+    ch: Any,
+    mirror: Mirror,
+    columns: Sequence[str],
+    convert: Callable[[Any], dict[str, Any]],
+    *,
+    left_out: Sequence[str] = (),
+) -> int:
+    """Make `mirror` equal its Postgres head of the same name, with every process stopped,
+    and return the rows sent: the head rows' `columns` (`*`: every one), each through
+    `convert`, into a twin made from the live table less its `left_out` columns, exchanged
+    for it, the old table dropped, and then every delivery of the table, which the rebuild
+    satisfied, deleted."""
+    twin = f"{mirror.table}_rebuild"
+    key = ("org", *mirror.key)
+    marks = ", ".join(f"${i}" for i in range(1, len(key) + 1))
+    sql = (
+        f"SELECT {', '.join(columns)} FROM {mirror.table} WHERE ({', '.join(key)}) > ({marks}) "
+        f"ORDER BY {', '.join(key)} LIMIT ${len(key) + 1}"
+    )
+    sent = 0
+    after = [""] * len(key)
+    # The twin's CREATE names the mirror, and the EXCHANGE writes it.
+    with publishing():
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+        await ch.execute(f"CREATE TABLE {twin} AS {mirror.table}")
+        for column in left_out:
+            await ch.execute(f"ALTER TABLE {twin} DROP COLUMN IF EXISTS {column}")
+        while rows := await pg.fetch(sql, *after, _REBUILD_PAGE):
+            await ch.insert(twin, [convert(r) for r in rows], settings={"async_insert": 0})
+            sent += len(rows)
+            after = [str(rows[-1][c]) for c in key]
+        await ch.execute(f"EXCHANGE TABLES {mirror.table} AND {twin}")
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+    await pg.execute("DELETE FROM loom.mirror_deliveries WHERE tbl = $1", mirror.table)
+    return sent
 
 
 # -- the sender -------------------------------------------------------------------------

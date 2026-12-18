@@ -432,7 +432,10 @@ export interface DocumentRulesOut {
   document_repo: string;
   /** That repository's owner/name, for a caller who reads it. */
   document_repo_name?: string;
-  /** The repository as the administrator wrote it (a URL as host/owner/name). */
+  /**
+   * The name the administrator used for the repository, when the code registry holds
+   * that name for it; "" otherwise.
+   */
   document_repo_ref?: string;
   document_auto_anchors: boolean;
   protected_prefixes: ProtectedPrefix[];
@@ -1202,6 +1205,9 @@ export interface KnowledgeSearchResult {
   coverage?: Coverage | null;
   /** On a search ordered by date: the cursor of the next page, null when none follows. */
   next_cursor?: string | null;
+  /** The caller's namespaces the search did not read past the server's cap: under
+   *  `all_mine`, or the collections inside a collection searched under `this`. */
+  namespaces_skipped?: string[];
   /** The request fields the server did not know (a build a release behind). */
   ignored_args?: string[];
   /** What the answer left out or fell back on, one note each; absent when nothing was
@@ -1256,7 +1262,8 @@ type SearchOpts = RequestOpts & {
   onRequestId?: (id: string) => void;
 };
 
-/** What a search posts: the namespace shown alone, or with exactly `namespaces`. */
+/** What a search posts: the namespace shown alone (a collection with the collections inside
+ *  it that the server reads), or with exactly `namespaces`. */
 function searchBody(id: Pick<Identity, "org" | "namespace">, query: string, topK: number, opts: SearchOpts) {
   return {
     org: id.org,

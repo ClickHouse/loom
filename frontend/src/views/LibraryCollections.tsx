@@ -285,6 +285,7 @@ export function LibraryCollections({
 }) {
   const all = place === ALL_DOCUMENTS;
   const navigate = useStore((s) => s.navigate);
+  const whoami = useStore((s) => s.whoami);
   // The namespace the header picked: the `namespace` prop is also null on a code or a
   // tracker namespace, where the Regression suites page opens.
   const picked = useStore((s) => s.identity?.namespace);
@@ -382,7 +383,7 @@ export function LibraryCollections({
     items.push({
       label: "Budget…",
       icon: "pie-chart",
-      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection)),
+      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami),
       onSelect: () => setBudgeting(collection),
     });
     // A shared collection's suites open from here: the sidebar's entry opens the picked
@@ -392,7 +393,7 @@ export function LibraryCollections({
       icon: "double-check",
       reason:
         collection.role !== "admin"
-          ? needsRole("admin", collectionTitle(collection))
+          ? needsRole("admin", collectionTitle(collection), whoami)
           : picked
             ? null
             : NO_NAMESPACE_PICKED,
@@ -403,7 +404,7 @@ export function LibraryCollections({
     items.push({
       label: docsText("ui.review.menu_protect_all"),
       icon: "lock",
-      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection)),
+      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami),
       onSelect: () => setProtecting(collection),
     });
     if (collection.role === "admin") {

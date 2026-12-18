@@ -328,8 +328,9 @@ export function PrivacyFilters({ starters = [] }: { starters?: PrivacyFilterStar
         {/* For every role: what a listed pattern refuses follows from how it matches. */}
         <div className="mt-3 max-w-2xl space-y-1 text-xs text-text-muted leading-relaxed">
           <p>
-            Contains text matches wherever the text appears, capitals included. A regular expression uses RE2 syntax, at
-            most 256 characters.
+            Contains text matches wherever the text appears, in any case: in a stored value its ASCII letters, in plain
+            text every letter. A regular expression uses RE2 syntax, at most 256 characters, and matches as written:
+            start it with (?i) to match any case.
           </p>
           <p>
             A pattern is matched against the value as Loom stores it, as JSON text: a quote is{" "}

@@ -468,8 +468,14 @@ org host the same way (`server/auth/org_host.py`):
   narrows with it; a token of another org answers 401; an org-wide token acts in the host's
   org alone, which a call naming no org acts in; a platform admin wields `org_admin` there,
   so the org ops and instance transfers refuse on an org host and run on the deployment's
-  own host. A password signs in only to the host's org's accounts: the candidate read
-  filters on the org, and an empty set is timed as an unknown account.
+  own host. That `org_admin` is of the host's org on a token of that org and of no org on a
+  token of `*`, which passes none of the org's ops that name no namespace
+  (`authz.org_admin_of`). A source's stored approval holds its registrant's claims, which
+  are judged off any host, as the crawl worker judges them
+  (`source_registration.Approval.validate`); the token of a request that administers the
+  source is judged on the host it calls (`source_registration.current_permit`). A password
+  signs in only to the host's org's accounts: the candidate read filters on the org, and an
+  empty set is timed as an unknown account.
 - **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`, in the
   scheme and on the port of `LOOM_PUBLIC_BASE_URL`; a `same-site` fetch stays refused, so
   one org's page cannot post to a sibling's host. Cookies are host-only. The suffix is
@@ -730,7 +736,10 @@ refuses unknown or unread identity.
 
 **Break-glass.** Every cell holds a key-proof platform-admin bot
 (`loom bot create --platform-admin`), which has no email and which SCIM never revokes,
-and a second, separate one for attach and `loom cell each`. Their keys stay in the
+and a second, separate one for attach and `loom cell each`. On a cell that requires
+provisioning they are registered on the host, or over the API by a person every org of
+the namespace directory and every org the cell holds admits
+([which orgs a cell asks](#the-tenancy-check-and-placement)). Their keys stay in the
 operator's secret store, read at each use; the directory records only each bot's name
 and key thumbprint, so the router holds no cell's credential, and every use of the
 break-glass bot is in the cell's audit log and named by `loom doctor`. Operators are
@@ -1328,10 +1337,25 @@ read-only scope, lists any tenancy row the directory does not place.
   503, never a partial answer, and on `workers.status` leaves the repositories out.
   With no org admitted it answers empty without reading further; `revocations` then
   lists only the rows that name no org, and `workers.status` its workers with no
-  repository. The text of a worker's pass on `workers.status`, and a namespace's rate
-  limit, name no org and hold for every org: the text is served, and the limit set, only
-  where every org of the namespace directory admits the subject
-  (`admin_routes.every_org_admits`). A platform-admin read that names no org is a call
+  repository. The text of a worker's pass on `workers.status`, a namespace's rate
+  limit, a subject's own revocation and cutoff on `revoke_subject`, and the cutoff of
+  each owner an `sso.adopt` links when it applies without `keep_tokens`, name no org and
+  hold for every org, and the tokens of a bot `bots.create` registers with
+  `platform_admin` act in every org, whichever org its body names: the text is served,
+  the limit set, the revocation or cutoff written and the bot registered only where
+  every org of the namespace directory and every org the cell holds (the rows of
+  `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the subject
+  (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
+  and is decided there and revoked alone. The cell asks an org for as long as it holds
+  the org's name: an org with no namespace yet and a deleted org, whose `loom.tenancy`
+  row is kept, are asked too. An org with no account of a person refuses a subject that
+  is a handle, so on a cell that requires provisioning the caller every org admits is a
+  registered bot or a person whose subject is a provisioned address, and for the two
+  routes that refuse a service account's token (`sso.adopt` with `apply`, `bots.create`
+  with `platform_admin`) such a person alone. With no org to ask, the caller is
+  admitted: the gate has decided in the token's own org. Orgs that cannot be read
+  answer 503, as a decision that cannot be read does, and `workers.status` then
+  answers without the text. A platform-admin read that names no org is a call
   in no one org, so it keeps the rows of a suspended org that admits the subject, and
   the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
   principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the
@@ -1417,7 +1441,8 @@ read-only scope, lists any tenancy row the directory does not place.
   `RESET ALL` keeps it), and the migration session sets it after taking the migration
   lock, since a migration's data steps only copy or rewrite rows already stored. On each
   table of the authority with an `org` column (not `loom.tenancy` itself, nor
-  `loom.idempotency` and `loom.idempotency_fences`, keyed by the caller's token org, nor
+  `loom.idempotency` and `loom.idempotency_fences`, keyed by the org a call acted in,
+  which is its caller's token org where the call acts in none, nor
   the org registry's replica `loom.orgs`, copied from the router directory) a
   row-level `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a
   marked session in its `WHEN` (the update one also skips an update that leaves the row's
@@ -1937,8 +1962,9 @@ created before owner claims: a platform admin issues one with
   (`login.roles_at_issue`). With no router the read sees every removal that returned on
   another replica. A failed read gives a sign-in `writer`, but fails a code exchange, device
   poll or refresh, whose refresh grant would keep the demotion: the client retries. A
-  password sign-in's token never refreshes, so `org.update(remove_org_admin=<subject>)`
-  revokes the row on the org's cell and writes a cutoff on the org and the subject
+  password sign-in's token never refreshes, so a removal
+  (`org.update(remove_org_admin=<subject>)`, or an org admin's `org.admin.remove`) revokes
+  the row on the org's cell and writes a cutoff on the org and the subject
   (`revocation.org_admin_key`), taken from the clock once the revoke returned. A sign-in
   whose read missed the removal was therefore issued before the cutoff, and its token ends
   with it. A revoke that raises may still have landed, so the cutoff is written then too and
@@ -2127,9 +2153,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
   row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
   `org.list` lists the rows.
-- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem writes the
-  row, sign-in reads it by key, and `remove_org_admin` revokes it and writes the same cutoff
-  as on a cell. Each write reads the row and writes its next version under the org's lease,
+- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
+  `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
+  `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
+  cell. Each write reads the row and writes its next version under the org's lease,
   the directory's, so the later write wins whatever the clocks say. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its

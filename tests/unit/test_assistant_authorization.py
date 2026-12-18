@@ -330,14 +330,18 @@ def test_a_refused_acted_for_caller_is_a_403_with_its_row(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.assistant.app import routes
+    from server.auth.authz import ActedForRefused
 
     async def revoked(*_: Any) -> None:
-        raise PermissionError("the acted-for subject is deactivated")
+        raise ActedForRefused("the acted-for subject is deactivated")
 
     http, rows = client
     monkeypatch.setattr(routes, "check_acted_for", revoked)
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    detail = r.json()["detail"]
+    assert r.status_code == 403 and detail["code"] == "AUTH_INSUFFICIENT"
+    assert (detail["reason"], detail["outcome"]) == ("subject_refused", "refused")
+    assert detail["next_step"] == "You don't have access to these sources."
     assert "deactivated" not in r.text
     (row,) = rows
     assert row["error_code"] == "AUTH_INSUFFICIENT" and runtime._running == {}
@@ -649,7 +653,9 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
         try:
             yield b"data: {}\n\n"
         finally:
-            raise AssistantUpstreamError("closing the native provider's stream failed")
+            raise AssistantUpstreamError(
+                "closing the native provider's stream failed", reason="model_failed"
+            )
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)

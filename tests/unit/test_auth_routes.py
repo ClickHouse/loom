@@ -90,6 +90,27 @@ def test_whoami_without_a_bearer_is_unauthenticated() -> None:
     assert r.status_code == 200 and r.json()["authenticated"] is False and r.json()["reason"]
 
 
+def test_an_op_call_with_no_token_is_told_the_header_and_where_a_token_comes_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call that sends no token where one is required is answered
+    `missing bearer token` alone, with no word of the header or where a token comes from."""
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    r = TestClient(app).post("/v1/memory.get", json={"memory_key": "k"})
+    assert r.status_code == 401
+    assert r.json()["detail"] == {
+        "code": "AUTH_INVALID",
+        "message": "missing bearer token: send `Authorization: Bearer <token>`; `loom login` "
+        "signs a terminal in, and the dashboard's Settings → Tokens makes a token",
+    }
+
+
 def test_whoami_with_a_bad_token_is_a_200_with_the_reason() -> None:
     r = _client().get("/v1/whoami", headers={"Authorization": "Bearer nope"})
     assert r.status_code == 200
@@ -118,6 +139,7 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert (body["subject"], body["org"], body["namespaces"]) == ("alice", "o", ["n"])
     assert body["roles"] == ["WRITER"] and body["is_service_account"] is True
     assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
+    assert body["reads_org"] is False
     assert isinstance(body["iat"], int)
     assert set(body) == {
         "authenticated",
@@ -128,6 +150,7 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
         "wielded_roles",
         "is_service_account",
         "delegated",
+        "reads_org",
         "kid",
         "exp",
         "iat",
@@ -203,6 +226,84 @@ def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
     assert body["roles"] == ["PLATFORM_ADMIN"]
     assert body["wielded_roles"] == wielded
     assert body["delegated"] is ("creator" in claims)
+
+
+def test_whoami_lists_a_scoped_tokens_namespace_roles_and_where_it_saves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token scoped per namespace acts by its `ns_roles`, not its empty `roles`: the answer
+    lists them, and the namespace a call that names none saves to."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="ben",
+        org="o",
+        namespaces=["gated", "notes"],
+        roles=[],
+        ns_roles={"gated": "admin", "notes": "viewer"},
+        saves_to="gated",
+        is_service_account=False,
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["roles"] == [] and body["wielded_roles"] == []
+    assert body["ns_roles"] == {"gated": "admin", "notes": "viewer"}
+    assert body["saves_to"] == "gated"
+
+
+_DELEGATED = {
+    "creator": "alice",
+    "parents": ["parent-jti"],
+    "parent_subjects": ["alice"],
+    "parent_iats": [1],
+}
+
+
+@pytest.mark.parametrize(
+    ("org", "namespaces", "roles", "claims", "reads"),
+    [
+        pytest.param("o", ["personal-alice"], ["org_admin"], {}, True, id="org admin"),
+        pytest.param(
+            "o",
+            ["personal-alice"],
+            ["org_admin"],
+            {"session_id": "s1", "first_party": True},
+            True,
+            id="org admin's dashboard session",
+        ),
+        pytest.param("o", ["n"], ["platform_admin"], {}, True, id="platform admin"),
+        pytest.param("o", ["*"], ["admin"], {}, True, id="star claim"),
+        pytest.param("o", ["*"], ["viewer"], {}, True, id="star claim viewer"),
+        pytest.param("o", ["n"], ["admin"], {}, False, id="named claim"),
+        pytest.param("*", ["*"], ["org_admin"], {}, False, id="token of every org"),
+        pytest.param("o", ["*"], ["admin"], _DELEGATED, False, id="delegated star claim"),
+        pytest.param(
+            "o", ["personal-alice"], ["org_admin"], {"session_id": "s1"}, False, id="third party"
+        ),
+        pytest.param("o", ["*"], ["admin"], {"ns_roles": {"n": "admin"}}, False, id="scoped"),
+    ],
+)
+def test_whoami_says_whether_the_token_reads_past_its_claims(
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    namespaces: list[str],
+    roles: list[str],
+    claims: dict[str, object],
+    reads: bool,
+) -> None:
+    """`reads_org`: the gate admits the token in its own org past the namespaces its claim
+    names (`context.reads_past_claims`), so the dashboard opens a link to one of them."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="alice",
+        org=org,
+        namespaces=namespaces,
+        roles=roles,
+        is_service_account=False,
+        ttl_seconds=3600,
+        **claims,  # type: ignore[arg-type]
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["authenticated"] is True, body
+    assert body["reads_org"] is reads
 
 
 def test_the_app_serves_the_routes() -> None:

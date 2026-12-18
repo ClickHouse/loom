@@ -309,6 +309,8 @@ async def test_the_local_embedders_inference_is_loom_time(
     monkeypatch.setattr(settings, "embedding_cache_shared", False)
     embedder = local.LocalEmbedder(spec="local:bge-small")
     embedder._embedder = _Model()
+    # A word is one token: the size check counts without the model's files.
+    embedder._tok = types.SimpleNamespace(encode=lambda t: types.SimpleNamespace(ids=t.split()))
     request_work.begin()
     (vec,) = await embedder.embed_many(["a"])
     assert vec[0] == 1.0

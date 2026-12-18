@@ -16,7 +16,7 @@ from typing import Any
 SDK_COMMANDS = {
     "login": "Sign in to a Loom server on any browser with a one-time code.",
     "logout": "End the stored session on the server and forget it here.",
-    "whoami": "Show who the stored session signs you in as.",
+    "whoami": "Show who the server verifies you as, with the credential a call sends.",
     "call": "Call any operation or API route with the stored session (`loom call --help`).",
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
@@ -46,17 +46,20 @@ SDK_COMMANDS = {
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted (`loom audit --help`).",
-    "erasure": "Preview one person's words in a namespace's meetings and chats, with what "
-    "could not be checked, names they may appear under and titles that name them, erase "
-    "what the preview answered, follow the erasures, and list or remove the words they keep "
-    "out of later syncs (`loom erasure --help`).",
+    "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
+    "person's words in a namespace's meetings and chats, with what could not be checked, "
+    "names they may appear under and titles that name them, and erase what the preview "
+    "answered; follow the erasures, and list or remove the words they keep out of later "
+    "syncs (`loom erasure --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
     "adding a source or its channels is the server CLI's `loom knowledge source`.",
-    "memory": "Preview one change over a set of memories and apply a plan file; preview the "
-    "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
-    "memory kept for one session, branch or person apply everywhere; list, dismiss and "
-    "undecline user corrections; copy a memory into another namespace (`loom memory --help`).",
+    "memory": "Write, read and search memories (`loom memory set|get|search`, as `loom call "
+    "memory.set|get|search`); preview one change over a set of memories and apply a plan "
+    "file; preview the merges of an agent's near-duplicates and merge the clusters named by "
+    "hash; make a memory kept for one session, branch or person apply everywhere; list, "
+    "dismiss and undecline user corrections; copy a memory into another namespace "
+    "(`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
     "and apply its tune drafts, take a namespace up and join one (`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "

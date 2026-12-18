@@ -71,7 +71,7 @@ test("Exclude from its source… deletes a transcript for good after the typed n
       },
     });
   });
-  await page.goto("/library");
+  await page.goto("/documents");
 
   await page.getByRole("button", { name: `Actions for ${TITLE}`, exact: true }).click();
   await page.getByRole("menuitem", { name: "Exclude from its source…", exact: true }).click();

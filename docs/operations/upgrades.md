@@ -315,6 +315,55 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## The speaker erasure request
+
+`erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
+release, never in the release that first carries this notice
+([removing something](./supported-versions.md#removing-something)). Its other scopes stay as they
+are. In that release:
+
+- MCP refuses the `speaker` scope, naming the dashboard's Erasures tab and
+  `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
+  scopes stay callable over MCP.
+- A request carries the preview's `preview_id`, a `selection` holding only the documents left out
+  and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
+  the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
+- A request is confirmed only from a preview Loom still holds. A preview Loom no longer holds
+  answers `preview_stale`: one taken by an earlier release (one saved with
+  `loom erasure speaker preview --save` included), or one past the 90 days Loom keeps a preview.
+  Preview again.
+- A request also removes the person's words from the code-host, issue-tracker and wiki items and
+  the code index rows the preview lists, which `selection` narrows as it narrows meeting and chat
+  documents, and from the mirrored items of each source line that `mirrors` includes.
+- A request also acts on the rows its requester added to the preview from a search for the
+  person's identifiers, other than those `added_left_out` names, as the preview's label for each
+  says: a row is erased whole, loses only the person's words, or, for a repository document, keeps
+  its current text and loses its earlier versions. A row matched by name only, or one outside what
+  the requester may erase, is left, and a held one waits for its hold's release. An added row whose
+  matched line changed since the preview answers `preview_stale`, unless the row was deleted since
+  or is a repository document.
+- A request also erases the derived documents and memories that quote the person, judged against
+  the person's words in the items they record as their sources, and removes the earlier versions
+  that quote the person from the derived records it keeps.
+- `include_naming_decisions` also erases the derived documents and memories that only name the
+  person, not only decisions, and removes the earlier versions that name the person from the
+  derived records the erasure keeps.
+- A previewed turn removed since the preview refuses nothing unless its words moved into another
+  author's turn: the receipt reports it `already_removed`, or `erased` where a stored version
+  still held its words. Any other change to the person's previewed turns still answers
+  `preview_stale`.
+- No request is refused, and no erasure stops, for the number of the person's items.
+
+Two changes to the same flow in that release need no notice, and are listed here for its readers:
+
+- MCP stops serving `erasure.speaker_preview`, an experimental op: a person previews on the
+  dashboard's Erasures tab or with `loom erasure speaker preview`.
+- `erasure.export` takes a `speaker` scope, which MCP refuses from its first release.
+
+A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
+the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
+dashboard of that release send the new one.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -819,8 +868,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    A `namespace_list` value is a JSON array of namespace names, or an object with a
    `namespaces` array. While an unfinished row holds a scope type the new build does not
    know, or a namespace list that does not read so, the new build's first boot stops before
-   it copies the working-memory blocks, its log naming the row's org, and nothing serves
-   until the row is corrected: correct it before step 3.
+   its first copy, its log naming the row's org, and nothing serves until the row is
+   corrected: correct it before step 3.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -898,42 +947,84 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
    naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
-   size the sync states and the learnings queue). The working-memory blocks' copy takes
-   about five minutes for a million live blocks; count them on ClickHouse with
-   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
-   copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
-   gives their number, and with both stores on one host it copied 1,000,000 rows in 34
-   seconds; a network between them slows it, and its first lines give the rate. A boot runs
-   a step still open, as after a `--target` migrate, before it is ready, and resumes one
-   stopped by its startup probe or a timeout from the last page it recorded ([how a table
+   size the sync states and the learnings queue). The copy of the working-memory blocks and
+   the conflict allowlist pairs takes about five minutes for a million live rows, and that
+   of the similarity calibrations seconds; count the blocks and pairs on ClickHouse with
+   `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
+   the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an
+   estimate), and the rebuild of `loom.shared` without its partition key after it about 16 s
+   for a million rows, which `SELECT count() FROM loom.shared FINAL` counts. The thread copy
+   prints a line per million rows, `SELECT count() FROM loom.conversation_threads` gives
+   their number, and with both stores on one host it copied 1,000,000 rows in 34 seconds; a
+   network between them slows it, and its first lines give the rate. A boot runs a step
+   still open, as after a `--target` migrate, before it is ready, and resumes one stopped by
+   its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. The step that copies the originals'
    catalog rows and upload records ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
-   namespace and original and one per uploader of each, at about 25,000 rows a second. A
-   router runs `loom router migrate` and starts on the new build before the cells ([the org
-   registry](#the-org-registry)). Then, before any process of a cell with
-   `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the new build's fingerprint of its
-   unchanged configuration, which no longer lists its end-user issuers: run the new build's
-   `loom cell update --cell <cell> --config <file>` with the cell's settings and a file of
-   `version: 1` alone ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules),
-   rule 254). Without it the cell's processes stay unready, their reason naming that
-   command. A platform end-user issuer's token for an org placed nowhere now goes to the
-   first cell, which places the org on itself, where a later cell that alone listed the
-   issuer placed it before: set every platform end-user issuer on the first cell too, with
-   the value the other cells have, before its processes start, or such an org's first
-   sign-in answers 401. If the first boot fails or stalls, never start the old build to take
-   the new one out, as step 3 of the upgrade procedure does on a rolling upgrade: the old
-   build would serve on a partly migrated schema. Stop the new build as rollback step 2
-   does, then start it again once the cause is fixed, or roll back (below).
+   namespace and original and one per uploader of each, at about 25,000 rows a second. The
+   steps that copy the document sources' registry, their push setups and the mirrors
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
+   row per source name, push setup and mirror, and the steps of rule 460 write one row per
+   pending retirement and one per exclusion list. A router runs `loom router migrate` and
+   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
+   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
+   new build's fingerprint of its unchanged configuration, which no longer lists its
+   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
+   with the cell's settings and a file of `version: 1` alone ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it the
+   cell's processes stay unready, their reason naming that command. A platform end-user
+   issuer's token for an org placed nowhere now goes to the first cell, which places the org
+   on itself, where a later cell that alone listed the issuer placed it before: set every
+   platform end-user issuer on the first cell too, with the value the other cells have,
+   before its processes start, or such an org's first sign-in answers 401. If the first boot
+   fails or stalls, never start the old build to take the new one out, as step 3 of the
+   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
+   migrated schema. Stop the new build as rollback step 2 does, then start it again once the
+   cause is fixed, or roll back (below). Under the Postgres authority the first boot also
+   copies the live tasks into Postgres before any process serves (the one-time step
+   `tasks_copied`): the processes booting together share the copy, an inbox at a time and an
+   inbox of more than a million row versions in 16 parts. In a local test one process copied
+   about 15,000 tasks a second and four together about 35,000. Count the tasks while the old
+   build serves:
+
+   ```sql
+   SELECT count() FROM loom.tasks FINAL WHERE is_deleted = 0
+   ```
+
+   Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
+   so the startup budget covers the copy at the rate of one process.
+
+   Until the one-time steps that copy the service-account tokens, bots and token
+   revocations have passed, a command that reads or writes them refuses and names
+   `loom migrate`, rather than miss a row not yet copied.
+
+   The largest copy is usually the live session refresh grants of `loom.oauth_state`. Count
+   them on ClickHouse before the stop to size the startup budget:
+
+   ```sql
+   SELECT count() FROM loom.oauth_state FINAL
+   WHERE record_type = 'session_refresh' AND expires_at > toUnixTimestamp(now())
+   ```
+
+   The copy reads them 5,000 a page and checks each page landed in Postgres: 400,000 took 24
+   seconds, about a minute a million, on one RAM-backed Postgres and ClickHouse, so allow
+   several times that on disks under load. Once Postgres holds them the boot drops their
+   ClickHouse partition, so they are not left there.
+
+   The one-time step that copies the repository registry into Postgres
+   (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
+   fetch tokens, which only step 5's ClickHouse backup holds afterwards.
 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
-   the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and
-   `loom signing-key record-root` refuse until the first boot, or `loom migrate`, has copied
-   the signing keys, so a publish run before that fails. Publish a root change with a later
-   upgrade, once the new build serves
-   ([the root secret](./deployment.md#identity-and-authentication)).
+   the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) refuses
+   until the first boot, or `loom migrate`, has copied the signing keys and the sessions'
+   refresh grants, and `loom signing-key record-root` until it has copied the signing keys,
+   so a publish run before that fails. Publish a root change with a later upgrade, once the
+   new build serves ([the root secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's

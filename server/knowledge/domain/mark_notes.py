@@ -26,7 +26,7 @@ from server.core.invisible_chars import json_literal
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
-from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.document_links import UNVERIFIED
 from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
@@ -743,6 +743,17 @@ REFUSALS: dict[str, str] = {
     # cannot write, malformed, the document itself or named twice (422); `{field}` is the
     # entry's field path. One text for every case.
     "replaces_unknown": "Not written: {field} names no document you can write.",
+    # A `derived_from` list longer than knowledge_derived_from_max (422); `{field}` is the
+    # list's path (`derived_from`, `entries[2].derived_from`).
+    "derived_from_limit": (
+        "Not written: {field} names {n} sources; a write may name at most {max} "
+        "(setting knowledge_derived_from_max)."
+    ),
+    # A `replaces` list longer than knowledge_replaces_max (422); `{field}` as above.
+    "replaces_limit": (
+        "Not written: {field} names {n} documents; a write may replace at most {max} "
+        "(setting knowledge_replaces_max)."
+    ),
     # A built-from confirm whose `seen_source` is not the source's live revision (or its
     # last one, deleted); nothing of the call was written.
     "confirm_source_moved_on": (
@@ -833,7 +844,7 @@ REFUSALS: dict[str, str] = {
     "review_required": (
         "{op} refused: agent changes to published documents in {ns} need a person's review; "
         "only text edits can be held as drafts. Leave it and tell the user; a person can do "
-        "it in the Library. Don't do it yourself another way."
+        "it on the Documents page. Don't do it yourself another way."
     ),
     # An agent token, or any call not over HTTP, setting protection or protected prefixes
     # (403).
@@ -845,7 +856,7 @@ REFUSALS: dict[str, str] = {
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
-        "do it in the Library. Don't do it yourself another way."
+        "do it on the Documents page. Don't do it yourself another way."
     ),
     # A publish whose approved_sha256 is not the hash of the draft's title and text (409).
     "approved_sha256": (
@@ -877,20 +888,20 @@ REFUSALS: dict[str, str] = {
         "{ns}'s review settings changed while this write was prepared; nothing was written. "
         "Send it again."
     ),
-    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it in the
-    # Library.
+    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it on the
+    # Documents page.
     "draft_stored": (
         "Held as a draft for review; readers still get revision {revision}. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     # `draft_stored` of a new document's draft, with nothing live at its address.
     "draft_stored_new": (
         "Held as a draft for review; readers find no document at {uri} yet. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     "draft_stored_replaces": " Publishing creates {uri} and marks {old_uri} replaced.",
     "draft_stored_source": " The next sync overwrites a published edit; fix it in {source_name}.",
@@ -1083,10 +1094,13 @@ def replaced_line(replacer: ServedReplacer) -> str:
     return TEMPLATES["replaced.readable"].format(named=named)
 
 
-def link_warning_text(w: LinkWarning) -> str:
-    """Why a frontmatter replaces entry was stored but not linked, in one sentence."""
+def link_warning_text(w: LinkWarning, *, replaces_max: int) -> str:
+    """Why a frontmatter replaces entry was stored but not linked, in one sentence. A
+    `limit_exceeded` warning names `replaces_max`, the setting as it is now, which may
+    differ from the one in force when the warning was stored; its `detail` keeps the
+    count it was raised on."""
     if w.code == "limit_exceeded":
-        return TEMPLATES["link_warning.limit_exceeded"].format(max=REPLACES_MAX)
+        return TEMPLATES["link_warning.limit_exceeded"].format(max=replaces_max)
     if w.code == "replaces_unknown" and w.detail == UNVERIFIED:
         return TEMPLATES["link_warning.replaces_unverified"].format(key=w.key, declared=w.declared)
     return TEMPLATES[f"link_warning.{w.code}"].format(

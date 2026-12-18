@@ -636,6 +636,7 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.conversation_embeddings",
+        "loom.conversation_states",  # counted under the Postgres authority alone
         "loom.document_rules",  # configuration its step deletes, uncounted (STEP_ONLY_TABLES)
         "loom.embedding_cache",  # deleted org-wide, uncounted: traffic refills it
         "loom.erasure_hold_waits",  # held addresses an erasure skipped (STEP_ONLY_TABLES)
@@ -2108,13 +2109,13 @@ async def test_erasure_export_cuts_an_erasure_failure_written_before_the_upgrade
     failed = {"erasure_id": "e1", "error": f"memory.tombstone: ValueError: {_DRIVER_TEXT}"}
     other = {"key": "k", "note": _DRIVER_TEXT}
 
-    async def _rows(org, namespace, *, limit, shown) -> list[dict[str, Any]]:
+    async def _rows(org, namespaces, *, limit, shown) -> list[dict[str, Any]]:
         return [
             {"event_type": "erasure.failed", "subject": json.dumps(failed)},
             {"event_type": "memory.set", "subject": json.dumps(other)},
         ]
 
-    monkeypatch.setattr(erasure_exports, "export_audit_namespace", _rows)
+    monkeypatch.setattr(erasure_exports, "export_audit_namespaces", _rows)
     rows, _n, _more = await handlers._export_audit_log(
         "o", "namespace", "ns", limit=10, shown=erasure_exports._EVERY
     )

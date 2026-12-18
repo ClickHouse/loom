@@ -12,11 +12,11 @@ import contextlib
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
-from loom._address import op_path, server_shown
+from loom._address import op_path
 from loom._logging import logger
 from loom.account import AccountClient
 from loom.assistant import AssistantClient
@@ -31,29 +31,21 @@ from loom.conflicts import ConflictsClient
 from loom.context import ContextClient
 from loom.conversations import ConversationsClient
 from loom.cost import CostClient
-from loom.credentials import (
-    DEFAULT_SERVER,
-    StoredLogin,
-    login_command,
-    same_server,
-    signed_in_server,
-    stored_login,
-)
 from loom.decision import DecisionClient
 from loom.deployment import DeploymentClient
 from loom.erasure import ErasureClient
-from loom.errors import AuthInvalid
 from loom.facts import FactsClient
 from loom.grants import GrantsClient
 from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
-from loom.machine import MachineLogin, machine_login
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
 from loom.policy import PolicyClient
 from loom.procedure import ProcedureClient
 from loom.profile import ProfileClient
+from loom.publication import Publication
+from loom.publication import published_only as _published_only
 from loom.questions import QuestionsClient
 from loom.retry import RetryPolicy
 from loom.run import AmbientRun, RunClient, current_run_id, stamp_write
@@ -62,10 +54,12 @@ from loom.session_protection import SessionProtection
 from loom.tasks import TasksClient
 from loom.tools import AgentTools
 from loom.tracker import TrackerClient
-from loom.transport import CallResult, Transport, checked_base_url, first_key, token_from_file
+from loom.transport import CallResult, Transport, resolve_credential
 from loom.working_memory import WorkingMemoryClient
 
 ANONYMOUS_AGENTS = frozenset({"", "-", "*"})
+
+_H = TypeVar("_H")
 
 
 def default_agent_name(agent: str | None) -> str:
@@ -78,46 +72,6 @@ def default_agent_name(agent: str | None) -> str:
     script = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else ""
     script = script.rsplit(".", 1)[0] if script.endswith(".py") else script
     return f"sdk-python:{script or 'bot'}"
-
-
-def _credentials(
-    base_url: str | None, api_key: str | None, profile: str | None
-) -> tuple[str, str | None, StoredLogin | MachineLogin | None]:
-    """The server and credential to use. A `profile` named here is the
-    `loom login` session to use, on the server it signed in to; a `base_url`
-    given with a profile that holds a session is judged as the transport
-    judges it (`checked_base_url`) before it is compared with that server.
-    Otherwise the server is `base_url=`, else LOOM_BASE_URL, else localhost,
-    and the credential, first found wins: `api_key=`, LOOM_API_KEY, a bot's
-    LOOM_CLIENT_ID (loom.machine), the session of
-    LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
-    `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that
-    is empty or only whitespace counts as not given."""
-    if profile:
-        server = signed_in_server(profile)
-        if server is None:
-            raise AuthInvalid(
-                f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
-            )
-        if base_url:
-            # The comparison below reads no `user:password@`: the address is judged as
-            # given, not as the session's server.
-            checked_base_url(base_url)
-        if first_key(api_key) or (base_url and not same_server(base_url, server)):
-            raise ValueError(
-                f"profile {profile!r} is a session for {server_shown(server)}; "
-                "pass one or the other"
-            )
-        return server, None, StoredLogin(profile, server)
-    base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER
-    api_key = first_key(api_key, os.environ.get("LOOM_API_KEY"))
-    if api_key:
-        return base_url, api_key, None
-    bot = machine_login(base_url)
-    if bot is not None:
-        return base_url, None, bot
-    auth = stored_login(base_url)
-    return base_url, None if auth else token_from_file(), auth
 
 
 class Agent:
@@ -194,7 +148,7 @@ class Agent:
             )
         self.auto_run: bool = bool(auto_run)
 
-        base_url, api_key, auth = _credentials(base_url, api_key, profile)
+        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile)
 
         self.transport: Transport = Transport(
             base_url=base_url,
@@ -207,6 +161,7 @@ class Agent:
             auth=auth,
             session_protection=session_protection,
             declare_session_protection=declare_session_protection,
+            key_source=source,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
@@ -513,6 +468,26 @@ class Agent:
             carry_over=carry_over,
             extraction=extraction,
         )
+
+    def publication(
+        self,
+        publication_id: str,
+        *,
+        namespace: str | None = None,
+        marker_uri: str | None = None,
+        retry: RetryPolicy | dict[str, Any] | None = None,
+    ) -> Publication:
+        """A set of writes readers see whole or not at all, in `namespace` (by default
+        this Agent's): parts first, then a marker at `marker_uri` (by default
+        `publication/<id>`). See `Publication`."""
+        return Publication(
+            self, publication_id, namespace=namespace, marker_uri=marker_uri, retry=retry
+        )
+
+    async def published_only(self, hits: Sequence[_H], *, namespace: str | None = None) -> list[_H]:
+        """`hits` less each one tagged `publication:<id>` whose publication has no marker
+        or lists another revision of it: see `loom.publication.published_only`."""
+        return await _published_only(self, hits, namespace=namespace)
 
     def tools(
         self,

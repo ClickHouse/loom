@@ -484,6 +484,9 @@ async def test_originals_in_clickhouse_move_to_checked_objects(
         assert hashlib.sha256(body).hexdigest() == sha
         assert await _read(ch, org, ns, sha) == raw
     assert (await blobs.locate(org, ns, bad, ch=ch)) == blobs.Stored(11, "")
+    # One read answers as `locate` does for each: a moved original's switching row wins.
+    located = {sha: await blobs.locate(org, ns, sha, ch=ch) for sha in (big, small, bad, stray)}
+    assert await blobs.locate_many(org, ns, [*located, "0" * 64, "x"], ch=ch) == located
     # The uploader's record stays, so their erasure still finds the moved original.
     uploads = await ch.query_all(
         "SELECT toString(sha256) AS sha, user_id FROM loom.blob_uploads"

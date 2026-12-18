@@ -132,7 +132,13 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // A repository's admins are its maintainers, and it is named by its label.
   const name = isRepo ? (label ?? namespace) : namespace;
   const adminWord = isRepo ? "maintainer" : "admin";
-  const needsAdmin = manageLine(whoami, holdsDirectRow(rows, namespace), isRepo, name);
+  const needsAdmin = manageLine(
+    whoami,
+    holdsDirectRow(rows, namespace),
+    isRepo,
+    name,
+    rows?.find((r) => r.namespace === namespace)?.token_role,
+  );
 
   // Why the fields are locked. While the grants or whoami are unread (or the read failed),
   // say so, never a role the caller may well hold. On a restricted row, from what its gate
@@ -535,7 +541,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     <em>search wording</em> plus the memory text and conversation turns it sends to the model while
                     answering &mdash; which is what makes a bad recall diagnosable afterwards. When an operator of this
                     deployment turns on unanswered questions, questions several people asked that nothing answered are
-                    listed in the Library for this namespace's admins. Counts, cost, latency, recall and quality scores
+                    listed in Documents for this namespace's admins. Counts, cost, latency, recall and quality scores
                     are kept either way; those carry no text. Applies to this namespace only; takes effect within a
                     minute.
                   </p>

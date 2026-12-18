@@ -218,7 +218,7 @@ export function AddSourceToDestination({
       for (const c of last.current.created) {
         const empty = c.made && c.namespace !== addedTo.current && c.namespace !== adding.current;
         const left = empty ? last.current.byName.get(c.namespace) : undefined;
-        if (left) toast(`${distinctTitle(left, last.current.repeated)} stays in the Library, with no source.`, "info");
+        if (left) toast(`${distinctTitle(left, last.current.repeated)} stays in Documents, with no source.`, "info");
       }
     },
     [],

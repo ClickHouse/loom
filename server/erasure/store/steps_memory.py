@@ -22,7 +22,7 @@ from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
-from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
+from server.core.ch_params import chunks, chunks_multi, fits, pair_widths, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -205,15 +205,24 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = (
     "subject",
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
-# One UPDATE: the identity column, the memory_key column (kept '' when it was
-# '' so "no key" stays distinguishable from "a scrubbed key"), and the
-# identifier entries of the args map rewritten in place — the map keeps its
-# keys so `args['_sha256']` and the op-mix classifier (`kind`, `scope`, …)
-# still read; only the values that named the subject's rows are gone.
-EVENTS_SCRUB_MUTATION = (
-    f"UPDATE user_id = '{ERASED}', "
+# What a row pointed at: the memory_key column (kept '' when it was '' so "no key"
+# stays distinguishable from "a scrubbed key"), and the identifier entries of the
+# args map rewritten in place — the map keeps its keys so `args['_sha256']` and the
+# op-mix classifier (`kind`, `scope`, …) still read; only the values that named the
+# subject's rows are gone.
+_EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}), '{ERASED}', v)), args)"
+)
+# One UPDATE: the identity column and what the row pointed at.
+EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
+# The user erasure's: a call answered to the user keeps its caller's `user_id` and
+# `subject`, so erasing one user never rewrites another's identity.
+_USER_EVENTS_SCRUB = (
+    f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
+    f"'{ERASED}', user_id), {_EVENT_REFS_SCRUB}, "
+    f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
+    f"audience = if(audience = {{p:String}}, '{ERASED}', audience)"
 )
 
 
@@ -226,18 +235,23 @@ async def scrub_events_by_user(
     """Replace user_id with '<erased>' on both physical event streams, and the
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
-    names them (`user:<user_id>`) too. Preserves aggregate cost rollups;
-    removes the identity and what it pointed at. Then the user's rows of the hourly
-    spend rollup (`_delete_user_spend`), which hold the user_id in their sort key."""
+    names them (`user:<user_id>`) too. A call another caller made and answered to them
+    loses the `audience` that names them and what it pointed at, since what it read was
+    read for them, and keeps its caller's `user_id` and `subject`. Preserves aggregate
+    cost rollups; removes the identity and what it pointed at. Then the user's rows of
+    the hourly spend rollup (`_delete_user_spend`), which hold the user_id in their sort
+    key."""
     ch = ch or _default_client()
-    where = "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String})"
+    where = (
+        "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
+        "OR audience = {p:String})"
+    )
     total = 0
     for table in ("loom.agent_events", "loom.agent_events_private"):
         total += await count_then_mutate(
             table,
             count_where=where,
-            mutation=EVENTS_SCRUB_MUTATION
-            + f", subject = if(subject = {{p:String}}, '{ERASED}', subject)",
+            mutation=_USER_EVENTS_SCRUB,
             mutation_where=where,
             params={"org": org, "uid": user_id, "p": "user:" + user_id},
             final=False,
@@ -317,9 +331,55 @@ _PROMOTED_FROM = f"({PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
 
 
 async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dict[str, Any]]:
-    """The bound values of `_PROMOTED_FROM`, a slice of the summaries at a time."""
+    """The bound values of `_PROMOTED_FROM`, a slice of the summaries at a time: those
+    ClickHouse holds and, under Postgres, those the saga's Postgres pages deleted, which
+    ClickHouse may never have received (`_shared_erased`)."""
     summaries = (await user_summary_rows(org, user_id, ch=ch)).sources
+    if listed := (await _shared_erased(org))[1]:
+        summaries = sorted({*summaries, *listed})
     return [{"uid": user_id, "sources": part} for part in slices_or_one_empty(summaries)]
+
+
+async def _shared_erased(org: str) -> tuple[list[tuple[str, str, int]], list[str]]:
+    """Under Postgres, the shared heads the running saga's Postgres pages removed, as
+    (namespace, memory_key, version), and the entries of the summaries they deleted
+    (`erasure_ledger.shared_erased`); nothing under ClickHouse or outside a saga."""
+    from server.core import pg
+    from server.erasure.store import mutations, pg_ledger
+
+    saga, _ = mutations.current_saga()
+    if not pg.enabled() or not saga:
+        return [], []
+    return await pg_ledger.shared_erased(org, saga)
+
+
+# The listed keys of one namespace at or below their removed head's version.
+_LISTED_KEYS = (
+    "namespace = {ns:String} AND memory_key IN {keys:Array(String)} AND version <= "
+    "transform(memory_key, {keys:Array(String)}, {versions:Array(UInt64)}, toUInt64(0))"
+)
+
+
+async def _delete_listed(table: str, org: str, *, scope_where: str = "", ch: _CHClient) -> int:
+    """Under Postgres, the rows of `table` of each shared head the saga's pages removed at
+    or below the head's version: one statement for each namespace's keys that fit one bound
+    field. The projection then matches the gone head instead of serving an older version of
+    another source."""
+    by_ns: dict[str, dict[str, int]] = {}
+    for ns, key, version in (await _shared_erased(org))[0]:
+        by_ns.setdefault(ns, {})[key] = max(version, by_ns.get(ns, {}).get(key, 0))
+    total = 0
+    for ns, pins in sorted(by_ns.items()):
+        pairs = sorted(pins.items())
+        for part in chunks_multi(pairs, widths=pair_widths):
+            total += await delete_scoped(
+                table,
+                org=org,
+                scope_where=scope_where + _LISTED_KEYS,
+                params={"ns": ns, "keys": [k for k, _ in part], "versions": [v for _, v in part]},
+                ch=ch,
+            )
+    return total
 
 
 async def delete_shared_by_user(
@@ -352,6 +412,8 @@ async def delete_shared_by_user(
             tombstoned_by=tombstoned_by,
             ch=ch,
         )
+    if tombstoned_by is None:
+        total += await _delete_listed("loom.shared", org, ch=ch)
     return total
 
 
@@ -422,6 +484,10 @@ async def delete_shared_embeddings_by_user(
             params={"keys": part},
             tombstoned_by=tombstoned_by,
             ch=ch,
+        )
+    if tombstoned_by is None:
+        total += await _delete_listed(
+            "loom.memory_embeddings", org, scope_where="scope = 'shared' AND ", ch=ch
         )
     return total
 

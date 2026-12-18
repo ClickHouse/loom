@@ -131,6 +131,18 @@ def test_descendants_follow_children_down() -> None:
     assert tree.height("a") == 2 and tree.height("c") == 0
 
 
+def test_below_lists_the_collections_inside_level_by_level() -> None:
+    """Fails when a collection deeper down comes before a shallower one, a level is not in
+    name order, or the walk goes past MAX_DEPTH levels or round a cycle."""
+    tree = _tree(top="", z="top", a="top", deep="a", other="", loop="loop2", loop2="loop")
+    assert tree.below("top") == ["a", "z", "deep"]
+    assert tree.below("deep") == [] and tree.below("absent") == []
+    assert tree.below("loop") == ["loop2"]
+    names = [f"c{i:02}" for i in range(12)]
+    chain = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)})
+    assert chain.below("c00") == names[1 : sharing.MAX_DEPTH + 1]
+
+
 def test_a_collection_cannot_move_under_itself() -> None:
     tree = _tree(a="", b="a", c="b")
     with pytest.raises(Exception, match="cannot hold itself"):
@@ -273,7 +285,10 @@ def test_a_refusal_points_at_the_library_and_confirms_nothing(
         messages.append(str(refused.value).replace(name, "<name>"))
     assert "a grant of at least viewer" in messages[0]
     # No tool route: the gate knows no transport (an assistant connection has no loom_op).
-    assert "collection.list (or the dashboard's Library) lists the ones you can read" in messages[0]
+    assert (
+        "collection.list (or the dashboard's Documents page) lists the ones you can read"
+        in messages[0]
+    )
     assert messages[0] == messages[1], "an existing and a missing collection read the same"
     # It names a collection, from the reserved prefix alone, never a namespace.
     assert messages[0].startswith(
@@ -556,6 +571,29 @@ def test_a_trusted_caller_cannot_become_a_grant_principal(monkeypatch: pytest.Mo
         with pytest.raises(PermissionError):
             gateway.effective_auth(proxy, header)
     assert gateway.effective_auth(proxy, "bob@acme.io").subject == "bob@acme.io"
+
+
+def test_a_trusted_caller_cannot_act_for_the_sentinel_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a trusted caller that names `-` is acted for under it, or served as
+    itself: `-` stands for no caller, so the header is refused with the subject rule's
+    reason. A name that only holds a hyphen is acted for, and a blank header names no one."""
+    from server.core.principals import RESERVED_SUBJECT
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "trusted_callers", "sa:proxy")
+    proxy = _person(subject="sa:proxy", namespaces=("*",), roles=(Role.WRITER,))
+    for header in ("-", " - "):
+        with pytest.raises(PermissionError, match="which stands for no caller$"):
+            gateway.effective_auth(proxy, header)
+    for header in ("--", "a-b"):
+        acted = gateway.effective_auth(proxy, header)
+        assert (acted.subject, acted.impersonated_by) == (header, "sa:proxy")
+    assert gateway.effective_auth(proxy, "  ") is proxy
+    with pytest.raises(PermissionError) as principal:
+        gateway.effective_auth(proxy, "user:u-1")
+    assert str(principal.value).endswith(RESERVED_SUBJECT)
 
 
 def test_an_end_user_gets_no_directory_self_service() -> None:
@@ -1389,7 +1427,13 @@ def test_an_end_user_s_search_reads_its_namespace_unless_it_asks_for_more(
         async def embed(self, text: str) -> list[float]:
             return [0.0]
 
+    async def _collection(org: str, namespace: str) -> Any:
+        scopes.append("this")
+        raise _Read
+
     monkeypatch.setattr(knowledge_search, "namespaces_to_search", _namespaces)
+    # A collection's search under `this` reads the collections inside it too.
+    monkeypatch.setattr(knowledge_search, "_collection_and_inside", _collection)
     monkeypatch.setattr(knowledge_search, "get_embedder", _Embedder)
     scope = {} if asked is None else {"namespace_scope": asked}
     query = KnowledgeSearchInput(org=ORG, namespace="col-team", query="q", **scope)
@@ -1510,7 +1554,7 @@ def test_a_scoped_token_creates_a_collection_only_by_a_name_its_map_writes(
         with (
             pytest.raises(_PastTheToken)
             if creates
-            else pytest.raises(AuthInsufficientError, match=f"may not write {ORG}/col-x: {bound}")
+            else pytest.raises(AuthInsufficientError, match=f"may not write '{ORG}/col-x': {bound}")
         ):
             asyncio.run(named)
         if not creates:

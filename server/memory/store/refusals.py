@@ -144,7 +144,11 @@ def _row_scopes(row: Mapping[str, Any]) -> tuple[str, str, str]:
 def fence_slots(rows: Sequence[Mapping[str, Any]]) -> list[leases.SlotGroup]:
     """A publication's refusal fence: one stripe of each scope its rows are in, any free
     one, while no deletion holds the scope's gate. Its row count does not matter: a
-    deletion takes every stripe of its scope, so any one excludes it."""
+    deletion takes every stripe of its scope, so any one excludes it. ClickHouse-only:
+    under Postgres the erasure's refusal step drains no fence, so a send that takes one
+    raises here, before any lock or insert."""
+    if pg.enabled():
+        raise RuntimeError("under Postgres no send takes a refusal fence")
     scopes = {scope for row in rows for scope in _row_scopes(row)}
     return [_group(scope) for scope in sorted(scopes)]
 
@@ -234,10 +238,32 @@ async def _refuse_unchecked_publication(
     )
 
 
+@dataclass(frozen=True)
+class Publication:
+    """What `source_publication` holds while its block runs: `mark` tells its fence that a
+    send is in flight (ClickHouse-only), and `conn` is the Postgres transaction its block
+    commits in, None on ClickHouse."""
+
+    mark: Callable[[bool], None]
+    conn: Any = None
+
+
+def _no_send(_in_flight: bool) -> None:
+    """A Postgres-mode publication's mark: its block sends nothing before the commit."""
+
+
 @asynccontextmanager
 async def source_publication(
     ch: _CHClient, source: Any, target_key: str, *, refusal_users: set[str] | None = None
-) -> AsyncIterator[Callable[[bool], None]]:
+) -> AsyncIterator[Publication]:
+    """A publication of `source` under the shared key `target_key`, admitted while the
+    source is still the approved live head and no refusal or erasure holds its content.
+
+    On ClickHouse the block sends its inserts under the refusal fence and the source key's
+    write fence. Under Postgres it takes no fence: it runs in the Postgres transaction that
+    locked the source head under the refusal locks (`Publication.conn`), writes the shared
+    head and its job there, and sends after the commit, under the job's lease
+    (`pg_shared.commit`)."""
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
     from server.memory.store.reads import memory_rows_by_identity_keys
@@ -257,11 +283,17 @@ async def source_publication(
     await _refuse_unchecked_publication(ch, source, target_key, key)
     # On ClickHouse every value writer of the source key holds its `memory_insert/` fence,
     # so holding it too keeps a relabel out between the head check below and the shared
-    # send. Under Postgres the locked head read orders the two, and writers take no such
-    # fence there.
-    key_fence = [] if pg.enabled() else [lease_name(key)]
-    async with lease_writes.fenced_many(
-        key_fence, slots=fence_slots([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+    # send. Under Postgres the locked head read orders the two, and the block sends
+    # nothing before its commit, so it takes no fence.
+    async with (
+        nullcontext(_no_send)
+        if pg.enabled()
+        else lease_writes.fenced_many(
+            [lease_name(key)],
+            slots=fence_slots([row]),
+            ch=_lease_client(ch),
+            wait_s=_admission_wait_s(),
+        )
     ) as mark:
         async with AsyncExitStack() as stack:
             conn = None
@@ -301,29 +333,44 @@ async def source_publication(
                 (source.org, source.namespace, target_key, sha256_value(source.value))
             )
             try:
-                yield mark
+                yield Publication(mark, conn)
             finally:
                 _shared_permit.reset(token)
 
 
-@asynccontextmanager
-async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncIterator[bool]:
-    """A delayed shared tombstone cannot restore bytes removed by erasure."""
+def _retirement_sources(
+    row: Mapping[str, Any],
+) -> tuple[set[str] | None, dict[str, Any], list[dict[str, Any]]]:
+    """A shared row's provable source users, the policy row of its value, and that row under
+    each source user (under '-' with no proof): what a retirement checks."""
     from server.memory.domain.promotion_source import promotion_users
 
     users = promotion_users(list(row.get("promoted_from") or []), row["org"], row["namespace"])
     base = content_policy_row(row, served_row_value(row))
     sources = [{**base, "user_id": user or "-"} for user in sorted(users)] if users else [base]
-    async with (
-        lease_writes.fenced_many(
-            [], slots=fence_slots([base]), ch=_lease_client(ch), wait_s=_admission_wait_s()
-        ) as mark,
-        AsyncExitStack() as stack,
-    ):
-        conn = await stack.enter_async_context(pg.transaction()) if pg.enabled() else None
-        if conn is not None:
-            await lock_postgres(conn, [base])
-        erased = await _shared_values_refused(ch, conn, sources)
+    return users, base, sources
+
+
+async def retirement_keeps_value(conn: Any, row: Mapping[str, Any]) -> bool:
+    """Under Postgres, in a demote's transaction, which holds the namespace's refusal locks
+    and the key's head: whether the tombstone of `row`, the live head, may keep its value,
+    as `shared_retirement` decides: its `promoted_from` names provable users and no erasure
+    refuses a source's value."""
+    users, _, sources = _retirement_sources(row)
+    return bool(users) and not await _shared_values_refused(ch=None, conn=conn, sources=sources)
+
+
+@asynccontextmanager
+async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncIterator[bool]:
+    """A delayed shared tombstone cannot restore bytes removed by erasure. ClickHouse-only:
+    under Postgres a demote decides in its own transaction (`retirement_keeps_value`)."""
+    if pg.enabled():
+        raise RuntimeError("under Postgres a shared tombstone is committed through its head")
+    users, base, sources = _retirement_sources(row)
+    async with lease_writes.fenced_many(
+        [], slots=fence_slots([base]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+    ) as mark:
+        erased = await _shared_values_refused(ch, None, sources)
         from server.memory.store.shared import fetch_shared
 
         head = await fetch_shared(
@@ -360,19 +407,25 @@ async def _delete_old_shared(ch: _CHClient, row: Mapping[str, Any]) -> None:
 
 
 async def _shared_values_refused(
-    ch: _CHClient, conn: Any, sources: Sequence[Mapping[str, Any]], *, erasure_only: bool = True
+    ch: _CHClient | None,
+    conn: Any,
+    sources: Sequence[Mapping[str, Any]],
+    *,
+    erasure_only: bool = True,
 ) -> bool:
+    """Whether an erasure (any refusal without `erasure_only`) refuses the value of
+    `sources`: read on `conn` when given, else on ClickHouse through `ch`."""
     refused = False
     inspected = [refusals.inspect(value) for value in _readings(sources[0])]
     keys = {(str(row["org"]), str(row["namespace"]), str(row["user_id"])) for row in sources}
     with sequential_reads():
         for key in sorted(keys):
             set_query_tag("memory.shared_consent")
-            refused |= (
-                await _matches_postgres(conn, key, inspected, erasure_only=erasure_only)
-                if conn is not None
-                else await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only)
-            )
+            if conn is not None:
+                refused |= await _matches_postgres(conn, key, inspected, erasure_only=erasure_only)
+            else:
+                assert ch is not None  # a ClickHouse read is passed its client
+                refused |= await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only)
     return refused
 
 
@@ -1665,8 +1718,9 @@ async def publication(
     one no memory delivery publishes) takes no fence either: it commits a content delivery
     row before its checked transaction, sends under that row's lease, and deletes the row
     as the transaction's last statement (`content_deliveries.sending`); an erasure waits
-    until the row is gone. Every other sender, and every sender under ClickHouse alone,
-    holds the fence through its send. The three modes share the one body below."""
+    until the row is gone. Any other send raises under Postgres (`fence_slots`). Under
+    ClickHouse alone every sender holds the fence through its send. The three modes share
+    the one body below."""
     if delivered and content:
         raise ValueError("a send is a delivery's or a content send, not both")
     unfenced = delivered and pg.enabled()

@@ -438,6 +438,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
     monkeypatch.setattr(curation, "_live_link_inputs", empty)
     monkeypatch.setattr(curation.webhooks, "announce", zero)
     monkeypatch.setattr("server.memory.app.definition_review.redact_candidates", none)
+    monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", zero)
     monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
 
     entry = {"org": "acme", "memory_id": _MEMORY, "version": 10, "redaction_reason": "pii|ops"}

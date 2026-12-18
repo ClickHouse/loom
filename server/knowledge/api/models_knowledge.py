@@ -60,7 +60,6 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
-from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
@@ -82,6 +81,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
+from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 # ============================================================
 # Models
@@ -154,19 +154,20 @@ class KnowledgeAddInput(BaseModel):
     # numbered: write it once without the field, which numbers it. None (the default)
     # writes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
-    # Built from: up to 50 source documents and the revision of each this text was made
-    # from; the page is marked when one changes or is deleted. Sending it replaces the
-    # stored list and stores the text as `derived` ([] as the writer's class); omitting it
-    # keeps the list. Sent with the text and class the document already holds, nothing is
-    # stored (`unchanged`) and the list still applies: naming a source's live revision
-    # clears its mark (a rebuild). Without expected_revision, a rebuild whose document
-    # another write changed in the meantime answers 409; send it again.
-    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
-    # Documents this one replaces (supersession, renames): up to 10 addresses in this
-    # namespace, or knowledge:<namespace>/<source_uri> in another you can write. Their open
-    # marks close and readers see this document as their replacement. Sending it replaces
-    # the list the field declared; omitting it keeps it.
-    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # Built from: up to knowledge_derived_from_max (50 by default) source documents and the
+    # revision of each this text was made from; the page is marked when one changes or is
+    # deleted. Sending it replaces the stored list and stores the text as `derived` ([] as
+    # the writer's class); omitting it keeps the list. Sent with the text and class the
+    # document already holds, nothing is stored (`unchanged`) and the list still applies:
+    # naming a source's live revision clears its mark (a rebuild). Without
+    # expected_revision, a rebuild whose document another write changed in the meantime
+    # answers 409; send it again.
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
+    # Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10
+    # by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in
+    # another you can write. Their open marks close and readers see this document as their
+    # replacement. Sending it replaces the list the field declared; omitting it keeps it.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_CEILING)
     # Decisions this document rests on, merged into the decisions: list of its frontmatter
     # (each once, comments kept): decision:<16 hex> (this namespace),
     # <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally
@@ -545,9 +546,11 @@ class KnowledgeSearchInput(BaseModel):
     until: AwareDatetime | None = None
     # At most this many hits are returned (1-100).
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
-    # "this" → input.namespace only; "all_mine" → also the caller's own
-    # namespaces, up to `knowledge_search_max_namespaces`. Ignored when
-    # `namespaces` names the set; unset for an end-user token means "this".
+    # "this" → input.namespace only, and for a collection the collections inside it the
+    # caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the
+    # collection alone); "all_mine" → also the caller's own namespaces, up to the same
+    # cap. Ignored when `namespaces` names the set; unset for an end-user token means
+    # "this".
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
     # Search `namespace` and exactly these (an agent's collection, `@me`)
     # instead of a fan-out; each must be one the caller may read, else the call
@@ -751,8 +754,9 @@ class KnowledgeSearchOutput(BaseModel):
     reranked_by: str = ""
     # Embedding model the query was embedded with; only chunks of this model are searched.
     embedding_model: str
-    # Namespaces of the caller an all_mine search did not read because it stops
-    # at `knowledge_search_max_namespaces`; address one by name to search it.
+    # Namespaces of the caller an all_mine search, or the collections inside a collection
+    # a "this" search, did not read because it stops at `knowledge_search_max_namespaces`;
+    # address one by name to search it.
     namespaces_skipped: list[str] = Field(default_factory=list)
     # Candidates left out as not served: under the Postgres authority an older version
     # being retired, a deleted document or a write not committed; under the ClickHouse
@@ -835,9 +839,9 @@ class _KnowledgeBulkEntry(BaseModel):
     # `outcomes` entry, and the other entries are written.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
     # As `knowledge.add`'s, for this entry.
-    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
     # As `knowledge.add`'s, for this entry.
-    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_CEILING)
     # As `knowledge.add`'s: what this entry changes and why.
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
@@ -1509,7 +1513,7 @@ class KnowledgeListInput(BaseModel):
     # every field. `namespace` and `source_uri` always ride, and so do the
     # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
     # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list. The Library page names the
+    # `steward`, `responsible`) unless null or an empty list. The Documents page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
@@ -1545,7 +1549,7 @@ class KnowledgeListInput(BaseModel):
     # Default off.
     mine: bool = False
     # Only documents holding text their original hid (white text, hidden runs, invisible PDF
-    # text): the Library's Holds hidden text. Not with `delimiter`. Default off.
+    # text): the Documents page's Holds hidden text. Not with `delimiter`. Default off.
     holds_hidden_text: bool = False
     # Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden
     # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.
@@ -1896,7 +1900,7 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     auto_anchors: bool | None = None
     # Set the documents this one replaces without changing its text (the forms and limit
     # of knowledge.upsert's `replaces`); None leaves them unchanged.
-    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_CEILING)
     # False keeps this document out of the content checks (near-duplicate sections, size
     # budgets) across writes, mirror passes and syncs; true puts it back; None leaves it.
     check: bool | None = None

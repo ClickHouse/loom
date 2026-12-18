@@ -206,3 +206,74 @@ The reference extractor lifts hidden text out of the block it was in into a `par
 it, so the block before it holds what the file shows, and gives it an `attrs.hidden_text` of its `reason` and `place`.
 It never writes such a block as a `heading`, whose title would reach the section path of every block under it. How it
 decides is in [document extraction](../architecture/document-extraction.md#hidden-text).
+
+## The transcriber
+
+The reference extractor started with `LOOM_EXTRACTOR_STT=on` (the image target `stt`) is a transcriber: it serves the
+same endpoints for the formats `audio` and `video` alone, and turns speech into a transcript with speakers and word
+times. The Loom server routes only the formats listed under [configuring the server](#configuring-the-server), so it
+reads no format from a transcriber's capabilities. How the transcriber runs a job is in
+[document extraction](../architecture/document-extraction.md#the-transcriber).
+
+Each format in its capabilities carries a `media` block of what its transcripts hold:
+
+```json
+{
+  "format": "audio",
+  "options": ["language", "diarize", "max_media_seconds", "deadline_factor"],
+  "media": {
+    "speakers": true,
+    "word_times": true,
+    "word_confidence": true,
+    "languages": ["en", "de", "fr"],
+    "max_media_seconds": 7200,
+    "backend": "local",
+    "model": "transducer-0.6b-int8",
+    "profile": "cpu"
+  }
+}
+```
+
+| Field               | Meaning                                                                    |
+| ------------------- | -------------------------------------------------------------------------- |
+| `speakers`          | turns are labelled by speaker (`Speaker 1`, `Speaker 2`, ...)              |
+| `word_times`        | each word carries its start in seconds from the recording's start          |
+| `word_confidence`   | each word carries a confidence from 0 to 1                                 |
+| `languages`         | the languages it recognizes                                                |
+| `max_media_seconds` | the longest media it transcribes                                           |
+| `backend`, `model`  | where the recognition runs and the model it runs, both in `parser_version` |
+| `profile`           | the transcriber's profile, `cpu`                                           |
+
+`POST /v1/extract` takes the media in the body and these options in the query, each refused as `invalid_option` when it
+is out of its bound or the format does not list it:
+
+| Parameter           | Meaning                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------- |
+| `language`          | `auto` (the default) or one of `languages`                                                      |
+| `diarize`           | `true` or `false`; `true` by default when the format has `speakers`, refused when it has none   |
+| `max_media_seconds` | `1` to the format's `max_media_seconds`: longer media is refused as `too_long`                  |
+| `deadline_factor`   | `0.1` to `4.0`, `1` by default: the job's deadline is the media's length times this, plus 240 s |
+
+The artifact has no blocks. It carries the transcript in `transcript`, in the form of a
+[transcript upload](../guides/transcript-uploads.md) (`turns`, each with `speaker`, `start`, `end`, `text`,
+`confidence` and `words`, each word with `text`, `start` and `confidence`), and counts `coverage` in seconds: `total`
+and `extracted` are both the decoded length rounded up. `coverage.lost` names what the transcript cannot serve:
+
+| Lost              | When                                                                      |
+| ----------------- | ------------------------------------------------------------------------- |
+| `speakers`        | the call did not diarize, or the transcript holds fewer than two speakers |
+| `word_times`      | a word has no time                                                        |
+| `word_confidence` | no word is scored                                                         |
+| `visual`          | the media is a video: its pictures are never decoded                      |
+
+`attrs` holds `speech_seconds`, `speakers` and `repeats_dropped` (words dropped as a recognizer's repetition loop), and
+`options` the `language` and `diarize` the job ran with. Besides the codes above, a transcriber answers:
+
+| Status and code            | Meaning                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `422` `too_long`           | the media is longer than `max_media_seconds`                                         |
+| `422` `no_speech`          | the media holds no audio stream, or no speech was found in it                        |
+| `422` `unsupported_format` | the audio is in a codec it does not decode                                           |
+| `422` `resource_limit`     | decoding or the model reached its CPU or memory limit                                |
+| `429` `busy`               | every job slot is taken; `Retry-After` gives the seconds to wait before trying again |
+| `503` `timeout`            | the job ran past its deadline                                                        |

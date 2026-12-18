@@ -71,6 +71,7 @@ log = logging.getLogger(__name__)
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
 from server.memory.domain.memory_types import (  # noqa: E402
+    NOT_SEARCHABLE_ADVISORIES,
     is_embedded,
     is_searchable_type,
     judged_alone,
@@ -204,11 +205,6 @@ async def handle_memory_set(
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
         count_write(_WRITE_OUTCOME_UNMAPPED)
         raise
-    # A base64, double-encoded or over-cap value is stored as given (a value is a value) and
-    # the response says so once per shape, so the agent can fix its side.
-    advisories = value_shape_advisories(input.value, input.memory_type)
-    if advisories:
-        out.advisories = [*out.advisories, *advisories]
     if not out.noop:  # a merge or a dry run stores nothing
         scan_ceiling.flag_write(input.org, input.namespace)
     return out
@@ -286,8 +282,9 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
             _retype.reason,
         )
 
-    # Server-side non-searchable-type guard. episodic/profile carry NO embedding and never
-    # surface in memory.search — durable, recallable content written there (e.g. PR
+    # Server-side non-searchable-type guard. memory.search never returns episodic or
+    # profile rows (an episodic row has no embedding; a profile row's serves only
+    # profile.render and search.query) — durable, recallable content written there (e.g. PR
     # summaries stored as episodic) is invisible to recall. MCP strips these from the type
     # enum, but the SDK/HTTP path can still send them, so the guard belongs HERE,
     # server-side. Warn loudly (greppable + a telemetry counter) rather than reject, since a
@@ -295,8 +292,8 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
     if not is_searchable_type(resolved_memory_type):
         log.warning(
             "memory.set wrote a NON-SEARCHABLE memory_type=%r (org=%s ns=%s "
-            "key=%s): it gets no embedding and will NOT appear in "
-            "memory.search. Use 'semantic' for recallable memories.",
+            "key=%s): memory.search will NOT return it. Use 'semantic' for recallable "
+            "memories.",
             resolved_memory_type,
             input.org,
             input.namespace,
@@ -764,6 +761,12 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     version = next_version()
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
+    # A base64, double-encoded or over-cap value is stored as given (a value is a value), and
+    # so is a type memory.search leaves out: the answer says so once per line, a dry run
+    # included, by the type the classify hook resolved, so the agent can fix its side.
+    advice = value_shape_advisories(input.value, resolved_memory_type)
+    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
+        advice.append(unsearchable)
 
     _cfg_task, head = await _set_fetch_existing(input)
     existing = head if head is not None and head.tombstoned_at is None else None
@@ -775,6 +778,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # anything is embedded.
     _restated, _pin_refusal = _guard_existing_row(existing, input, retyped_from)
     if _pin_refusal is not None:
+        _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
 
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type)
@@ -805,6 +809,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         out._row = w.memory_row
     if review and _waits_for_review(out):
         out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
+    out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
         out.next = proposal_next_hint(input.namespace)
     return out

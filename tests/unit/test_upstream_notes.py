@@ -193,6 +193,25 @@ async def test_the_slice_scales_with_the_latency_multiplier(
     assert found[DEP].state == "changed" and degraded == []
 
 
+async def test_what_a_write_settles_is_read_past_the_slice(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the notes `memory.set_aside` answers it settled are read inside the read
+    path's slice, where one slow statement turns every row unknown and the answer lists
+    none."""
+    monkeypatch.setattr(upstream.settings, "latency_budget_multiplier", 1.0)
+    store.delay = upstream.SLICE_S * 2
+    slow = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert slow[DEP].state == "unknown"
+    degraded.clear()
+    found = await upstream.key_notes(
+        "o", NS, DEP.memory_key, scope=WHOLE_NAMESPACE, op="memory.set_aside"
+    )
+    [note] = found[DEP].notes
+    assert note.edge.to_key == "assumption/pg" and [c.kind for c in note.changes] == ["revised"]
+    assert degraded == []
+
+
 def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]:
     """The waits for a namespace's writes to reach ClickHouse; each runs `published`."""
     from server.memory.app.search import pg_validation
@@ -424,6 +443,49 @@ async def test_other_writers_rows_at_the_key_are_counted(store: Store) -> None:
     assert found[DEP].others == {("assumption/pg", "depends_on"): 1}
     entries, _ = upstream.change_entries(found[DEP], NS)
     assert entries[0].also_settles_other_writers == 1
+
+
+async def test_a_refuted_upstream_is_listed_with_its_cause(store: Store) -> None:
+    """Fails when a read merges no state change into the edge's note, or serves it without
+    its cause and its own reference time, or serves `cause` on a change that has none."""
+    store.edges = [
+        Edge("decisions/db", "assumption/pg", "depends_on", T0, author="eli", declared=T0)
+    ]
+    store.versions = [
+        ver("decisions/db", "dep", -10, "d1"),
+        ver("assumption/pg", "up", -20, "u1", memory_type="hypothesis"),
+        ver("assumption/pg", "up", 5, "u2", memory_type="hypothesis"),
+        ver(
+            "assumption/pg",
+            "up",
+            9,
+            "u2",
+            memory_type="hypothesis",
+            state="refuted",
+            state_cause="exp:latency-run",
+            actor="human:eli",
+        ),
+    ]
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    [note] = found[DEP].notes
+    assert [c.kind for c in note.changes] == ["revised", "refuted"]
+    entries, _ = upstream.change_entries(found[DEP], NS)
+    refuted, revised = (e.model_dump(mode="json") for e in entries)
+    assert refuted["change"] == "refuted" and refuted["changed_by"] == "human:eli"
+    assert refuted["cause"] == {
+        "kind": "experiment",
+        "experiment_key": "exp:latency-run",
+        "reason": None,
+        "note": "",
+    }
+    # Eli declared the edge after Dana's decision, so the refutation is compared with the
+    # epoch, and the revision with the edge's write.
+    assert refuted["since"] == "1970-01-01T00:00:00Z" and revised["since"] != refuted["since"]
+    assert "cause" not in revised
+    # One call settles the edge: it rides the newest change only.
+    assert refuted["keep_call"] is not None and revised["keep_call"] is None
+    flag = upstream.upstream_flag(found[DEP])
+    assert flag is not None and flag.change == "refuted"
 
 
 # --- search ------------------------------------------------------------------------------

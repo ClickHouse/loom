@@ -263,12 +263,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory into the namespace's shared layer, which "
-        "memory.search reads with scope=shared (the default private scope "
-        "already reads every agent's rows). Call on 'share this with the "
-        "team'. A definition: promote its namespace-wide "
-        "row (agent='-') with approved_sha256 set to the content_sha256 "
-        "memory.get served."
+        "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
+        "Call on 'share this with the team', not so another agent finds it: loom_search "
+        "already finds a private memory for every agent of the namespace. A definition: "
+        "promote its namespace-wide row (agent='-') with approved_sha256 set to the "
+        "content_sha256 memory.get served, "
+        "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
         "Revert a shared memory back to private. Call on 'unshare X' / 'make X private again'."
@@ -316,7 +316,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "any descriptive slug), optional `title`/`description`/`tags`. "
         "`expected_revision: 0` stores only when no document is live at `source_uri`. "
         "To attach the original binary file: tell the user to open the "
-        "Library page, find the row at the returned `source_uri`, and "
+        "Documents page, find the row at the returned `source_uri`, and "
         "click 'Attach file'."
     ),
     "knowledge.search": (
@@ -401,19 +401,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "erasure.request": (
         "Erase the rows about a user or namespace (the audit trail is kept). "
         "DESTRUCTIVE — only call on an explicit, unambiguous request to erase "
-        "a user's or namespace's data."
+        "a user's or namespace's data. Deprecated for scope_type speaker: a later minor "
+        "release refuses that scope over MCP (its other scopes stay), and a person confirms "
+        "that erasure on the dashboard's Erasures tab or with `loom erasure speaker erase`."
     ),
     "erasure.export": (
-        "Export the rows about a user or namespace, each section capped at `section_limit`."
+        "Export the rows about a user, a namespace or a list of namespaces, each section "
+        "capped at `section_limit`."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (
-        "Create a shared memory workspace within an org; caller (a "
-        "delegated token: its creator) becomes admin. `visibility` "
-        "defaults to private (members-only); pass "
+        "Create a shared memory workspace within an org; on a new name "
+        "the caller (a delegated token: its creator) becomes admin. The "
+        "owner a first write named completes that namespace's registration "
+        "while nobody else holds a live grant on it, and gains no role by "
+        "it. `visibility` defaults to private (members-only); pass "
         "`public` for org-wide discoverability via namespace.browse. "
         "On an existing namespace, every setting the call omits keeps its "
-        "stored value, except `tags`, which are replaced whole. "
+        "stored value; `tags`, when sent, replace the stored list whole. "
         "`retrieval_defaults` ({search_mode, top_k, auto_touch, "
         "include_tags, bodies, reinforcement_weight}) sets what a search "
         "that leaves those fields unset runs on this namespace; an "
@@ -453,7 +458,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with grants.create."
     ),
     "namespace.join": (
-        "Self-join a namespace or ask its admins for a role, writer unless "
+        "Self-join a namespace or ask its admins for a role, viewer unless "
         "role names another. Viewer on an "
         "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "
@@ -1076,18 +1081,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "links it to each hypothesis it tests with supports, refutes or inconclusive; a "
         "supports or refutes outcome sets the hypothesis's status, naming this experiment."
     ),
+    "memory.chain": (
+        "Read the typed path behind a memory (why: what it rests on and the evidence "
+        "for and against it) or in front of it (impact: what rests on it), up to 4 "
+        "edges, with each row's kind, status and label. Suggestions come apart and "
+        "are never reasons."
+    ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
         "semantic search over past decisions (optionally within a category), "
         "each with its reasoning, rejected alternatives, and — when known — "
         "what actually happened afterwards. Set with_outcome_only to see only "
         "precedents whose outcome was later recorded. " + UNCONFIRMED_LEADS
-    ),
-    "decision.chain": (
-        "Trace a decision's chain: upstream (what caused or influenced it, and "
-        "what it depends_on or is derived_from) and/or downstream (what it went "
-        "on to cause, and what rests on it), up to 4 hops over the authored "
-        "graph. Nodes that are decisions come with their record."
     ),
     "decision.outcome": (
         "Close the loop on a decision once reality has answered: record what "
@@ -1118,8 +1123,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
-        "here is what lets it evolve. loom fills "
-        "in what the run wrote and recalled from the run_id itself. Add a "
+        "here is what lets it evolve. loom fills in what the run wrote from "
+        "the run_id itself, and what it recalled only where the search trace "
+        "log is on. A second call keeps your first close's status and credits "
+        "only memories that close did not report, as used. Add a "
         "`reflection` (what_worked / what_failed / assumptions / lessons / "
         "improvements) for PROCESS learning: it is stored apart from facts "
         "and never surfaces in a plain memory search — ask for it with "
@@ -2441,7 +2448,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, proposals, the curator's drafted answers (to "
+        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
         "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
@@ -2459,7 +2467,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "recorded no served read, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
-        "number was not recorded; it is not 0."
+        "number was not recorded; it is not 0. Conflicts carry `open_conflicts`: two rows "
+        "that name each other are one."
     ),
     "namespace.findings_history": (
         "A namespace's stored finding counts by day, newest first, read-only: what the "
@@ -2603,6 +2612,49 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "policy.check": (
         "Dry run a hypothetical call against the policy rules: the decision "
         "and what enforce mode would do. Blocks nothing."
+    ),
+    "org.sso.get": (
+        "The org's own OIDC sign-in connections, each with whether it signs people in now "
+        "and never its client secret; for the org's admins."
+    ),
+    "org.sso.delete": (
+        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
+        "admin on a token of their own, may call it."
+    ),
+    "org.sso.set": (
+        "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
+        "an org admin on a token of their own, may call it."
+    ),
+    "admin.users": (
+        "The org's users, each with their namespace grants, last activity and whether they "
+        "are an org or platform admin; for the org's admins."
+    ),
+    "calibration.get": (
+        "The search and write thresholds calibration gives this namespace, and whether its "
+        "own, the deployment's or the settings set them. The namespace's "
+        "`conflict_threshold` or a duplicate threshold stored on its row, a memory type's "
+        "`dedup_threshold` (its conflict threshold) and a search's `min_similarity`, or "
+        "the namespace's default for it, outrank them."
+    ),
+    "facts.related": (
+        "The entities that share a relation with `entity` in the namespace's fact graph, "
+        "ranked by how often the two occur together."
+    ),
+    "memory.import_curated": (
+        "Save each section of a curated markdown document as a memory, with a verdict per "
+        "section; a section a pinned memory contradicts is refused."
+    ),
+    "task.unblock": (
+        "Move a blocked task back to todo; the inbox's owner side, or the poster when the "
+        "task is blocked on the sender, may call it."
+    ),
+    "task.cancel": (
+        "Cancel an unfinished task with a reason and drop its lease; the inbox's owner "
+        "side, or the poster while nobody owns it, may call it."
+    ),
+    "task.reopen": (
+        "Move a failed, wont_do or cancelled task back to todo with a reason; only the "
+        "inbox's owner side may call it."
     ),
 }
 
@@ -2892,7 +2944,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, proposals, the curator's drafted answers (to "
+        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "

@@ -86,7 +86,7 @@ describe("Library delete Undo", () => {
     expect(api.restoreKnowledge).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "docs/refunds.md");
     expect(await screen.findByText("Restored Refund escalation")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
-    expect(screen.getByLabelText("Search library")).toHaveFocus();
+    expect(screen.getByLabelText("Search documents")).toHaveFocus();
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBeGreaterThan(reads));
   });
 
@@ -154,7 +154,7 @@ describe("Library delete Undo", () => {
     await userEvent.click(await deleteRow());
     expect(
       await screen.findByText(
-        "Refund escalation was not restored: it was moved to archive; restore it from archive's Recently deleted, or move it back",
+        "Refund escalation was not restored: it was moved to archive; move it back from there, or, if it was deleted there, restore it from archive's Recently deleted",
       ),
     ).toBeInTheDocument();
   });

@@ -34,6 +34,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from server.auth import (
     agents,
+    attempts,
     claims,
     machines,
     org_connections,
@@ -152,6 +153,12 @@ def issuer(request: Request) -> str:
     return org_host.origin(org) if org else own_issuer(request)
 
 
+def idp_return_issuer() -> str:
+    """`issuer()` for an identity provider's callback page, which has no request in hand."""
+    org = org_host.current()
+    return org_host.origin(org) if org else settings.oauth_issuer.rstrip("/")
+
+
 async def host_connection() -> org_connections.Connection | None:
     """The org's own sign-in connection a sign-in on this host goes through: on an org
     host whose org has one serving; None elsewhere."""
@@ -205,6 +212,7 @@ def authorization_server_metadata(issuer: str) -> dict[str, Any]:
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", *meta["grant_types_supported"]],
             "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": True,
         }
     return meta
 
@@ -281,12 +289,17 @@ def _destination(redirect_uri: str) -> str:
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
 
 
-def back_to_client(redirect_uri: str, params: dict[str, str], state: str) -> RedirectResponse:
-    """Send the browser back to the MCP client with `params` (and its state)."""
+def back_to_client(
+    redirect_uri: str, params: dict[str, str], state: str, *, iss: str
+) -> RedirectResponse:
+    """Send the browser back to the MCP client with `params`, its state and `iss`: the
+    issuer this host's discovery names, on a code and on an error alike (RFC 9207), so a
+    client talking to several servers can tell which one answered."""
     if state:
         params = {**params, "state": state}
+    query = urlencode({**params, "iss": iss})
     sep = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(url=f"{redirect_uri}{sep}{urlencode(params)}", status_code=302)
+    return RedirectResponse(url=f"{redirect_uri}{sep}{query}", status_code=302)
 
 
 def valid_redirect_uri(uri: str) -> bool:
@@ -310,6 +323,27 @@ def valid_redirect_uri(uri: str) -> bool:
 # --------------------------------------------------------------------------
 # Dynamic client registration — public clients, no secret
 # --------------------------------------------------------------------------
+# Under the Postgres authority: registrations per address (an IPv6 /64) in 15 minutes, and
+# the slots-only kind every registration also takes one admission of, bounded
+# deployment-wide by `oauth_registrations_per_window`.
+_registrations_by_address = Attempts("oauth.register", 60, 900)
+REGISTRATIONS = "oauth.register.all"
+
+
+async def _registration_admitted(request: Request) -> bool:
+    """Under the Postgres authority, whether a registration from this address may write
+    its client row: within its address's limit, then within the deployment's. A client row
+    is kept a day unless a sign-in uses it, so these bound the rows nobody signed in
+    through. ClickHouse-only admits every registration."""
+    if not pg.enabled():
+        return True
+    if not await _registrations_by_address.allow(address_key(client_address(request))):
+        return False
+    return await attempts.admit_new(
+        REGISTRATIONS, _registrations_by_address.window_s, settings.oauth_registrations_per_window
+    )
+
+
 @connect_router.post("/oauth/register")
 async def register(request: Request) -> JSONResponse:
     try:
@@ -328,6 +362,13 @@ async def register(request: Request) -> JSONResponse:
             "invalid_redirect_uri",
             description="redirect_uris: 1-10 absolute URIs without a fragment; "
             "https, http to a loopback host, or an app scheme",
+        )
+    if not await _registration_admitted(request):
+        raise OAuthError(
+            "temporarily_unavailable",
+            429,
+            description="too many client registrations; try again in 15 minutes",
+            headers={"Retry-After": "900"},
         )
     client_id = "loom-" + secrets.token_urlsafe(16)
     uris = list(redirect_uris)
@@ -475,6 +516,7 @@ async def authorize_submit(request: Request) -> Response:
         upstream_refresh="",
         state=state,
         since=issued_at,
+        iss=issuer(request),
     )
 
 
@@ -485,13 +527,14 @@ async def _redirect_with_code(
     upstream_refresh: str,
     state: str,
     since: int,
+    iss: str,
     verified_email: str = "",
     via: org_connections.Via = org_connections.DEPLOYMENT_IDP,
 ) -> RedirectResponse:
     """Mint the MCP client's single-use code for a signed-in user and send the
     browser back to the client with it. `since` is when the identity was
-    resolved: a subject revoked after it gets no tokens for the code. `via`: the IdP the
-    sign-in came through."""
+    resolved: a subject revoked after it gets no tokens for the code. `iss`: the issuer
+    the client discovered (`back_to_client`). `via`: the IdP the sign-in came through."""
     subject, org, namespaces, roles = identity
     if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
@@ -515,7 +558,7 @@ async def _redirect_with_code(
             "connection_issuer": via.issuer,
         },
     )
-    return back_to_client(client["redirect_uri"], {"code": code}, state)
+    return back_to_client(client["redirect_uri"], {"code": code}, state, iss=iss)
 
 
 # --------------------------------------------------------------------------
@@ -1519,7 +1562,8 @@ async def connect_approve(request: Request) -> Response:
 
     f = await form_body(request)
     try:
-        return await _decide_connect(f)
+        # The consent page posts to the host that served it, whose issuer the client discovered.
+        return await _decide_connect(f, iss=issuer(request))
     except SignInUnavailable:
         return html_page(
             "Connect Loom",
@@ -1535,7 +1579,7 @@ async def connect_approve(request: Request) -> Response:
         )
 
 
-async def _decide_connect(f: dict[str, str]) -> Response:
+async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     ticket = token_id(f.get("ticket", ""))
     expired = html_page("Connect Loom", "<h2>This approval has expired</h2>", 400)
     pending = await store.pending(ticket)
@@ -1565,6 +1609,7 @@ async def _decide_connect(f: dict[str, str]) -> Response:
             upstream_refresh=unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]),
             state=pending["mcp_state"],
             since=pending["since"],
+            iss=iss,
             verified_email=pending.get("verified_email", ""),
             via=via,
         )
@@ -1584,7 +1629,9 @@ async def _decide_connect(f: dict[str, str]) -> Response:
     if answer is not None:
         return answer
     await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
-    return back_to_client(client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"])
+    return back_to_client(
+        client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"], iss=iss
+    )
 
 
 async def _dashboard_signed_in(

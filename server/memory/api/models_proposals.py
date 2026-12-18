@@ -149,11 +149,13 @@ class ProposalSource(BaseModel):
     # `derived`, `imported` or `external`; "" for a row with none.
     source_class: str = ""
     # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
-    # compared), `document`, `extracted`, `observed`, `consolidated`, `app` (an
-    # application's own `<scheme>://` trace), `other`, or `manual` for a row with no trace.
+    # compared), `document`, `memory` (a memory of another namespace), `extracted`,
+    # `observed`, `consolidated`, `app` (an application's own `<scheme>://` trace),
+    # `other`, or `manual` for a row with no trace.
     kind: str = ""
-    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions
-    # or a document address. Empty unless `state` is `readable`.
+    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions,
+    # a document address or a memory's `<namespace>/<key>`. Empty unless `state` is
+    # `readable`.
     refs: list[str] = Field(default_factory=list, max_length=2)
     # `readable`: the caller can read every id of `refs`. `unavailable`: at least one
     # does not exist or the caller may not read it; the two are not told apart.
@@ -344,7 +346,8 @@ class MemoryProposalDecision(BaseModel):
     reason: str = ""
     # The same as a word: "" when decided, else `not_found`, `not_proposed`,
     # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
-    # (several pending rows match), `not_independent` (the reviewer proposed it),
+    # (several pending rows match), `not_independent` (the reviewer proposed it, and the
+    # namespace's review rule is on or the call is not the reviewer's own),
     # `proposer_unknown`, `value_refused` (an earlier deletion refuses the text, which
     # no decision writes), `checks_required` (the suite that covers the key is required
     # and its checks are not satisfied for this content), `not_writer` (outside an
@@ -354,6 +357,11 @@ class MemoryProposalDecision(BaseModel):
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""
+    # True when the reviewer accepted a proposal they made, which the namespace's review
+    # rule `off` allows from the dashboard, the CLI or an SDK, never over an agent's tool
+    # connection. Such an acceptance records no verifier, and its audit row says
+    # `self_accepted`.
+    self_accepted: bool = False
     # The accepted row's citations, checked after the decision under the caller's
     # token. None for a rejection, a key left undecided and a row that cites nothing.
     # It reports; it holds no acceptance back.
