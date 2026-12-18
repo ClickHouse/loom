@@ -148,12 +148,13 @@ memory namespace's guide and pinned memories at session start, and the coding pl
 file hook offers a collection's or personal namespace's documents that cover the file
 being edited. A grant alone does not take a namespace up.
 
-A join request that is not approved yet gives no access: its role cell reads
-`<role> requested, waiting`. A request for a higher role on a namespace you already
-reach reads `<role> (<higher role> requested, waiting)`. Where the server names the
-admins who can approve, a line under the table lists them. A namespace your token names
-with no grant behind it reads `<role> (token)`, the role the token holds there, or
-`token` when the server names no role.
+A scoped or delegated token can hold less than your grant: its role is printed beside
+the grant's, as `admin (token: writer)`. A join request that is not approved yet gives
+no access: its role cell reads `<role> requested, waiting`. A request for a higher role
+on a namespace you already reach reads `<role> (<higher role> requested, waiting)`.
+Where the server names the admins who can approve, a line under the table lists them. A
+namespace your token names with no grant behind it reads `<role> (token)`, the role the
+token holds there, or `token` when the server names no role.
 
 The last column is `yes`, `no`, or `-` where the server states nothing: nothing reads
 the row's take-up (a repository, a tracker, or a collection or personal namespace whose
@@ -486,13 +487,16 @@ def _in_sessions(row: Mapping[str, Any]) -> str:
 def _role(row: Mapping[str, Any]) -> str:
     """The role cell. A `pending` row is a join request with no access yet, whose role
     is the one asked for; an active row may wait for a higher one. A `jwt` row is a
-    namespace the token names with no grant behind it: the role the token holds there."""
+    namespace the token names with no grant behind it: the role the token holds there.
+    On a grant row, a lower role a scoped or delegated token holds is printed beside it."""
     role = _line(row.get("role") or "-")
+    held = row.get("token_role")
     if role == "jwt":
-        held = row.get("token_role")
         return f"{_line(held)} (token)" if held else "token"
     if row.get("status") == "pending":
         return f"{role} requested, waiting"
+    if held and held != row.get("role"):
+        role = f"{role} (token: {_line(held)})"
     if asked := row.get("pending_role"):
         return f"{role} ({_line(asked)} requested, waiting)"
     return role
