@@ -1717,7 +1717,7 @@ class CodeSettings(BaseModel):
     # list; empty = the default group alone, which `default` also names. An entry runs in
     # the one group it names (`shard_group`, "" = the default group) and a pod runs the
     # entries of the groups it serves that it wins among that group's pods, whatever list
-    # of entries it reads. An operator entry that names no group takes this list's first.
+    # of entries it reads. An operator entry that names no group is the default group's.
     # Each name is 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only.
     code_shard_groups: Annotated[
         str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31}(?:,[a-z0-9][a-z0-9._-]{0,31})*)?$")

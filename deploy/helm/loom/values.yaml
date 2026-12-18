@@ -478,7 +478,8 @@ workers:
   pgDedicatedMax: 2
   pgDedicatedLongMax: 2
   # Further workers StatefulSets, each serving its own shard groups: the entries that name a
-  # group (`shard_group`) run on the pods that serve it, whatever list of entries a pod reads
+  # group (`shard_group`; none: the default group) run on the pods that serve it, whatever
+  # list of entries a pod reads
   # (docs/operations/code-index-operations.md#shard-groups). The workers StatefulSet above
   # serves the default group. A group is a StatefulSet `<release>-workers-<name>` with its own
   # claim per pod. Needs `enabled`; refused with `claim.existingClaim`. An entry of a group:
@@ -488,7 +489,8 @@ workers:
   #   resources: {}           # `workers.resources` when empty
   #   image: {}               # repository, tag or digest, each the release's when empty
   #   env: {}                 # more env for its pods; the chart's own names are refused
-  #   repos: []               # LOOM_CODE_REPOS_JSON for its pods, the release's when empty
+  #   repos: []               # LOOM_CODE_REPOS_JSON for its pods, the release's when empty; an
+  #                           # entry with no shard_group takes the group's (one served group)
   #   claim: {}               # storageClassName and size, `workers.claim`'s when empty
   groups: []
 

@@ -640,12 +640,18 @@ only some pods carry, a different cadence. An entry runs in one group, and a pod
 one or more groups.
 
 - **An entry names its group.** An operator entry carries `shard_group` in
-  `LOOM_CODE_REPOS_JSON`; one that names none takes the first group of the listing pod's
-  `LOOM_CODE_SHARD_GROUPS`. A self-service entry takes it from `code.repo.add` (its
+  `LOOM_CODE_REPOS_JSON`; one that names none is in the default group on every pod, whatever
+  groups the pod serves, so one list read by every pod places each entry the same way. The
+  chart's per-group `repos` list stamps its group onto the entries that name none, which is
+  how a group's list gives affinity (an entry that names another group is refused at
+  render). A self-service entry takes it from `code.repo.add` (its
   `shard_group`) and `code.repo.set_shard_group`, which only a platform admin calls; a branch added
   with `code.repo.add_branch` takes its source entry's. `""` and `default` name the default
   group, which every entry that names none belongs to. The registry holds it in a
-  `shard_group` column of `loom.code_repos`.
+  `shard_group` column of `loom.code_repos`. The group belongs to the repository: every
+  entry of one repository (its trunk and its branches share one mirror) names the same
+  group. A second entry of a repository that names another is skipped with the reason
+  (operator list) or refused (`code.repo.add`, `code.repo.add_branch`: `SHARD_GROUP_SPLIT`).
 - **A pod names the groups it serves.** `LOOM_CODE_SHARD_GROUPS` is a comma list of names
   (lower-case letters, digits, `.`, `_` and `-`, at most 32 characters each; `default`
   names the default group; empty serves the default group alone; restart-only). The pod
@@ -666,9 +672,10 @@ as they do without the setting.
 Moving an entry to another group (`code.repo.set_shard_group`, or `shard_group` in the
 configuration) moves its owner and its mirror on the next pass of the pods of both groups,
 as a change of members does: the new owner clones the mirror and continues from the
-entry's watermarks, and the old owner sweeps its mirror after the grace. A repository's
-branches placed in different groups do not share a pod or a mirror: `code.repo.set_shard_group` moves
-one namespace, so move every branch that should travel together.
+entry's watermarks, and the old owner sweeps its mirror after the grace.
+`code.repo.set_shard_group` moves every registry entry of the repository together and
+refuses a repository with an operator entry (`REPO_FROM_CONFIG`): change its `shard_group`
+in the configuration.
 
 A group that an entry names and no pod serves leaves the entry indexed by nobody, and Loom
 says so rather than skip it silently. Every process reads the presence rows on the registry
@@ -688,8 +695,7 @@ Limits:
 - An operator entry exists only on the pods whose `LOOM_CODE_REPOS_JSON` lists it, so a pod of
   its group that does not list it cannot run it, and a pod of another group that lists it
   does not either: list the same entries on every pod, with `shard_group` where an entry
-  leaves the default.
-- The `multi` branch layout is not exercised across groups.
+  leaves the default, or give each chart group its own `repos`, which stamps the group.
 
 ## Compiler tier
 
