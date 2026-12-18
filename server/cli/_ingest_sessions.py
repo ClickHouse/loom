@@ -729,11 +729,13 @@ class _Run:
     def scope_tags(self, info: SessionInfo) -> list[str]:
         """The tags the plugins' default (`tag`) project scope stamps on a capture from
         the session's folder: `project:<name>`, the name of its checkout (or of the folder
-        outside one), and `repo:<id>` from the checkout's remote as it is now. None for a
-        folder that is gone, and no `repo:` tag without a remote. This shell's
-        LOOM_PROJECT_NAME and LOOM_REPO_REMOTE name the checkout the run started in alone,
-        not a repository nested in it, as the plugin applies them inside the session it
-        runs in."""
+        outside one), and `repo:<id>` from the checkout's remote as it is now. The id is
+        the plugins' for a remote that holds no `?` or `#` and no `@` but the one that
+        ends its login; any other remote is tagged by `reference_tag`, with another id or
+        none (`checkout_remote`). None for a folder that is gone, and no `repo:` tag
+        without a remote. This shell's LOOM_PROJECT_NAME and LOOM_REPO_REMOTE name the
+        checkout the run started in alone, not a repository nested in it, as the plugin
+        applies them inside the session it runs in."""
         if info.project not in self.scopes:
             folder = Path(info.project)
             tags: list[str] = []

@@ -340,8 +340,9 @@ any terminal. They print the server's notes as served. A `loom docs` command tha
 the repository from the checkout reads the URL of the checkout's `origin` remote, and a
 URL given with `--repo`, by
 [one rule](code-index/repositories.md#how-loom-reads-a-repository-reference): it sends
-and prints the host and path the URL names, never the URL, and nothing of one that
-names no `host/owner/name`.
+and prints no more than the host and path the URL names (a lookup asks `code.repos` by
+the `owner/name` alone), never the URL, and nothing of one that names no
+`host/owner/name`.
 
 ```bash
 loom docs stale                         # the repository of this checkout's origin remote

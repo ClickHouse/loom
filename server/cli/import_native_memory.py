@@ -606,7 +606,9 @@ def project_scope(project: Path, me: str) -> tuple[str, str]:
     real path: Claude Code keeps one notes folder per main checkout, so a linked worktree
     keys the notes as its main checkout does, while a second clone, another project of
     the same name or another person's checkout at the same path keys its own. The tag is
-    the repository's `repo:<10 hex>`, which the plugin's captures carry, else
+    the repository's `repo:<10 hex>`, which the plugin's captures carry for a remote that
+    holds no `?` or `#` and no `@` but the one that ends its login (any other remote is
+    tagged by `reference_tag`, with another id or none, as `checkout_remote` says), else
     `project:<name>` with the checkout's own name, as they carry it."""
     root = os.path.realpath(native_memory.main_root(project).path)
     digest = sha256_text(f"{me}\0{root}")[:8]

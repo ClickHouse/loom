@@ -178,7 +178,8 @@ NO_HOST_OWNER_AND_NAME = [
     "https://git.example/api.git",
 ]
 # The line for a reference that names no repository: it takes no value to print, and
-# names the two forms `--repo` takes for a repository whose remote has no identity.
+# names what `--repo` takes: the host and path of the repository, its `repo:<id>` or its
+# code namespace.
 NOT_NAMED = (
     "loom docs confirm: --repo, or without it the origin of this checkout, names no "
     "repository; pass --repo with the host and path of the repository (no @, ? or #), "

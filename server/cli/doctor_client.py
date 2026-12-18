@@ -840,7 +840,8 @@ def _checkout_slug(cwd: Path) -> str | None:
     every repository reference is read by (`identity_parts`), so no login, query or
     fragment is a part of it, and an origin whose path has one part is named by its
     host and name. "" outside a git repo and without an origin; None for an origin with
-    no repository identity or with one part, which names no repository."""
+    no repository identity, or whose reduction is one part (a host alone), which names
+    no repository."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
