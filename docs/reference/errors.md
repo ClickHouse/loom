@@ -108,8 +108,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   writes `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH`
   carries an empty `branch` for a branch that cannot be listed. The text is for a person:
   a client reads `code` and `detail`.
-- Some codes add fields to `detail`: `errors` and `errors_more` on a validation failure,
-  `current_sha256` on a precondition failure, `retry_after_s` on the retryable
+- Some codes add fields to `detail`: `errors`, `errors_more`, `ignored_args` and
+  `did_you_mean` on a validation failure, `current_sha256` on a precondition failure,
+  `retry_after_s` on the retryable
   refusals, `table` and `migration` on `SCHEMA_PENDING`, `reason` (and `left_s`),
   `outcome` and `next_step` on the assistant's errors, `reason` on a refused resolve of
   `knowledge.reports.update`

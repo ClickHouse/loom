@@ -607,6 +607,7 @@ _ECHO_SITES: dict[str, str] = {
     "transport/arg_feedback.py::_walk_guesses": "checks `names_fit` at each level",
     "transport/arg_feedback.py::feedback": "reads what `_walk_guesses` kept",
     "transport/gates.py::with_single_user_identity": "HTTP calls it after `_checked_body`",
+    "transport/http.py::_validate_payload": "a dict body passed `_checked_body`; another reads none",
     "transport/lean_results.py::_with_ignored_args": "a served call passed the check",
     "transport/mcp_outcome.py::_search_answer": "a served call passed the check",
 }
