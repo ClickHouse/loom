@@ -400,3 +400,17 @@ def test_the_flag_reaches_the_start(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     with pytest.raises(SystemExit) as refused:
         app.main(["lite", "--local-llm", "llama"])
     assert refused.value.code == 2
+
+
+def test_a_directory_lite_refuses_as_shared_gets_no_preset(
+    monkeypatch: pytest.MonkeyPatch, data: Path
+) -> None:
+    """On Windows the rewritten file takes the directory's access list."""
+
+    def shared(directory: Path) -> None:
+        raise SystemExit(f"Use a private Loom Lite directory. Check who can access {directory}.")
+
+    monkeypatch.setattr(lite, "_check_private", shared)
+    with pytest.raises(SystemExit, match="private Loom Lite directory"):
+        _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+    assert not (data / lite.SETTINGS_FILE).exists()

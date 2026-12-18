@@ -533,6 +533,8 @@ def _write_local_llm(data: Path, target: Path) -> bool | None:
     """Set the preset's lines in `target` and keep every other line as it is, a symlink
     followed rather than replaced. Whether the file changed; None once a failure is
     said."""
+    # The file can hold keys, and a rewrite takes the directory's access list on Windows.
+    _check_private(data)
     path = target.resolve()
     values = local_llm_preset.preset(local_llm_preset.LITE_BASE_URL)
     try:
