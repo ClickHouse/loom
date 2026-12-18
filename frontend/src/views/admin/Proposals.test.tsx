@@ -4065,20 +4065,12 @@ describe("the session memories waiting for the caller's review", () => {
     expect(mineSwitch()).toBeNull();
   });
 
-  it("a writer elsewhere opens on Mine, decides nothing there, and can list every proposal", async () => {
-    // Fails when a writer of a shared namespace opens on proposals it cannot decide, is
-    // offered a decision the server refuses, or cannot leave Mine.
+  it("a writer elsewhere opens on every proposal, as the Review queue counts them, and decides none", async () => {
+    // Fails when a writer of a shared namespace opens on fewer proposals than the tab's
+    // count, is offered a decision the server refuses, or cannot list its own.
     signIn("writer");
-    await show([CAPTURE]);
-    expect(askedMine()).toEqual([true]);
-    expect(mineSwitch()).toBeChecked();
-    expect(screen.queryByRole("checkbox", { name: `Select ${CAPTURE.memory_key}` })).toBeNull();
-
-    listed = [CAPTURE, P];
-    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [P], total: 1 });
-    await userEvent.click(screen.getByRole("switch", { name: MINE }));
-    await screen.findAllByText(P.memory_key);
-    expect(askedMine()).toEqual([true, false]);
+    await show([CAPTURE, P]);
+    expect(askedMine()).toEqual([false]);
     expect(mineSwitch()).not.toBeChecked();
     const dialog = await open();
     for (const name of ["Reject", "Accept reviewed fact"]) {
@@ -4086,6 +4078,15 @@ describe("the session memories waiting for the caller's review", () => {
       expect(decision).toHaveAttribute("aria-disabled", "true");
       expect(decision).toHaveAccessibleDescription(NEEDS_ADMIN);
     }
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    listed = [CAPTURE];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [CAPTURE], total: 1 });
+    await userEvent.click(screen.getByRole("switch", { name: MINE }));
+    await waitFor(() => expect(askedMine()).toEqual([false, true]));
+    expect(mineSwitch()).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: `Select ${CAPTURE.memory_key}` })).toBeNull();
   });
 
   it("a writer in its own namespace keeps a session memory it wrote, which records no reviewer", async () => {

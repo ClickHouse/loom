@@ -606,6 +606,7 @@ __all__ = [
     "named_claims",
     "org_wide_read_hidden",
     "org_wide_read_shows",
+    "readable_collections",
     "readable_named_claims",
     "reads_every_namespace",
     "reads_repository_unasked",

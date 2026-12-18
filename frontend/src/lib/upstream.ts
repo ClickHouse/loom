@@ -57,6 +57,10 @@ export const INTRO_TAIL = "settles the note without marking the text verified.";
 export const LOADING = "Loading upstream changes";
 export const THINGS = "upstream changes";
 export const EMPTY = "Nothing here rests on a change any more";
+/** An empty list from a read cut short: it is not known that nothing waits. */
+export const CUT_SHORT = "The read was cut short before it found any changed upstream.";
+/** The same, under Show only this upstream: the upstream is named, its memories are not. */
+export const CUT_SHORT_ONE = "The read was cut short before it found a memory resting on this upstream.";
 export const NOT_READ = "The upstream changes could not be read.";
 export const UNKNOWN_KIND = "This list becomes available when every server runs this release.";
 export const OLDER_LATER = "Older ones show here as these are settled.";

@@ -162,8 +162,8 @@ async def conflict_backlog(
 
 async def conflicted_count(org: str, namespace: str) -> int | None:
     """The live conflicted rows in the caller's read scope: the count the session primer's
-    conflicts line reads, from the count the Review queue badge reads (which shows its open
-    conflicts, `open_conflicts`), cached per read scope for
+    conflicts line reads, from the count the Review queue's Conflicts tab reads (which shows
+    its open conflicts, `open_conflicts`), cached per read scope for
     `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
     split too). None when it cannot be read, noted as `conflicted_unread`."""
     from server.memory.store import conflicts as conflicts_repo
@@ -191,10 +191,10 @@ async def handle_conflicts_list(
         keys = await conflicts_repo.conflicted_keys(input.org, input.namespace, scope=scope)
         return ConflictsListOutput(rows=[], keys=keys)
     if input.count_only:
-        # The sidebar badge wants its numbers every minute from every open tab. One count per
+        # Every open Conflicts tab and session primer asks for these numbers. One count per
         # (org, namespace) per `memory_conflicts_count_ttl_s` serves them all, and the count
-        # reads no value column — reading the rows costs ~33 MB per tick on a large namespace.
-        # The same read counts the pending proposals, so the Review queue badge is one request.
+        # reads no value column — reading the rows costs ~33 MB per read on a large namespace.
+        # The same read counts the pending proposals.
         total, proposals, open_conflicts, backlog = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh, backlog=True
         )

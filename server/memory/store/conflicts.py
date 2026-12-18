@@ -160,7 +160,7 @@ async def count_review(
     visible_to: str | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[int, int, int]:
-    """The Review queue badge's numbers: live conflicted rows, pending proposals and open
+    """The Review queue's conflict counts: live conflicted rows, pending proposals and open
     conflicts in the namespace, from one read under FINAL like the listings so a resolved
     pair or a decided proposal is not counted from a stale version — but without the value
     column, which reads 33 MB per tick on a namespace of large values. `visible_to` leaves

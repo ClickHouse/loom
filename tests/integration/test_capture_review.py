@@ -175,7 +175,7 @@ def test_a_namespace_not_the_writers_own_serves_the_capture(space: _Space) -> No
 @needs_sign_in
 def test_a_capture_waits_unseen_by_all_but_its_writer(space: _Space) -> None:
     """Fails when, in a namespace that is not the caller's own, the listing, its count or
-    the Review queue badge shows a writer's capture to another caller, or hides it from
+    the Review queue's count shows a writer's capture to another caller, or hides it from
     its writer. A proposal for the whole namespace stays seen by all."""
     space.propose("held", "Deploys run on Tuesdays", space.agent)
     space.propose("plain", "The release is frozen", space.other, capture=False)

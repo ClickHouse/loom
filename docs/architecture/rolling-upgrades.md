@@ -8549,20 +8549,29 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      which N-1 lists to an org admin and serves by id to any flat token of the org; a
      platform admin that the restricted gate does not admit to a restricted namespace other
      than a repository no longer sees its own namespace-list saga naming it, as for a
-     namespace saga. N's `erasure.export` that cannot tell what to leave out refuses with a
-     retryable 403, N-1's with one that is not. N also serves `org.admin.add`,
-     `org.admin.remove`, `org.update`'s `add_org_admin` and `admin.users`' `is_org_admin`:
-     N-1 answers the two ops as unknown, names `add_org_admin` in `ignored_args` and refuses
-     that update as one that makes no change, and lists no `is_org_admin`, so the dashboard
-     offers no org admin change on an answer from N-1. Both builds read and write the same
-     `loom.org_admins` rows, so an org admin N made carries `org_admin` from a sign-in on
-     either; after a rollback it reaches what N-1 gives the role. No fleet gate.
+     namespace saga. N's `erasure.export` of a user or a namespace list that cannot tell
+     what to leave out refuses with a retryable 403, N-1's with one that is not. N also
+     serves `org.admin.add`, `org.admin.remove`, `org.update`'s `add_org_admin` and
+     `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown, names
+     `add_org_admin` in `ignored_args` and refuses that update as one that makes no change,
+     and lists no `is_org_admin`, so the dashboard offers no org admin change on an answer
+     from N-1. Both builds read and write the same `loom.org_admins` rows, so an org admin N
+     made carries `org_admin` from a sign-in on either; after a rollback it reaches what N-1
+     gives the role. On N, `audit.list` across the org or of `-`, and the audit rows of
+     `erasure.export`, show an `erasure.*` row filed under `-` only where it names nothing
+     an org-wide read hides from the caller: a saga's row by its `erasure.started` row, and
+     a speaker request's, a speaker preview's or a namespace-list export's record by its own
+     subject, a speaker one also leaving out a collection the caller cannot read. A user's
+     request, export and export record, and the record of an export of `-`, always show; any
+     other such row shows only to a caller from whom no namespace or repository is hidden.
+     N-1 shows them all. No fleet gate.
      `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
      `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
-     `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,
+     `tests/unit/test_erasure_export_restricted.py`,
+     `tests/unit/test_audit_namespace_authz.py`, `tests/unit/test_speaker_authz.py`,
      `tests/unit/test_speaker_preview.py`, `tests/unit/test_ops_incidents.py` and
-     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 431. **A run takes one close from its client, and `run.get` answers a run's writes in
      its row** (no migration): N's `run.get` answers the live list of what a run wrote
@@ -9071,14 +9080,41 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      checks that N serves a decision's record as `memory.chain`'s seed
      (`decision_schema_across`).
 
-450. **A Go module the tier moved past without building** (no migration): N's
+450. **The Review queue's badge and tab counts read one `namespace.worklist` answer** (no
+     migration): N's dashboard counts the rail's badge and each Review queue tab from one
+     `count_only` `namespace.worklist` answer, where N-1's read a count per tab. N takes
+     a new input, `fresh`, which reads the count with sequential consistency; the
+     dashboard sends it on the first count it reads after a decision taken in the Review
+     queue, a draft review or a skill's page. While both builds serve:
+     - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
+       a decision can miss that decision until the next read.
+     - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
+     - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
+       Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
+       and chat decisions and learnings out of the badge, and counts conflicted rows
+       where N counts open conflicts (`open_conflicts`). The page opens on the first
+       queue with a count above 0 and, where no queue has one, on Duplicates for an admin
+       and on Meetings and chat for another role that reads it, unless an earlier queue's
+       count could not be read or was cut short before it found any. That N-1 still
+       counts the curator's drafted answers (`curator_draft`), which the Learnings tab
+       holds beside the learnings it has no count of: an admin's badge counts them, so it
+       can be higher than the sum of the tab counts by those drafts. It also counts
+       another writer's captured session memory outside the caller's own namespace as a
+       proposal, so the Proposals count and badge can be higher than the Proposals tab
+       lists.
+
+     A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts`,
+     `frontend/src/lib/sharedReads.test.ts` and `tests/unit/test_namespace_worklist.py`
+     check N's side. The mixed-version gate does not check this rule.
+
+451. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 451), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 452), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -9087,7 +9123,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 451)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 452)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -9161,7 +9197,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-451. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+452. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -9176,7 +9212,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     450). N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     451). N's fast tier stamps every live file row, and inserts it, inside the namespace's
      file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), and each N move but a JVM one, which reads no row, takes and gives up that
      fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no

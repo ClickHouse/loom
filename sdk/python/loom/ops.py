@@ -30848,6 +30848,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -30860,6 +30861,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):

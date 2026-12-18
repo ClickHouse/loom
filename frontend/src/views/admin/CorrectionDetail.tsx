@@ -29,6 +29,7 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { reviewDecided } from "../../lib/state";
 import { CorrectionPlan } from "./CorrectionPlan";
 import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
 import { ReportNames } from "./reportNames";
@@ -192,6 +193,7 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
               onDone={() => {
                 setCancelling(false);
                 setReload((n) => n + 1);
+                reviewDecided();
                 onChanged();
               }}
             />

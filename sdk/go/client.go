@@ -468,7 +468,7 @@ func (c *clientTransport) setRequestHeaders(
 func (c *clientTransport) sendRequest(
 	req *http.Request, op string, requestID *string, redirects *redirectState,
 ) (*http.Response, error) {
-	return c.sendAuthenticated(req, op, requestID, redirects)
+	return c.sendAuthenticated(req, op, requestID, redirects, false)
 }
 
 func responseMetadata(resp *http.Response, requestID string, rate *RateLimit, sent int) *ResponseMetadata {
