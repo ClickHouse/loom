@@ -251,6 +251,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
         " a dropped one starts its tries again"
     ),
+    "server/knowledge/app/archive_parts.py::self._cache": (
+        "the upload parts one open archive holds for zipfile's reads, at most PARTS_CACHED,"
+        " built per open_archive call: a dropped one is read from the store again"
+    ),
 }
 
 

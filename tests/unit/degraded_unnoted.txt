@@ -491,6 +491,9 @@ server/memory/app/key_supersession.py::supersede_same_key_rows::1               
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
+server/memory/app/link_suggestions.py::_adopt::1                                       answer  # kinds whose write failed are answered `write_failed` by id and stay pending, beside the links' answers
+server/memory/app/link_suggestions.py::_link::1                                        answer  # a group of links whose write failed is answered `write_failed` by id and stays pending, beside the other groups
+server/memory/app/link_suggestions.py::_recompute::1                                   answer  # the ids that wait on a hypothesis status that was not set are answered `write_failed` and stay pending, so a retry sets it
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
 server/memory/app/move.py::_redirect_source::1                                         write

@@ -210,6 +210,9 @@ _FILL_INERT = frozenset(
         "_namespace_findings_history",
         # The input is the org and the namespace alone, both bound parameters.
         "sql_access",
+        # decision.outcome is the one handler driven, and it answers not found at its
+        # first read, before it reads `success`.
+        "decision",
     }
 )
 
