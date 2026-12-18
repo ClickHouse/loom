@@ -10195,6 +10195,11 @@ fn namespace_list_mine() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["token_roles_read"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.list_mine:token_roles_read"
+    );
 }
 #[test]
 fn namespace_mark_seen() {
