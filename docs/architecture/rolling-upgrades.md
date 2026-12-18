@@ -9582,32 +9582,31 @@ before.
      upload, the download and the assistant chat route 403 `AUTH_INSUFFICIENT`, the source
      push hook a 403 with no body, and an owner claim as a claim no org has. N answers a
      read by id of a row stored under such a name as for a missing row.
-     `/v1/admin/ratelimit.set` on N installs no override for a longer namespace and
-     clears one an N-1 server stored, and `/v1/admin/cell.ratelimit_namespace_set` on N
-     refuses the same install as `invalid_arguments`, where N-1 installs it. A token
-     whose saved default namespace an N-1 server
-     stored past the bound is refused that name by N's gate, so N's default pick takes
-     the caller's next candidate where N-1 picks the saved name. `erasure.status` of a
-     namespace or session erasure of a longer namespace answers on N with auth off, to a
-     platform admin, and to an org admin from whom an org-wide read does not hide the
-     namespace. Of a namespace-list erasure that names one it answers on N with auth off
-     and, as rule 430 states for a namespace list, to a flat token of the erasure's org or
-     of every org that has the org-wide view or a `*` claim that is not delegated, where
-     an org-wide read hides no namespace of the list from it. It answers no caller that
-     reads a list only where the gate admits it to every name, since N's gate admits no
-     caller to a longer namespace. `erasure.export` of such a namespace answers on N only
-     with auth off, and of a namespace list that names one as of any namespace list: with
-     auth off and to the org-wide view. N-1 answers
-     each as it answers any namespace's. Nothing is migrated or deleted. Rows under a
-     longer namespace stay until an erasure names it in `scope_value`: N takes that
-     request with auth off, from a platform admin, and from an org admin from whom an
-     org-wide read does not hide the namespace, and N-1 from an admin of the namespace as
-     well. No call on N names a longer org, `erasure.request` included (it names its org
-     in `org`): rows under one are erased on an N-1 server before the upgrade ends, and
-     rows left after it are removed in ClickHouse or by serving N-1 again. A rollback
-     needs no step. `tests/unit/test_sent_names_bounded.py` and
-     `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version
-     gate does not check this rule.
+     `/v1/admin/ratelimit.set` on N installs no override for a longer namespace and clears
+     one an N-1 server stored, and `/v1/admin/cell.ratelimit_namespace_set` on N refuses
+     the same install as `invalid_arguments`, where N-1 installs it. A token whose saved
+     default namespace an N-1 server stored past the bound is refused that name by N's
+     gate, so N's default pick takes the caller's next candidate where N-1 picks the saved
+     name. `erasure.status` of a namespace or session erasure of a longer namespace
+     answers on N with auth off, to a platform admin, and to an org admin from whom an
+     org-wide read does not hide the namespace. Of a namespace-list erasure that names one
+     it answers on N with auth off and, as rule 430 states for a namespace list, to a flat
+     token of the erasure's org or of every org that has the org-wide view or a `*` claim
+     that is not delegated, where an org-wide read hides no namespace of the list from it.
+     It answers no caller that reads a list only where the gate admits it to every name,
+     since N's gate admits no caller to a longer namespace. `erasure.export` of such a
+     namespace answers on N only with auth off, and of a namespace list that names one as
+     of any namespace list: with auth off and to the org-wide view. N-1 answers each as it
+     answers any namespace's. Nothing is migrated or deleted. Rows under a longer
+     namespace stay until an erasure names it in `scope_value`: N takes that request with
+     auth off, from a platform admin, and from an org admin from whom an org-wide read
+     does not hide the namespace, and N-1 from an admin of the namespace as well. No call
+     on N names a longer org, `erasure.request` included (it names its org in `org`): rows
+     under one are erased on an N-1 server before the upgrade ends, and rows left after it
+     are removed in ClickHouse or by serving N-1 again. A rollback needs no step.
+     `tests/unit/test_sent_names_bounded.py` and
+     `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
