@@ -2153,6 +2153,142 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \
     --leg semantic --leg semantic-source --leg lexical --leg hybrid
 ```
 
+#### Permission-filtered search
+
+The `permissioned` leg (`bench/documents_scale_remedy.py`) measures a vector search over a
+mirror whose access lists give each probe reader 100%, 10%, 1% or 0.1% of its rows. It
+measures each remedy for that search, then picks one remedy per reader class by a fixed
+rule. No full run of the leg is published: the figures at the end are a seed.
+
+**Access models.** Both are generated inside ClickHouse from the mirror row's number
+(`bench/documents_scale_corpus.py`), and the run stops when a reader's counted rows are
+more than 2% off its model's share, or one row per group it is in where that is more:
+
+- `grouped`: every row lists the group that the 100% reader is in; rows `r % 10 = 0`,
+  `r % 100 = 1` and `r % 1000 = 2` list one large group each, read by the 10%, 1% and
+  0.1% readers; every other row lists one of 1,000 small groups. Two more readers are in
+  112 and 11 small groups (about 10% and 1% of the rows in many small sets), and sweep
+  readers in 1 to 1,000 small groups measure the granule cut below.
+- `random`: every row lists its owner and up to three other people of 50,000, drawn by
+  hash, so most rows' lists are their own; rows `r % 10 = 3`, `r % 101 = 5` and
+  `r % 997 = 7` also list a group each, read by the 10%, 1% and 0.1% readers.
+
+**Remedies.** A′, C and B are statements against tables of the run's own database,
+`bench_remedy`, which the leg drops at its end (`--keep-remedy-tables` keeps it):
+
+| Remedy   | What the statement reads                                                                                                                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A        | every mirror row with a per-row access check: exact, and codes-first at multipliers 3, 5, 10, 30 and 100 (at `LIMIT 10` the 90-row shortlist floor sends 3 and 5 alike)                                              |
+| A served | A as the server runs it: `knowledge.search` of the mirror's namespace under each reader's token                                                                                                                      |
+| A′       | the rows sorted by access set, with the reader's sets resolved inside the statement, so its rows are primary-key ranges: exact and codes-first                                                                       |
+| C        | one HNSW graph per access set of `--c-min-set-rows` rows or more (100,000), for a reader whose every set is that large                                                                                               |
+| B        | one HNSW graph over the mirror, filtered after the graph search, at fetch multipliers 10 and 100, and 1,000 on a one-part copy of at most 1,000,000 rows with `max_limit_for_vector_search_queries` raised to 10,000 |
+
+C here is one graph per large set: an IVF layout inside the large sets is not measured.
+
+A statement's p95 is judged with the server's own time added: the served row's request
+p95 less the p95 of its candidate statement, for the same access model, reader and rate.
+A served row in which no search answered, a search found no hit, or no candidate
+statement is in the query log is not evidence, and neither is a statement row with no
+served row of its share to judge it by.
+
+**A cell** is one remedy, variant, access model and reader. It sends a warm-up pass of
+its queries, then one statement a second for `--seconds`, then ten a second, open loop;
+A and A′ run with the query condition cache off and then on. Its row has recall@10
+against exact search under the same filter, p50 and p95 at both rates, and, from
+`system.query_log`, the CPU, bytes and rows a search read, the share of the remedy
+table's granules it read (`SelectedMarks`; A′ also reads its access-set table whole, and
+those marks are left out) and its graph searches (`USearchSearchCount`). Past
+`max_limit_for_vector_search_queries` the engine scans without saying so, so a B x1000
+row is "not measured" when the server does not take the raised cap or a statement
+searched no graph.
+
+**Leak probe.** One row per held-out query, whose vector is the query's own and whose
+list names only a leak principal, is in every table and in the served mirror. It ranks
+first for any reader that a filter wrongly admits: a returned planted row prints `LEAK`
+and fails the run. A control pass per remedy reads as the leak principal and must find
+its planted row first for every query, or that remedy's rows are not evidence.
+
+**The index row.** Before the cells, the leg sets the vector method of `a` to `hnsw`,
+waits for its graph to serve (`--index-wait`), and holds every vector statement of a
+window at one search a second to `USearchSearchCount > 0`. It sets the method back
+unless `--keep-index` is given.
+
+**The rule.** A row passes when its judged p95 is at most 2,000 ms at one search a second
+and 6,000 ms at ten, no statement failed, its recall@10 is at least 0.95 (exact
+variants: 1.0), no planted row leaked, and the condition cache changed no result. A
+reader's predicted granule share is the granules of its sets over the mirror's; at or
+below the granule cut its class is `ranges`, above it `fallback`. The granule cut is the
+share at which A′'s CPU a search reaches A's, interpolated between the two sweep readers
+that bracket it, or 1.0 when A′ stays cheaper. Then:
+
+1. A′ with its fallback A serves every class when A′ passes on the grouped model at every
+   `ranges` share, and A passes on the random model at every `fallback` share and at 10%,
+   1% and 0.1%.
+2. Where A′ costs more than one CPU-second a search, a class whose every set is large
+   takes C when C passes.
+3. A random-list `fallback` class at 10% or more that A fails takes B when B passes, and
+   only once B was measured at x1000.
+4. A class no passing remedy serves is blocked.
+
+The classes come from `--distribution`, a deployment's readers as counts only:
+`{"mirror_rows": N, "readers": [{"set_rows": [...], "count": c, "random_list": false}]}`.
+Without it they are the probe readers, and the report says the choice is for the corpora's
+own.
+
+**Evidence.** A run on random vectors (no `--corpus`), at `--size fifth`, with
+`--mirror-rows` below `--target-rows` (by default 3,000,000), with a failed control, or
+with cells measured beside merges of the remedy tables still running after a 30-minute
+wait, prints every row and chooses nothing. A corpus is listed
+in `bench/corpora/documents_scale.json` by its content: a name, the label of the model
+its vectors were made with, their dimensions, its rows, the file column of each field
+and each file's SHA-256. The run refuses a corpus that is not listed and a file whose
+digest is not the listed one. The listed `encyclopedia-1536` holds 1,000,000 public text
+vectors at 1,536 dimensions, one in a thousand held out as a query. They are real
+vectors for a dry run, below the default target and too few for `a` at `--size full`; a
+corpus of the target size is a change that adds an entry.
+
+**Served A and the coarse group key.** A list that names a group puts its row under the
+coarse `group` key of `loom.documents.access_keys`. Served A on the grouped model
+therefore streams candidates past the rows of groups the reader is not in, until the
+strict check admits ten. The statement cells' `acl_keys` hold the group addresses
+themselves: they model a per-row check, not that coarse key.
+
+**Seed.** Measured with one client, outside this leg, on ClickHouse 26.8 with 998,952
+public text vectors at 1,536 dimensions; the host was shared, so wall-clock latency is
+not given. The first four rows are CPU ms / MiB read a search, the last three
+recall@10. The class run at a capacity class replaces this seed.
+
+| Remedy, variant        | 100%      | 10%       | 1%        | 0.1%      | random 10% | random 1% | random 0.1% |
+| ---------------------- | --------- | --------- | --------- | --------- | ---------- | --------- | ----------- |
+| A codes x5             | 254 / 215 | 169 / 219 | 157 / 221 | 154 / 215 | 189 / 232  | 176 / 234 | 171 / 228   |
+| A′ codes x5            | 182 / 222 | 46 / 36   | 20 / 15   | 10 / 4    | 299 / 265  | 284 / 250 | 192 / 79    |
+| C, graph per large set | —         | 11 / 0    | 10 / 0    | (A′)      | —          | —         | —           |
+| B post-filter x100     | 42 / 3    | 40 / 3    | 42 / 3    | 41 / 3    | 55 / 5     | 55 / 5    | 53 / 5      |
+| recall@10, A′ codes x5 | 0.998     | 1.000     | 0.998     | 1.000     | 1.000      | 1.000     | 1.000       |
+| recall@10, C           | —         | 0.960     | 0.986     | —         | —          | —         | —           |
+| recall@10, B x100      | 0.964     | 0.972     | 0.908     | 0.158     | 0.978      | 0.896     | 0.190       |
+
+B at x1000 raised recall at 1% from 0.837 to 0.973 at four times the CPU. C's recall
+stays at 0.96 with rescoring. The condition cache changed A codes x5 only at 0.1% (214 →
+73 MiB read a search), and A′ not at all.
+
+Reproduce on a ClickHouse the run may load, with a server from source with auth on and
+the ClickHouse storage authority (under Postgres the leg is "not built": its mirror
+statements send no access key filter to find them by). The run signs its tokens with
+this checkout's `.env` key, and this checkout's settings must name the run's ClickHouse,
+since the mirror's source rows are written with the server's client. With `--corpus`
+the server must embed with the corpus's model, and the served cells and the other legs
+pay that provider for each query. Without `--corpus` the run is free and on random
+vectors, so it is a dry run that chooses nothing:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg permissioned \
+    --corpus <name> --corpus-dir <dir> [--distribution readers.json] [--target-rows N]
+```
+
+A published run commits its JSON as `bench/results/documents_scale_permissioned.json`.
+
 ### Graph read cost
 
 `bench/graph_read_cost.py` writes four namespaces straight into ClickHouse with the row

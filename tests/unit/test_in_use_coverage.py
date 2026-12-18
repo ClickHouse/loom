@@ -192,6 +192,11 @@ PG_EXEMPT: dict[str, str] = {
         "id matches, replaced by the next write of the current source, and deleted with it "
         "by the namespace erasure"
     ),
+    "loom.knowledge_source_exclusions": (
+        "a source's exclusion list; each row names the source id it was written for and a "
+        "source reads only a list written for its own id, so a later owner of the name "
+        "reads none of an earlier source's, and the namespace erasure deletes them"
+    ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
@@ -222,6 +227,7 @@ PG_EXEMPT: dict[str, str] = {
         "name's own chunks"
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
+    "loom.saved_states_backfill": "the saved-state copy's one row: the last thread it copied",
     # A namespace whose messages are gone has nothing left these rows describe.
     "loom.conversation_states": "a message's saved state and saver; holds no content",
     "loom.erased_messages": "the message keys an erasure took; holds no content",

@@ -183,6 +183,23 @@ A person protects a document from agents' changes with `knowledge.update_metadat
 `protected: true`, or every document under an address prefix with `namespace.register`
 `protected_prefixes` ([protected documents](./living-documents.md#protected-documents)).
 
+### Publishing a set of documents
+
+A writer that publishes several documents as one set writes them as parts, then one
+marker document. Each part is a `knowledge.add` tagged `publication:<id>`, sent with an
+`Idempotency-Key` under the prefix `pub:<id>:` (over MCP, the `idempotency_key`
+argument), so a part sent again after a lost answer is stored once and answers as it
+did the first time. The marker, at `publication/<id>` and tagged the same way, holds in
+its metadata the manifest: each part's name and digest and, for a document, its address,
+document id and revision.
+
+The reader rule: a set whose marker is missing is absent, and so is one whose part is
+live at another revision than the manifest names. Parts without a marker stay in the
+namespace and plain search returns them, so a reader that needs whole sets applies the
+rule to its hits. The Python and TypeScript SDKs do both sides
+([Python](../reference/python-sdk.md#publications),
+[TypeScript](../reference/typescript-sdk.md#publications)). A changed set takes a new id.
+
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents
@@ -2615,7 +2632,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `match`             | `any`       | `all` keeps only the chunks whose text or context holds every word of the query ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                      |
 | `contains`          | unset       | Keep only the chunks whose text holds this exact string, in any case ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                 |
 | `lexical_weight`    | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
-| `namespace_scope`   | `all_mine`  | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
+| `namespace_scope`   | `all_mine`  | `this` searches only `namespace`, and for a collection the collections inside it the caller reads; `all_mine` fans out over the caller's namespaces.                                                                                             |
 | `uri_prefix`        | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
 | `tags`              | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
 | `tags_every`        | `false`     | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
@@ -3226,6 +3243,14 @@ addressed one; the rest come back in `namespaces_skipped`. The addressed namespa
 the private ones are searched first, whatever the addressed one's visibility; public team
 namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
 
+**A collection and the collections inside it.** Under `this`, a search addressed to a
+[collection](../architecture/sharing.md) also reads the collections inside it that the
+caller reads, level by level, as a search of a folder reads its sub-folders, up to
+`LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` besides the collection; the rest come back in
+`namespaces_skipped`. One the caller may not read, or whose check could not run, is left
+out and never refuses the search, and each hit names its namespace. A search that names
+`namespaces`, and one at a record time (`known_as_of`), read the collection alone.
+
 **Noise sections.** Each section is labelled at ingest, with no model call. A section
 that records a decision ("Agreed: drop the cache, its memory cost is too high") is
 content wherever it is written. Otherwise a section is noise when it lists unanswered
@@ -3497,10 +3522,11 @@ Search finds a passage; three other reads cover the rest of the work with a long
   It needs a real LLM provider.
 
 `memory.ask` also reads knowledge: it runs one hybrid knowledge search over the same
-namespace and appends the passages as a citable block (per request `knowledge=false`
-opts out), and routes a summary-shaped question to `knowledge.synthesize` when the
-knowledge search concentrates on a few documents. See
-[search and ask](./memory/search-and-ask.md).
+namespace, a collection with the collections inside it, and appends the passages as a
+citable block, each named by its namespace when they come from several (per request
+`knowledge=false` opts out). It routes a summary-shaped question to
+`knowledge.synthesize` when the knowledge search concentrates on a few documents of one
+namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
 
 ### Hidden text
 
@@ -5527,7 +5553,7 @@ python dev/loom_ingest.py https://example.com/page.html --dry-run
 | `https://…`                                | Fetched with a 30 s timeout and a 10 MB cap; a path with no extension names the format by the response's media type. |
 
 It reads the token from `--token`, `LOOM_API_KEY`, `~/.loom/config.json` or `~/.loom/token`, the
-server from `--base-url` or `LOOM_BASE_URL`, and defaults `--namespace` to the token's first
+server from `--base-url` or `LOOM_BASE_URL`, and defaults `--namespace` to the token's default
 namespace, `--title` to the file name less its extension (for a `.transcript.json` file, to the
 file's own `title`, else its name) and `--source-uri` to `file://<absolute path>`.
 Each ingest publishes the source's next revision. The CLI waits for each job (`--timeout`,

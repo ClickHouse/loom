@@ -57,7 +57,8 @@ export interface CopyRuleLastRun {
 
 export interface CopyRule {
   rule_id: string;
-  /** The namespace the rule reads; fixed for the rule's life. */
+  /** The namespace the rule reads; fixed for the rule's life. Blank when the caller does
+   *  not read it: the server names a source only to a reader of it. */
   from_namespace: string;
   /** The conditions as stored. A rule the server cannot read may hold keys that
    *  `CopyRuleConditions` does not name. */

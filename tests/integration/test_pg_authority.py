@@ -10316,12 +10316,11 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A publication lane's send of the user's memory row or search document, held inside
-    its insert, does not hold up the refusal step: a delivery's send takes no fence for its
-    drain to wait out. The send lands after the step, `memory.refusals.delivered` records
-    it once `pg_memory.delete` has run, and a commit of its text is refused. The lane runs
-    in this process over a database of the test's own (`own_pg`), so no server lane sends
-    the revision first; the server writes another user's memory, for a vector of its
-    model."""
+    its insert, does not hold up the refusal step: a delivery's send takes no fence, and the
+    step drains none. The send lands after the step, `memory.refusals.delivered` records it
+    once `pg_memory.delete` has run, and a commit of its text is refused. The lane runs in
+    this process over a database of the test's own (`own_pg`), so no server lane sends the
+    revision first; the server writes another user's memory, for a vector of its model."""
     from server.core import ch, pg
     from server.core.errors import ValidationError
     from server.erasure.app.saga_steps import USER_STEPS, authority_steps
@@ -10368,7 +10367,7 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     sending = asyncio.create_task(pg_delivery.publish_claims(claims, refused=[], worker=False))
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         assert await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20) == 0
         assert not sending.done()
         held.release.set()
@@ -10427,11 +10426,11 @@ async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_captu
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """A verified session digest of the user's memories, held inside its insert, does not
-    hold up the refusal step: its checks committed a delivery row, and it takes no fence for
-    the step's drain to wait out. While it is held, the reads of the user's digest sends and
-    of its namespace's find its lease, and those of another user or namespace find none.
-    Once it has landed, `memory.refusals.delivered` pages it beside the user's memory rows
-    and search documents: its text and each of its two facts. Its text is refused."""
+    hold up the refusal step: its checks committed a delivery row, it takes no fence, and
+    the step drains none. While it is held, the reads of the user's digest sends and of its
+    namespace's find its lease, and those of another user or namespace find none. Once it
+    has landed, `memory.refusals.delivered` pages it beside the user's memory rows and
+    search documents: its text and each of its two facts. Its text is refused."""
     from server.core import pg
     from server.core.ch import get_client
     from server.erasure.app.saga_steps import USER_STEPS, authority_steps
@@ -10460,7 +10459,7 @@ async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_captu
             assert 0 < left_s <= settings.pg_publish_lease_seconds
         assert await steps_pg._summary_sends(pg_conn, org, [], "someone-else") == []
         assert await steps_pg._summary_sends(pg_conn, org, [f"{ns}-other"], None) == []
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20)
         assert not sending.done()
         held.release.set()
@@ -10527,7 +10526,7 @@ async def test_a_refusal_step_does_not_wait_for_a_content_send_and_the_erasure_w
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
         assert await pg_conn.fetchval(rows_of, org) == 1
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         assert await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20) == 0
         assert not sending.done()
         sending.cancel()
@@ -10628,7 +10627,7 @@ async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_wa
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
         assert await pg_conn.fetchval(rows_of, org) == 1
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         await asyncio.wait_for(steps["memory.refusals"](org, ns), timeout=20)
         assert not sending.done()
         sending.cancel()

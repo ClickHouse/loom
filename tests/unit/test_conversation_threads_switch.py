@@ -292,9 +292,12 @@ async def test_the_memory_export_keeps_its_statement(monkeypatch: pytest.MonkeyP
         "o", "namespace", "n", include_tombstoned=False, limit=3, shown=shown
     )
     sql, args = seen[0]
-    assert "org = $1 AND namespace = $2 AND NOT (namespace = ANY($4::text[])) AND" in sql
+    # A namespace scope binds its names as a list at $2, as a namespace list does.
+    assert (
+        "org = $1 AND namespace = ANY($2::text[]) AND NOT (namespace = ANY($4::text[])) AND" in sql
+    )
     assert "(NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))" in sql
-    assert args[:4] == ("o", "n", 3, ["h"]) and args[5] == ["c"]
+    assert args[:4] == ("o", ["n"], 3, ["h"]) and args[5] == ["c"]
 
 
 # --- the titler -------------------------------------------------------------------------

@@ -1539,6 +1539,11 @@ export interface InstallOptions {
    *  sections, each short enough to fit the list's preview (`value_truncated: false`), so
    *  the page has no row to read after the list. Default: the empty list. */
   profileRows?: number;
+  /** A server a release behind, per op ("knowledge.source.update"): the request fields it
+   *  names in `ignored_args`, merged into the op's answer when the request sent them. */
+  ignoring?: Partial<Record<string, string[]>>;
+  /** Ops a server a release behind does not serve: answered 404 `UNKNOWN_OP`. */
+  absentOps?: string[];
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -1634,8 +1639,25 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     } catch {
       /* not JSON */
     }
+    const op = url.pathname.replace(/^\/v1\//, "");
+    if (options.absentOps?.includes(op))
+      return route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "UNKNOWN_OP", message: "unknown operation" }),
+      });
+    // The fields an older server names as ignored: those of its list the request sent.
+    const ignored = (options.ignoring?.[op] ?? []).filter((field) => field in body);
     const json = (b: unknown) =>
-      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(b) });
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(
+          ignored.length && isRecord(b)
+            ? { ...b, ignored_args: [...(Array.isArray(b.ignored_args) ? b.ignored_args : []), ...ignored] }
+            : b,
+        ),
+      });
     const ns = String(body.namespace ?? "");
     if (url.pathname.startsWith("/v1/memory.")) calls.memory.push(url.pathname);
     switch (url.pathname) {

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 270 tables + 6 views + 26 materialized views.
+-- Counts: 271 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (270)
+-- Tables (271)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `user_id` String,
     `session_id` String,
     `run_id` String DEFAULT '',
+    `prompt_id` String DEFAULT '',
+    `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
     `trace_id` String DEFAULT '',
@@ -107,8 +109,23 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `bot` LowCardinality(String) DEFAULT '',
+    `audience` String DEFAULT '',
+    `unpriced_calls` UInt16 DEFAULT 0,
+    `cost_by_model` Array(Tuple(
+        model LowCardinality(String),
+        kind LowCardinality(String),
+        calls UInt16,
+        input UInt32,
+        cache_read UInt32,
+        cache_write UInt32,
+        output UInt32,
+        cost Decimal(18, 6),
+        unpriced UInt16)) DEFAULT [],
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1,
+    INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX unpriced_calls_idx unpriced_calls TYPE minmax GRANULARITY 1,
     CONSTRAINT ordinary_events_only CHECK (mirror_marked = 0) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
 )
 ENGINE = MergeTree
@@ -126,6 +143,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `user_id` String,
     `session_id` String,
     `run_id` String DEFAULT '',
+    `prompt_id` String DEFAULT '',
+    `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
     `trace_id` String DEFAULT '',
@@ -159,8 +178,23 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `bot` LowCardinality(String) DEFAULT '',
+    `audience` String DEFAULT '',
+    `unpriced_calls` UInt16 DEFAULT 0,
+    `cost_by_model` Array(Tuple(
+        model LowCardinality(String),
+        kind LowCardinality(String),
+        calls UInt16,
+        input UInt32,
+        cache_read UInt32,
+        cache_write UInt32,
+        output UInt32,
+        cost Decimal(18, 6),
+        unpriced UInt16)) DEFAULT [],
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
-    INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1
+    INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1,
+    INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX unpriced_calls_idx unpriced_calls TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -6633,6 +6667,21 @@ CREATE TABLE IF NOT EXISTS loom.tasks
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, inbox, task_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.upstream_budgets_km
+CREATE TABLE IF NOT EXISTS loom.upstream_budgets_km
+(
+    `budget_key` String,
+    `org` String,
+    `credential_id` String,
+    `upstream` String,
+    `method_class` String,
+    `fencing_token` UInt64,
+    `state` String,
+    `updated_at` DateTime64(3)
+)
+ENGINE = KeeperMap('/loom/upstream_budgets')
+PRIMARY KEY budget_key;
 
 -- loom.usage_acted_credits
 CREATE TABLE IF NOT EXISTS loom.usage_acted_credits

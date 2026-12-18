@@ -223,6 +223,9 @@ class CallResult:
     # None when the server sent none. Logged at INFO once per distinct text.
     hint: str | None = None
     hint_code: str = ""
+    # The server answered from its replay of an earlier send of this Idempotency-Key
+    # (`X-Idempotent-Replay: true`), not by running the op again.
+    replayed: bool = False
 
 
 @dataclass
@@ -1235,6 +1238,8 @@ class Transport:
                 op_path.rsplit("/", 1)[-1],
                 payload,
                 result.data,
+                # What httpx sent: the client's headers, `extra_headers` and the hook's.
+                headers=resp.request.headers,
                 request_id=echoed,
                 status=result.status,
             )
@@ -1274,6 +1279,7 @@ class Transport:
             attempts=attempt,
             hint=hint,
             hint_code=resp.headers.get("X-Loom-Hint-Code", ""),
+            replayed=resp.headers.get("X-Idempotent-Replay") == "true",
         )
 
     @staticmethod

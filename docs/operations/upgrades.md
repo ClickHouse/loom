@@ -106,6 +106,20 @@ loom migrate --target N            # apply through file number N only
 `make migrate`, `make migrate-status` and `make migrate-dry` run the same module from a
 checkout.
 
+## The ClickHouse floor
+
+Loom runs on ClickHouse 26.8.66.20 or later: the 26.8 line from that patch, and any later
+line from its first patch ([ClickHouse requirements](./deployment.md#clickhouse-requirements)).
+Upgrade ClickHouse on every replica first, then roll Loom. While any replica is below the
+floor, a server refuses to start and `loom migrate` and `loom ch-setup` refuse to run, each
+naming the version and the floor; the build already running keeps serving meanwhile.
+`loom doctor` compares the oldest replica's version with the floor on its
+`clickhouse_version` line, and the dashboard's Deployment settings page shows both. A
+replica that falls below the floor after a server started, a downgraded one or one that
+joined later, turns that server's `clickhouse_floor` readiness check unready within five
+minutes. A managed service on line 26.8 below the floor's patch is refused even where it
+carries the fixes: move it to a later line.
+
 ## Memory writer fence cutover
 
 For the ClickHouse authority, moving from a build without memory insertion fences to
@@ -314,6 +328,55 @@ A build without them publishes agents' writes, so a person can turn Agent drafts
 once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
+
+## The speaker erasure request
+
+`erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
+release, never in the release that first carries this notice
+([removing something](./supported-versions.md#removing-something)). Its other scopes stay as they
+are. In that release:
+
+- MCP refuses the `speaker` scope, naming the dashboard's Erasures tab and
+  `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
+  scopes stay callable over MCP.
+- A request carries the preview's `preview_id`, a `selection` holding only the documents left out
+  and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
+  the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
+- A request is confirmed only from a preview Loom still holds. A preview Loom no longer holds
+  answers `preview_stale`: one taken by an earlier release (one saved with
+  `loom erasure speaker preview --save` included), or one past the 90 days Loom keeps a preview.
+  Preview again.
+- A request also removes the person's words from the code-host, issue-tracker and wiki items and
+  the code index rows the preview lists, which `selection` narrows as it narrows meeting and chat
+  documents, and from the mirrored items of each source line that `mirrors` includes.
+- A request also acts on the rows its requester added to the preview from a search for the
+  person's identifiers, other than those `added_left_out` names, as the preview's label for each
+  says: a row is erased whole, loses only the person's words, or, for a repository document, keeps
+  its current text and loses its earlier versions. A row matched by name only, or one outside what
+  the requester may erase, is left, and a held one waits for its hold's release. An added row whose
+  matched line changed since the preview answers `preview_stale`, unless the row was deleted since
+  or is a repository document.
+- A request also erases the derived documents and memories that quote the person, judged against
+  the person's words in the items they record as their sources, and removes the earlier versions
+  that quote the person from the derived records it keeps.
+- `include_naming_decisions` also erases the derived documents and memories that only name the
+  person, not only decisions, and removes the earlier versions that name the person from the
+  derived records the erasure keeps.
+- A previewed turn removed since the preview refuses nothing unless its words moved into another
+  author's turn: the receipt reports it `already_removed`, or `erased` where a stored version
+  still held its words. Any other change to the person's previewed turns still answers
+  `preview_stale`.
+- No request is refused, and no erasure stops, for the number of the person's items.
+
+Two changes to the same flow in that release need no notice, and are listed here for its readers:
+
+- MCP stops serving `erasure.speaker_preview`, an experimental op: a person previews on the
+  dashboard's Erasures tab or with `loom erasure speaker preview`.
+- `erasure.export` takes a `speaker` scope, which MCP refuses from its first release.
+
+A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
+the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
+dashboard of that release send the new one.
 
 ## Upgrade procedure
 
@@ -894,9 +957,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue and the conversation threads among them; a boot would do both under the
-   startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
-   naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
+   learnings queue, the conversation threads and the messages' saved state among them; a
+   boot would do both under the startup probe's budget, and refuses to copy more than
+   1,000,000 conversation thread rows or saved messages, naming `loom migrate`. No sync
+   state is read before their copy ends (rules 322 and 370 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
    size the sync states and the learnings queue). The copy of the working-memory blocks and
    the conflict allowlist pairs takes about five minutes for a million live rows, and that
@@ -908,17 +972,20 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    for a million rows, which `SELECT count() FROM loom.shared FINAL` counts. The thread copy
    prints a line per million rows, `SELECT count() FROM loom.conversation_threads` gives
    their number, and with both stores on one host it copied 1,000,000 rows in 34 seconds; a
-   network between them slows it, and its first lines give the rate. A boot runs a step
-   still open, as after a `--target` migrate, before it is ready, and resumes one stopped by
-   its startup probe or a timeout from the last page it recorded ([how a table
-   moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
-   If a step fails, `loom migrate`'s error names it. The step that copies the originals'
-   catalog rows and upload records ([rolling
+   network between them slows it, and its first lines give the rate. The copy of the saved
+   messages prints a line per million too, and
+   `SELECT count() FROM loom.conversations WHERE is_saved AND tombstoned_at IS NULL` gives
+   their number. A boot runs a step still open, as after a `--target` migrate, before it is
+   ready, and resumes one stopped by its startup probe or a timeout from the last page it
+   recorded ([how a table moves](../architecture/storage-layout.md#how-a-table-moves) says
+   which steps record one). If a step fails, `loom migrate`'s error names it. The step that
+   copies the originals' catalog rows and upload records ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
    namespace and original and one per uploader of each, at about 25,000 rows a second. The
    steps that copy the document sources' registry, their push setups and the mirrors
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 444) write one
-   row per source name, push setup and mirror. A router runs `loom router migrate` and
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
+   row per source name, push setup and mirror, and the steps of rule 460 write one row per
+   pending retirement and one per exclusion list. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its
@@ -947,8 +1014,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
    so the startup budget covers the copy at the rate of one process.
 
-   Until the one-time steps that copy the service-account tokens, bots and token
-   revocations have passed, a command that reads or writes them refuses and names
+   Until the one-time steps that copy the service-account tokens, bots, token revocations
+   and SCIM users have passed, a command that reads or writes them refuses and names
    `loom migrate`, rather than miss a row not yet copied.
 
    The largest copy is usually the live session refresh grants of `loom.oauth_state`. Count
@@ -962,7 +1029,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The copy reads them 5,000 a page and checks each page landed in Postgres: 400,000 took 24
    seconds, about a minute a million, on one RAM-backed Postgres and ClickHouse, so allow
    several times that on disks under load. Once Postgres holds them the boot drops their
-   ClickHouse partition, so they are not left there.
+   ClickHouse partition, so they are not left there. The SCIM users are copied whole,
+   deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
+   on the same stores.
 
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
@@ -1625,6 +1694,22 @@ extractor revive a decision a person marked wrong, or delete it, while it serves
 Once the newer build serves again, its review worker rejects a revived decision again
 within six hours, and a deleted one stays deleted with its quote refused. Nothing is done
 by hand ([rolling upgrades](../architecture/rolling-upgrades.md), rule 332).
+
+Before rolling back to a build that does not enforce an end-user issuer's required claims,
+take them out of service: a previous build ignores them and would accept a token they
+refuse ([rolling upgrades](../architecture/rolling-upgrades.md), rule 473). List the org
+issuers that name any, under the Postgres memory authority, and disable each with
+`org.issuers.set enabled=false` (or clear its conditions with `required_claims:='{}'` when
+accepting every token of the issuer is acceptable):
+
+```sql
+SELECT org, issuer FROM loom.org_token_issuers WHERE required_claims <> '{}'::jsonb
+```
+
+Remove the `required_claims` key from every entry of `LOOM_JWT_END_USER_ISSUERS_JSON` too,
+or the entry itself when the issuer's tokens for other applications must stay refused: a
+previous build refuses to start with the key. Set the conditions again once the newer build
+serves alone.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

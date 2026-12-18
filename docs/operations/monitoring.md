@@ -572,7 +572,8 @@ failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
   counts every MCP POST, initialize and `tools/list` included, since the body is not read.
   Both biases read toward a fault, and only while the revocation list is unloaded or the
   process refuses everything. The other refusal reasons (`missing`, `malformed`,
-  `expired`, `revoked`, `invalid`) are the caller's and stay out of both terms.
+  `expired`, `revoked`, `invalid`, and `authorized_party` for a token that misses one of
+  its end-user issuer's required claims) are the caller's and stay out of both terms.
 - Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a process
   its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and `GATEWAY_REQUIRED`
   are server faults; for a planned model change silence both server-fault burns,

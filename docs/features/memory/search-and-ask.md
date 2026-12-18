@@ -13,24 +13,24 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 
 ## The read operations
 
-| Operation                 | Returns                                                                                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory.search`           | Ranked hits with scores, abstain and risk.                                                                                           |
-| `memory.ask`              | A synthesised, cited answer, or an abstain.                                                                                          |
-| `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                               |
-| `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                    |
-| `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent. A miss that names no user gets the key's user in `next`. |
-| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses. |
-| `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                      |
-| `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                          |
-| `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                        |
-| `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                             |
-| `memory.brief`            | Orientation on a task: an answer, its grounding, unknowns, what to read next.                                                        |
+| Operation                 | Returns                                                                                                                                                               |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search`           | Ranked hits with scores, abstain and risk.                                                                                                                            |
+| `memory.ask`              | A synthesised, cited answer, or an abstain.                                                                                                                           |
+| `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                                                                |
+| `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                                                     |
+| `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent, a live row before a retired one. A miss that names no user gets the key's user in `next`. |
+| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses.                                  |
+| `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                                                       |
+| `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                                                           |
+| `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                                                         |
+| `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                                                              |
+| `memory.brief`            | Orientation on a task: an answer, its grounding, unknowns, what to read next.                                                                                         |
 
 All are viewer ops. Reads default to `agent="*"` (every author in the namespace):
 membership is the read boundary, and `agent` records authorship. Pass `agent` only to
-narrow to one author; a `memory.search` narrowed so that abstains says so in its
-`abstain_reason`.
+narrow to one author. When a `memory.search` narrowed that way abstains, its
+`abstain_reason` names the agent, with or without a time field.
 
 ## `memory.search`
 
@@ -433,22 +433,22 @@ from the tags the search legs already read with each hit:
   a key with it ends with
   `(disputed: the definitions of this name may not all be shown in full)`
   ([reading the memory section](../unified-search.md#reading-the-memory-section)).
-- A shared row's copy is in `loom.shared`. `memory.get` does not read the copy: it reads
-  `loom.memory`, where the key names other rows. `unit` reads the copy itself, and a
-  governed definition carries its whole value already. Over the budget, a shared row's
-  `next` is the same `memory.search` with a larger `body_budget_tokens`, when the same
-  search at the largest budget, 32,000 tokens, serves it whole; under `search.query`,
-  which takes no `body_budget_tokens`, `next` is empty. `memory.ask` returns its
-  search's hits in `results` with that `next`; there the call to repeat is the ask, with
-  a larger `body_budget_tokens`. A shared row whose copy no read returned, such as one
-  demoted since, whose copy reads as high (a credential, card number, SSN or stated
-  PIN), or that the same search at the largest budget does not serve whole, keeps its
-  clip and has an empty `next`. A copy is judged by its own row, not by its source row.
-  It stays promoted until an admin demotes it or an erasure of its source's user or
-  namespace tombstones it, and `loom.shared` holds no sensitivity label: a label the
-  source row is given later does not reach the copy, and a copy whose source row is
-  deleted with `memory.delete` after the promotion is still served. A copy that reads as
-  high still takes its room in the budget.
+- A shared row's copy is in `loom.shared`, and under the Postgres authority in its shared
+  head. `memory.get` does not read the copy: it reads `loom.memory`, where the key names
+  other rows. `unit` reads the copy itself, and a governed definition carries its whole
+  value already. Over the budget, a shared row's `next` is the same `memory.search` with a
+  larger `body_budget_tokens`, when the same search at the largest budget, 32,000 tokens,
+  serves it whole; under `search.query`, which takes no `body_budget_tokens`, `next` is
+  empty. `memory.ask` returns its search's hits in `results` with that `next`; there the
+  call to repeat is the ask, with a larger `body_budget_tokens`. A shared row whose copy no
+  read returned, such as one demoted since, whose copy reads as high (a credential, card
+  number, SSN or stated PIN), or that the same search at the largest budget does not serve
+  whole, keeps its clip and has an empty `next`. A copy is judged by its own row, not by its
+  source row. It stays promoted until an admin demotes it or an erasure of its source's user
+  or namespace tombstones it, and `loom.shared` holds no sensitivity label: a label the
+  source row is given later does not reach the copy, and a copy whose source row is deleted
+  with `memory.delete` after the promotion is still served. A copy that reads as high still
+  takes its room in the budget.
 - A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not
   read) is keyed by its parent fact or `record:<schema>:<id>`; a read of the parent's key in
   `loom.memory` returns the fact, not the record. Under `unit` a record keeps the text the

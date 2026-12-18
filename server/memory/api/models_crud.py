@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 from server.core.naming import SENTINEL, present
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -293,7 +293,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
     # The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that
     # changed after it was written or last confirmed: at most 10, newest change first,
-    # one per edge and changed row. Left out when none changed.
+    # one per edge, changed row and change. A row revised and then refuted or set aside
+    # lists both. Left out when none changed.
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
@@ -623,8 +624,9 @@ class MemorySetOutput(BaseModel):
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
     # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
     content_sha256: str = ""
-    # The written row's lifecycle status (`active`, `duplicate`, `proposed`);
-    # "" on a write that stored no row (merge, dry run).
+    # The written row's lifecycle status (`active`, `conflicted`, `duplicate`,
+    # `proposed`), as stored once the conflict check flagged it; "" on a write that
+    # stored no row (merge, dry run).
     status: str = ""
     # Set when this write was tagged status='duplicate': memory_id of the
     # canonical semantically-identical row. Empty for non-duplicate writes.
@@ -656,8 +658,9 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.set with pinned=true on a merge the store has seen before, who
-    # decides a row stored as a proposal, "" otherwise.
+    # conflict, the key to read on a merge into another key, memory.set with
+    # pinned=true on a merge the store has seen before, who decides a row stored as a
+    # proposal, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -666,7 +669,7 @@ class MemorySetOutput(BaseModel):
     dry_run: bool = False
     # One line per thing the writer should know about the write: a shape of the value
     # to fix on the agent's side (base64, JSON inside a string, an oversized value),
-    # `not_searchable: ...` for a type memory.search never returns (episodic, profile), and
+    # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
     # proposal. A line may begin with its code and a colon. The write succeeded
     # regardless; this is advice, not a verdict.

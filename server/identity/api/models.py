@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.input_bounds import ClosedModel
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
@@ -113,16 +113,14 @@ class NamespaceRegisterInput(BaseModel):
     )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
-    # `tags` are the exception: the list is replaced whole, since it carries the
-    # `auto-registered` marker the update gate reads.
-    description: str | None = None  # fresh: ''
+    description: str | None = None  # A fresh row takes ''.
     # None = keep the existing row's kind (a fresh row is classified by name:
     # `bench` under a bench prefix, else `memory`), so a settings-only
     # re-register never demotes a code namespace to memory.
     kind: NamespaceKindStr | None = None
-    # Labels on the namespace; the list is replaced whole, so a register that omits it
-    # clears the stored tags.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
+    # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
+    tags: list[str] | None = Field(default=None, fail_fast=True)
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
@@ -353,6 +351,9 @@ class _NamespaceEntry(BaseModel):
     user_corrections: bool | None = None
     # False when link and kind suggestions are off here; None when never set.
     link_suggestions: bool | None = None
+    # `standard` or `restricted` (loom.namespaces.classification). An org admin's reach
+    # covers no restricted namespace: a listed one is read through a grant.
+    classification: Literal["standard", "restricted"] = "standard"
     created_at: datetime
     updated_at: datetime
 
@@ -645,8 +646,10 @@ class _MineEntry(BaseModel):
     # 'viewer' | 'writer' | 'admin', or 'jwt' on a namespace the token names with no grant
     # row behind it.
     role: str
-    # On a `jwt` row, the highest of 'viewer', 'writer' and 'admin' the token holds there;
-    # None on every other row, and on a `jwt` row the gate admits at none or could not read.
+    # The highest of 'viewer', 'writer' and 'admin' the token holds there, on a `jwt` row
+    # and on every active row of a token scoped per namespace (`ns_roles`) or delegated
+    # (`creator`), whose own role can be below the grant `role` names; None on every other
+    # row, and where the gate admits the token at none or could not read.
     token_role: str | None = None
     # 'pending' here = a no-base-access request (role IS the request); an
     # elevation request on an existing grant stays 'active' + sets pending_role.
@@ -689,6 +692,11 @@ class NamespaceListMineOutput(BaseModel):
     # The caller's grant rows (newest first), then namespaces named only by the token
     # (role `jwt`), then those a client token reads through its creator.
     rows: list[_MineEntry]
+    # True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and
+    # every row but a pending one of a token scoped per namespace or delegated): a null
+    # there is no role. False with auth off and when the roles could not be read (`degraded`
+    # names `token_roles_unread`).
+    token_roles_read: bool = False
 
 
 class NamespaceMarkSeenInput(BaseModel):

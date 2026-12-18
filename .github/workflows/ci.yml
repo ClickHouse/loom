@@ -572,7 +572,9 @@ jobs:
           assistant=(--set assistant.nativeEnabled=true --set env.LOOM_ASSISTANT_PROVIDER=fake)
           # TLS on Loom's port; native tools stay in process.
           tls=(--set tls.secretName=ci --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/backend-protocol=HTTPS' --set workers.enabled=true --set networkPolicy.enabled=true "${on[@]}" "${extractor[@]}")
-          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${assistant[@]}")
+          # Egress lists for both components, so the per-component policies render too.
+          components=(--set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"203.0.113.0/24","port":443}]' --set-json 'networkPolicy.components.workers.httpsPods=[{"namespace":"proxy","matchLabels":{"app":"egress-proxy"},"port":3128}]')
+          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${assistant[@]}" "${components[@]}")
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -633,6 +635,12 @@ jobs:
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=169.254.169.254/32
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=0
+          # Egress lists take the full policy, a workers list the workers pods, and never
+          # every address or an egressExcept one.
+          refused "networkPolicy.components needs networkPolicy.enabled: true" "${components[@]}"
+          refused "networkPolicy.components.workers needs workers.enabled: true" --set networkPolicy.enabled=true "${components[@]}"
+          refused "networkPolicy.components egress CIDR 0.0.0.0/0 lists every address" --set networkPolicy.enabled=true --set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"0.0.0.0/0","port":443}]'
+          refused "networkPolicy.components egress CIDR 128.0.0.0/1 overlaps networkPolicy.egressExcept 169.254.169.254/32" --set networkPolicy.enabled=true --set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"128.0.0.0/1","port":443}]'
           # An existing claim needs its name.
           refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
           # A workers existing claim needs no claim size: the template it replaces is not rendered.
@@ -756,6 +764,9 @@ jobs:
       # No Loom pod reaches the instance metadata service, with the policy on or off.
       - name: metadata egress
         run: python3 scripts/gates/helm_metadata_egress.py
+      # A component that lists its egress destinations reaches only those; other pods keep the rest.
+      - name: component egress
+        run: python3 -m scripts.gates.helm_component_egress
       # The workers StatefulSet: a claim per pod, a publish without a surge, the web cache unchanged.
       - name: workers
         run: python3 -m scripts.gates.helm_workers
@@ -958,6 +969,9 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      # The caller the acting-for cases send `X-Loom-On-Behalf-Of` as, as the development
+      # server trusts it (tests/integration/test_whoami.py).
+      LOOM_TRUSTED_CALLERS: gateway
       # Overrides reach every web process within one refresh; the tests wait it out.
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       # Extraction policies and the model-call switch likewise; the tests wait it out.
@@ -1229,6 +1243,7 @@ jobs:
           tests/integration/test_session_delete.py
           tests/integration/test_own_namespace_recording.py
           tests/integration/test_assistant_history.py
+          tests/integration/test_assistant_refusals.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
@@ -1265,6 +1280,7 @@ jobs:
           tests/integration/test_copy_rule_unattended.py
           tests/integration/test_copy_rule_runs_worker.py
           tests/integration/test_instructions.py
+          tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1337,6 +1353,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BUDGET_SPEND_CACHE_SECONDS: "2"
@@ -1629,6 +1646,8 @@ jobs:
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
+          tests/integration/test_scim_users_pg.py
+          tests/integration/test_upstream_budget_stores.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -1651,6 +1670,7 @@ jobs:
           tests/integration/test_kind_op_budgets.py
           tests/integration/test_set_aside.py
           tests/integration/test_suggestion_decide.py::test_accept_under_postgres_authority
+          tests/integration/test_kind_notes.py
           tests/integration/test_experiment_status.py
           tests/integration/test_memory_chain.py
           tests/integration/test_redact_kind_records.py
@@ -1849,6 +1869,8 @@ jobs:
           tests/integration/test_knowledge_sources_pg.py
           tests/integration/test_conversation_saved_messages_live_ch.py
           tests/integration/test_conversation_unsave_message_live_ch.py
+          tests/integration/test_knowledge_source_lists_pg.py
+          tests/integration/test_conversation_saves_pg.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py

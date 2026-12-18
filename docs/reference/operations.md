@@ -28,6 +28,7 @@ carries:
 | `deployment_scoped`                     | The gate has no namespace to check: the op reads facts about the deployment or the org (build, registry, incidents, an org-wide aggregate its handler authorizes), or only its handler can authorize the namespaces it names (`memory.copy_to`, `namespace.register`, `namespace.join`). A namespace-scoped token passes the gate on its best role in its own org, and the handler acts for it only where its role map reaches ([security](../architecture/security.md#operations-whose-handler-checks-the-namespaces)).                                 |
 | `row_scoped`                            | The op is addressed by an org-wide id (`memory_id`, `erasure_id`, `pattern_id`), or names a namespace only its handler can authorize (`extraction_policy.get`; an op addressed by id or by key, such as `memory.verify`, whose `namespace` a transport may fill on a call by id), or lists rows of every namespace the caller reads (`audit.list`, `erasure.list`), where the handler scopes the statement. The handler authorizes the row's scope and hides a foreign row ([row-scoped operations](../architecture/security.md#row-scoped-operations)). |
 | `client_timeout_s`                      | The attempt timeout in seconds the TypeScript and Python SDKs give the op while its caller set none; 0 keeps their 60 s.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `criticality`                           | How the op's requests are shed as a process nears its request limit: `batch` (bulk writes, imports, re-embeds) first, `background` (the source worker protocol, work handed off after a session) next, `interactive` (the default) only when the pool is full. See [process admission](../architecture/failure-and-recovery.md#criticality).                                                                                                                                                                                                             |
 
 [Adding an operation](../development/adding-an-operation.md) walks through declaring one.
 
@@ -105,6 +106,16 @@ turn. A hidden field is still accepted by name. See
 [Exporting the action schema](./mcp.md#exporting-the-action-schema) for the manifest and Cedar
 output, and [HTTP API](./http-api.md#discovering-what-a-deployment-serves) for reading the
 catalogue at start-up.
+
+## Announced changes
+
+Each change below is announced in the release notes of a minor release before the one that makes
+it ([removing something](../operations/supported-versions.md#removing-something)), and is not made
+yet:
+
+| Operation         | Change                                                                                                                                                                                                                                                                      | Notice                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `erasure.request` | The `speaker` scope is refused over MCP, takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the speaker erasure request](../operations/upgrades.md#the-speaker-erasure-request) |
 
 ## How the table is generated
 
@@ -389,7 +400,7 @@ Fields for every `erasure` op: [operations/erasure.md](operations/erasure.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`erasure.export`](operations/erasure.md#erasureexport) | Export the rows about a user or namespace, each section capped at `section_limit`. | admin | idempotent | yes | yes |
+| [`erasure.export`](operations/erasure.md#erasureexport) | Export the rows about a user, a namespace or a list of namespaces, each section capped at `section_limit`. | admin | idempotent | yes | yes |
 | [`erasure.list`](operations/erasure.md#erasurelist) | Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view for an org admin, the namespace sagas of the caller's own namespaces otherwise. | viewer | read | no |  |
 | [`erasure.request`](operations/erasure.md#erasurerequest) | Erase the rows about a user or namespace (the audit trail is kept). | writer | idempotent | yes | yes |
 | [`erasure.speaker_preview`](operations/erasure.md#erasurespeaker_preview) | Preview one person's words in the meetings and chats of one or more namespaces: the documents and turns that match, what could not be checked, names the person may appear under, titles that name them… | writer | idempotent, no replay | no | yes |
@@ -763,7 +774,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.list_mine`](operations/namespace.md#namespacelist_mine) | List namespaces the caller is a member of (own + granted). | viewer | read | yes |  |
 | [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the ontology terms (entity and relation kinds) registered for a namespace. | viewer | read | no |  |
 | [`namespace.mark_seen`](operations/namespace.md#namespacemark_seen) | Record a visit to a namespace, clearing its new mark. | viewer | idempotent | no |  |
-| [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
+| [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
 | [`namespace.register_category`](operations/namespace.md#namespaceregister_category) | Register a category in a namespace. | writer | write | no | yes |
 | [`namespace.register_ontology`](operations/namespace.md#namespaceregister_ontology) | Register an entity type or relation verb for a namespace. | admin | idempotent | yes | yes |
 | [`namespace.restore`](operations/namespace.md#namespacerestore) | Restore a snapshot payload into a target namespace. | viewer | idempotent | hidden | yes |

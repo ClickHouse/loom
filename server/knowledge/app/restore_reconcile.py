@@ -103,9 +103,9 @@ async def publish_held(*, batch: int = 200, passes: int = 1000) -> int:
 
 async def request_full_listings(after: datetime, *, apply: bool, ch: Any) -> int:
     """After a Postgres restore, a full sync request for each active native or assigned
-    source whose registry row, exclusion list or ClickHouse sync row was written at or
-    after `after`: an update's new items or an exclusion's removal survive in ClickHouse,
-    while the full request recorded with them went with the restore. A request that
+    source a ClickHouse row written at or after `after` names
+    (`source_store.sources_changed_since`): what the row recorded survives in ClickHouse,
+    while the full request recorded with it went with the restore. A request that
     already waits is kept. With `apply` False only counts them. The sources found, or
     with `apply` those asked: a source removed or added again since is not."""
     found = [

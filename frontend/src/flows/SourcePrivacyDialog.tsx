@@ -53,6 +53,7 @@ import {
   retentionNotReady,
   retentionOffToast,
   retentionSavedToast,
+  SOURCE_FIELD_LABELS,
   STOP_DELETION,
   STORE_WORDS,
   waitingLine,
@@ -62,7 +63,7 @@ import {
   type RetentionScope,
   type WouldDelete,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError, requireApplied } from "../lib/notApplied";
 import { RetentionFields } from "./RetentionFields";
 import { NoticeChanged } from "./SlackNotice";
 import { SourceRulesSection } from "./SourceRulesSection";
@@ -754,18 +755,20 @@ function LinksSection({
         confirm ? { recording_links: next, confirm } : { recording_links: next },
       );
       if (!mounted.current) return;
-      // A replica a release behind names the field it did not apply.
-      if (notApplied(out, ["recording_links"]).length) {
-        setError(PRIVACY_WORDS.linksUnsupported);
-        return;
-      }
+      // A replica a release behind names the field it did not apply: the typed name stays.
+      // The line names the setting alone: `confirm` only guards it.
+      requireApplied("knowledge.source.update", out, ["recording_links"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
       setAsked(null);
       setTyped("");
       toast(linksToast(name, next), "ok");
       onSet(next);
     } catch (e) {
       if (!mounted.current) return;
-      if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
         setTyped("");
         setAsked(typeof e.detail.transcripts === "number" ? e.detail.transcripts : 0);
       } else if (e instanceof ApiError && e.code === "BAD_KIND") setError(PRIVACY_WORDS.linksUnsupported);
@@ -895,11 +898,12 @@ function OptoutField({
         confirm ? { optout_reaction: next, confirm } : { optout_reaction: next },
       );
       if (!mounted.current) return;
-      // A replica a release behind names the field it did not apply: the field stays.
-      if (notApplied(out, ["optout_reaction"]).length) {
-        setError(OPTOUT_WORDS.notApplied);
-        return;
-      }
+      // A replica a release behind names the field it did not apply: the field and the
+      // typed name stay. The line names the setting alone: `confirm` only guards it.
+      requireApplied("knowledge.source.update", out, ["optout_reaction"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
       setAsked(null);
       setTyped("");
       setValue(next);
@@ -911,7 +915,8 @@ function OptoutField({
     } catch (e) {
       if (!mounted.current) return;
       // The server's message is never shown for the name it asks: the step words it.
-      if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
         setTyped("");
         setAsked({
           reaction: next,

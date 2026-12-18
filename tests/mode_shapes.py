@@ -128,7 +128,7 @@ _USER_ERASURE = "erasure.request.user_id"
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
-_HEADS = ("document and shared-row heads in Postgres", "N+2")
+_HEADS = ("document heads in Postgres", "N+2")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -154,7 +154,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(
         (_USER_ERASURE,),
         [
-            *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
+            *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections"),
             *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
             *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
         ],
@@ -181,16 +181,17 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # A thread read's conversation retention window.
     *_allowed(
         ("conversation.get",),
-        _seq("knowledge.app.conversations.handle_conversation_get", "namespaces", "org_retention"),
+        _seq("knowledge.app.conversations.handle_conversation_get", "org_retention"),
         _SETTINGS,
     ),
     # Reads a process caches: retention stamps, capture consent and a caller's aliases.
     *_allowed(
         ANY,
         [
-            *_seq("identity.app.retention_stamp._read", "namespaces", "org_retention"),
-            "final:namespaces",
-            "final:sso_links",
+            *_seq("identity.app.retention_stamp._read", "org_retention"),
+            # The namespace registry's mirror reads, behind its barrier.
+            *_seq("observability.capture_consent._read", "namespaces"),
+            *_seq("auth.aliases._rows", "namespaces", "sso_links"),
         ],
         _SETTINGS,
         sent_by="some_request",
@@ -259,6 +260,27 @@ P_KEPT: tuple[Kept, ...] = (
         (*_SET, _PROPOSED),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
+    ),
+    *_kept(
+        _UPDATE, _seq("memory.app.update._update_conflict_check", "memory_embeddings"), _VECTORS
+    ),
+    # A request whose admission claims a delivery no lane has sent: the audit rows and
+    # search documents an earlier attempt may have stored.
+    *_kept(
+        (
+            *_SET,
+            _PROPOSED,
+            *_UPDATE,
+            "memory.bulk_set",
+            "memory.delete_version.head",
+            "memory.search",
+        ),
+        [
+            *_seq("memory.store.pg_publish.insert_audit_rows", "audit_log"),
+            *_seq("memory.store.pg_publish.held_document_keys", "memory_embeddings"),
+        ],
+        _BARRIER,
+        sent_by="raced",
     ),
     *_kept(
         ("memory.set.if_match", "memory.pin", *_UPDATE),
@@ -460,10 +482,10 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
     ),
     # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the shared definitions and entity names it scans.
+    # the entity names it scans.
     *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
-    *_kept(("memory.search",), ["final:shared", "final:entity_summaries"], _SCAN),
+    *_kept(("memory.search",), ["final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
     # caches the read for a namespace, so the search that finds it cold sends it.
     *_kept(
@@ -511,7 +533,6 @@ P_KEPT: tuple[Kept, ...] = (
             "memory_reinforcement",
             "memory_user_corrections",
             "session_summaries",
-            "shared",
         ),
         _BARRIER,
         sent_by="raced",
@@ -582,6 +603,10 @@ P_KEPT: tuple[Kept, ...] = (
                 "learnings_supporters",
             ),
             *_seq("erasure.store.steps_ledgers.drop_instance_transfers", "instance_transfer_orgs"),
+            *_seq(
+                "erasure.store.steps_ledgers._delete_user_keys_with_older_owner",
+                "conversation_embeddings",
+            ),
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),

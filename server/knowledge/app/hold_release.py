@@ -100,11 +100,15 @@ _loaded: set[str] = set()
 
 def register(kind: str, cause: str, fn: Evaluator) -> None:
     """Register the evaluator of the records of `cause` of a source of `kind` ("*": every
-    kind without its own). ValueError for a key taken, or a cause that is not a removal
-    cause."""
+    kind without its own). ValueError for a key another function holds, or a cause that is
+    not a removal cause. The same function from its module run again replaces its entry."""
     if cause not in PRIVACY_CAUSES and cause not in RESTORABLE_CAUSES:
         raise ValueError(f"{cause!r} is not a removal cause")
-    if (kind, cause) in _EVALUATORS:
+    held = _EVALUATORS.get((kind, cause))
+    if held is not None and (held.__module__, held.__qualname__) != (
+        fn.__module__,
+        fn.__qualname__,
+    ):
         raise ValueError(f"an evaluator for ({kind!r}, {cause!r}) is registered already")
     _EVALUATORS[(kind, cause)] = fn
 

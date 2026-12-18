@@ -831,7 +831,11 @@ source's id is read as no list, so a source assigned again under a removed one's
 starts with none, and removing a source, or retiring it with its namespace, writes its
 row empty. The namespace's erasure deletes the row with the namespace's other state
 (`code_index.purge`); the residue census counts no row of that table, so the step's
-own delete is what removes the titles.
+own delete is what removes the titles. Under the Postgres authority the list is a row of
+Postgres `knowledge_source_exclusions` keyed by the namespace and source name, with the
+same source id and detail, read by that key and deleted by the namespace's erasure in
+`pg_knowledge_sources.retire`; the first boot copies each list there
+(`heads_copied:knowledge_source_exclusions`).
 
 **The op.** The caller names documents by the address of the copy, never an upstream
 id. Under the namespace's sources lease the op reads the source, applies the gate of
@@ -2111,6 +2115,14 @@ an assigned source's entry completes by its own rule
 ([removing an assigned source](#removing-an-assigned-source)). Clearing the queue writes
 an empty version row; erasure removes it with its home's other state. Cleanup exports no
 document counts or cut flags.
+
+Under the Postgres authority the queue is Postgres `knowledge_source_retirements`, one row
+per entry keyed by its home, the row's namespace, and its source id, and a cleared entry is
+deleted. A removal, a namespace going away and an inactive owner write the entry and the
+source's inactive row in one transaction, so neither commits without the other. The worker
+walks the rows in the ClickHouse walk's order, by source id and then the SHA-256 of the org,
+on an index that leads with both, and keeps the same cursor. The first boot copies the
+pending entries there (`heads_copied:knowledge_source_retirements`).
 
 A namespace source and a mirrored source that reach the same file own two documents, one
 in the namespace and one in its mirror. The namespace copy is readable by every reader,

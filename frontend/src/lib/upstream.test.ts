@@ -176,9 +176,15 @@ describe("upstream words", () => {
   });
 
   it("reports a run and each refusal", () => {
-    expect(U.progressLine(4, 12)).toBe("4 of 12 re-affirmed");
+    expect(U.progressLine("still", 4, 12)).toBe("4 of 12 re-affirmed");
+    expect(U.progressLine("remove", 1, 2)).toBe("1 of 2 removed");
+    expect(U.progressLine("aside", 4, 12)).toBe("4 of 12 set aside");
     expect(U.resultLine("still", 12, 1)).toBe("12 re-affirmed, 1 refused");
+    expect(U.resultLine("repoint", 1, 0)).toBe("1 re-affirmed");
+    expect(U.resultLine("keep", 1, 0)).toBe("1 re-affirmed");
     expect(U.resultLine("remove", 2, 0)).toBe("2 removed");
+    expect(U.resultLine("aside", 3, 0)).toBe("3 set aside");
+    expect(U.resultLine("aside", 1_200, 2)).toBe(`${(1_200).toLocaleString()} set aside, 2 refused`);
     expect(U.refusalLine(new ApiError({ status: 404 }), "assumption/pg")).toBe(U.GONE_LINK);
     expect(
       U.refusalLine(
@@ -318,6 +324,38 @@ describe("the bulk runner", () => {
     expect(out).toHaveLength(9);
     expect(seen).toHaveLength(9);
     expect(most).toBeLessThanOrEqual(4);
+  });
+
+  it("sets a row aside for the upstream it rests on, one call per key and user", async () => {
+    const row = (key: string, user_id = "-") => ({
+      key,
+      memory_id: `m-${key}-${user_id}`,
+      agent: "a",
+      user_id,
+      session_id: "-",
+    });
+    expect(U.asideCall(change(), row("decisions/db"), "ns")).toEqual({
+      namespace: "ns",
+      from_key: "decisions/db",
+      to_key: "assumption/pg",
+      row: row("decisions/db"),
+    });
+    // Two agents' team rows at one key share a call; a user's own row needs its own.
+    const users: string[] = [];
+    const calls = [
+      U.asideCall(change(), row("decisions/db"), "ns"),
+      U.asideCall(change(), { ...row("decisions/db"), agent: "b" }, "ns"),
+      U.asideCall(change(), row("decisions/db", "bob"), "ns"),
+    ];
+    await U.runSettles(
+      calls,
+      async (call) => {
+        users.push(call.row.user_id);
+        return { notes_settled: [] };
+      },
+      () => {},
+    );
+    expect(users).toEqual(["-", "bob"]);
   });
 
   it("re-affirms with the change's own call, re-points to the successor and removes by tombstone", () => {

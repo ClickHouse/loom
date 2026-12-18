@@ -176,7 +176,7 @@ Authentication, tokens and identity providers.
 | `LOOM_IDENTITY_PROVIDER` | `'' \| 'single-user' \| 'trust-network' \| 'gateway'` | `''` |  | How callers authenticate: "single-user" (no auth, one anonymous identity), "trust-network" (self-signup, first claim wins) or "gateway" (an upstream proxy mints short-lived Loom JWTs with the shared HS256 secret; Loom only validates). Empty = inferred from auth_required and self_signup at boot. |
 | `LOOM_DASHBOARD_REDIRECT_URL` | `str` | `''` |  | When set, a dashboard page load redirects (302) here instead of serving the SPA (Loom behind an aggregator). Deployment-specific; never hardcode. |
 | `LOOM_TRUSTED_CALLERS` | `str` | `''` |  | Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator passing each end-user's identity under one service token). Empty disables the header. |
-| `LOOM_JWT_END_USER_ISSUERS_JSON` | `str` | `''` |  | The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url": "https://…", "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres authority an org's admin also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped. |
+| `LOOM_JWT_END_USER_ISSUERS_JSON` | `str` | `''` |  | The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url": "https://…", "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. `required_claims` maps a claim name to an exact value or `prefix*`, at most 16 and never a bare `*`: every token must meet all of them, or it is refused (401, reason `authorized_party`), so a token the service signed for another application (its `azp`, say) is not accepted. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres authority an org's admin also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped. |
 | `LOOM_JWT_END_USER_MAX_TTL_SECONDS` | `int` | `300` |  | The longest an end-user token may live, from its `iat` to its `exp`. |
 | `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` | `float` | `300.0` |  | Seconds after which a process fetches an issuer's JWKS again at its next use: the deployment's sign-in, an org's connection, a machine trust and an end-user issuer. |
 | `LOOM_RESTRICTED_SERVE` | `bool` | `True` |  | Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False refuses every restricted read while ingest continues. |
@@ -184,6 +184,8 @@ Authentication, tokens and identity providers.
 | `LOOM_CORS_ORIGINS` | `str` | `''` |  | Comma-separated origin list. "*" allows all (acceptable when auth_required=True). Empty disables CORS entirely. |
 | `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. |
 | `LOOM_MAX_IN_FLIGHT_REQUESTS` | `int` | `512` | live | Requests in flight in one process that are not held calls or uploads; past it a request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. |
+| `LOOM_ADMISSION_SHARE_BATCH` | `float` | `0.5` | live | Share of max_in_flight_requests in flight at which batch requests (bulk writes, imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process. |
+| `LOOM_ADMISSION_SHARE_BACKGROUND` | `float` | `0.8` | live | Share of max_in_flight_requests in flight at which background requests (the source worker protocol, work handed off after a session) get 429; at least the batch share. |
 | `LOOM_MAX_IN_FLIGHT_HELD` | `int` | `1024` | live | Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit. |
 | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` | `int` | `201326592` | live | Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit. |
 | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` | `int` | `0` | live | Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their size. 0 = one knowledge_upload_max_bytes file's peak. |
@@ -284,7 +286,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` | `bool` | `True` |  | Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore. A replica that rejects the setting (code 115) drops the fragment and retries. |
+| `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` | `bool` | `True` |  | Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore. |
 | `LOOM_VECTOR_CODEC_REQUIRED` | `bool` | `False` |  | Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on. |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` | `float` | `3.0` |  | Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent. |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` | `int` | `90` | live | Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs. |
@@ -1052,7 +1054,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` | `int` | `10000` | live | Namespaces an all_mine knowledge.search reads besides the addressed one, at most; the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections). |
+| `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` | `int` | `10000` | live | Namespaces a knowledge.search reads besides the addressed one, at most, under all_mine or for a collection under this (the collections inside it); the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections). Every collection inside one searched is gated before the cut, one check each. |
 | `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` | `str` | `'memory,collection,personal'` | live | Namespace kinds an all_mine knowledge.search spans (comma list over loom.namespaces.kind): the memory fan-out's, and the caller's collections. |
 | `LOOM_KNOWLEDGE_NOISE_FILTER` | `bool` | `True` | live | True: noise sections rank below the knowledge hits close to the query and stay out of context.pack and memory.stack. False: they are served like any section. |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT` | `str` | `''` | live | Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off for a call). Empty = no default rerank. |
@@ -1215,6 +1217,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` | `int` | `86400` | live | Seconds after which a source's next pass lists every file, not only those changed since the last one: what finds a file trashed or moved out of a folder. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES` | `int` | `67108864` | live | Bytes of one file a sync downloads or exports; a larger file is not ingested. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests. |
+
+### Links and relations
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_DERIVED_FROM_MAX` | `int` | `50` | live | The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`. |
+| `LOOM_KNOWLEDGE_REPLACES_MAX` | `int` | `10` | live | The most documents one `replaces` list names (add, upsert, a bulk_add entry, update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter `replaces` and `supersedes` entries past it are stored, not linked, with a warning. |
 
 ## Mcp
 
@@ -1995,6 +2004,7 @@ Embedding and LLM providers.
 | `LOOM_EMBEDDING_PROVIDER` | `'' \| 'openai' \| 'gemini' \| 'compatible' \| 'bedrock' \| 'local' \| 'fake'` | `''` |  | "" = infer from `embedding_model` (fake-ngram-* → fake, text-embedding-* → openai, gemini* → gemini, local/local:* → local CPU embedder); or pin "openai", "gemini", "bedrock" (Cohere Embed v4), "local", "fake". Switching providers changes the embedding space: a full re-embed is required. |
 | `LOOM_EMBEDDING_BASE_URL` | `str` | `''` |  | API root for an explicitly selected OpenAI-compatible embedding service, e.g. https://provider.example/v1. Empty is invalid for compatible providers. |
 | `LOOM_EMBEDDING_SEND_DIMENSIONS` | `bool` | `False` |  | Send the optional dimensions request parameter to a compatible endpoint. False uses its native output width; responses must still match embedding_dim. |
+| `LOOM_EMBEDDING_MAX_INPUT_TOKENS` | `int` | `0` |  | Tokens one input to a compatible endpoint may hold, as its model states its context: 0 = unknown, and no input is checked or cut; otherwise at least 64. |
 | `LOOM_EMBEDDING_RETRY_ATTEMPTS` | `int` | `3` | live | Attempts an embedding call makes on a retryable failure. |
 | `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` | `float` | `10.0` | live | Longest backoff, in seconds, between two attempts of an embedding call. |
 | `LOOM_OPENAI_BASE_URL` | `str` | `'https://api.openai.com/v1'` |  | OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root). |
@@ -2068,6 +2078,10 @@ Rate limits: per-actor and per-traffic-class buckets, shared across web workers.
 | `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS` | `int` | `16` | live | The fewest requests one org may have in flight in each process, whatever the share of tenant_max_concurrent_requests comes to. An org's own cap (/v1/admin/tenant_inflight.set) may be lower. |
 | `LOOM_TENANT_MAX_CONCURRENT_HELD` | `int` | `256` | live | Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap. |
 | `LOOM_TENANT_POOL_RESERVE` | `float` | `0.0` | live | Share of each per-process pool (request and held slots, body bytes, uploads, ClickHouse slots) that only orgs holding at most an eighth of that share may take; a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none. |
+| `LOOM_UPSTREAM_BUDGET_UNKNOWN_RPS` | `float` | `5.0` | live | The rate of an upstream budget with no declared, header or learned limit, requests a second, shared by every process (docs/architecture/upstream-budgets.md). |
+| `LOOM_UPSTREAM_BUDGET_LEASE_SECONDS` | `int` | `5` | live | Seconds a source worker's reservation lasts without a renewal; per-call grants are sent within it. |
+| `LOOM_UPSTREAM_BUDGET_SYNC_WEIGHT` | `float` | `1.0` | live | The sync principal's weight in an upstream budget's fair share; a live caller weighs 1. |
+| `LOOM_UPSTREAM_BUDGET_FAIR_SHARE` | `bool` | `True` | live | Off: one GCRA per budget, with no shares between principals. |
 
 ## Runtime
 

@@ -289,6 +289,39 @@ def test_a_server_without_the_op_changes_nothing(
     assert "nothing was changed" in err
 
 
+@pytest.mark.parametrize(
+    ("flag", "field"), [("--follow-store", "follow_store"), ("--check-store", "start_store_check")]
+)
+def test_a_retention_field_the_server_did_not_apply_ends_with_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flag: str, field: str
+) -> None:
+    """Fails when a setting a server a release behind names in `ignored_args` reads as made
+    ("... nothing was changed.", "The server did not start a Zoom check.") or exits 0: the
+    op has no `APPLIED_FIELDS` entry, so the transport raises nothing for it."""
+    wired(ScriptedServer(knowledge_source_set_retention=[_answer(ignored_args=[field])]))
+    code, out, err = _run(capsys, "retention", flag)
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        f"loom sources: not applied by this server: {field}; try again after the upgrade"
+    )
+
+
+def test_a_preview_without_the_setting_asks_for_no_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The preview at a terminal counted what goes without the setting: nothing to confirm.
+    ignored = _answer(would_delete=_would(), ignored_args=["follow_store"])
+    server = wired(ScriptedServer(knowledge_source_set_retention=[ignored]))
+    shown = terminal(monkeypatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, err = _run(capsys, "retention", "--follow-store")
+    assert code == 1 and out == "" and shown == []
+    assert [b.get("dry_run") for b in _sent(server)] == [True]
+    assert err.strip() == (
+        "loom sources: not applied by this server: follow_store; try again after the upgrade"
+    )
+
+
 # ---- show ----
 
 
@@ -610,13 +643,19 @@ def test_links_flags_that_do_not_go_together_exit_2(
 def test_a_server_without_recording_links_changes_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    unsupported = (
-        "Not changed: the server that answered does not support recording links yet. Try again."
-    )
+    # An answer that names the fields it ignored: the line both CLIs print, naming the
+    # setting and not the confirm that guards it, and exit 1.
     ignored = _updated(ignored_args=["recording_links", "confirm"])
     wired(ScriptedServer(knowledge_source_update=[ignored]))
     code, out, err = _links(capsys, "--on", "--confirm", WEEKLY)
-    assert code == 2 and out == "" and err.strip() == unsupported
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        "loom sources: not applied by this server: recording_links; try again after the upgrade"
+    )
+    # A replica that refuses the update for the source's kind keeps its own words.
+    unsupported = (
+        "Not changed: the server that answered does not support recording links yet. Try again."
+    )
     wired(ScriptedServer(knowledge_source_update=[_refused(422, "BAD_KIND")]))
     code, _, err = _links(capsys, "--off")
     assert code == 2 and err.strip() == unsupported
@@ -1202,8 +1241,7 @@ def test_an_older_server_or_a_refusal_changes_nothing(
     code, out, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
     assert code == 1 and out == ""
     assert err.strip() == (
-        "The server that answered did not apply optout_reaction: a Loom process runs an older "
-        "build; retry once the rollout is done."
+        "loom sources: not applied by this server: optout_reaction; try again after the upgrade"
     )
     scope = _refused(422, "BAD_CONFIG", reason="scope_missing")
     scope[1]["detail"]["message"] = "optout_reaction: the token lacks reactions:read"

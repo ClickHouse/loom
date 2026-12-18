@@ -21,6 +21,7 @@ import urllib.error
 import zipfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +55,7 @@ from server.cli.dispatch import dry_run_hint
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, carrying, in_calls, run_notes_of
 from tests.unit.login_session import bearer_server, empty_home, jwt, refreshes, sign_in
-from tests.unit.transcript_fakes import Server, http_error
+from tests.unit.transcript_fakes import Resp, Server, http_error
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
     copilot_events,
@@ -3001,6 +3002,70 @@ def test_a_second_401_after_the_refresh_is_exit_code_six(
     assert _session_send(sender, args.server_url, minted) == (6, {}, *_BUILT[sender])
     assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
     capsys.readouterr()
+
+
+def _refused(code: str, **detail: Any) -> urllib.error.HTTPError:
+    """A 429 that names its `code` and `detail` in Loom's error envelope."""
+    body = json.dumps({"detail": {"code": code, "message": "retry shortly", **detail}})
+    return urllib.error.HTTPError(
+        "https://loom.example", 429, "Too Many Requests", Message(), io.BytesIO(body.encode())
+    )
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[str]:
+    """Answer each call with the next of `answers`, raising an exception; the URLs sent."""
+    queue, sent = list(answers), []
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        sent.append(req.full_url)
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(_client, "open_request", urlopen)
+    return sent
+
+
+# A request pool's refusal of a batch call before the pool is full.
+_SHED = {"reason": "requests", "criticality": "batch", "retry_after_s": 3}
+
+
+@pytest.mark.parametrize("sender", ["post_op", "post_turn"])
+def test_a_call_the_request_pool_refused_is_sent_once_more_after_its_wait(
+    monkeypatch: pytest.MonkeyPatch, sleeps: list[float], sender: str
+) -> None:
+    """Fails when a turn the server's request pool refused before it ran (a 429
+    `SERVER_BUSY` that names its `criticality`, which `conversation.import` meets once
+    the pool holds the batch share) stops the import, or is sent again before the wait
+    the refusal names."""
+    sent = _answering(monkeypatch, _refused("SERVER_BUSY", **_SHED), Resp({"stored": 1}))
+    headers = {"Content-Type": "application/json"}
+    reply = _session_send(sender, "https://loom.example", headers)
+    assert reply == (0, {"stored": 1}, *_BUILT[sender])
+    assert sleeps == [3.0] and len(sent) == 2
+
+
+def test_a_second_refusal_and_a_rate_limit_are_the_callers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sleeps: list[float]
+) -> None:
+    """Fails when a turn the request pool refuses twice is sent a third time, or when a
+    429 that names no `criticality` (a rate limit, which `ledger_mark` waits out on its
+    own) is sent again by the opener, or reaches its caller without its envelope."""
+    base, headers = "https://loom.example", {"Content-Type": "application/json"}
+    sent = _answering(
+        monkeypatch,
+        _refused("SERVER_BUSY", **_SHED),
+        _refused("SERVER_BUSY", **_SHED),
+        _refused("RATE_LIMITED", retry_after_s=3),
+    )
+    assert _session_send("post_turn", base, headers) == (6, {}, True)
+    limited = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (limited.status, limited.error) == (429, "HTTP 429 RATE_LIMITED: retry shortly")
+    assert sleeps == [3.0] and len(sent) == 3
+    assert capsys.readouterr().err == (
+        "ERROR: thread t turn 0 failed: HTTP 429 SERVER_BUSY: retry shortly\n"
+    )
 
 
 # ---- the notes of a run's answers ---------------------------------------------------------

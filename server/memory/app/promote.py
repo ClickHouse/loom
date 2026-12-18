@@ -131,7 +131,7 @@ async def handle_memory_promote(
     embedder = get_embedder() if is_searchable_type(src.memory_type) else None
     if embedder is not None:
         try:
-            embedding = await document_vector(embedder, excerpt)
+            embedding = await document_vector(embedder, excerpt, path="memory")
         except Exception as e:  # noqa: BLE001 — embed failure writes a stub the worker reconciles
             log.warning(
                 "memory.promote: inline embedding failed for "
@@ -479,10 +479,7 @@ async def _check_shared_definitions(
     ceiling = settings.memory_shared_definitions_max
     # At most the ceiling plus one: within the ceiling the read holds every live definition,
     # so it says whether this key holds one already (a revision).
-    if pg.enabled():
-        rows = await pg_shared.definitions(org, namespace, ceiling + 1, conn=conn)
-    else:
-        rows = await shared_repo.shared_definitions(org, namespace, ceiling + 1)
+    rows = await shared_repo.shared_definitions(org, namespace, ceiling + 1, conn=conn)
     revision = any(r["memory_key"] == target_key for r in rows)
     if len(rows) > ceiling:
         raise DefinitionCeilingError(

@@ -178,5 +178,35 @@ module ClickHouse
         @fields = fields
       end
     end
+
+    # A 2xx answer shows the server did not apply fields the request sent: it does not know
+    # them, as an older build during a rolling upgrade does not (see NotApplied). +fields+
+    # names them; +stored+ is true when a write was stored without them, and then a resend
+    # writes it again. Retryable only when nothing was stored.
+    class NotAppliedError < Error
+      CODE = "NOT_APPLIED"
+
+      # The request fields the answer shows were not applied, in the order the op lists them.
+      attr_reader :fields
+      # Whether the write was stored without them.
+      attr_reader :stored
+
+      alias stored? stored
+
+      def initialize(op, fields, stored, status:, request_id:)
+        done = stored ? "stored the write" : "answered"
+        @text = "#{op}: this server does not support #{fields.join(", ")}; it #{done} without " \
+                "#{fields.size == 1 ? "it" : "them"}"
+        super(@text, op: op, status: status, code: CODE, category: "dependency", retryable: !stored,
+                     request_id: request_id)
+        @fields = fields.freeze
+        @stored = stored
+      end
+
+      # The message every Loom SDK prints: it names the op, and the answer was a 2xx.
+      def to_s
+        @text
+      end
+    end
   end
 end

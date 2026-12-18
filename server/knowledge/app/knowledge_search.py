@@ -13,6 +13,7 @@ import logging
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
+from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
 from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
@@ -21,6 +22,7 @@ from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
+from server.embedding.documents import fit_inputs
 from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
@@ -46,7 +48,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.marks_read import Key
-from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
@@ -471,6 +473,19 @@ async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> l
     return [h for h in hits[:top_k] if 1.0 - h.distance >= close or h.keys_matched]
 
 
+async def _collection_and_inside(org: str, collection: str) -> tuple[list[str], list[str]]:
+    """What a search of `collection` reads under `namespace_scope: "this"`: the collection
+    and the collections inside it the caller reads, as a search of a folder reads its
+    sub-folders, level by level. One the caller may not read, or whose check could not
+    run, is left out and never refuses the search. Past `knowledge_search_max_namespaces`
+    besides the collection, the rest are skipped."""
+    # ponytail: one gate check a collection inside; a wide tree pays one cached check each.
+    inside = (await sharing.tree(org)).below(collection)
+    read = await readable_subset(org, collection, inside)
+    cap = settings.knowledge_search_max_namespaces
+    return read[: cap + 1], read[cap + 1 :]
+
+
 async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.context import current_auth
     from server.auth.gateway import is_end_user
@@ -505,6 +520,12 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     skipped: list[str] = []
     if input.namespaces:
         namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
+    elif (
+        input.namespace_scope == "this"
+        and input.known_as_of is None
+        and sharing.is_collection(input.namespace)
+    ):
+        namespaces, skipped = await _collection_and_inside(input.org, input.namespace)
     else:
         namespaces, skipped = await namespaces_to_search(
             input.org,
@@ -1120,25 +1141,16 @@ async def _narrow_spans(
     try:
         from server.memory.app.spans import best_spans
 
-        many = getattr(embedder, "embed_many", None)
-
-        async def _embed_one(text: str) -> list[float]:
-            if proofs is not None:
-                await proofs.check()
-            vector = await embedder.embed(text)
-            if proofs is not None:
-                await proofs.check()
-            return vector
-
         async def _embed_many(texts: list[str]) -> list[list[float]]:
-            if many is not None:
-                if proofs is not None:
-                    await proofs.check()
-                vectors = list(await many(texts))
-                if proofs is not None:
-                    await proofs.check()
-                return vectors
-            return [await _embed_one(text) for text in texts]
+            if proofs is not None:
+                await proofs.check()
+            # A window of a chunk sized in characters can pass the embedder's limit.
+            vectors = list(
+                await embedder.embed_many(await fit_inputs(embedder, texts, path="knowledge"))
+            )
+            if proofs is not None:
+                await proofs.check()
+            return vectors
 
         with traced("embed.compute.spans", n=len(top)):
             spans = await best_spans(query_vec, [h.content for h in top], _embed_many)

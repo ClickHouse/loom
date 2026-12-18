@@ -25,7 +25,7 @@ import { Alert } from "../components/ui";
 import { docsCount, docsText } from "../lib/docsText";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError, notAppliedLine, requireApplied } from "../lib/notApplied";
 import { navigationHref } from "../lib/state";
 
 const GROUP = "Decisions and pull requests";
@@ -38,6 +38,8 @@ const REVIEW_QUERY = { stage: "proposed", tag: "source-kind:pr_description" };
 export type StoredSwitches = Pick<CodeRepoPrDecisions, "offers" | "read_back" | "read_back_since" | "set_at">;
 
 type Field = "offers" | "read_back";
+// The words each switch shows, for a save an older server ignored.
+const LABELS: Record<Field, string> = { offers: OFFERS, read_back: READ_BACK };
 
 /** A server a release behind does not read `read_back`: sent alone, it finds no switch to set. */
 const noSwitchToSet = (e: unknown) => e instanceof ApiError && e.status === 422 && e.code === "NOTHING_TO_SET";
@@ -60,6 +62,8 @@ export function RepoPrDecisions({
   // The switch being saved and the value it is saved to.
   const [pending, setPending] = useState<{ field: Field; on: boolean } | null>(null);
   const [error, setError] = useState("");
+  // A save an older server answered without the switch: the switch shows what is stored.
+  const [unapplied, setUnapplied] = useState("");
   const id = useId();
   const offersToggle = useRef<HTMLButtonElement>(null);
   const readBackToggle = useRef<HTMLButtonElement>(null);
@@ -93,13 +97,10 @@ export function RepoPrDecisions({
       return;
     setPending({ field, on });
     setError("");
-    const notSaved = docsText("ui.not_saved_write", { field: READ_BACK });
+    setUnapplied("");
     try {
       const answer = await setCodePrDecisions(org, entry.namespace, { [field]: on });
-      if (field === "read_back" && notApplied(answer, ["read_back"]).length > 0) {
-        setError(notSaved);
-        return;
-      }
+      requireApplied("code.repo.set_pr_decisions", answer, [field], { labels: LABELS });
       toast(
         field === "offers"
           ? `Decisions blocks are ${answer.offers ? "on" : "off"} for ${repo}`
@@ -119,7 +120,9 @@ export function RepoPrDecisions({
         set_at: answer.set_at,
       });
     } catch (e) {
-      setError(field === "read_back" && noSwitchToSet(e) ? notSaved : humanizeError(e));
+      if (e instanceof NotAppliedError) setUnapplied(e.message);
+      else if (field === "read_back" && noSwitchToSet(e)) setUnapplied(notAppliedLine([field], { labels: LABELS }));
+      else setError(humanizeError(e));
     } finally {
       justStored.current = field;
       setPending(null);
@@ -168,6 +171,7 @@ export function RepoPrDecisions({
           )}
         </>
       )}
+      {unapplied && <Alert role="status" state="warning" size="small" text={unapplied} />}
       {error && <Alert role="alert" state="danger" size="small" text={error} />}
       {entry.undecided !== 0 && (
         <p className="text-xs">

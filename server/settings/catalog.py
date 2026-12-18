@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from email.message import EmailMessage
 from email.utils import getaddresses
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -38,7 +38,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core import org_patterns
+from server.core import claim_conditions, star_patterns
 from server.core.document_formats import route_key
 from server.core.embedding_space import inferred_provider
 from server.core.numbers import parse_budget_value
@@ -126,11 +126,13 @@ def _public_numbers(pem: str) -> object:
 
 @dataclass(frozen=True)
 class EndUserIssuer:
-    """One end-user issuer: the orgs its tokens may name and where its keys are."""
+    """One end-user issuer: the orgs its tokens may name, where its keys are, and the
+    claims each of its tokens must carry."""
 
     orgs: tuple[str, ...]
     jwks_url: str = ""
     keys: dict[str, str] = dataclass_field(default_factory=dict)
+    required_claims: claim_conditions.Conditions = ()
 
     @classmethod
     def parse(cls, issuer: str, spec: object) -> EndUserIssuer:
@@ -153,18 +155,21 @@ class EndUserIssuer:
             raise ValueError(f"end-user issuer {issuer!r}: `keys` maps kid to a public PEM")
         if not jwks_url and not keys:
             raise ValueError(f"end-user issuer {issuer!r}: give `jwks_url` or `keys`")
-        unknown = sorted(set(spec) - {"orgs", "jwks_url", "keys"})
+        unknown = sorted(set(spec) - {"orgs", "jwks_url", "keys", "required_claims"})
         if unknown:
             raise ValueError(f"end-user issuer {issuer!r}: unknown fields {unknown}")
         return cls(
             orgs=tuple(o.strip() for o in orgs),
             jwks_url=jwks_url,
             keys={str(k): str(v) for k, v in keys.items()},
+            required_claims=claim_conditions.parse(
+                spec.get("required_claims", {}), what=f"end-user issuer {issuer!r}"
+            ),
         )
 
     def signs_for(self, org: str) -> bool:
         """Whether this issuer's tokens may name `org`: listed, or under a `prefix*`."""
-        return any(org_patterns.matches(o, org) for o in self.orgs)
+        return any(star_patterns.matches(o, org) for o in self.orgs)
 
 
 def _one_mailbox(raw: str) -> str:
@@ -694,15 +699,18 @@ class AuthSettings(BaseModel):
 
     # The services that sign a short-lived token per end user (a chat app in
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
-    # "https://…", "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its
-    # tokens may name (exact names, or `prefix*`); its keys come from `jwks_url`
-    # (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or
-    # `keys`. A key here verifies only its own issuer's tokens, and only as an end user
-    # (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`),
-    # never any other token. Under the Postgres authority an org's admin also registers the
-    # org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's
-    # issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched
-    # symmetric key, or RSA key under 2048 bits, is dropped.
+    # "https://…", "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs`
+    # lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from
+    # `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`)
+    # and/or `keys`. `required_claims` maps a claim name to an exact value or `prefix*`,
+    # at most 16 and never a bare `*`: every token must meet all of them, or it is refused
+    # (401, reason `authorized_party`), so a token the service signed for another
+    # application (its `azp`, say) is not accepted. A key here verifies only its own
+    # issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an
+    # optional `agent: agent:<id>`), never any other token. Under the Postgres authority an
+    # org's admin also registers the org's own issuers with org.issuers.set. Empty: no
+    # end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA
+    # key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped.
     jwt_end_user_issuers_json: str = ""
     # The longest an end-user token may live, from its `iat` to its `exp`.
     jwt_end_user_max_ttl_seconds: int = Field(default=300, ge=60, le=3600)
@@ -734,7 +742,7 @@ class AuthSettings(BaseModel):
         # `user:<id>` names one person per org, so one issuer alone signs for an org.
         for (a, spec_a), (b, spec_b) in itertools.combinations(issuers.items(), 2):
             shared = [
-                (x, y) for x in spec_a.orgs for y in spec_b.orgs if org_patterns.overlap(x, y)
+                (x, y) for x in spec_a.orgs for y in spec_b.orgs if star_patterns.overlap(x, y)
             ]
             if shared:
                 raise ValueError(f"end-user issuers {a!r} and {b!r} both sign for {shared[0]}")
@@ -771,6 +779,15 @@ class AuthSettings(BaseModel):
         if self.self_signup == "open":
             return "trust-network"
         return "gateway"
+
+    @model_validator(mode="after")
+    def _check_shed_order(self) -> AuthSettings:
+        """Batch requests are shed before background ones, never after."""
+        if self.admission_share_background < self.admission_share_batch:
+            raise ValueError(
+                "LOOM_ADMISSION_SHARE_BACKGROUND must be at least LOOM_ADMISSION_SHARE_BATCH"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_gateway_keys(self) -> AuthSettings:
@@ -842,6 +859,12 @@ class AuthSettings(BaseModel):
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
     max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
+    # Share of max_in_flight_requests in flight at which batch requests (bulk writes,
+    # imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process.
+    admission_share_batch: Annotated[float, LIVE] = Field(default=0.5, ge=0, le=1)
+    # Share of max_in_flight_requests in flight at which background requests (the source
+    # worker protocol, work handed off after a session) get 429; at least the batch share.
+    admission_share_background: Annotated[float, LIVE] = Field(default=0.8, ge=0, le=1)
     # Held calls in flight: task.watch, assistant answers, knowledge.download and
     # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
     # limit.
@@ -1088,8 +1111,7 @@ class ClickHouseSettings(BaseModel):
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
     # column has a `Quantized(...)` codec and whose table has no patch parts:
-    # a codes-first scan plus full-precision rescore. A replica that rejects
-    # the setting (code 115) drops the fragment and retries.
+    # a codes-first scan plus full-precision rescore.
     vector_search_quantized_codes: bool = True
     # Refuse a `loom migrate` run, and so the boot migration, while new vector tables
     # would be created plain: a plain table is coded only by a rebuild with every writer
@@ -2799,6 +2821,14 @@ def _retired_purge_window(seconds: int) -> int:
     return seconds
 
 
+# The most `derived_from` sources one document write may ever name, and the most documents
+# one `replaces` list may ever name: the wire bound of both fields, the ceilings of
+# knowledge_derived_from_max and knowledge_replaces_max, and with them the read bound of a
+# document's stored edges, so a lowered setting never hides an edge stored under a higher one.
+DERIVED_FROM_CEILING: Final = 1_000
+REPLACES_CEILING: Final = 100
+
+
 class KnowledgeSettings(BaseModel):
     """Knowledge documents and conversations: chunking, search floor, thread titles."""
 
@@ -2833,9 +2863,11 @@ class KnowledgeSettings(BaseModel):
     conversation_titler_min_turns: int = 4
 
     # ---- search ----
-    # Namespaces an all_mine knowledge.search reads besides the addressed one,
-    # at most; the rest come back in `namespaces_skipped`. Each search leg is
-    # one statement over all of them (measured 110 ms at 10,000 collections).
+    # Namespaces a knowledge.search reads besides the addressed one, at most, under
+    # all_mine or for a collection under this (the collections inside it); the rest
+    # come back in `namespaces_skipped`. Each search leg is one statement over all of
+    # them (measured 110 ms at 10,000 collections). Every collection inside one
+    # searched is gated before the cut, one check each.
     knowledge_search_max_namespaces: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Namespace kinds an all_mine knowledge.search spans (comma list over
     # loom.namespaces.kind): the memory fan-out's, and the caller's collections.
@@ -3231,6 +3263,18 @@ class KnowledgeSettings(BaseModel):
     # The share of a namespace's daily LLM cost cap the sync may spend mining changed
     # documents for decisions, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+
+    # ---- links and relations ----
+    # The most `derived_from` sources one document write names (knowledge.add, upsert, a
+    # bulk_add entry), 1 to 1,000; a write naming more is refused with 422
+    # `derived_from_limit`.
+    knowledge_derived_from_max: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=DERIVED_FROM_CEILING
+    )
+    # The most documents one `replaces` list names (add, upsert, a bulk_add entry,
+    # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
+    # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
+    knowledge_replaces_max: Annotated[int, LIVE] = Field(default=10, ge=1, le=REPLACES_CEILING)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -5701,6 +5745,18 @@ def _llm_max_tokens_map(raw: str) -> str:
 LlmMaxTokensMap = AfterValidator(_llm_max_tokens_map)
 
 
+_EMBEDDING_INPUT_LIMIT_MIN = 64  # not a setting: below it a query's head would be the mark
+
+
+def _embedding_input_limit(tokens: int) -> int:
+    if 0 < tokens < _EMBEDDING_INPUT_LIMIT_MIN:
+        raise ValueError(
+            f"embedding_max_input_tokens must be 0 (unknown) or at least "
+            f"{_EMBEDDING_INPUT_LIMIT_MIN}"
+        )
+    return tokens
+
+
 class ProviderSettings(ModelSettings):
     """Embedding and LLM providers.
 
@@ -5728,6 +5784,11 @@ class ProviderSettings(ModelSettings):
     # Send the optional dimensions request parameter to a compatible endpoint.
     # False uses its native output width; responses must still match embedding_dim.
     embedding_send_dimensions: bool = False
+    # Tokens one input to a compatible endpoint may hold, as its model states its context:
+    # 0 = unknown, and no input is checked or cut; otherwise at least 64.
+    embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = Field(
+        default=0, ge=0
+    )
     # Attempts an embedding call makes on a retryable failure.
     embedding_retry_attempts: Annotated[int, LIVE] = Field(default=3, ge=1)
     # Longest backoff, in seconds, between two attempts of an embedding call.
@@ -6368,6 +6429,16 @@ class RateLimitSettings(BaseModel):
     # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
     # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
+    # The rate of an upstream budget with no declared, header or learned limit, requests
+    # a second, shared by every process (docs/architecture/upstream-budgets.md).
+    upstream_budget_unknown_rps: Annotated[float, LIVE] = Field(default=5.0, gt=0, le=10_000)
+    # Seconds a source worker's reservation lasts without a renewal; per-call grants are
+    # sent within it.
+    upstream_budget_lease_seconds: Annotated[int, LIVE] = Field(default=5, ge=1, le=60)
+    # The sync principal's weight in an upstream budget's fair share; a live caller weighs 1.
+    upstream_budget_sync_weight: Annotated[float, LIVE] = Field(default=1.0, ge=0.1, le=100)
+    # Off: one GCRA per budget, with no shares between principals.
+    upstream_budget_fair_share: Annotated[bool, LIVE] = True
 
 
 # ===== Runtime ================================================================
@@ -8109,8 +8180,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the kind states of refuted or set-aside rows, a hypothesis's evidence, record history
     # and sources, the seed's decision record and the pending suggestions, side by side.
     # Default depth 3; depth 4 is the "depth_4" shape. bench/upstream_note_cost.py
-    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, 15
-    # statements) measured p50 203-210 ms and p99 254-450 ms over 200 calls.
+    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, each a
+    # set-aside requirement, 16 statements) measured p50 250-275 ms and p99 279-412 ms
+    # over 200 calls.
     "memory.chain": 500,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
@@ -8240,14 +8312,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (the graph legs run concurrently; each waits for its row links, then its edges
     # or triples).
     "memory.set": 250,
-    # The kinds gate's fleet read, the key's kind heads, a version write of the set-aside
+    # The kinds gate's fleet read, the key's kind heads, the upstream notes it settles (the
+    # watched edges out of the key, the version ladder of the key and its upstreams, and
+    # the state of the kind versions the ladder read), a version write of the set-aside
     # tags and its vector-row mirror (20, as in hypothesis.record's recompute) and the
-    # audit row: 23 statements on ClickHouse. Against a local server, timed over HTTP
-    # after 20 warm-up calls, three runs of 200 calls alternating a set-aside and a
-    # restore measured p50 375, 375 and 373 ms, p99 425, 429 and 428 ms, at a statement
-    # p99 of 39 ms. Priced as statements times the statement p99: 23 at 39 ms, about
-    # 900 ms.
-    "memory.set_aside": 900,
+    # audit row: 26 statements on ClickHouse for a key with a watched edge. Against a
+    # local server, timed over HTTP after 20 warm-up calls, three runs of 200 calls, each
+    # setting aside a hypothesis of its own that rests on a fact, measured p50 444, 439
+    # and 434 ms, p99 593, 488 and 498 ms, at a statement p99 of 37 to 40 ms. Priced as
+    # statements times the statement p99: 26 at 40 ms, about 1,050 ms.
+    "memory.set_aside": 1050,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),
@@ -8424,11 +8498,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The run, its person, three or four reads side by side (among them a precedent
     # search, which embeds the question), the blacklist check, then the task's insert.
     "question.ask": 1500,
-    # As decision.record with a second edge insert, the kinds gate's fleet read and the
-    # row's read-back, and none of its similar-decision reads (49 statements on ClickHouse
-    # with one depends_on and one derived_from). Against a local server, timed over HTTP
-    # after 20 warm-up calls, five runs of 200 calls measured p50 695, 694, 702, 694 and
-    # 668 ms, p99 1,042, 1,112, 895, 1,048 and 966 ms.
+    # As decision.record with a second edge insert, the kinds gate's fleet read, the state
+    # of the requirement versions its edge check reads and the row's read-back, and none of
+    # its similar-decision reads (50 statements on ClickHouse with one depends_on and one
+    # derived_from). Against a local server, timed over HTTP after 20 warm-up calls, three
+    # runs of 200 calls measured p50 750, 769 and 736 ms, p99 947, 930 and 849 ms.
     "requirement.record": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check
@@ -8799,8 +8873,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
     # "depth_4": a walk four hops deep, whose last edge read takes a frontier of up to 197
     # keys through the `to_key` bloom index, which passes most of the namespace's granules.
-    # The same bench (401 rows shown, 19 statements, 3.3 million edge rows read) measured
-    # p50 272-307 ms and p99 333-384 ms over 200 calls.
+    # The same bench (401 rows shown, 20 statements, 3.3 million edge rows read) measured
+    # p50 325-348 ms and p99 373-528 ms over 200 calls.
     "memory.chain": {"depth_4": 800},
     # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
     # measured.

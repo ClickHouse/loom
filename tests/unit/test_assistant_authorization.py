@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import json
 import time
+import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -330,14 +331,18 @@ def test_a_refused_acted_for_caller_is_a_403_with_its_row(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.assistant.app import routes
+    from server.auth.authz import ActedForRefused
 
     async def revoked(*_: Any) -> None:
-        raise PermissionError("the acted-for subject is deactivated")
+        raise ActedForRefused("the acted-for subject is deactivated")
 
     http, rows = client
     monkeypatch.setattr(routes, "check_acted_for", revoked)
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    detail = r.json()["detail"]
+    assert r.status_code == 403 and detail["code"] == "AUTH_INSUFFICIENT"
+    assert (detail["reason"], detail["outcome"]) == ("subject_refused", "refused")
+    assert detail["next_step"] == "You don't have access to these sources."
     assert "deactivated" not in r.text
     (row,) = rows
     assert row["error_code"] == "AUTH_INSUFFICIENT" and runtime._running == {}
@@ -435,7 +440,7 @@ def test_a_client_that_went_away_is_its_own_failure(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(routes, "emit_agent_event", lambda **kw: rows.append(kw))
     # In a copy of the context: the row binds a cost accumulator for this test alone.
     contextvars.copy_context().run(
-        lambda: routes._Row(_caller(), ORG, NS).write(asyncio.CancelledError())
+        lambda: routes._Row(_caller(), ORG, NS, "rid-1").write(asyncio.CancelledError())
     )
     (row,) = rows
     assert row["error_code"] == "HTTP_499"
@@ -649,11 +654,13 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
         try:
             yield b"data: {}\n\n"
         finally:
-            raise AssistantUpstreamError("closing the native provider's stream failed")
+            raise AssistantUpstreamError(
+                "closing the native provider's stream failed", reason="model_failed"
+            )
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS), _org_slot(ORG))
+        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG))
         response = routes._AnswerStream(body(), held)
 
         async def send(message: dict[str, Any]) -> None:
@@ -1036,6 +1043,71 @@ def test_a_marked_pre_stream_refusal_keeps_its_first_flag(client, world, native_
     assert world.source_queries == 1 and "minted" not in world.delegated
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+def test_an_answer_runs_under_the_callers_request_id(
+    client, world, native_model, monkeypatch, streamed
+):
+    """Fails when the route answers a valid `X-Request-Id` under an id of its own: the
+    ledger row, the echo, the log lines of the answer's tool calls and the route's
+    ClickHouse statements name the caller's."""
+    from server.assistant.app import routes
+    from server.core.ch import current_query_tag
+    from server.core.logging_config import request_id_var
+
+    seen: dict[str, str | None] = {}
+
+    async def tool(self, name, args):
+        seen["tool"] = request_id_var.get()
+        return {"results": []}
+
+    async def classified(*_a):
+        seen["tag"] = current_query_tag()
+        return "interactive", "namespace"
+
+    monkeypatch.setattr(tools.Tools, "_request", tool)
+    monkeypatch.setattr(routes, "classify", classified)
+    http, rows = client
+    headers = {**HEADERS, "X-Request-Id": "abc-1"}
+    r = http.post(ROUTE, headers=headers, json={"messages": QUESTION, "stream": streamed})
+    assert r.status_code == 200 and r.headers["X-Request-Id"] == "abc-1"
+    (row,) = rows
+    assert row["request_id"] == "abc-1" and row["success"] is True
+    assert seen == {"tool": "abc-1", "tag": "assistant.ask abc-1"}
+
+
+def test_a_refusal_and_a_missing_credential_echo_the_callers_request_id(client, world, monkeypatch):
+    from server.assistant.app import routes
+
+    http, rows = client
+    world.denied = True
+    headers = {**HEADERS, "X-Request-Id": "abc-1"}
+    r = http.post(ROUTE, headers=headers, json={"messages": QUESTION})
+    assert r.status_code == 403 and r.json()["detail"]["reason"] == "no_read"
+    assert r.headers["X-Request-Id"] == "abc-1"
+    (row,) = rows
+    assert row["request_id"] == "abc-1"
+
+    # Refused before the answer has a row, still under the caller's id.
+    monkeypatch.setattr(routes, "verify_bearer_header", AsyncMock(return_value=None))
+    r = http.post(
+        ROUTE, headers={"X-Loom-Namespace": NS, "X-Request-Id": "abc-1"}, json={"messages": []}
+    )
+    assert r.status_code == 401 and r.headers["X-Request-Id"] == "abc-1"
+    assert len(rows) == 1
+
+
+def test_an_invalid_request_id_is_replaced_by_a_fresh_one_per_answer(client, world, native_model):
+    http, rows = client
+    headers = {**HEADERS, "X-Request-Id": "bad id!"}
+    echoed = [
+        http.post(ROUTE, headers=headers, json={"messages": QUESTION}).headers["X-Request-Id"]
+        for _ in range(2)
+    ]
+    assert [row["request_id"] for row in rows] == echoed
+    assert echoed[0] != echoed[1]
+    assert all(str(uuid.UUID(rid)) == rid for rid in echoed)
+
+
 def test_a_source_activated_after_an_ordinary_answer_cannot_add_a_mirror_leg(world):
     from server.auth.context import current_auth_var
     from server.auth.session_protection import request_declaration
@@ -1100,7 +1172,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
     async def run():
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS)
+            row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG))
             response = routes._AnswerStream(
@@ -1188,7 +1260,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
         monkeypatch.setattr(events, "write_marked_request_event", commit)
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS)
+            row = routes._Row(_caller(), ORG, NS, "rid-1")
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG))
             response = routes._AnswerStream(

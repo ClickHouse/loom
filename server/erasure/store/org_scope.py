@@ -244,9 +244,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.oauth_state", (("record_type", "text"), ("id", "text"))),
     # The org's invitations: no link of a deleted org admits anyone.
     Batch("loom.namespace_invites", (("namespace", "text"), ("invite_id", "text"))),
+    # An org's SCIM users; the cell's are under org '', which no org deletion reaches.
+    Batch("loom.scim_users", (("id", "text"),)),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
+    Batch(
+        "loom.upstream_budgets",
+        (("credential_id", "text"), ("upstream", "text"), ("method_class", "text")),
+    ),
     Batch("loom.budget_warning_claims", (("day", "date"), ("event_id", "uuid"))),
     Batch("loom.run_claims", (("namespace", "text"), ("run_id", "text"))),
     # The tasks before their counts: each delete of a task subtracts from its counter row.
@@ -337,10 +343,13 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.shared_sources",
         tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
     ),
-    # The document-source registry, with no ClickHouse mirror.
+    # The document-source registry, its retirement queue and exclusion lists, with no
+    # ClickHouse mirror.
     Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),
     Batch("loom.knowledge_source_push", (("namespace", "text"), ("source_id", "text"))),
     Batch("loom.knowledge_mirrors", (("namespace", "text"), ("mirror", "text"))),
+    Batch("loom.knowledge_source_retirements", (("namespace", "text"), ("source_id", "text"))),
+    Batch("loom.knowledge_source_exclusions", (("namespace", "text"), ("name", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

@@ -577,10 +577,21 @@ final attempt. Missing or invalid headers stay absent. Without an echoed ID,
 
 `CallMetadata` also contains the answer's `degraded` and `ignored_args` notes:
 the fallbacks the answer was served from, and the request fields the server
-served the call without. Both are read from the body of a successful answer of
-any operation and are empty otherwise. Methods without options return the
-response alone: call the `*_with_options` method or `send` to read the notes.
-Routes outside the op registry carry none.
+served the call without. Both are read from the body of a 2xx answer of any
+operation that is returned or fails as not applied, and are empty otherwise.
+Methods without options return the response alone: call the `*_with_options`
+method or `send` to read the notes. Routes outside the op registry carry none.
+
+A 2xx answer that shows the server did not apply a request field the operation
+checks returns `Error::NotApplied { op, fields, stored }` in place of the
+response, and its `CallFailure` metadata keeps the notes. A server a release
+behind answers a call whose field it does not know without that field: it names
+the field in `ignored_args`, or answers without the field only a server that
+applied it sends. `fields` names the fields in the operation's order; `stored`
+is true when a write was stored without them, so sending it again writes it
+again. The error is `Dependency`, retryable only when nothing was stored. For an
+operation whose checked fields include `audience`, an answer that does not echo
+the audience the request sent is not applied either.
 
 `CallFailure.error` preserves the original `Error` classification and source.
 Its metadata is absent for validation and encoding failures. A network failure

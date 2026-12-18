@@ -881,14 +881,12 @@ async def handle_namespace_list_mine(
             # token's claim would masquerade as a memory namespace and the header
             # picker would happily default to it.
             meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
-            held = await _held_roles(auth, input.org, jwt_only)
             for ns in jwt_only:
                 m = meta.get(ns) or {}
                 out_rows.append(
                     _MineEntry(
                         namespace=ns,
                         role="jwt",
-                        token_role=held.get(ns),
                         visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
                         kind=_kind(configured, ns, m.get("kind")),
                         title=m.get("title") or "",
@@ -914,17 +912,36 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        read = auth is not None and await _say_token_roles(auth, input.org, out_rows)
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)
         if input.include_review_counts:
             await _say_review_counts(input.org, out_rows)
-        return NamespaceListMineOutput(rows=out_rows)
+        return NamespaceListMineOutput(rows=out_rows, token_roles_read=read)
 
 
-async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str]:
+def asks_token_role(auth: Any, role: str, status: str) -> bool:
+    """Whether list_mine answers the token's own role on a row of `role` and `status`: a
+    `jwt` row, and every row but a pending one of a token scoped per namespace (`ns_roles`)
+    or delegated (`creator`), whose grant row names the subject's role, which can be above
+    the token's (its map's entry, its creator's grant). A None answered there is no role."""
+    return role == "jwt" or (bool(auth.has_ns_roles() or auth.creator) and status != "pending")
+
+
+async def _say_token_roles(auth: Any, org: str, rows: list[_MineEntry]) -> bool:
+    """Sets `token_role` on each row `asks_token_role` names. Every other row keeps None.
+    False when the gate could not answer, and every row keeps None."""
+    asked = [r for r in rows if asks_token_role(auth, r.role, r.status)]
+    held = await _held_roles(auth, org, [r.namespace for r in asked])
+    for r in asked:
+        r.token_role = (held or {}).get(r.namespace)
+    return held is not None
+
+
+async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str] | None:
     """For each of `namespaces` the gate admits the token at, the highest of admin, writer
     and viewer it admits; a namespace it admits at none (a restricted one, a collection no
-    grant reaches) is left out. {} when the gate could not answer, noted: the list answers
+    grant reaches) is left out. None when the gate could not answer, noted: the list answers
     without."""
     from server.auth.authz import CachedGate
     from server.auth.directory import repositories_read_once
@@ -944,7 +961,7 @@ async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, s
             "namespace.list_mine: token roles unread (%s); none served", e
         )
         degradations.partial("namespace.list_mine", "token_roles_unread", e)
-        return {}
+        return None
     return held
 
 

@@ -44,6 +44,7 @@ from server.core.errors import ProviderUnavailableError
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
+from server.embedding.documents import fit_inputs
 from server.embedding.outage import Outage
 from server.llm import customer, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
@@ -271,7 +272,9 @@ async def _embed_group(
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
     embedded: list[_Embedded] = []
     try:
-        await _embed_batch(embedder, texts + key_texts, embedded, outage)
+        # Cut once, before a failed batch is halved.
+        sent = await fit_inputs(embedder, texts + key_texts, path="memory")
+        await _embed_batch(embedder, sent, embedded, outage)
     except (asyncio.CancelledError, ProviderUnavailableError):
         _settle(rows, fills, key_texts, embedded, got)
         raise

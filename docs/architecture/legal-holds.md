@@ -322,8 +322,9 @@ the index state kept; an unheld namespace's index is dropped with its state as b
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
-that cover it and the source its head names. `erasure.status` and `erasure.list` answer
-an admin of the namespaces `held_skipped`, the documents the erasure skipped, and
+that cover it and the source its head names. `erasure.request`, `erasure.status` and
+`erasure.list` answer an admin of the namespaces `held_skipped`, the documents the erasure
+skipped, and
 `waiting_on_holds`, per hold the documents not erased yet. A document counts under the
 lowest active hold that keeps it now: through the source it recorded, its address, or
 another `source:` tag of its head. Rows are counted in groups, and only a row that a hold

@@ -137,8 +137,8 @@ writes by service accounts (tokens made for agents, scripts and CI) and by Loom'
 pipelines wait for a person. An agent signed in as a person writes as that person and is
 not covered. While it is off, an admin also accepts their own proposals and publishes
 their own skill drafts, recorded as their own. With `off` or `independent` the command
-prints the `namespace.register` row that sets the rule: the stored owner and tags, which
-a register replaces, and the rule. Every other setting keeps its stored value. `--apply`
+prints the `namespace.register` row that sets the rule: the stored owner and tags, and
+the rule. Every other setting keeps its stored value. `--apply`
 sends that row once. The server takes the change only from a signed-in person who
 administers the namespace, and turns the rule on only where it requires sign-in and
 every replica enforces the rule: its refusal is printed as it answers it. A server that
@@ -405,13 +405,16 @@ def _same_text(row: Mapping[str, Any]) -> list[str]:
 def _copied(row: Mapping[str, Any]) -> list[str]:
     """The line for where a copy rule's run copied the proposal's text from: the
     namespace, then the rule and its revision, which the server answers as
-    `<rule_id>@<revision>`. No line unless the answer names both."""
+    `<rule_id>@<revision>`. The server names the rule without the namespace to a caller
+    who does not read it, and no line for an answer that names no rule."""
     rule = str(row.get("copy_rule") or "")
     at = rule.rfind("@")
-    if not row.get("copied_from") or at < 1:
+    if at < 1:
         return []
-    source = f"{_line(row['copied_from'])} by copy rule {_line(rule[:at])}"
-    return [f"  copied from     {source}, revision {_line(rule[at + 1 :])}"]
+    by = f"copy rule {_line(rule[:at])}, revision {_line(rule[at + 1 :])}"
+    if not row.get("copied_from"):
+        return [f"  copied by       {by}; source withheld"]
+    return [f"  copied from     {_line(row['copied_from'])} by {by}"]
 
 
 def _said(row: Mapping[str, Any]) -> list[str]:
@@ -1028,8 +1031,8 @@ def _rule_line(stored: Mapping[str, Any]) -> str:
 
 async def _review_policy(args: argparse.Namespace, base_url: str | None) -> int:
     """`review-policy`: the stored rule with who it covers, or with a value the
-    `namespace.register` row that sets it: the stored owner and tags, which a register
-    replaces, and the rule. The row is sent unless the run is a dry run. Exit 1 when the
+    `namespace.register` row that sets it: the stored owner and tags, and the rule. The
+    row is sent unless the run is a dry run. Exit 1 when the
     answer of the write names the rule among the fields the server did not apply."""
     answer: dict[str, Any] | None = None
     async with _session(args, base_url) as agent:
