@@ -20,15 +20,19 @@ between pages, the open ledger row of the erasure refuses every commit it may re
 page then advances the generations of the namespaces it removes rows from, so an
 admission that captured the old one checks the gap again. A user's scope also takes the
 consolidated rows the user's memories fed in their own namespace, in the same page as
-the rows that fed them, so a crash leaves both or neither. A user's last page marks the
-saga's step. Then the step waits out every publisher that may still be sending what any
-page deleted: a publisher stops sending when its lease is about to end, an insert it
-sent before then starts within the transit allowance of the lease's end
-(`pg_lease.leased`), and it runs for at most the write limit (`ch.write_limit_s`,
-`pg.wait_out`). The ClickHouse steps that follow then find every copy that arrives
-within that bound. After the wait a namespace's step deletes every unconfirmed marker of
-the namespaces and marks the saga's step in one transaction: a digest send a page
-waited out commits its marker once its insert has landed, holding no lock a page takes.
+the rows that fed them, so a crash leaves both or neither. A page takes the scope's
+shared heads too: a namespace's, and for a user those the user's sources name and the
+copies of the summaries it deletes, with every pending version of them in a
+`shared.publish` job, listed in the saga's ledger row (`shared_erased`) for its
+ClickHouse steps. A user's last page marks the saga's step. Then the step waits out
+every publisher that may still be sending what any page deleted: a publisher stops
+sending when its lease is about to end, an insert it sent before then starts within the
+transit allowance of the lease's end (`pg_lease.leased`), and it runs for at most the
+write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that follow then
+find every copy that arrives within that bound. After the wait a namespace's step
+deletes every unconfirmed marker of the namespaces and marks the saga's step in one
+transaction: a digest send a page waited out commits its marker once its insert has
+landed, holding no lock a page takes.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs, uploads and dataset catalog rows, and a namespace's
@@ -163,8 +167,29 @@ hits AS (
     JOIN mine ON (mine.namespace, mine.tag) = (h.namespace, h.tag)
     WHERE (h.namespace, h.memory_id) NOT IN (SELECT namespace, memory_id FROM cut))
 SELECT h.namespace, h.memory_id, (SELECT count(*) FROM ({_ROWS}) r
-    WHERE r.org = $1 AND r.memory_id = h.memory_id AND r.namespace = h.namespace) AS n
+    WHERE r.org = $1 AND r.memory_id = h.memory_id AND r.namespace = h.namespace) AS n,
+    ARRAY(SELECT $1 || '/' || c.namespace || '/' || c.agent || '/' || c.user_id || '/'
+        || c.session_id || '/' || c.memory_key FROM loom.memory_current c
+        WHERE c.org = $1 AND c.memory_id = h.memory_id AND c.namespace = h.namespace)
+        AS entries
 FROM hits h
+"""
+
+# The shared heads whose current sources hold one of the entries ($2), the `promoted_from`
+# entries of the summaries a user page deletes, with the entry.
+_SUMMARY_COPIES = """
+SELECT DISTINCT s.entry, c.namespace, c.memory_id FROM loom.shared_sources s
+JOIN loom.shared_current c USING (org, namespace, memory_key)
+WHERE s.org = $1 AND s.entry = ANY($2::text[])
+"""
+# A user page's removed shared heads, [namespace, memory_key, version] ($3), and the entries
+# of the summaries it deleted ($4), added to the running saga's list, which its ClickHouse
+# steps delete and its completion or abandonment empties.
+_LIST_SHARED_ERASED = """
+UPDATE loom.erasure_ledger SET shared_erased = jsonb_build_object(
+    'heads', coalesce(shared_erased->'heads', '[]') || $3::jsonb,
+    'entries', coalesce(shared_erased->'entries', '[]') || $4::jsonb)
+WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL
 """
 
 
@@ -320,18 +345,18 @@ async def _erase_page(
         candidates, read_all = await _candidates(conn, org, names, user_id, limit)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
+        copies: list[tuple[str, UUID]] = []
+        entries: list[str] = []
         if user_id is not None and cut:
-            # A dependent is in the namespace of the row that fed it: with the cut's
-            # namespaces held, no commit adds one there before the page's commit.
+            # A dependent is in the namespace of the row that fed it, and so is a shared
+            # copy of it: with the cut's namespaces held, no commit adds either there before
+            # the page's commit.
             await refusals.lock_namespaces(conn, org, [ns for ns, _ in cut])
-            found = await conn.fetch(
-                _DEPENDENTS, org, [ns for ns, _ in cut], [i for _, i in cut], user_id
+            dependents, cut, copies, entries = await _with_dependents(
+                conn, org, user_id, candidates, cut, limit
             )
-            counted = [((d["namespace"], d["memory_id"]), int(d["n"])) for d in found]
-            counts = dict(candidates)
-            dependents, cut = _page(counted, [(p, counts[p]) for p in cut], limit)
         last = read_all and len(cut) == len(candidates)
-        pairs = [*dependents, *cut]
+        pairs = list(dict.fromkeys([*dependents, *cut, *copies]))
         args: list[Any] = [org, [ns for ns, _ in pairs], [i for _, i in pairs]]
         where_c, where_r = _page_where(""), _page_where("r.")
         if user_id is not None:
@@ -397,6 +422,7 @@ async def _erase_page(
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
+        shared, job_leases = await _erase_shared(conn, org, args[:3], user_id, dependents, entries)
         # In the rows' transaction, so the key goes with them. The ciphertext they leave in
         # freed pages and backups stays readable until the key's partition is rewritten and
         # the backups and WAL archived before then expire (storage-authority.md).
@@ -405,8 +431,88 @@ async def _erase_page(
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
-    leases = [float(x) for x in [*removed["left_s"], *earlier, *sends]]
-    return int(removed["old_revisions"] or 0) + int(heads["n"]) + int(follow), leases, last
+    leases = [float(x) for x in [*removed["left_s"], *earlier, *sends, *job_leases]]
+    return int(removed["old_revisions"] or 0) + int(heads["n"]) + shared + int(follow), leases, last
+
+
+async def _erase_shared(
+    conn: Any,
+    org: str,
+    page: list[Any],
+    user_id: str | None,
+    dependents: Sequence[tuple[str, UUID]],
+    entries: Sequence[str],
+) -> tuple[int, list[float]]:
+    """The page's shared heads out of Postgres, their sources with them (ON DELETE
+    CASCADE): the rows removed and the leases of the jobs scrubbed. A namespace's own
+    publish jobs are fenced by `pg_cell_jobs.delete`. A user page also takes every pending
+    version of those heads, and every one promoted from the summaries it deleted, out of
+    its job (`jobs.scrub_memories`), keeps until when those runs may still send as the
+    ids' deletion evidence, which a rerun of the step waits out (`_earlier_run`), and
+    lists the heads and the summaries' entries in the saga's ledger row for its ClickHouse
+    steps."""
+    from server.erasure.store import mutations
+
+    gone = await conn.fetch(
+        f"DELETE FROM loom.shared_current WHERE {_page_where('')} "
+        "RETURNING namespace, memory_key, memory_id, version",
+        *page,
+    )
+    if user_id is None:
+        return len(gone), []
+    scrubbed = [(r["namespace"], r["memory_id"]) for r in gone] + list(dependents)
+    leases = await jobs.scrub_memories(conn, org, scrubbed)
+    if leases:
+        await conn.execute(
+            "WITH gone AS (SELECT $1::text AS org, namespace, memory_id "
+            "FROM unnest($2::text[], $3::uuid[]) AS p(namespace, memory_id)), "
+            f"{evidence_cte('now() + make_interval(secs => $4)')} SELECT 1",
+            org,
+            [ns for ns, _ in scrubbed],
+            [i for _, i in scrubbed],
+            max(leases) + pg.insert_bound_s(),
+        )
+    saga, _ = mutations.current_saga()
+    if saga and (gone or entries):
+        heads = [[r["namespace"], r["memory_key"], int(r["version"])] for r in gone]
+        await conn.execute(_LIST_SHARED_ERASED, org, UUID(saga), heads, list(entries))
+    return len(gone), leases
+
+
+async def _with_dependents(
+    conn: Any,
+    org: str,
+    user_id: str,
+    candidates: list[tuple[tuple[str, UUID], int]],
+    cut: list[tuple[str, UUID]],
+    limit: int,
+) -> tuple[list[tuple[str, UUID]], list[tuple[str, UUID]], list[tuple[str, UUID]], list[str]]:
+    """A user page within `limit`: the consolidated rows the cut's memories fed
+    (`_DEPENDENTS`) first, then the cut (`_page`). Returns the dependents, the cut, the
+    shared copies of those summaries and the summaries' `promoted_from` entries."""
+    found = await conn.fetch(_DEPENDENTS, org, [ns for ns, _ in cut], [i for _, i in cut], user_id)
+    entries_of = {(d["namespace"], d["memory_id"]): list(d["entries"]) for d in found}
+    # A summary leaves with its shared copies, in one page: they count toward it.
+    copies_of = await _summary_copies(conn, org, entries_of)
+    counted = []
+    for d in found:
+        summary = (d["namespace"], d["memory_id"])
+        counted.append((summary, int(d["n"]) + len(copies_of[summary])))
+    counts = dict(candidates)
+    dependents, cut = _page(counted, [(p, counts[p]) for p in cut], limit)
+    copies = [c for d in dependents for c in copies_of[d]]
+    return dependents, cut, copies, sorted({e for d in dependents for e in entries_of[d]})
+
+
+async def _summary_copies(
+    conn: Any, org: str, entries_of: dict[tuple[str, UUID], list[str]]
+) -> dict[tuple[str, UUID], list[tuple[str, UUID]]]:
+    """The shared heads whose current sources name each summary's entries."""
+    entries = sorted({e for found in entries_of.values() for e in found})
+    heads: dict[str, list[tuple[str, UUID]]] = {}
+    for c in await conn.fetch(_SUMMARY_COPIES, org, entries) if entries else []:
+        heads.setdefault(c["entry"], []).append((c["namespace"], c["memory_id"]))
+    return {d: [h for e in found for h in heads.get(e, [])] for d, found in entries_of.items()}
 
 
 # The latest lease of the verified digest sends in flight (`summary_sources`) in the
@@ -446,14 +552,28 @@ def _page_where(alias: str) -> str:
     )
 
 
+# A scope's shared heads as (namespace, memory_id): those a source of the user ($2) names,
+# or those of the namespaces ($2).
+_USER_SHARED_HEADS = (
+    "SELECT DISTINCT c.namespace, c.memory_id FROM loom.shared_sources s "
+    "JOIN loom.shared_current c USING (org, namespace, memory_key) "
+    "WHERE s.org = $1 AND s.user_id = $2 LIMIT $3"
+)
+_NAMESPACE_SHARED_HEADS = (
+    "SELECT namespace, memory_id FROM loom.shared_current "
+    "WHERE org = $1 AND namespace = ANY($2::text[]) LIMIT $3"
+)
+
+
 async def _candidates(
     conn: Any, org: str, names: list[str], user_id: str | None, limit: int
 ) -> tuple[list[tuple[tuple[str, UUID], int]], bool]:
     """Up to `limit` of the scope's own memories, each a (namespace, memory_id) pair with
     its count of rows beside its head (`_ROWS`): heads, then, if fewer, memories whose head
-    is gone. Read from what the scope still holds, never from a cursor, so a rerun or
-    another build resumes where any run stopped. True with them when the reads found every
-    memory left."""
+    is gone, then shared heads, which have no revision: a namespace's, or those a source of
+    the user names (`loom.shared_sources`), since a shared head has no user of its own. Read
+    from what the scope still holds, never from a cursor, so a rerun or another build
+    resumes where any run stopped. True with them when the reads found every memory left."""
     if user_id is None:
         scope_args: list[Any] = [names]
         scope_c = "namespace = ANY($2::text[])"
@@ -487,6 +607,12 @@ async def _candidates(
         read_all = len(found) < limit
         # Each memory once, in the order read.
         pairs += list(dict.fromkeys((f["namespace"], f["memory_id"]) for f in found))
+    if read_all:
+        # Then the shared heads: a namespace's own, or those a source of the user names.
+        heads_sql = _NAMESPACE_SHARED_HEADS if user_id is None else _USER_SHARED_HEADS
+        found = await conn.fetch(heads_sql, org, *scope_args, limit)
+        read_all = len(found) < limit
+        pairs += [(f["namespace"], f["memory_id"]) for f in found]
     counts = await conn.fetch(
         f"SELECT (SELECT count(*) FROM ({_ROWS}) r WHERE r.org = $1 "
         "AND r.memory_id = p.memory_id AND r.namespace = p.namespace) AS n "
@@ -2437,6 +2563,9 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.conflict_allowlist": "pg_curation.delete",
     # A message's saved state and its saver, by namespace, session, saver and releaser.
     "pg:loom.conversation_states": "pg_conversation_states.delete",
+    # A shared head has no user: a user's are those its sources name (`pg_residue`).
+    "pg:loom.shared_current": "pg_memory.delete",
+    "pg:loom.shared_sources": "pg_memory.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
@@ -2745,10 +2874,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
-# jobs, learnings queue, thread heads, working-memory blocks or conflict allowlist pairs
-# live in, which the in-use check reads. A redaction's row is not among them: it would
-# hold the namespace in use for the journal's horizon after its last memory went. The
-# journal is: a namespace whose memories all left their heads holds its revisions there
+# jobs, learnings queue, thread heads, working-memory blocks, conflict allowlist pairs or
+# shared heads live in, which the in-use check reads. A redaction's row is not among them:
+# it would hold the namespace in use for the journal's horizon after its last memory went.
+# The journal is: a namespace whose memories all left their heads holds its revisions there
 # alone, and a read of it plans and locks every hourly partition (storage-authority.md,
 # "The journal and the vector stage").
 PG_IN_USE_TABLES = (
@@ -2773,6 +2902,7 @@ PG_IN_USE_TABLES = (
     "loom.tasks",
     "loom.working_memory",
     "loom.conflict_allowlist",
+    "loom.shared_current",
 )
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -2802,8 +2932,9 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     a source worker enrollment challenge, approval, account or reader row, a schema-check
     definition, an original's catalog row or upload record, a job, a learning candidate or
     supporter, a task, a conversation thread head, a working-memory block, a conflict
-    allowlist pair or a live repository entry of (org, namespace): one committed but not yet
-    delivered to ClickHouse is in no census table there, and a block or a pair is in none.
+    allowlist pair, a live repository entry or a shared head of (org, namespace): one
+    committed but not yet delivered to ClickHouse is in no census table there, and a block or
+    a pair is in none.
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""
@@ -2831,6 +2962,40 @@ async def pg_holds_org(org: str) -> bool:
     return row is not None
 
 
+# What an erasure of the namespaces or the user ($2) still finds of the shared heads and
+# their sources, and the heads such a scope holds that were written after $3.
+_SHARED_RESIDUE = {
+    "namespace": {
+        "loom.shared_current": (
+            "SELECT count(*) FROM loom.shared_current WHERE org = $1 AND namespace = ANY($2)"
+        ),
+        "loom.shared_sources": (
+            "SELECT count(*) FROM loom.shared_sources WHERE org = $1 AND namespace = ANY($2)"
+        ),
+    },
+    "user": {
+        "loom.shared_current": (
+            "SELECT count(*) FROM (SELECT DISTINCT namespace, memory_key "
+            "FROM loom.shared_sources WHERE org = $1 AND user_id = $2) AS heads"
+        ),
+        "loom.shared_sources": (
+            "SELECT count(*) FROM loom.shared_sources WHERE org = $1 AND user_id = $2"
+        ),
+    },
+}
+_SHARED_WRITTEN_AFTER = {
+    "namespace": (
+        "(SELECT count(*) FROM loom.shared_current WHERE org = $1 "
+        "AND namespace = ANY($2::text[]) AND updated_at > $3)"
+    ),
+    "user": (
+        "(SELECT count(*) FROM loom.shared_current c WHERE c.org = $1 AND c.updated_at > $3 "
+        "AND EXISTS (SELECT 1 FROM loom.shared_sources s WHERE s.org = c.org "
+        "AND s.namespace = c.namespace AND s.memory_key = c.memory_key AND s.user_id = $2))"
+    ),
+}
+
+
 # The Postgres tables an erasure keeps a held document's rows in.
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
 # The tables of originals, which a held namespace keeps but for those only erasable
@@ -2847,7 +3012,9 @@ def _not_held(first: int) -> str:
 
 
 # The substrates `pg_residue` counts apart from the in-use tables.
-_COUNTED_APART = frozenset({"loom.jobs", "loom.conversation_threads", "loom.tasks"})
+_COUNTED_APART = frozenset(
+    {"loom.jobs", "loom.conversation_threads", "loom.tasks", "loom.shared_current"}
+)
 # A scope's thread heads. A count runs under the scope's thread locks held exclusive (the
 # namespaces', or the user's): a titler write in flight holds its namespace's and its head's
 # user's shared, so it commits before the count reads and its head is counted.
@@ -2962,9 +3129,9 @@ async def pg_residue(
             )
         if not held:
             return out
-        # The redactions' rows count though they hold no namespace in use. A job, a task
-        # and a thread head (under its locks) are counted by their own statements below,
-        # and a user scope's candidates above.
+        # The redactions' rows count though they hold no namespace in use. A job, a task, a
+        # shared head and a thread head (under its locks) are counted by their own
+        # statements below, and a user scope's candidates above.
         skip = (
             _COUNTED_APART
             if scope_type == "namespace"
@@ -3018,6 +3185,10 @@ async def pg_residue(
             arg,
         )
         out["pg:loom.memory_unconfirmed"] = int(marked or 0)
+        # A shared head has no user column: a user's are the heads its sources name.
+        kind = "namespace" if scope_type == "namespace" else "user"
+        for table, sql in _SHARED_RESIDUE[kind].items():
+            out["pg:" + table] = int(await conn.fetchval(sql, org, arg) or 0)
         jobs_residue = jobs.NAMESPACE_RESIDUE if scope_type == "namespace" else jobs.USER_RESIDUE
         out["pg:loom.jobs"] = int(await conn.fetchval(jobs_residue, org, arg) or 0)
         out["pg:loom.conversation_threads"] = await _scope_threads(conn, org, scope_type, pred, arg)
@@ -3147,6 +3318,8 @@ async def pg_written_after(
                 f"(SELECT count(*) FROM {table} t WHERE org = $1 AND {of_scope.get(table, pred)}"
                 f" AND {at} > $3" + (_NOT_A_COPY if table == "loom.memory_journal" else "") + ")"
             )
+    if census.get("pg:loom.shared_current") in steps:
+        counted.append(_SHARED_WRITTEN_AFTER["namespace" if scope_type == "namespace" else "user"])
     if "pg_cell_jobs.delete" in steps:
         enqueued = (
             jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER

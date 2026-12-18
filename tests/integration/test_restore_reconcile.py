@@ -5,13 +5,14 @@ writes more (a redaction and a user's erasure among it), puts the copy back in p
 the org's rows (the restore), and reconciles. Then search serves what it served before
 the restore, and nothing erased or redacted after the copy is back.
 
-The Postgres authority job runs this file with no background workers, so the reconcile
-is the only publisher; it runs in this process. After a Postgres restore it runs with
-`--allow-live` (the server under test is up), which leaves out and fails one step alone:
-the conversation thread projection's rebuild, which needs every server stopped
-(`reconciled_live`). After a ClickHouse restore, which refuses it, it runs as with every
-worker stopped, then one embedding pass gives the search documents it sent their vectors,
-as the embedding worker does once the deployment starts.
+The Postgres authority job runs this file with no background workers, so the reconcile is
+the only publisher; it runs in this process. After a Postgres restore it runs with
+`--allow-live` (the server under test is up), which leaves out and fails the steps that need
+every server stopped: the conversation thread projection's rebuild and, once the shared
+copies are in Postgres, the `shared_heads` step (`reconciled_live`). After a ClickHouse
+restore, which refuses it, it runs as with every worker stopped, then one embedding pass
+gives the search documents it sent their vectors, as the embedding worker does once the
+deployment starts.
 """
 
 from __future__ import annotations
@@ -222,9 +223,9 @@ async def _put_back(org: str, tag: str) -> None:
 
 
 async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: Any) -> int:
-    """`loom reconcile --allow-live` in this process: its exit code, as 0 when its one
-    failure is the step the flag leaves out under the Postgres authority. Its error lines
-    still reach the caller's capture."""
+    """`loom reconcile --allow-live` in this process: its exit code, as 0 when its only
+    failures are the steps the flag leaves out under the Postgres authority. Its error
+    lines still reach the caller's capture."""
     from server.cli import restore as cli_restore
 
     err = io.StringIO()
@@ -232,7 +233,8 @@ async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: An
         rc = await cli_restore.reconcile(restored, point, apply=apply, live=True, ch=ch, steps=[])
     sys.stderr.write(err.getvalue())
     failures = [line for line in err.getvalue().splitlines() if line.startswith("loom reconcile:")]
-    if failures == [cli_restore.THREADS_NOT_REBUILT_LIVE]:
+    left_out = {cli_restore.THREADS_NOT_REBUILT_LIVE, cli_restore.SHARED_NOT_FOLLOWED_LIVE}
+    if failures and set(failures) <= left_out:
         assert rc == 1
         return 0
     return rc

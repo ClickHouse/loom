@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 from server.core.error_summary import error_summary
 from server.knowledge.app import state_publish, thread_publish
+from server.memory.app import shared_publish
+from server.memory.store import pg_shared
 from server.settings import settings
 from server.workers import pass_context, pg_publish_jobs
 from server.workers.status import record_pass
@@ -27,6 +29,8 @@ PUBLISHERS = (
         thread_publish.KIND, thread_publish.PROJECTION, thread_publish.publish_rows
     ),
     state_publish.PUBLISHER,
+    # Shared copies: loom.shared and the scope='shared' vectors.
+    pg_publish_jobs.Publisher(pg_shared.KIND, "loom.shared", send=shared_publish.send),
 )
 
 

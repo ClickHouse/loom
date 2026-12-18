@@ -707,6 +707,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   drops every partition of the namespace before it copies the chunks again, as that drop
   would. An open erasure's resumed drop still finds the user's namespaces by the user's
   rows in `loom.chunk_vectors`;
+- under the Postgres authority, after a restore of either store, once every erasure,
+  redaction and the index reset ran again, before the thread projection's rebuild (step
+  `shared_heads`, once the first boot has copied the shared copies into Postgres): makes
+  ClickHouse's `loom.shared` and its shared-scope vectors follow the Postgres shared heads,
+  one namespace and at most 1,000 keys a page, with one delete a table for the page's keys
+  that fit one query parameter. A key ClickHouse lacks or holds at another version has its
+  rows above the head's version deleted (after a Postgres restore, those of the commits the
+  restore lost; their history rows stay) and the head queued for publication again, which
+  the delivery worker sends once the deployment starts; a key with no head (a copy an
+  erasure or a demote removed after a ClickHouse restore's point) has every row and vector
+  deleted. After a ClickHouse restore a `loom.shared` restored from a backup taken before
+  the upgrade is first rebuilt without its partition key. A head queued after a failed
+  erasure or redaction would publish what it left. Under `--allow-live` it does not run and
+  exits 1, naming the step: run it again with every server and worker stopped;
 - under the Postgres authority, after a restore of either store, once every other step
   completed: rebuilds ClickHouse's conversation thread projection from the thread
   heads that show the titler's work, in a twin table it then exchanges in (the

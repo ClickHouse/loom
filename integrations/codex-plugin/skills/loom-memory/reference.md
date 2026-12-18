@@ -34,11 +34,13 @@ Full layout with key patterns and the read side:
 `docs/guides/investigation-agent-memory.md`. For a namespace that already
 holds the wrong shape, run `namespace.audit` and the
 `loom-optimize` skill — it plans the rework, waits for the owner, and keeps
-every old key readable through a redirect. You do not have to go looking:
+every old key readable through a redirect. You do not have to go looking
+in a session whose token reads the whole namespace:
 when the namespace is being used as an object store, `context.pack` carries
 a `namespace_health` block at session start and the plugin's Stop hook
 (`loom-namespace-health`) hands you one line at session end
-naming the critical codes — both point at `/loom-optimize`.
+naming the critical codes (a session narrowed to one user or session gets
+neither) — both point at `/loom-optimize`.
 
 ## Writing a fact
 
@@ -247,7 +249,8 @@ settled by the namespace's owner: in a namespace you own or administer, call
 server that does not serve it over MCP), leave it to the owner's Review queue in the
 dashboard), or say in your report why you left it. The second stop
 passes; `info` findings never block. A sibling hook (`loom-namespace-health`) audits the namespace's usage once per session and blocks
-the first stop with one line only when a finding is critical; it is not
+the first stop with one line only when a finding is critical (never in a
+session narrowed to one user or session, whose audit is refused); it is not
 about your keys but about how the namespace is being used — answer it by
 running `/loom-optimize`, not by rewriting rows by hand.
 

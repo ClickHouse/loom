@@ -105,13 +105,15 @@ def org_wide_admin(auth: AuthInfo, org: str) -> bool:
     Never a token of `*` or of another org, whose org admin role reaches no further than
     its claim and grants at the gate, nor a scoped token, whose authority is its
     namespaces, nor a delegated or impersonated token or a third-party client's session.
-    It admits to the org, not to what an org-wide read hides from the
-    caller, decided for each name the request sends (`context.org_wide_read_shows`: a
+    It admits to the org, not to what an org-wide read hides from the caller (a
     restricted namespace without its grant, a repository an org admin's reach does not
-    cover), where an org admin's namespace, session or namespace-list erasure is refused
-    as unknown (a platform admin's is not),
-    nor to reading the collections the caller may not read
-    (`context.every_namespace_scope`). A user or speaker erasure by it stays complete."""
+    cover): a request and a namespace-list saga's status decide each name they hold
+    (`context.org_wide_read_shows`), where an org admin's namespace, session or
+    namespace-list erasure is refused as unknown (a platform admin's is not), and an
+    export, `erasure.list` and the speaker view read the whole set
+    (`context.org_wide_read_hidden`). Nor does it admit to reading the collections the
+    caller may not read (`context.every_namespace_scope`). A user or speaker erasure by it
+    stays complete."""
     return is_platform_admin(auth) or org_reach(auth, org)
 
 

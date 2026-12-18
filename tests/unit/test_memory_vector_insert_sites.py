@@ -24,6 +24,9 @@ SITES: dict[tuple[str, str], str] = {
     ("server/memory/store/shared.py", "insert_shared_embedding"): (
         "a promoted copy's search document, the shared scope's row"
     ),
+    ("server/memory/store/pg_shared.py", "insert_vectors"): (
+        "under Postgres, a shared head's search documents, sent by its publication job"
+    ),
     ("server/memory/app/consolidate.py", "_vector"): (
         "a consolidation summary's search document, written inside the summary's commit"
     ),
