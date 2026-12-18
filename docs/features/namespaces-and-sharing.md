@@ -1968,8 +1968,8 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   MiB counts as `unread`, and `load_cap` states the total. Nothing is written, no model
   is called and no text is returned. `chunking` reports the cut: chunk count, characters
   per chunk, the sections the size cuts into more chunks than their structure makes
-  (`sections_cut`), the largest embedding input in tokens and how many inputs are over
-  the embedder's limit (null when its provider states none Loom checks). A size is
+  (`sections_cut`), the largest embedding input in the embedder's own tokens and how
+  many inputs are over its limit (null when the deployment states none). A size is
   drafted when an input is over the limit (the largest smaller size that fits, down to
   200), or when more than a quarter of the sampled sections are cut over at least five
   documents and the limit is known (the smallest larger size, up to four times the

@@ -562,6 +562,7 @@
  "embedding_cache_size": 10000,
  "embedding_cache_ttl_s": 3600.0,
  "embedding_dim": 3072,
+ "embedding_max_input_tokens": 0,
  "embedding_model": "fake-ngram-3072",
  "embedding_provider": "",
  "embedding_retry_attempts": 3,

@@ -106,8 +106,10 @@ def _bounded(f: FieldInfo, value: float) -> bool:
     return True
 
 
-# Strings of one fixed form (a field pattern), given a valid value of that form.
+# Values of one fixed form (a field pattern, or a number range with a gap), given a valid
+# value of that form.
 _VALID = {
+    "embedding_max_input_tokens": 8192,  # 0 or at least 64
     "cell_router_token": "lcr_" + "0" * 128,
     "router_operator_sha256": "0" * 64,
     "router_operator_token": "lco_" + "0" * 128,
