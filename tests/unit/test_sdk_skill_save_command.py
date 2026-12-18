@@ -47,7 +47,8 @@ NEXT = (
 NAMED = (
     "finding    literal_namespace        SKILL.md line 3: the checked namespace's own name; "
     "`{{loom.skill_namespace}}` in its place names the namespace that holds the skill, in a "
-    "copy saved elsewhere too"
+    "copy saved elsewhere too. Where the word on this line is not the namespace, nothing "
+    "needs to change"
 )
 
 
@@ -1077,8 +1078,8 @@ def test_saved_line_names_cause_and_remedy(
     assert reason == (
         "The draft is not served until it is published. No other administrator of team "
         "holds a grant, so it may have nobody to publish it: grant the admin role to a "
-        "second person. An org administrator, or a token that carries the admin role, can "
-        "publish it now."
+        "second person. Until then, someone who saved no part of it can publish it as an "
+        "org administrator or with a token that carries the admin role."
     )
     assert "Nobody can publish" not in reason and WAITS not in reason
     off = cli_skill.render_saved(_saved(no_publisher="sign_in_off"), 0).splitlines()[1]

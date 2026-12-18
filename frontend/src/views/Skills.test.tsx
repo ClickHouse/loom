@@ -390,6 +390,8 @@ describe("Skills", () => {
     expect(await screen.findByText("No skills yet")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "New skill" }));
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
+    // The starter is checked once the person writes in it.
+    fireEvent.change(within(dialog).getByLabelText("SKILL.md"), { target: { value: text } });
     const listed = await within(dialog).findByRole("list", { name: "Worth a look" });
     expect(within(listed).getByRole("listitem").textContent).toBe(
       `${finding.message} literal_namespace What to do (opens in a new tab)`,
@@ -1395,7 +1397,11 @@ describe("Skills", () => {
     expect(own).toHaveTextContent(
       "This skill is archived: no revision of it is served. Revision 3 was never published.",
     );
-    expect(within(own).getByText("You wrote this revision. Another administrator publishes it.")).toBeInTheDocument();
+    expect(
+      within(own).getByText(
+        "You wrote this revision, and ns requires independent review: another administrator publishes it.",
+      ),
+    ).toBeInTheDocument();
     expect(within(own).queryByRole("button")).toBeNull();
     expect(screen.queryByRole("button", { name: /restore/i })).toBeNull();
     // The revision reads Sent back, with who sent it back and the note they left; the
@@ -1507,7 +1513,7 @@ describe("Skills", () => {
   // draft may have nobody to publish it, or the two print different sentences.
   it("the State row and the bar say the same", async () => {
     const reason =
-      "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
+      "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, someone who saved no part of it can publish it as an org administrator or with a token that carries the admin role.";
     vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", no_publisher: "no_other_admin" });
     at("/skills?skill=ns/deploy-notes");
     render(<Skills />);

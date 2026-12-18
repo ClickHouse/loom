@@ -1343,7 +1343,8 @@ Under it, **Decision** holds the review of a draft:
 
 - **Publish** serves the revision to every reader of the namespace. A publish is not
   undone, so it asks first ("Publish revision 3 of deploy-notes?"), with the focus on
-  **Cancel**. It sends the content hash of the answer the page drew, so a draft that changed
+  **Cancel**. When you saved part of the revision and the namespace does not require
+  independent review, the question says so: the publish is recorded as yours. It sends the content hash of the answer the page drew, so a draft that changed
   after the page was read is not published. Above the button stands who can read the namespace: the grants in force on
   it, each subject with its role.
 - **Send back** rejects the draft that waits, with a note that says why. The revision
@@ -1357,7 +1358,10 @@ Under it, **Decision** holds the review of a draft:
   revision or it builds on text you saved and the server does not answer that you may
   publish it yourself (it does where the namespace's review rule is off), your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
-  administers the namespace is still offered **Send back**.
+  administers the namespace is still offered **Send back**. An administrator the review
+  rule keeps from publishing their own revision reads that the namespace requires
+  independent review, beside **Settings…**, which opens the namespace's settings, where
+  **Independent review** is; closing them reads the skill again.
 - When the server says no other administrator of the namespace holds a grant, the section
   prints that sentence under its heading, as the **State** row does, with **Members…**,
   which opens the namespace's members to grant the admin role to a second person. Closing
@@ -1480,7 +1484,9 @@ where **Publish** is.
   names that revision, so it never replaces one its author did not see.
 - The text is checked when the editor opens and 0.4 seconds after the last keystroke. The
   three lists of the check show under the text, the first named **Blocks saving**. **Send
-  for review** works only on a check of the text now in the editor that refuses nothing.
+  for review** works only on a check of the text now in the editor that refuses nothing. A
+  new skill's starter text, whose `name` and `description` are empty, is not checked: the
+  editor asks for them until the text changes.
 - The skill's other files are saved with the text, unchanged. They change through
   **Import a folder**.
 - Once the revision names evidence or an entry is added, **Evidence this draft cites**

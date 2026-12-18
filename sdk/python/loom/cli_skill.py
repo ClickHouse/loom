@@ -795,8 +795,9 @@ _NO_PUBLISHER = {
     ),
     "no_other_admin": (
         "No other administrator of {namespace} holds a grant, so this draft may have "
-        "nobody to publish it. Grant the admin role to a second person; an administrator "
-        "whose token carries the role can publish it now."
+        "nobody to publish it. Grant the admin role to a second person; until then, "
+        "someone who saved no part of it can publish it as an org administrator or with "
+        "a token that carries the admin role."
     ),
 }
 

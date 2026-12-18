@@ -129,6 +129,8 @@ function reads(drawn: () => SkillDetail) {
 const bar = () => screen.findByRole("region", { name: "Decision" });
 const publishButton = (within_: HTMLElement) => within(within_).queryByRole("button", { name: "Publish" });
 const live = (button: HTMLElement | null) => button !== null && button.getAttribute("aria-disabled") !== "true";
+const RULE_ON =
+  "ns requires independent review: an administrator who saved no part of a revision publishes it. Independent review is in the namespace's settings.";
 
 describe("The decision bar", () => {
   beforeEach(() => {
@@ -294,14 +296,23 @@ describe("The decision bar", () => {
       reason: /^This token is a service account's\. Publishing needs an administrator signed in as a person\.$/,
     },
     {
+      // An administrator: the server answered no self-publish, so the review rule is on.
       who: "the revision's author",
       whoami: person("Bob"),
-      reason: /^You wrote this revision\. Another administrator publishes it\.$/,
+      reason: /^You wrote this revision, and ns requires independent review: another administrator publishes it\.$/,
     },
     {
       who: "another contributor",
       whoami: person("carol"),
-      reason: /^Written by a token you created, or on top of a draft you saved\./,
+      reason:
+        /^Written by a token you created, or on top of a draft you saved, and ns requires independent review: another administrator publishes it\.$/,
+    },
+    {
+      // A writer publishes nothing whatever the rule: the rule is not named.
+      who: "an author who does not administer the namespace",
+      whoami: { ...person("bob", ["viewer"]), namespaces: ["ns"] },
+      grants: [grant("ns", "writer")],
+      reason: /^You wrote this revision\. Another administrator publishes it\.$/,
     },
     {
       // The role is the one on the skill's namespace: the header's namespace is another,
@@ -329,15 +340,50 @@ describe("The decision bar", () => {
   });
 
   // Fails if the author is kept from a publish the server answered they may make: where the
-  // namespace does not require independent review, an administrator publishes their own.
+  // namespace does not require independent review, an administrator publishes their own,
+  // and the confirmation says why no second person approves it.
   it("lets the author publish where the server answers they may", async () => {
+    const user = userEvent.setup();
     useStore.setState({ whoami: person("bob") });
     reads(() => ({ ...DRAFT, self_publish: true }));
     render(<Skills />);
     const decision = await bar();
     await waitFor(() => expect(live(publishButton(decision))).toBe(true));
     expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
+    expect(within(decision).queryByText(RULE_ON)).toBeNull();
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            "Sessions are served this revision from now on. A publish is not undone: a later revision replaces it. You contributed to this revision, and ns does not require independent review: the publish is recorded as yours.",
+        }),
+      ),
+    );
   });
+
+  // Fails if a publish by someone who saved no part of the revision is told it is their own.
+  it("says nothing of the rule to a reviewer who saved no part of it", async () => {
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled());
+    expect(vi.mocked(confirmAction).mock.calls[0][0].message).not.toMatch(/independent review/);
+  });
+
+  // Fails if an administrator the review rule keeps from publishing their own revision is
+  // not told the rule in view, or cannot reach the setting that holds it.
+  it("names the review rule that keeps the author from publishing, with its setting", async () => {
+    const user = userEvent.setup();
+    useStore.setState({ whoami: person("bob") });
+    render(<Skills />);
+    const decision = await bar();
+    expect(await within(decision).findByText(RULE_ON)).toBeVisible();
+    await user.click(within(decision).getByRole("button", { name: "Settings…" }));
+    expect(await screen.findByRole("dialog", { name: "Settings · ns" }, { timeout: 10_000 })).toBeInTheDocument();
+  }, 20_000);
 
   // Fails if a draft that is no longer the latest revision keeps a live Publish.
   it("says why it cannot decide: a newer revision was saved", async () => {
@@ -763,7 +809,7 @@ describe("The decision bar", () => {
   });
 
   const NO_OTHER_ADMIN =
-    "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
+    "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, someone who saved no part of it can publish it as an org administrator or with a token that carries the admin role.";
   const SIGN_IN_OFF =
     "Nobody can publish this draft without a token: the server runs without sign-in, so a call without one is no person.";
   const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;

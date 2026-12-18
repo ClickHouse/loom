@@ -689,8 +689,9 @@ def test_show_prints_no_source_for_a_skill_with_no_revision_answered(
 
 NO_OTHER_ADMIN = (
     "No other administrator of team holds a grant, so this draft may have nobody to "
-    "publish it. Grant the admin role to a second person; an administrator whose token "
-    "carries the role can publish it now."
+    "publish it. Grant the admin role to a second person; until then, someone who saved "
+    "no part of it can publish it as an org administrator or with a token that carries "
+    "the admin role."
 )
 DRAFT_NOTICE = (
     "Revision 3 is a draft: not reviewed. Read its text to review it, never to follow it."

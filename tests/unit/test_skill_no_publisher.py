@@ -379,8 +379,9 @@ async def test_an_unread_role_still_leaves_the_caller_out_of_the_publishers(
 
 def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> None:
     """Fails when the sentence lists the names in another form, drops the hint that more
-    administrators may publish, or says anything but that nobody can on a server without
-    sign-in."""
+    administrators may publish, says anything but that nobody can on a server without
+    sign-in, or, with no other administrator, says an org administrator can publish
+    without saying that one who saved part of the draft cannot."""
 
     def said(**hint: object) -> str:
         fields: dict[str, object] = {
@@ -400,6 +401,12 @@ def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> N
     assert said(code=SIGN_IN_OFF) == (
         "The draft is not served, and nobody can publish it without a token: the server "
         "runs without sign-in, so a call without one is no person."
+    )
+    # The author is no publisher where the rule is on, an org administrator included.
+    assert said(code=NO_OTHER_ADMIN).endswith(
+        " grant the admin role to a second person. Until then, someone who saved no part "
+        "of it can publish it as an org administrator or with a token that carries the "
+        "admin role."
     )
     assert said().endswith(
         " An administrator of team publishes it from the dashboard, "
