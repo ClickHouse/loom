@@ -6561,7 +6561,7 @@ before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-one steps:
+     the start runs them first. N names these thirty-three steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6597,13 +6597,16 @@ before.
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
      watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
-     the ClickHouse tables (rule 446), and `heads_copied:knowledge_sources`,
+     the ClickHouse tables (rule 446), `heads_copied:knowledge_sources`,
      `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
-     document-source registry's copies (rule 454). A step may be added only by a release
-     whose upgrade is a full stop: a process of the build before it would run sagas while
-     the step copies. N is the first release after 1.4, whose upgrade is a full stop, so no
-     N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no step
-     and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
+     document-source registry's copies (rule 454), and `shared_copy` and
+     `shared_unpartition`, which copy each shared copy's newest `loom.shared` row into its
+     Postgres head, then rebuild `loom.shared` without its partition key. A step may be
+     added only by a release whose upgrade is a full stop: a process of the build before it
+     would run sagas while the step copies. N is the first release after 1.4, whose upgrade
+     is a full stop, so no N-1 process runs beside N's first boot. Under the ClickHouse
+     authority N runs no step and reads no record. A rollback is the full stop's restore;
+     N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
