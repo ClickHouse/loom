@@ -948,7 +948,7 @@ suite_draft: 1 waiting, settled by admin (knowledge.suites.publish)
   An agent filed a draft case for the regression suite, and nobody has taken or dismissed it. A draft is in no revision of the suite until an admin publishes a case under its id; an admin who dismisses it ends the wait too.
   read one with `loom suites show REF --namespace support` (REF: a row's first cell, listed with `--kind suite_draft`)
 question: 2 waiting, settled by writer (question.answer)
-  An agent asked a person a question and waits for the answer. A writer of the namespace answers it or dismisses it; the list holds the questions for the caller and for anyone.
+  An agent asked a person a question and waits for the answer. A writer of the namespace answers it with question.answer, or dismisses it with task.cancel; the list holds the questions for the caller and for anyone.
   settle one with `loom call question.answer --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
   The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.

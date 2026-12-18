@@ -11,7 +11,7 @@ import {
   type WorklistNotListed,
 } from "../../../api";
 import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
-import { getTask } from "../../../api/tasks";
+import { listTasks } from "../../../api/tasks";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading, Unavailable } from "../../../components/ui";
 import { BusyButton } from "../../../components/ui/BusyButton";
@@ -21,12 +21,15 @@ import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
+import { useAbortableEffect } from "../../../lib/hooks";
 import { learningSource } from "../../../lib/learningWords";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
+import { shared } from "../../../lib/sharedReads";
 import { useStore, type View } from "../../../lib/state";
 import { problemLabel, stateLabel, stewardName } from "../../../lib/stewardship";
 import { useLastPageFocus } from "../../../lib/useLastPageFocus";
+import { OPEN_STATUSES } from "../../../lib/tasks";
 import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
@@ -86,7 +89,7 @@ interface EntryLink {
 /** A kind the card knows: its section's heading, where a memory row's key opens, where
  *  an entry opens (null for an entry with no address), an entry's name when it is not
  *  its label, with the label then shown after the state, or by the title of the task its
- *  ref names (`taskTitle`, read when the row shows), an entry's label in words when
+ *  ref names (`taskTitle`, read once per inbox for the section), an entry's label in words when
  *  the label is a wire word, its state in words and a fact shown before the state. A
  *  kind added later shows by its words, with rows that open nothing, until it is named
  *  here. `namespace` is the one the worklist was read in. */
@@ -556,6 +559,45 @@ function countOf(k: WorklistKind): { count?: number; caption?: string } {
   return k.capped ? { caption: totalWords(k) } : { count: k.total };
 }
 
+/** The text of the open questions in `inboxes`, by task id: one `task.list` per inbox
+ *  for the caller, as the worklist lists them, shared for 30 s by every section that asks.
+ *  A read in flight is not stopped when the section leaves, since another may have joined
+ *  it: its late answer is dropped. A question the read misses or a read that fails leaves
+ *  its row named by its inbox. */
+function useQuestionTitles(org: string, namespace: string, inboxes: readonly string[]): ReadonlyMap<string, string> {
+  const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map());
+  const key = inboxes.join("\n");
+  useAbortableEffect(
+    async (_signal, live) => {
+      if (!key) return;
+      const reads = await Promise.allSettled(
+        key.split("\n").map((inbox) =>
+          shared(`question-titles:${org}/${namespace}/${inbox}`, 30_000, () =>
+            listTasks(
+              { org, namespace },
+              {
+                inbox,
+                kinds: ["question"],
+                statuses: [...OPEN_STATUSES],
+                forMe: true,
+                limit: 500,
+                fields: ["task_id", "title"],
+              },
+            ),
+          ),
+        ),
+      );
+      if (!live()) return;
+      const read = new Map<string, string>();
+      for (const r of reads)
+        if (r.status === "fulfilled") for (const t of r.value.tasks) if (t.title) read.set(t.task_id, t.title);
+      setTitles(read);
+    },
+    [org, namespace, key],
+  );
+  return titles;
+}
+
 /** One kind's section. A kind the card read whole shows its first rows and the rest on
  *  request. A kind that holds more than the card read (`truncated`) says how many of it
  *  show beside List all, which reads that kind alone in the scope the card's answer names:
@@ -588,6 +630,11 @@ export function KindSection({
   const k = all?.kinds.find((x) => x.kind === first.kind) ?? first;
   const rows = rowsOf(answer, k.kind);
   const spec = specOf(k.kind);
+  const titles = useQuestionTitles(
+    answer.org,
+    namespace,
+    spec?.taskTitle ? [...new Set(rows.flatMap((r) => ("entry" in r && r.entry.label ? [r.entry.label] : [])))] : [],
+  );
   const label = worklistKindLabel(k.kind);
   const id = `${prefix}-worklist-${k.kind}`;
   // With no served read recorded, a count of 0 is not the row's own.
@@ -664,6 +711,7 @@ export function KindSection({
               spec={spec}
               namespace={namespace}
               answer={answer}
+              title={spec?.taskTitle ? titles.get(row.entry.ref) : undefined}
             />
           ),
         )}
@@ -851,38 +899,21 @@ function Facts({ facts }: { facts: ReactNode[] }) {
  *  it waits. A kind that names its entries otherwise shows that name, and the label, when
  *  it holds one, after the state. It shows no count and no value, and a revision number
  *  only for a kind that names one. */
-/** The title of the task `taskId` in `namespace`, read once its row shows: a question's
- *  text, which the worklist does not carry. Undefined until it lands, and when the read
- *  fails or finds no task: the row keeps its label. */
-function useTaskTitle(org: string, namespace: string, taskId: string): string | undefined {
-  const [read, setRead] = useState<{ id: string; title: string } | null>(null);
-  useEffect(() => {
-    if (!taskId) return;
-    let live = true;
-    getTask({ org, namespace }, taskId)
-      .then((task) => {
-        if (live && task?.title) setRead({ id: taskId, title: task.title });
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [org, namespace, taskId]);
-  return read?.id === taskId ? read.title : undefined;
-}
-
 function EntryRow({
   rowKey,
   entry,
   spec,
   namespace,
   answer,
+  title,
 }: {
   rowKey: string;
   entry: WorklistEntry;
   spec: KindSpec | null;
   namespace: string;
   answer: NamespaceWorklist;
+  /** The text of the task the entry names, once its section read it. */
+  title?: string;
 }) {
   const linked = useCardLinked();
   // Stewardship addresses a memory or a document: an entry of another target has no line.
@@ -890,7 +921,6 @@ function EntryRow({
     entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
-  const title = useTaskTitle(answer.org, namespace, spec?.taskTitle ? entry.ref : "");
   const named = title ?? spec?.name?.(entry);
   const label = named ?? spec?.labelWords?.(entry.label) ?? entry.label;
   return (

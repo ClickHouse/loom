@@ -285,8 +285,8 @@ KINDS: tuple[Kind, ...] = (
         kind="question",
         reason=(
             "An agent asked a person a question and waits for the answer. A writer of the "
-            "namespace answers it or dismisses it; the list holds the questions for the "
-            "caller and for anyone."
+            "namespace answers it with question.answer, or dismisses it with task.cancel; "
+            "the list holds the questions for the caller and for anyone."
         ),
         settle_op="question.answer",
         settle_role="writer",

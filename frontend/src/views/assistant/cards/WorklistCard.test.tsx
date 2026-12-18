@@ -261,10 +261,13 @@ vi.mock("../../../api", async (importOriginal) => {
 });
 vi.mock("../../../api/corrections", () => ({ listCorrections: vi.fn(async () => ({ items: [] })) }));
 // A question's text, which the worklist entry does not carry.
-vi.mock("../../../api/tasks", () => ({ getTask: vi.fn(async () => null) }));
+vi.mock("../../../api/tasks", () => ({
+  listTasks: vi.fn(async () => ({ tasks: [], truncated: false, ignoredArgs: [] })),
+}));
 import { getRevisionRuns, listMine, namespaceWorklist } from "../../../api";
 import { listCorrections } from "../../../api/corrections";
-import { getTask } from "../../../api/tasks";
+import { listTasks } from "../../../api/tasks";
+import { invalidateShared } from "../../../lib/sharedReads";
 import { ServedRevisions } from "../../../flows/ServedRevisions";
 
 const GRADED_COVERS =
@@ -416,6 +419,7 @@ describe("Assistant: the worklist card", () => {
     resetInsights();
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    invalidateShared();
     useStore.setState({
       authed: true,
       whoami: person,
@@ -1429,35 +1433,61 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
-  // Fails when a question's row shows its inbox and task id in place of its text, or its
-  // link's name leaves out the text it shows.
+  const asked = (ref: string, inbox = "questions-team"): WorklistEntry =>
+    entry({
+      kind: "question",
+      target_kind: "task",
+      target_key: ref,
+      agent: "agent-1",
+      ref,
+      revision: null,
+      state: "for_anyone",
+      label: inbox,
+    });
+  const withQuestions = (...entries: WorklistEntry[]): NamespaceWorklist => ({
+    ...WORKLIST,
+    kinds: [
+      ...WORKLIST.kinds,
+      kind("question", entries.length, { settle_op: "question.answer", listing_role: "viewer" }),
+    ],
+    entries,
+  });
+
+  // Fails when a question's row shows its inbox and task id in place of its text, its
+  // link's name leaves out the text it shows, or the section reads the text per row.
   it("names an open question by its text, with its inbox after its state", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
     const TASK = "b198b144-dfe6-4e0c-a793-8f989da0f547";
+    const OTHER = "0c3d9e51-7a2b-4f61-9d0e-3b5a8c1f2e47";
     const QUESTION = "Should I bump the pool size to 40 for the new replica count?";
-    vi.mocked(getTask).mockImplementation(async (_id, taskId) =>
-      taskId === TASK ? ({ task_id: TASK, title: QUESTION } as Awaited<ReturnType<typeof getTask>>) : null,
-    );
-    const asked = (ref: string): WorklistEntry =>
-      entry({
-        kind: "question",
-        target_kind: "task",
-        target_key: ref,
-        agent: "agent-1",
-        ref,
-        revision: null,
-        state: "for_anyone",
-        label: "questions-team",
-      });
-    const card = await openWorklist({
-      ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("question", 2, { settle_op: "question.answer", listing_role: "viewer" })],
-      entries: [asked(TASK), asked("gone-task")],
-    });
-    const [named, unread] = rowsOf(card, "Questions");
+    vi.mocked(listTasks).mockImplementation(async (_id, opts) => ({
+      tasks:
+        opts?.inbox === "questions-team"
+          ? ([
+              { task_id: TASK, title: QUESTION },
+              { task_id: OTHER, title: "Which region takes the failover?" },
+            ] as Awaited<ReturnType<typeof listTasks>>["tasks"])
+          : [],
+      truncated: false,
+      ignoredArgs: [],
+    }));
+    const card = await openWorklist(withQuestions(asked(TASK), asked(OTHER), asked("gone-task")));
+    const [named, , unread] = rowsOf(card, "Questions");
     await within(named).findByText(QUESTION);
-    expect(vi.mocked(getTask)).toHaveBeenCalledWith({ org: "dev", namespace: "team-alerts" }, TASK);
+    // One read for the inbox's three rows: the open questions for the caller, as the
+    // worklist lists them.
+    expect(vi.mocked(listTasks)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listTasks)).toHaveBeenCalledWith(
+      { org: "dev", namespace: "team-alerts" },
+      expect.objectContaining({
+        inbox: "questions-team",
+        kinds: ["question"],
+        statuses: ["triage", "todo", "in_progress", "blocked", "deferred"],
+        forMe: true,
+        fields: ["task_id", "title"],
+      }),
+    );
     expect(linesOf(named)[0]).toMatch(/^For anyone · questions-team · waiting since/);
     expect(named).not.toHaveTextContent(TASK);
     await userEvent.click(
@@ -1470,6 +1500,19 @@ describe("Assistant: the worklist card", () => {
     ).toHaveTextContent("questions-team");
     expect(unread).not.toHaveTextContent("gone-task");
     expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a read that fails takes the card down or names a row by its task id.
+  it("names a question by its inbox when its text cannot be read", async () => {
+    const TASK = "b198b144-dfe6-4e0c-a793-8f989da0f547";
+    vi.mocked(listTasks).mockRejectedValue(new Error("down"));
+    const card = await openWorklist(withQuestions(asked(TASK)));
+    await waitFor(() => expect(vi.mocked(listTasks)).toHaveBeenCalledTimes(1));
+    const [row] = rowsOf(card, "Questions");
+    expect(within(row).getByRole("button", { name: "Open the question in questions-team on Tasks" })).toHaveTextContent(
+      "questions-team",
+    );
+    expect(row).not.toHaveTextContent(TASK);
   });
 
   // Fails when a row shows the wire word of a report's kind or state, leaves out the key

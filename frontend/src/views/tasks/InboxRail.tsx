@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import { Select } from "@clickhouse/click-ui/Select";
 import type { Inbox, InboxCount } from "../../api/tasks";
 import { Tip } from "../../components/ui";
+import { type Group, groupOf } from "../../lib/tasks";
 
 /**
  * The page's scope, the inbox: on a wide screen a rail of every inbox the namespace owns
@@ -11,39 +12,26 @@ import { Tip } from "../../components/ui";
  */
 export const ALL_INBOXES = "*";
 
-/** An inbox's open tasks by the list's groups: Triage, To do, In progress and Waiting
- *  (blocked or deferred, as an open question is). */
-export interface RailCounts {
-  triage: number;
-  todo: number;
-  running: number;
-  waiting: number;
-}
+/** An inbox's open tasks by the list's groups (`groupOf`): an open question waits blocked
+ *  on a person. A question for another person is not counted, as the list a picked inbox
+ *  opens with shows only the questions for you. */
+export type RailCounts = Record<Exclude<Group, "closed">, number>;
 
-const NONE: RailCounts = { triage: 0, todo: 0, running: 0, waiting: 0 };
-
-/** The group each open status counts in; a closed status counts in none. */
-const COUNTED_AS: Partial<Record<string, keyof RailCounts>> = {
-  triage: "triage",
-  todo: "todo",
-  in_progress: "running",
-  blocked: "waiting",
-  deferred: "waiting",
-};
+const NONE: RailCounts = { triage: 0, todo: 0, in_progress: 0, waiting: 0 };
 
 /** Each count's words, in the list's order. */
 const PARTS: [keyof RailCounts, string][] = [
   ["triage", "in triage"],
   ["todo", "to do"],
-  ["running", "running"],
+  ["in_progress", "running"],
   ["waiting", "waiting"],
 ];
 
 export function railCounts(counts: readonly InboxCount[]): Map<string, RailCounts> {
   const by = new Map<string, RailCounts>();
   for (const c of counts) {
-    const group = COUNTED_AS[c.status];
-    if (!group) continue;
+    const group = groupOf(c.status);
+    if (group === "closed" || c.for_me === false) continue;
     const e = by.get(c.inbox) ?? { ...NONE };
     e[group] += c.n;
     by.set(c.inbox, e);
@@ -52,17 +40,10 @@ export function railCounts(counts: readonly InboxCount[]): Map<string, RailCount
 }
 
 function totalsOf(counts: Map<string, RailCounts> | null): RailCounts | undefined {
-  return counts
-    ? [...counts.values()].reduce(
-        (a, c) => ({
-          triage: a.triage + c.triage,
-          todo: a.todo + c.todo,
-          running: a.running + c.running,
-          waiting: a.waiting + c.waiting,
-        }),
-        NONE,
-      )
-    : undefined;
+  if (!counts) return undefined;
+  const total = { ...NONE };
+  for (const c of counts.values()) for (const [k] of PARTS) total[k] += c[k];
+  return total;
 }
 
 /** "3 to do · 2 running · 1 waiting", "empty", or "" before the counts land. */
