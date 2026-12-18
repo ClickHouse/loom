@@ -1142,7 +1142,12 @@ version that names the user. The rewrite counts the versions it rewrites with se
 consistency, as the address read does. While a document still names the user after three
 rewrites the step fails: the erasure stops there, runs no later step in that attempt, is
 retried by `erasure_recovery` and ends abandoned after 5 attempts, and the server log
-names how many addresses still name the user and their namespaces. A write reads the
+names how many addresses still name the user and their namespaces. A run of the step
+that finds no name waits for no write, a resumed one too: where the run before it
+stopped during a rewrite or the wait after it, and the resume comes within the claim's
+60 seconds and the margin of that rewrite's end, a write the stopped run met can store
+the name after the erasure, and `loom erasure-re-verify --completed-since … --resume`
+rewrites it. A write reads the
 rewritten row with sequential consistency under the ClickHouse authority; under the
 Postgres authority the head, rewritten first, answers for the name, and a source with no
 head or with a row newer than its head is read again with sequential consistency

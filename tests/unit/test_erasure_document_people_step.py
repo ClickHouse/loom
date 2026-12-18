@@ -154,10 +154,14 @@ async def test_a_claim_live_past_its_ttl_is_not_waited_for_and_fails_nothing(
     assert ended + WAIT_S < stores.claims_read_at[-1] <= ended + WAIT_S + 1.0
 
 
-def test_recovery_resumes_a_saga_later_than_a_source_claim_lives() -> None:
-    """Fails when recovery resumes a saga while a write the run before it met may still
-    hold its claim: a resumed run that finds no name returns without a wait, which is
-    safe only once every such write has ended."""
+def test_recoverys_stale_threshold_is_longer_than_a_source_claim_lives() -> None:
+    """Fails when recovery's stale threshold is no longer than a claim's TTL and the
+    margin: recovery would then resume a step that failed on a name while a write may
+    still hold its claim, one the failed run's last rewrite of the Postgres heads met
+    with no wait after it. The threshold counts from the saga's last checkpoint, which
+    that failure writes. A run that stops during a rewrite or the wait after it writes
+    none, so the threshold does not bound its resume, and a resumed run that finds no
+    name does not wait."""
     assert RecoveryConfig().stale_threshold_seconds > WAIT_S
 
 

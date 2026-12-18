@@ -555,10 +555,13 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
     when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
     again, and the server log names how many addresses and which namespaces. A run that
-    finds no name returns without a wait, a resumed one too: recovery resumes a saga
-    only once its checkpoint is older than its stale threshold
-    (`RecoveryConfig.stale_threshold_seconds`), which is longer than a claim's TTL and
-    the margin, so every write the run before it met has ended. The versions rewritten."""
+    finds no name returns without a wait, a resumed one too. Recovery's stale threshold
+    counts from the saga's last checkpoint, not from the end of a rewrite, and
+    `loom erasure-re-verify --resume` and a legal hold's release leg run the step under
+    no threshold: a write the run before met less than a claim's TTL and the margin
+    before the resume can store the name after this run ends, and a later
+    `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
+    rewritten."""
     rewritten, step = 0, current_saga()[1]
     for rewrites in range(_PEOPLE_PASSES + 1):
         heads = await pg_steps.scrub_pg_document_people(org, spellings)
