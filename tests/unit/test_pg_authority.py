@@ -26,6 +26,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, pg, pg_lease, shielded
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
@@ -464,6 +465,39 @@ def test_every_postgres_table_is_classified_for_erasure() -> None:
     census = {t.removeprefix("pg:") for t in PG_CENSUS}
     assert tables == census | set(PG_NO_MEMORY_CONTENT)
     assert not census & set(PG_NO_MEMORY_CONTENT)
+
+
+def _columns(listed: str) -> tuple[str, ...]:
+    return tuple(c.strip().split()[0] for c in listed.split(","))
+
+
+def test_every_foreign_key_has_an_index_led_by_its_referencing_columns() -> None:
+    """A delete of the referenced row reads the referencing rows by those columns: with
+    no index led by them it scans the whole table under the delete's locks."""
+    statements = re.sub(r"--[^\n]*", "", migrated_sql()).split(";")
+    led: dict[str, list[tuple[str, ...]]] = {}
+    keys: list[tuple[str, tuple[str, ...]]] = []
+    for statement in statements:
+        if created := re.search(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)", statement):
+            table = created.group(1)
+            for listed in re.findall(r"(?:PRIMARY KEY|UNIQUE) \(([^)]*)\)", statement):
+                led.setdefault(table, []).append(_columns(listed))
+            keys += [
+                (table, _columns(k)) for k in re.findall(r"FOREIGN KEY \(([^)]*)\)", statement)
+            ]
+        elif index := re.search(
+            r"CREATE (?:UNIQUE )?INDEX .*? ON (loom\.\w+)[^(]*\(([^)]*)\)", statement, re.S
+        ):
+            led.setdefault(index.group(1), []).append(_columns(index.group(2)))
+    assert ("loom.shared_sources", ("org", "namespace", "memory_key")) in keys
+    for table, cols in keys:
+        assert any(index[: len(cols)] == cols for index in led[table]), (table, cols)
+
+
+def test_the_shared_heads_migration_leaves_the_memory_journal_alone() -> None:
+    text = (PG_MIGRATIONS_DIR / "099_shared_heads.sql").read_text()
+    for table in ("memory_revisions", "memory_deliveries", "memory_journal"):
+        assert table not in text
 
 
 def _outbox_pass(

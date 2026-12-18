@@ -2,12 +2,14 @@ package loom
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type authAttemptsKey struct{}
@@ -62,7 +64,7 @@ func requestError(err error, op, requestID string) error {
 }
 
 func (c *clientTransport) sendAuthenticated(
-	req *http.Request, op string, requestID *string, redirects *redirectState,
+	req *http.Request, op string, requestID *string, redirects *redirectState, requireCodedRefusal bool,
 ) (*http.Response, error) {
 	if c.protectionErr != nil {
 		return nil, fmt.Errorf("%s: %w", op, c.protectionErr)
@@ -114,17 +116,26 @@ func (c *clientTransport) sendAuthenticated(
 		if c.auth == nil || resp.StatusCode != http.StatusUnauthorized || redirects.followed {
 			return resp, nil
 		}
-		if attempts.resent {
-			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
+		if attempts.resent || requireCodedRefusal {
+			var raw []byte
+			var readErr error
+			if requireCodedRefusal {
+				raw, readErr = readResponseWithLimit(resp.Body, credentialResponseLimit)
+			} else {
+				raw, readErr = io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
+			}
 			_ = resp.Body.Close()
 			if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
 				return nil, refused
 			}
 			failure := errorFromResponse(op, resp.StatusCode, raw, *requestID, resp.Header.Get("Retry-After"))
 			failure.authTerminal, failure.Retryable, failure.cause = true, false, readErr
-			return nil, failure
+			if attempts.resent || readErr != nil || !isCodedAuthRefusal(raw) {
+				return nil, failure
+			}
+		} else {
+			_ = resp.Body.Close()
 		}
-		_ = resp.Body.Close()
 		attempts.refused = strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 		// Keep the original body and key; only a direct 401 proves refusal.
 		token, err := c.auth.token(ctx, attempts.refused)
@@ -143,4 +154,12 @@ func (c *clientTransport) sendAuthenticated(
 		next.Header.Set("Authorization", "Bearer "+token)
 		req = next
 	}
+}
+
+// Only the server's coded refusal proves that it did not open the answer.
+func isCodedAuthRefusal(raw []byte) bool {
+	var refusal struct {
+		Detail errorDetail `json:"detail"`
+	}
+	return utf8.Valid(raw) && json.Unmarshal(raw, &refusal) == nil && refusal.Detail.Code == "AUTH_INVALID"
 }

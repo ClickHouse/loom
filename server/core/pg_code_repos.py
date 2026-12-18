@@ -72,7 +72,7 @@ TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
 # The mirror's columns: the sealed token stays in Postgres.
 MIRRORED = tuple(c for c in NAMES if c != TOKEN)
-_BIGINT_MAX = 2**63 - 1
+_BIGINT_MAX = 2**63 - 1  # not a setting: the largest value a Postgres bigint holds
 _CLOCK = "(extract(epoch FROM clock_timestamp()) * 1e9)::bigint"
 # Postgres sets it: neither a writer's clock nor a delivery landing late orders two writes.
 _NEXT_VERSION = f"GREATEST(c.version + 1, {_CLOCK})"

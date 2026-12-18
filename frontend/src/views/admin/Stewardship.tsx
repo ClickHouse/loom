@@ -27,7 +27,7 @@ import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { isSingleUser } from "../../api";
-import { STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
+import { reviewDecided, STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
 import {
   ABSENT,
   DOCUMENT_UNAVAILABLE_WHY,
@@ -467,7 +467,11 @@ export function StewardshipPanel() {
           namespace={identity.namespace}
           target={reviewing}
           onClose={() => setReviewing(null)}
-          onReviewed={() => setReload((n) => n + 1)}
+          onReviewed={() => {
+            setReload((n) => n + 1);
+            // An overdue review is a worklist kind: the counts are read again.
+            reviewDecided();
+          }}
         />
       )}
       {editing && (

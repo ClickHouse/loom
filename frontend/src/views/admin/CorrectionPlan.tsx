@@ -22,6 +22,7 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
+import { reviewDecided } from "../../lib/state";
 import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
 import { Passage } from "./CuratorDraftReview";
 import { ReportNames } from "./reportNames";
@@ -217,6 +218,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
     setChanged(false);
     try {
       await applyCorrection({ org, namespace }, correction.correction_id, correction.plan_sha256 ?? "");
+      reviewDecided();
       // The read that follows serves what the accept did with each item and report.
       if (mounted.current) onChanged();
     } catch (error) {
@@ -317,6 +319,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
             // What an accept sent before left here is about the plan as it was.
             setLine(null);
             setChanged(false);
+            reviewDecided();
             onChanged();
           }}
         />

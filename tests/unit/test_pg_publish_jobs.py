@@ -487,6 +487,36 @@ async def test_a_pass_that_claimed_nothing_is_idle(
 # -- what each kind gets from its publisher ------------------------------------------------
 
 
+async def _send_nothing(batch: Sequence[jobs.Job]) -> None:
+    return None
+
+
+async def _sent(rows: list[dict[str, Any]]) -> list[Any]:
+    return []
+
+
+async def _completed(conn: Any, ended: list[jobs.Job], picked: list[Any]) -> None:
+    return None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"rows": _no_rows, "send": _send_nothing},
+        {"send": _send_nothing, "landed": loop.Landed(sent=_sent, completed=_completed)},
+    ],
+    ids=["neither", "both", "send_with_landed"],
+)
+def test_a_publisher_reads_its_rows_or_sends_them_itself_never_both(
+    fields: dict[str, Any],
+) -> None:
+    # Neither would complete jobs with nothing sent; a send of its own has no insert for
+    # `Landed.sent` to hear of.
+    with pytest.raises(ValueError, match="things.publish"):
+        loop.Publisher("things.publish", "loom.things", **fields)
+
+
 async def test_a_kind_s_backlog_counts_its_due_jobs_and_parks_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

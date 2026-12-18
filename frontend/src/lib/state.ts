@@ -11,6 +11,8 @@ import {
   setSavedNamespace,
 } from "../api";
 import { sameIdentity } from "./boot";
+import type { ReviewWork } from "../api/reviewWork";
+import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
 import { hasPlatformAdminClaim } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -553,18 +555,16 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts, pending proposals, and skill
- *  and document drafts that wait (each null or absent when that count is unknown), whether
- *  it is over its LLM cap, and the agents new in the last 24 h. */
+/** One namespace's admin badge answer: the Review queue decisions waiting, whether it is
+ *  over its LLM cap, and the agents new in the last 24 h. */
 export interface AdminBadges {
-  conflicts: number | null;
-  proposals?: number | null;
-  skillDrafts?: number | null;
-  documentDrafts?: number | null;
+  /** The Review queue decisions the caller's role settles (`reviewBadge`); null or absent
+   *  when not known. */
+  review?: number | null;
+  /** Open conflicts the role decides wait: the Review queue entry warns. */
+  conflicts?: boolean;
   overCap: boolean;
   newAgents: number;
-  /** Upstream notes wait in the namespace: the Review queue entry's dot. */
-  upstreamFlagged?: boolean;
 }
 
 /** A speaker erasure started from a removal request: the request's namespace, the
@@ -704,6 +704,10 @@ export interface AppState {
   runsNeedYou: number | null;
   /** Review queue decisions made in this tab; the sidebar reads its badges again on each. */
   reviewDecisions: number;
+  /** The latest Review queue counts of each namespace (`org/namespace`), whoever read them
+   *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
+   *  `failed` when that read failed. */
+  reviewWork: Record<string, ReviewWork | "failed">;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -915,6 +919,7 @@ export const useStore = create<AppState>((set, get) => ({
   policiesOn: false,
   runsNeedYou: null,
   reviewDecisions: 0,
+  reviewWork: {},
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a
@@ -988,6 +993,34 @@ export const useStore = create<AppState>((set, get) => ({
       return { sidebarCollapsed: next };
     }),
 }));
+
+/** Says a Review queue decision was made: the sidebar's badge and the queue's counts read
+ *  again now, with sequential consistency. */
+export function reviewDecided(): void {
+  invalidateReviewWork();
+  useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+}
+
+/** The Review queue's counts for `id` (`sharedReviewWork`), kept in the store for the
+ *  namespace. An answer to a read asked before a later decision is dropped: the read after
+ *  that decision answers. */
+export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
+  const asked = useStore.getState().reviewDecisions;
+  const keep = (work: ReviewWork | "failed") => {
+    if (useStore.getState().reviewDecisions !== asked) return;
+    useStore.setState((s) => ({ reviewWork: { ...s.reviewWork, [`${id.org}/${id.namespace}`]: work } }));
+  };
+  return sharedReviewWork(id).then(
+    (work) => {
+      keep(work);
+      return work;
+    },
+    (e: unknown) => {
+      keep("failed");
+      throw e;
+    },
+  );
+}
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
  *  person's agent calls that name no namespace. A platform admin's pick becomes that default

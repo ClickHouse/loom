@@ -53,7 +53,7 @@ from typing import Any
 import httpx
 
 from server.clients import _http
-from server.core import pg_mirrors, request_work
+from server.core import pg, pg_registry, request_work
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
@@ -429,10 +429,14 @@ async def get_namespace_rerank_config(
 
     Returns ("", "") when not configured.
     """
-    from server.core.ch import get_client
-
     try:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            row = await pg_registry.row(
+                org, namespace, ("rerank_endpoint", "rerank_prompt_template")
+            )
+        else:
+            from server.core.ch import get_client
+
             row = await get_client().query_one(
                 """
                 SELECT

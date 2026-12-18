@@ -259,6 +259,10 @@ def test_a_change_of_topic_searches_with_one_earlier_question_not_the_conversati
             'Context: Memories page, memory "deploy/loom-window"\n\nWhy did this change?',
             'memory "deploy/loom-window"\nWhy did this change?',
         ),
+        (
+            'Context: Documents page, document "Home page, draft"\n\nWho wrote it?',
+            'document "Home page, draft"\nWho wrote it?',
+        ),
     ],
 )
 def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
@@ -271,6 +275,19 @@ def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
     ]
     # The model still reads the question as it was sent, its page included.
     assert {"role": "user", "content": sent} in messages
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Context: Documents page, first page, draft",
+        "Context: Documents page, first page, draft\nWho wrote it?\n\nWhen?",
+        "Context: Documents page,missing space\n\nWho wrote it?",
+        "Context: page\n\nWho wrote it?",
+    ],
+)
+def test_incomplete_page_context_stays_in_the_question(message: str) -> None:
+    assert context.asked(message) == (message, "")
 
 
 def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:

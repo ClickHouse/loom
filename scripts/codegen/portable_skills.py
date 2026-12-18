@@ -117,7 +117,8 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "run `namespace.audit` and show the owner its\n"
             "findings before any rework: `memory.move` keeps an old key readable\n"
             "through a redirect. When the namespace is being used as an object store,\n"
-            "`context.pack` carries a `namespace_health` block.",
+            "a `context.pack` that reads the whole namespace carries a\n"
+            "`namespace_health` block; one narrowed to one user or session carries none.",
             until="both point at `/loom-optimize`.",
         ),
         Edit(" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this."),

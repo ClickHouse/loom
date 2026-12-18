@@ -633,6 +633,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "expired_delete_checks",
                 "swept_conversation_threads_jobs",
                 "swept_conversation_states_jobs",
+                "swept_shared_jobs",
             ],
         ),
         (

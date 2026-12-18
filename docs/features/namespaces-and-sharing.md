@@ -1042,8 +1042,11 @@ none; otherwise the kinds it names (at most 20 names). Without `count_only`, eve
 is counted either way, so `kinds: []` answers the totals alone. A name the server does
 not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
 kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
-kind, and no item, entry or served read is read (`served_total` 0). The Review queue
-badge counts document drafts this way.
+kind, and no item, entry or served read is read (`served_total` 0). The dashboard's
+Review queue badge and tab counts are one such read. `fresh: true` reads with sequential
+consistency, so a count asked right after a decision includes that decision whichever
+replica answers; the dashboard sends it on the first count it reads after a decision
+taken in the Review queue, a draft review or a skill's page.
 
 Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
 entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id

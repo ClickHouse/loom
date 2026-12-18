@@ -133,11 +133,12 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     erasure is admitted, so it tells a hidden name from a missing one. No namespace saga
     is left that its requester cannot read; a session saga's status still asks admin of
     the namespace of anyone but the session's owner. Only the names sent are read, and a
-    name refused for sure is refused whatever else could not be read. Otherwise a grant
-    or a restricted set that could not be read answers a retryable 403 that names no
-    classification, as the gate's own refusal does, and an unread repository registry or
-    grant map the gate's 503. A user erasure reaches every namespace, and a collection is
-    erased though not read."""
+    name refused for sure is refused whatever else could not be read. Otherwise a
+    restricted namespace's direct grant or the restricted set that could not be read
+    answers a retryable 403 that names no classification, as the gate's own refusal does,
+    and the repository registry or a repository's cached grant map that could not be read
+    the gate's 503. A user erasure reaches every namespace, and a collection is erased
+    though not read."""
     names = _named_namespaces(input)
     gate = authz.CachedGate(auth, input.org)
     unverified = False
@@ -544,7 +545,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     auth = auth_context.current_auth()
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).
-    readable_collections: set[str] | None = None
+    readable_collections: list[str] | None = None
     if auth is not None:
         if input.scope_type == "namespace":
             try:
@@ -553,6 +554,11 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                 )
             except PermissionError as e:
                 raise AuthInsufficientError(str(e)) from e
+            if input.scope_value == "-":
+                # The org's own audit rows hold the erasures that span namespaces, shown as
+                # an org-wide read shows them (`erasure_audit.erasure_rows_shown`).
+                hidden = set(await auth_context.org_wide_read_hidden(input.org))
+                readable_collections = await auth_context.readable_collections(input.org)
         else:
             if not authz.org_wide_admin(auth, input.org):
                 raise AuthInsufficientError(
@@ -570,17 +576,19 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                     "namespaces this caller may read; retry",
                     **unverified_class("AUTH_INSUFFICIENT", True),
                 )
-            if not authz.is_platform_admin(auth):
-                readable_collections = set(await sharing.readable(auth, input.org))
-                if input.scope_type == "user_id":
-                    # The subject's own collection is theirs to have exported.
-                    readable_collections.add(personal_name(input.org, "user:" + input.scope_value))
+            readable_collections = await auth_context.readable_collections(input.org)
+            if readable_collections is not None and input.scope_type == "user_id":
+                # The subject's own collection is theirs to have exported.
+                personal = personal_name(input.org, "user:" + input.scope_value)
+                readable_collections = [*readable_collections, personal]
 
     # Applied in each read, before its LIMIT: a hidden row never takes the
     # place of one the caller may see.
     shown = erasure_exports.Shown(
         hidden=tuple(sorted(hidden)),
-        collections=None if readable_collections is None else tuple(sorted(readable_collections)),
+        collections=None
+        if readable_collections is None
+        else tuple(sorted(set(readable_collections))),
     )
     mem_rows, mem_count, mem_trunc = await _export_memory(
         input.org,
@@ -735,7 +743,12 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             )
         except ValueError:
             namespaces = None
-        return await saga_visible(auth, row_org, namespaces)
+        try:
+            return await saga_visible(auth, row_org, namespaces)
+        except (ClassificationUnavailable, BackendUnavailableError):  # a grant map, as below
+            # Refused as the server's, never a 503 that would tell the id exists.
+            note_answered_unverified()
+            return False
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
@@ -1004,10 +1017,15 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     params = {"nslist": ns_list, "me": me}
     speaker = ""
     if hidden != ["*"]:
-        speaker = (
-            f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
-        )
-        params["admin_ns"] = await _admin_namespaces(org)
+        params["admin_ns"] = admin_ns = await _admin_namespaces(org)
+        # A speaker saga is listed as `saga_visible` serves it: through the caller's view,
+        # which also leaves out the repositories the gate does not admit it to.
+        repositories = await auth_context.repositories_hidden(auth, org) if admin_ns else []
+        if repositories != ["*"]:
+            hidden = sorted({*hidden, *repositories})
+            speaker = (
+                f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
+            )
     where = (
         " AND ((scope_type = 'namespace' AND scope_value IN {nslist:Array(String)})"
         " OR (scope_type = 'session' AND requester = {me:String}"
@@ -1036,8 +1054,11 @@ def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any])
 
 
 def _flat_wildcard(auth: AuthInfo) -> bool:
-    """A flat token whose namespaces are `*`: it reaches every namespace with its roles."""
-    return not auth.has_ns_roles() and "*" in (auth.namespaces or ())
+    """A flat token whose namespaces are `*`: it reaches every namespace with its roles. A
+    delegated one does not: the gate admits it only where its creator holds a live grant,
+    or to a repository readable org-wide (`authz._check_delegated`), and
+    `rollup_member_namespaces` reads the namespaces of those grants for it."""
+    return not auth.creator and not auth.has_ns_roles() and "*" in (auth.namespaces or ())
 
 
 async def _administers_any(auth: AuthInfo | None, org: str, params: Mapping[str, Any]) -> bool:

@@ -408,6 +408,7 @@ OpName = Literal[
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestion_decide",
     "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
@@ -959,6 +960,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestion_decide",
     "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
@@ -5498,6 +5500,18 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         True,
+    ),
+    "memory.suggestion_decide": OpSpec(
+        "memory.suggestion_decide",
+        "MemorySuggestionDecideInput",
+        "MemorySuggestionDecideBody",
+        "MemorySuggestionDecideOutput",
+        True,
+        "writer",
+        "experimental",
+        3000,
+        True,
+        False,
     ),
     "memory.suggestions": OpSpec(
         "memory.suggestions",
@@ -28681,6 +28695,49 @@ class MemoryStatus(TypedDict, total=False):
     superseded_by: NotRequired[str]
 
 
+class MemorySuggestionDecideInput(TypedDict, total=False):
+    "Accept or reject link and kind suggestions by id."
+
+    org: Required[str]
+    namespace: Required[str]
+    ids: Required[list[str]]
+    decision: Required[Literal["accept", "reject"]]
+    user_id: NotRequired[str]
+    approved_sha256: NotRequired[dict[str, str]]
+    note: NotRequired[str]
+
+
+class MemorySuggestionDecideBody(TypedDict, total=False):
+    "Accept or reject link and kind suggestions by id."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    ids: Required[list[str]]
+    decision: Required[Literal["accept", "reject"]]
+    user_id: NotRequired[str]
+    approved_sha256: NotRequired[dict[str, str]]
+    note: NotRequired[str]
+
+
+class MemorySuggestionDecideOutput(TypedDict, total=False):
+    results: Required[list["SuggestionDecided"]]
+
+
+class SuggestionDecided(TypedDict, total=False):
+    id: Required[str]
+    decided: Required[bool]
+    state: NotRequired[str]
+    code: NotRequired[str]
+    edge: NotRequired[Optional["SuggestionEdge"]]
+    recorded_kind: NotRequired[str]
+
+
+class SuggestionEdge(TypedDict, total=False):
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[str]
+
+
 class MemorySuggestionsInput(TypedDict, total=False):
     "Pending link and kind suggestions in the caller's read scope, newest first."
 
@@ -30848,6 +30905,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -30860,6 +30918,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
