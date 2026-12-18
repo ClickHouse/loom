@@ -1024,6 +1024,15 @@ describe("ProposalsPanel", () => {
     );
   });
 
+  // Fails when a rule named without its source reads as no copy, or names a source.
+  it("says the source is withheld when the server names the rule alone", async () => {
+    await show([{ ...P, copied_from: "", copy_rule: "shared@3" }]);
+    const dialog = await open();
+    expect(within(dialog).queryByText("Copied from")).toBeNull();
+    expect(fact(dialog, "Copied by")).toHaveTextContent(/^copy rule shared, revision 3; source withheld$/);
+    expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Copied by$/);
+  });
+
   it("omits the line when the server names no rule's run", async () => {
     // A server a release behind sends neither field, and a proposal no rule's run wrote has
     // both empty. A source without a rule is no answer of the server: no line either.
@@ -1033,6 +1042,7 @@ describe("ProposalsPanel", () => {
     for (const key of [P.memory_key, "standup_time", "pager_rota"]) {
       const dialog = await open(key);
       expect(within(dialog).queryByText("Copied from")).toBeNull();
+      expect(within(dialog).queryByText("Copied by")).toBeNull();
       expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Proposed by$/);
       await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

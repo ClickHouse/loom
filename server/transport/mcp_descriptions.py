@@ -1163,7 +1163,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.copy_rule.list": (
         "List the namespace's copy rules: saved criteria for copying memories "
         "into it from another namespace of the org. Each carries its source "
-        "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
+        '(`from_namespace`, "" for a caller who does not read it), '
+        "`conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
         "evaluate. `schedule` is the interval its owner consented to (null: "
         "none; `live` false: not in force) and `executed_as` the `source_trace` "
@@ -1197,8 +1198,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live and due without `revision`: the run is recorded and answers "
         "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
         "`source_counts: withheld` = the account does not read the source: "
-        "the counts over it and `reason` are null and `rows` lists the "
-        "proposals written alone."
+        '`from_namespace` is "", the counts over it and `reason` are null '
+        "and `rows` lists the proposals written alone."
     ),
     "memory.proposal_decide": (
         "Accept, reject or reopen pending proposals by key, only with a decision the "

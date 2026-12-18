@@ -9776,7 +9776,27 @@ in ClickHouse as before.
      `tests/integration/test_tracker_source_removed_password.py` checks the removal, the
      migration and the reseal; the mixed-version gate does not check this rule.
 
-477. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+477. **A copy's source is named only to a reader of it** (no migration, no stored form):
+     N names a copy's source namespace only to a caller who reads it as a viewer,
+     whether it is restricted or not. For any other caller N answers blank
+     `memory.copy_rule.list`'s `from_namespace`, `memory.proposals`' `copied_from`, the
+     `from_namespace` of a service account's `memory.copy_rule.run` answer, the
+     `from_namespace` (and a cross-promotion's `from_memory_id`) of the
+     `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and
+     `memory.cross_promote` audit rows that `audit.list`, `erasure.export` and a
+     snapshot's audit tail answer, the source those calls' ledger rows keep
+     (`from_namespace`, and a run's `out_from_namespace`) that `erasure.export` answers,
+     and the lineage of a `namespace.snapshot` row; a refused preview or run says that
+     the caller cannot read the rule's source and does not name it. N-1 names each of them. While both builds serve, such a caller is told
+     the source by an N-1 replica and not by an N one. A snapshot taken on N carries no
+     lineage for a source its caller does not read, and a restore on either build stores
+     such a row as an uncopied one. Nothing else is stored, so a rollback leaves nothing
+     behind. `tests/unit/test_copy_rule_ops.py`, `tests/unit/test_proposals_copy_origin.py`,
+     `tests/unit/test_copy_rule_audit_projection.py`,
+     `tests/unit/test_copy_rule_unattended.py` and `tests/unit/test_namespace_snapshot.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+478. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
      `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
      replaces a document under another address; no migration, no stored form): N's write
@@ -9805,7 +9825,7 @@ in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-478. **A user erasure rewrites the user's name on other writers' documents in a step of
+479. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.erase` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after every other step and the external backends, and at every run of the

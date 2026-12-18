@@ -2118,9 +2118,10 @@ async def test_erasure_export_cuts_an_erasure_failure_written_before_the_upgrade
         ]
 
     monkeypatch.setattr(erasure_exports, "export_audit_namespaces", _rows)
-    rows, _n, _more = await handlers._export_audit_log(
+    read, _n, _more = await handlers._export_audit_log(
         "o", "namespace", "ns", limit=10, shown=erasure_exports._EVERY
     )
+    _events, rows = await handlers._as_the_caller_reads("o", [], read)
     assert json.loads(str(rows[0]["subject"]))["error"] == "memory.tombstone: ValueError"
     assert rows[1]["subject"] == json.dumps(other)  # another event as stored
 
