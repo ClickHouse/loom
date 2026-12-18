@@ -660,6 +660,17 @@ def test_status_line_draws_a_429_wait_at_once(env: Env, monkeypatch: pytest.Monk
 # ---- apply, re-import, undo --------------------------------------------------------------
 
 
+def test_a_remote_that_names_no_repository_tags_the_notes_by_their_project(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a project's notes are tagged `repo:<id>` for a remote that reduces
+    with an `@` in a part: such a remote names no host/owner/name, so the tag is the
+    checkout's `project:<name>`, as without a remote."""
+    monkeypatch.delenv("LOOM_PROJECT_NAME", raising=False)
+    monkeypatch.setenv("LOOM_REPO_REMOTE", "ci:made/up/more@git.example/acme/api")
+    assert inm.project_scope(env.project, ME) == (env.scope, f"project:{env.project.name}")
+
+
 def test_apply_writes_imported_rows_with_tags(
     env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

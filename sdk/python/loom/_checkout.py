@@ -99,8 +99,11 @@ def without_user_info(reference: str) -> str:
     Nothing else of the value changes, and the value is read in one pass. The server
     reads a reference by the same rule (`without_user_info` in
     server/code/domain/index/remote.py). An option of this package's commands that takes
-    a repository reference declares this as its `type`, so what a command sends, prints
-    and compares is the value read here."""
+    a repository reference declares this as its `type`, so what a command reduces and
+    compares is the value read here; what it sends and prints is what names the
+    repository in that value (`repo_reference`, or the `canonical_remote` or `owner_name`
+    a lookup asks by), and nothing of a value that names none and holds `://`, an `@`,
+    a `?` or a `#`."""
     value = _invisible.strip(reference).strip()
     scheme = SCHEME.match(value)
     if scheme is None:
@@ -113,9 +116,9 @@ def without_user_info(reference: str) -> str:
 
 
 def origin_repo(cwd: str | None = None) -> str:
-    """The URL of the checkout's `origin` remote, which the server matches to a configured
-    repository, as `without_user_info` reads it; '' outside a checkout or without that
-    remote."""
+    """The URL of the checkout's `origin` remote as `without_user_info` reads it; ''
+    outside a checkout or without that remote. A command sends and prints what it names
+    (`repo_reference`, `owner_name`), never the URL."""
     return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
 
 
@@ -192,17 +195,37 @@ def commits_ahead(root: str | None, commit: str, ref: str) -> int | None:
     return int(count) if count and count.isdigit() else None
 
 
-def canonical_remote(url: str) -> str:
-    """`host/owner/name` of a remote URL or a host/owner/name reference, lowercased, with
-    the scheme, user info (credentials included), port and `.git` dropped, as the server
-    derives a repository's id from its remote; '' for a reference that states no host.
-    The user info is cut first, as `without_user_info` cuts it, so no part of it is read
-    as a host, an owner or a name."""
-    u = re.sub(r"^[a-z+]+://", "", without_user_info(url), flags=re.I)
+def _identity_parts(reference: str) -> list[str]:
+    """The parts of a remote URL or a repository reference that has a repository
+    identity: read by `without_user_info`, lowercased, with the scheme, the login of
+    `user@host:path`, the port and `.git` dropped, and split at `/`. In a reduction of
+    three parts or more the host part is read after its last `@`: a host holds no `@`, so
+    what stands before it is a login. [] for a reference with no identity: one with an
+    empty host, or with an `@`, a `?` or a `#` in any part, the first three or one past
+    them. The reader cuts a user info only where it knows its end, so the text before an
+    `@` that is left can be a part of one, and a query or a fragment is no part of a
+    repository's name. The server holds the same rule (`identity_parts` in
+    server/code/domain/index/remote.py)."""
+    u = re.sub(r"^[a-z+]+://", "", without_user_info(reference), flags=re.I)
     u = re.sub(r"^[^@/]+@", "", u)
     u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
     parts = [p for p in u.split("/") if p]
+    if len(parts) >= 3:
+        parts[0] = parts[0].rpartition("@")[2]
+    if not parts or not parts[0] or any(c in part for part in parts for c in "@?#"):
+        return []
+    return parts
+
+
+def canonical_remote(url: str) -> str:
+    """`host/owner/name` of a remote URL or a host/owner/name reference, lowercased, with
+    the scheme, user info (credentials included), port and `.git` dropped, as the server
+    derives the id of a reference; '' for a reference that states no host, and for one
+    with no repository identity (`_identity_parts`). The user info is cut first, as
+    `without_user_info` cuts it, so no part of it is read as a host, an owner or a
+    name."""
+    parts = _identity_parts(url)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
@@ -212,7 +235,8 @@ class Checkout:
 
     root: str
     # Its origin as `canonical_remote` gives it, never the URL itself, which can hold a
-    # credential; '' without an origin that names a host, owner and name.
+    # credential; '' without an origin that names a host, owner and name, and for an
+    # origin with no repository identity.
     remote: str
     head_sha: str
     # HEAD's branch; 'HEAD' when detached.
@@ -278,17 +302,42 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
     return owner_name(repo) == owner_name(checkout.remote)
 
 
-def repo_reference(repo: str) -> str:
-    """The repository a command's `--repo` names, as the command sends it: the
-    `host/owner/name` of a remote URL or a host/owner/name reference, read without the
-    user info of a URL, else the value itself (an owner/name or a code namespace); '' for
-    none. ValueError for a URL that names no repository, which is never sent: its user
-    info can be a credential."""
-    if full := canonical_remote(repo):
-        return full
-    if "://" in repo or "@" in repo:
-        raise ValueError("--repo names no repository: owner/name, host/owner/name or a URL")
-    return repo
+# The two forms that state a host and that `repo_reference` takes. Every value it
+# refuses is neither: a URL it refuses names no owner or holds one of the three
+# characters after the host it is read with.
+HOSTED = (
+    "host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with no "
+    "@, ? or # after the host"
+)
+# What `repo_reference` refuses the value of `{option}` with: the names that work, and
+# none of the value.
+NOT_NAMED = (
+    "{option} names no repository: pass repo:<id>, a code namespace, an owner/name or " + HOSTED
+)
+
+
+def unnamed(repo: str) -> bool:
+    """Whether `repo` names no `host/owner/name` (`canonical_remote`) and holds `://`,
+    an `@`, a `?` or a `#`: `repo_reference` refuses such a value, and a command that
+    finds no repository for one prints none of it. Its user info can be a credential,
+    and a query or a fragment is no part of a repository's name."""
+    return not canonical_remote(repo) and ("://" in repo or any(c in repo for c in "@?#"))
+
+
+def repo_reference(repo: str, *, option: str = "--repo") -> str:
+    """The repository the value of a command's `option` names, as the command sends and
+    prints it: the host and path of a remote URL or a host/owner/name reference, every
+    part of its reduction (`_identity_parts`) joined, so read without the user info of a
+    URL; else the value itself (an owner/name, a code namespace or a `repo:<id>`); ''
+    for none. Every part is sent, not the first three: the server derives the id from
+    the first three and matches a name by the last two, so a repository whose path has
+    more than two parts is found by either. ValueError(`NOT_NAMED`, which names
+    `option`) for a value that is `unnamed`: a URL that names no repository, and any
+    value with an `@`, a `?` or a `#` that names none."""
+    if unnamed(repo):
+        raise ValueError(NOT_NAMED.format(option=option))
+    parts = _identity_parts(repo)
+    return "/".join(parts) if len(parts) >= 3 else repo
 
 
 def no_repository(checkout: Checkout | None) -> str:
@@ -300,12 +349,12 @@ def no_repository(checkout: Checkout | None) -> str:
 
 
 def owner_name(url: str) -> str:
-    """`owner/name`, lowercased, of a remote URL or a repository name, read without the
-    user info of a URL, so a URL whose path has one part is named by its host and name;
-    '' for one that names no owner and name."""
-    named = without_user_info(url).rstrip("/").removesuffix(".git")
-    parts = [p for p in re.split(r"[:/]", named) if p]
-    return f"{parts[-2]}/{parts[-1]}".lower() if len(parts) >= 2 else ""
+    """`owner/name` of a remote URL or a repository name: the last two parts of its
+    reduction (`_identity_parts`), so no login is read as a part of it, and a URL whose
+    path has one part is named by its host and name; '' for one that names no owner and
+    name, and for one with no repository identity."""
+    parts = _identity_parts(url)
+    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
 
 
 def file_in_checkout(target: str) -> tuple[str, str] | None:

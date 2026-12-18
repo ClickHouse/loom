@@ -863,16 +863,54 @@ def test_a_repo_that_names_no_host_is_not_readable(monkeypatch, tmp_path, outsid
     assert gh.calls == [] and server.sent == []
 
 
-def test_a_repo_url_is_named_without_its_user_info(monkeypatch, tmp_path, outside, capsys) -> None:
-    """Fails when the line that names a `--repo` URL holds the user info of the URL or the
-    white space around it."""
+# What the command says of a `--repo`, and of an origin, with no host/owner/name that
+# holds `://`, an `@`, a `?` or a `#`.
+TAKEN = (
+    "a host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with "
+    "no @, ? or # after the host; loom pr decisions takes no other name.\n"
+)
+REPO_NOT_NAMED = f"--repo names no repository: pass {TAKEN}"
+ORIGIN_NOT_NAMED = f"this checkout's origin names no repository: pass --repo with {TAKEN}"
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        " https://ci:made-up@git.example/acme ",
+        "https://git.example/api",
+        "ci:made/up/more@git.example/acme/api",
+        "https://made/up@git.example/api",
+        "https://git.example/acme/api.git?name=made-up",
+        "git.example/acme/api#made-up",
+        "ci:made-up@git.example/api",
+        "git.example/team/name@v2",
+    ],
+)
+def test_a_repo_that_names_no_repository_is_not_printed(
+    monkeypatch, tmp_path, outside, capsys, repo: str
+) -> None:
+    """Fails when `--repo` with a value that names no host/owner/name and holds `://`,
+    an `@`, a `?` or a `#` calls gh or sends a request, when its line holds a part of
+    the value, or when the line offers a name the command does not take."""
     server, gh = _wire(monkeypatch, tmp_path, _Server(_answer()))
-    assert _pr(capsys, "42", "--repo", " https://ci:made-up@github.com/acme ") == (
-        2,
-        "",
-        "https://github.com/acme is not a repository you can read in Loom;"
-        " pass --repo <host/owner/name>.\n",
-    )
+    assert _pr(capsys, "42", "--repo", repo) == (2, "", REPO_NOT_NAMED)
+    assert gh.calls == [] and server.sent == []
+
+
+@pytest.mark.parametrize(
+    "origin",
+    ["https://git.example/team/name@v2.git", "https://made/up@git.example/acme/api.git"],
+)
+def test_a_checkout_whose_origin_names_no_repository_is_told_what_repo_takes(
+    monkeypatch, tmp_path, capsys, origin: str
+) -> None:
+    """Fails when the command, run with no `--repo` in a checkout whose origin has no
+    repository identity, calls gh or sends a request, prints a part of the origin, or
+    ends otherwise than with exit 2 and the line that says to pass `--repo` and which
+    forms it takes."""
+    _checkout(monkeypatch, tmp_path, "feat/x", origin)
+    server, gh = _wire(monkeypatch, tmp_path, _Server(_answer()))
+    assert _pr(capsys, "42") == (2, "", ORIGIN_NOT_NAMED)
     assert gh.calls == [] and server.sent == []
 
 
