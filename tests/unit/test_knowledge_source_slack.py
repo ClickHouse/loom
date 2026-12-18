@@ -433,19 +433,33 @@ def test_a_dry_run_of_fifty_channels_checks_them_all_within_the_probe_s_bound(
     assert dry_run() == ["ok"] * len(links)
     assert world.slack.methods().count("conversations.info") == len(links)
     assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s)
-    # Once the rate has paid them back, another attempt draws on the same budgets: an add's
-    # probes leave no budget row behind per attempt.
-    drawn = set(world.budgets.rows)
-    world.advance(60)
-    assert dry_run() == ["ok"] * len(links)
-    assert set(world.budgets.rows) == drawn
-    assert all(k.credential_id.startswith("adding:") for k in drawn)
+
+
+def test_an_add_s_probes_draw_on_the_budget_its_source_s_turns_draw_on(world: _World) -> None:
+    src = _added(world, links=_fifty_channels(world))
+    assert {k.credential_id for k in world.budgets.rows} == {f"source:{src.source_id}"}
+
+
+def test_a_probe_whose_budget_store_is_down_answers_503_and_sends_nothing(
+    world: _World,
+) -> None:
+    _added(world)
+    world.budgets.down = True
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="eng-slack")
+    add = _add(name="ops-slack", dry_run=True)
+    for call in (app.handle_knowledge_source_check(check), app.handle_knowledge_source_add(add)):
+        detail = _refusal(call)
+        assert (detail["code"], detail["retry_after_s"]) == ("BACKEND_UNAVAILABLE", 1)
+        assert detail["message"] == "the upstream budget store did not answer"
+    assert world.slack.requests == []
 
 
 def test_a_check_of_fifty_channels_answers_within_the_probe_s_bound(
     world: _World, budget_waits: list[float]
 ) -> None:
     _added(world, links=_fifty_channels(world))
+    world.advance(60)  # the add's checks drew on the source's budget: paid back by now
+    budget_waits.clear()
     check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="eng-slack")
     out = asyncio.run(app.handle_knowledge_source_check(check))
     assert [c.status for c in out.channels] == ["ok"] * domain.MAX_SLACK_CHANNELS

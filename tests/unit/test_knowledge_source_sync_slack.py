@@ -1183,7 +1183,7 @@ def test_a_channel_without_the_app_fails_every_turn_and_runs_no_leg(
     assert docs.written() == [_day_uri(DESIGN, DAY)]
 
 
-def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_sends_nothing_before_its_time(
+def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_holds_replies_back_until_its_time(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = _added(world)

@@ -929,8 +929,8 @@ CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 CUT_READER_BOUND = "reader_bound"
 CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND)
 
-# A turn's status when the upstream budget store did not answer: nothing was sent, no
-# item is charged, and the next pass tries again.
+# A turn's status when the upstream budget store did not answer: nothing more was sent,
+# no item is charged a pass for it, and the next pass tries again.
 BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
 
 # The files of one source whose write a required regression suite holds are recorded

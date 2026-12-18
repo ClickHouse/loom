@@ -1332,9 +1332,11 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         from server.knowledge.app.connected_sources import add
 
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
-    with source_draw.adding_scope(input.org, input.namespace, name, kind):
+    source_id = str(uuid.uuid4())
+    with source_draw.adding_scope(input.org, source_id, kind):
         return await _add_shared(
             input,
+            source_id=source_id,
             name=name,
             kind=kind,
             controls=controls,
@@ -1349,6 +1351,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
 async def _add_shared(
     input: KnowledgeSourceAddInput,
     *,
+    source_id: str,
     name: str,
     kind: str,
     controls: tuple[controls_domain.Controls, str] | None,
@@ -1358,8 +1361,8 @@ async def _add_shared(
     config: dict[str, Any],
     items: list[dict[str, Any]],
 ) -> KnowledgeSourceAddOutput:
-    """`knowledge.source.add` of a source holding its own credential, inside the scope
-    its probes draw in."""
+    """`knowledge.source.add` of a source holding its own credential, as `source_id`,
+    inside the scope its probes draw in."""
     from server.knowledge.app import slack_sources  # it imports this module
 
     await _require_source_admin(input.org, input.namespace)
@@ -1391,7 +1394,7 @@ async def _add_shared(
         namespace=input.namespace,
         name=name,
         kind=kind,
-        source_id=str(uuid.uuid4()),
+        source_id=source_id,
         config=config,
         items=items,
         mine_decisions=input.mine_decisions,

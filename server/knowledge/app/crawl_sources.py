@@ -247,7 +247,7 @@ async def add(
             created_by=acting_subject(),
         )
         source = _renew(source, input.credential)
-        with source_draw.adding_scope(input.org, input.namespace, name, kind):
+        with source_draw.live_scope(source):  # the budget its turns draw on
             source, draft = await _approve(source, input.credential, expected=None)
         if not input.dry_run:
             await _commit(source, draft)

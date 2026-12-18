@@ -35,10 +35,11 @@ LIMIT_MEMO_MAX = 256  # not a setting: bounds the memo of reported limits
 
 class BudgetDenied(Exception):
     """The budget refused this call and its wait does not fit the scope; each client
-    raises its own rate-limit error from it."""
+    raises its own rate-limit error from it. `paused_until` is when the budget lets the
+    next call out."""
 
     def __init__(
-        self, retry_after_s: float, paused_until: datetime | None, reason: gcra.DenyReason
+        self, retry_after_s: float, paused_until: datetime, reason: gcra.DenyReason
     ) -> None:
         super().__init__(f"upstream budget refused the call: {reason}")
         self.retry_after_s = retry_after_s
@@ -49,7 +50,8 @@ class BudgetDenied(Exception):
 @dataclass
 class DrawScope:
     """Whose budget an entry point's upstream calls draw from, and what they learned:
-    the latest pause a refusal or a throttle named, and whether the store failed."""
+    the latest time a refusal it gave up on or a throttle lets the next call out, and
+    whether the store failed."""
 
     org: str
     cls: gcra.PrincipalClass
@@ -118,7 +120,11 @@ def step(*, deadline: float | None = None, batch: int = 1) -> Iterator[None]:
     running out of time in it. Up to `batch` draws of one method class go out together,
     as one request's checks: a class drawn at a stated burst of fewer calls (a documented
     tier's one at a time) takes them at once, and the budget's later draws wait until the
-    rate has paid them back. Outside a scope it changes nothing: a draw there raises."""
+    rate has paid them back. Outside a scope it changes nothing: a draw there raises.
+
+    It narrows the scope object the tasks inside it share and puts the deadline and batch
+    it found back on exit, so steps nest within one task; tasks running steps on one
+    scope at once would restore each other's values out of order."""
     s = _SCOPE.get()
     if s is None:
         yield
@@ -134,6 +140,7 @@ def step(*, deadline: float | None = None, batch: int = 1) -> Iterator[None]:
 
 
 def current() -> DrawScope | None:
+    """The scope this task's upstream calls draw in, if any."""
     return _SCOPE.get()
 
 
@@ -165,14 +172,20 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
             raise
         if isinstance(out, upstream_budget.Grant):
             return
-        s.paused(out.paused_until)
         left = None if s.deadline is None else s.deadline - _monotonic()
         if (
             (left is not None and out.retry_after_s > left - SEND_MARGIN_S)
             or (s.max_wait_s is not None and out.retry_after_s > s.max_wait_s)
             or out.retry_after_s > gcra.MAX_PAUSE_S
         ):
-            raise BudgetDenied(out.retry_after_s, out.paused_until, out.reason)
+            # When the budget lets the next call out: the stored pause, else the end of
+            # the rate refusal's wait. Only a refusal the scope gives up on moves
+            # `paused_until`: the end of a wait it finished is already past.
+            resume = out.paused_until or datetime.now(UTC) + timedelta(
+                seconds=min(out.retry_after_s, gcra.MAX_PAUSE_S)
+            )
+            s.paused(resume)
+            raise BudgetDenied(out.retry_after_s, resume, out.reason)
         await _sleep(out.retry_after_s)
 
 

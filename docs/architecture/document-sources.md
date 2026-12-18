@@ -2758,8 +2758,9 @@ message. A channel's status moves as follows:
 
 The app's channels come from `users.conversations` (at most five pages), so a channel the
 list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and pauses the
-budget until `paused_until`, before which the next turn sends nothing; the turn clears
-the `next_due_at` an older build recorded. The sync state keeps `slack_channels` (each
+method's budget until `paused_until`; until then a turn sends the other methods' requests
+and ends `rate_limited` again at the paused method's first, which it does not send. The
+turn clears the `next_due_at` an older build recorded. The sync state keeps `slack_channels` (each
 channel's `read_from`, `name`, `status` and `stopped_at`; an entry made for another
 `read_from` starts over) and `slack_config`, a copy of the row's config that an older
 build's rewrite of the row leaves in place (`slack_sources.config_of`). With no `team_id`

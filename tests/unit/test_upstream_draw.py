@@ -59,10 +59,11 @@ async def test_a_refusal_that_fits_the_deadline_is_waited_out(
     upstream_budgets: FakeBudgets, budget_waits: list[float]
 ) -> None:
     _pause(upstream_budgets, KEY, 0.4)
-    with _scope(deadline=time.monotonic() + 5):
+    with _scope(deadline=time.monotonic() + 5) as s:
         await upstream_draw.draw()
     assert budget_waits == [pytest.approx(0.4)]
     assert upstream_budgets.grants(KEY) == 1
+    assert s.paused_until is None  # a pause waited out is no time ahead
 
 
 async def test_a_refusal_past_the_deadline_raises_with_the_pause(
@@ -76,6 +77,22 @@ async def test_a_refusal_past_the_deadline_raises_with_the_pause(
     assert denied.value.retry_after_s == pytest.approx(30)
     assert s.paused_until == until
     assert budget_waits == [] and upstream_budgets.grants(KEY) == 0
+
+
+async def test_a_rate_refusal_given_up_on_records_when_the_next_call_may_go_out(
+    upstream_budgets: FakeBudgets,
+) -> None:
+    every_ten_seconds = Declared(0.1, burst=1)
+    before = datetime.now(UTC)
+    with _scope(max_wait_s=5) as s:
+        await upstream_draw.draw(documented=every_ten_seconds)
+        with pytest.raises(BudgetDenied) as denied:
+            await upstream_draw.draw(documented=every_ten_seconds)
+    # No pause is stored: the time is the end of the refusal's wait.
+    assert denied.value.reason == "rate_limited" and upstream_budgets.paused(KEY) is None
+    assert s.paused_until == denied.value.paused_until
+    assert s.paused_until is not None
+    assert (s.paused_until - before).total_seconds() == pytest.approx(10, abs=1)
 
 
 async def test_a_refusal_longer_than_the_longest_wait_raises(
@@ -215,7 +232,7 @@ def test_a_budget_names_a_credential_by_its_id_never_its_secret() -> None:
 
 
 def test_denial_finds_the_refusal_a_client_error_was_raised_from() -> None:
-    refused = BudgetDenied(3.0, None, "rate_limited")
+    refused = BudgetDenied(3.0, datetime.now(UTC), "rate_limited")
     try:
         try:
             raise refused

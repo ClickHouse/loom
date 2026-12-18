@@ -1,7 +1,7 @@
 """`server.knowledge.app.source_draw`: the scope each entry point of a source opens, whom it
 draws as, how long it waits for the budget, and the budget an add's probes draw on before
-the source exists. The budgets live in the unit suite's in-memory store
-(`upstream_budgets`)."""
+the source exists, which its turns draw on. The budgets live in the unit suite's in-memory
+store (`upstream_budgets`)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from server.auth.jwt import AuthInfo
 from server.clients import upstream_draw
 from server.clients.upstream_draw import BudgetDenied
 from server.core import gcra
-from server.core.upstream_budget import BudgetKey
+from server.core.upstream_budget import BudgetKey, Declared
 from server.knowledge.app import source_draw
 from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role
@@ -68,21 +68,15 @@ async def test_a_live_call_waits_out_a_short_refusal_and_never_one_past_its_dead
     assert budget_waits == [pytest.approx(source_draw.LIVE_WAIT_S - 1)]
 
 
-async def test_every_attempt_to_add_one_name_draws_on_one_budget(
-    upstream_budgets: FakeBudgets,
+async def test_an_add_s_probes_draw_on_the_budget_of_the_source_it_adds(
+    upstream_budgets: FakeBudgets, budget_waits: list[float]
 ) -> None:
-    for kind in ("notion", "notion", "slack"):
-        with source_draw.adding_scope(ORG, NS, "wiki", kind):
-            await upstream_draw.draw()
-    with source_draw.adding_scope(ORG, NS, "handbook", "notion"):
-        await upstream_draw.draw()
-    keys = list(upstream_budgets.rows)
-    assert [(k.upstream, upstream_budgets.grants(k)) for k in keys] == [
-        ("notion", 2),
-        ("slack", 1),
-        ("notion", 1),
-    ]
-    # One credential id per name, whatever the kind; never a source's own.
-    wiki, handbook = {keys[0].credential_id, keys[1].credential_id}, keys[2].credential_id
-    assert len(wiki) == 1 and handbook not in wiki
-    assert all(k.credential_id.startswith("adding:") for k in keys)
+    one_at_a_time = Declared(1.0, burst=1)
+    with source_draw.adding_scope(ORG, SRC.source_id, SRC.kind), upstream_draw.step(batch=5):
+        for _ in range(5):
+            await upstream_draw.draw(documented=one_at_a_time)
+    assert budget_waits == [] and list(upstream_budgets.rows) == [KEY]
+    # The source's first turn waits until the rate has paid the probes' calls back.
+    with source_draw.sync_scope(SRC, deadline=upstream_draw._monotonic() + 60):
+        await upstream_draw.draw(documented=one_at_a_time)
+    assert budget_waits == [pytest.approx(5)]

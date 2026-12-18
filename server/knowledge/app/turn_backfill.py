@@ -36,7 +36,7 @@ from typing import Any
 
 from server.clients import recording
 from server.code.app.index.pass_budget import rotate_to
-from server.core import leases, org_registry
+from server.core import leases, org_registry, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
 from server.knowledge.app import legal_holds, mirrors, private_sync, source_draw, suppression
@@ -146,7 +146,7 @@ class _Step(Enum):
     """What the walk of a Zoom source does after one transcript."""
 
     NEXT = "next"
-    STOP_BEFORE = "stop_before"  # a rate limit or a 401: this transcript is read again
+    STOP_BEFORE = "stop_before"  # a rate limit, a 401 or no budget answer: read again
     STOP_AFTER = "stop_after"  # a refusal: the next pass starts after this transcript
 
 
@@ -463,9 +463,10 @@ async def _drive_maps(
 async def _zoom_maps(
     src: KnowledgeSource, rows: list[PendingDoc], state: BackfillState, result: BackfillResult
 ) -> _Walk:
-    """Each transcript read again from the store, in address order. A rate limit, a 401 or
-    a refused session stops the source with the cursor before the transcript; a refused
-    read counts one failed pass and stops it with the cursor past the transcript."""
+    """Each transcript read again from the store, in address order. A rate limit, a 401,
+    a refused session or a budget store that does not answer stops the source with the
+    cursor before the transcript; a refused read counts one failed pass and stops it with
+    the cursor past the transcript."""
     walk = _Walk(state.cursor)
     if not rows:
         return walk
@@ -545,6 +546,9 @@ async def _zoom_one(
         return found or _section(row), _Step.NEXT
     except recording.RateLimited:
         result.rate_limited += 1
+        return None, _Step.STOP_BEFORE
+    except upstream_budget.Unavailable:
+        # Nothing was sent: the store's outage is no failed pass of this transcript.
         return None, _Step.STOP_BEFORE
     except (recording.NotFound, recording.TooLarge, zoom.TranscriptOffHost, zoom.NoTranscript):
         # The store no longer has the transcript, or Loom can never read it.

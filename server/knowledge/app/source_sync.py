@@ -1050,9 +1050,9 @@ async def _kind_turn(
 def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
     """What the turn's draws say about its ending. Once the budget store did not answer,
     the scope sent nothing more, whether a kind's own handler swallowed the error or the
-    turn ended on it: the turn ends `upstream_budget_unavailable`, a transient status
-    that charges nothing. A rate-limited turn records when the budget lets the next
-    request out."""
+    turn ended on it: the turn ends `upstream_budget_unavailable`, a transient status,
+    and `wait` charged no file for it. A rate-limited turn records when the budget lets
+    the next request out."""
     if draws.unavailable:
         turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
     if turn.status == BUDGET_UNAVAILABLE:
@@ -2147,9 +2147,14 @@ def _over_size(f: dict[str, Any]) -> bool:
 
 def wait(f: dict[str, Any], turn: TurnResult, reason: str, error: str) -> str:
     """One more pass this file waited on its revision; unconverted once it waited
-    `_WAIT_PASSES`, else the turn stays incomplete. Always `waiting`: the entry
-    stays once exhausted too, so a given-up file is tried again only when it
-    changes or `start_waits` grants a retry."""
+    `_WAIT_PASSES`, else the turn stays incomplete. `waiting`: the entry stays once
+    exhausted too, so a given-up file is tried again only when it changes or
+    `start_waits` grants a retry. `stop` once the turn's upstream budget store stopped
+    answering, whatever failed: every later request of the turn would fail on the store,
+    so the turn ends `upstream_budget_unavailable` and no file is charged a pass."""
+    if (draws := upstream_draw.current()) is not None and draws.unavailable:
+        turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
+        return "stop"
     file_id, revision = str(f["id"]), str(f.get("modifiedTime") or "")
     entry = _waiting(turn, f)
     passes = int(entry[1]) + 1 if entry is not None else 1
