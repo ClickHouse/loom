@@ -1507,7 +1507,10 @@ async def get_many_by_keys(
     # a version row from each — so the fetch takes whole rows (every column
     # the builder carries forward), never bulk_get's subset: a missing column
     # is zeroed or refused. Same pairs, no FINAL.
-    fetch_sql = _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}" if strong else _BULK_FETCH_SQL
+    whole = _BULK_FETCH_WHOLE_SQL + (
+        f"\n        {_SEQUENTIAL}" if read_your_writes_enabled() else ""
+    )
+    fetch_sql = whole if strong else _BULK_FETCH_SQL
 
     async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]

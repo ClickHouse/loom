@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.auth.jwt import mint_token
-from server.core import principals
+from server.core import naming, principals
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
@@ -615,6 +615,180 @@ def test_a_mint_route_signs_a_named_subject_for_a_token_named_with_a_hyphen(
     assert r.json()["name"] == "-"
     subject = verify_token(r.json()["token"]).subject
     assert re.fullmatch(r"sa:--[0-9a-f]{6}", subject), subject
+
+
+CALLER_ROUTES = ["service_accounts-auth-off", "service_accounts-auth-on", "personal_tokens-auth-on"]
+
+
+def _caller_route(monkeypatch: pytest.MonkeyPatch, route: str) -> tuple[str, dict[str, str]]:
+    """The path and the headers of one of the caller's own mint routes, with auth as
+    `route` names it."""
+    path, headers = "/v1/me/service_accounts.create", {}
+    if route.endswith("auth-on"):
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "identity_provider", "")
+        assert settings.auth_actually_required()
+        headers = _alice()
+    if route.startswith("personal_tokens"):
+        path, headers = "/v1/me/personal_tokens.create", _alice_session()
+    return path, headers
+
+
+def _refused_and_nothing_saved(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    headers: dict[str, str],
+    namespaces: list[Any],
+    message: str,
+) -> None:
+    """A caller route answers 422 with `message` for `namespaces`, signs nothing and
+    saves nothing; the name is then free for a list that names its namespace as written."""
+    from server.auth.delegation import Delegated
+
+    def _no_mint(*args: Any, **kwargs: Any) -> str:
+        pytest.fail("a refused list reached token minting")
+
+    store = client.app.state.token_store
+    with monkeypatch.context() as unsigned:
+        unsigned.setattr(Delegated, "mint", _no_mint)
+        r = client.post(path, json={"name": "agent", "namespaces": namespaces}, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {"code": "VALIDATION_FAILED", "message": message}
+    assert store.writes == [] and store.rows == {}
+    r = client.post(path, json={"name": "agent", "namespaces": ["home"]}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["namespaces"] == ["home"]
+
+
+@pytest.mark.parametrize(
+    "namespaces",
+    [
+        ["home", ""],
+        ["home", "   "],
+        [" home "],
+        ["home", {"namespace": "", "role": "nope"}],
+        ["home", {"namespace": "", "role": "WRITER"}],
+        ["home", {"namespace": None, "role": "nope"}],
+        ["home", {"role": "nope"}],
+        ["home", {"namespace": "-", "role": "viewer"}],
+        ["home", "-"],
+    ],
+    ids=[
+        "empty",
+        "blank",
+        "padded",
+        "empty-unknown-role",
+        "empty-role-in-another-case",
+        "null-unknown-role",
+        "missing-unknown-role",
+        "sentinel-with-a-role",
+        "sentinel",
+    ],
+)
+@pytest.mark.parametrize("route", CALLER_ROUTES)
+def test_a_caller_route_refuses_an_entry_that_names_no_namespace_whatever_its_role(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str, namespaces: list[Any]
+) -> None:
+    """Fails when a caller's mint route signs or saves a token for a list with an entry
+    that is empty, blank, padded with white space or `-`, reads that entry's role before
+    its name, or repeats the entry in its refusal."""
+    path, headers = _caller_route(monkeypatch, route)
+    _refused_and_nothing_saved(
+        client, monkeypatch, path, headers, namespaces, naming.NO_NAMESPACE_NAMED
+    )
+
+
+@pytest.mark.parametrize(
+    "namespaces",
+    [["home", 7], ["home", ["a"]], ["home", True], ["home", None], ["home", {"namespace": 7}]],
+    ids=["number", "list", "boolean", "null", "object-naming-a-number"],
+)
+@pytest.mark.parametrize("route", CALLER_ROUTES)
+def test_a_caller_route_refuses_an_entry_that_is_neither_a_name_nor_an_object(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str, namespaces: list[Any]
+) -> None:
+    """Fails when a caller's mint route reads the text of a number, a list, a boolean or
+    a null as a namespace name."""
+    from server.identity.app import me_service_accounts
+
+    path, headers = _caller_route(monkeypatch, route)
+    _refused_and_nothing_saved(
+        client, monkeypatch, path, headers, namespaces, me_service_accounts.ENTRY_SHAPE
+    )
+
+
+@pytest.mark.parametrize("route", CALLER_ROUTES)
+def test_a_caller_route_refuses_a_list_past_the_maximum_before_any_grant_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """Fails when a caller's mint route reads a grant, signs or saves for a `namespaces`
+    list of more entries than `MINT_NAMESPACES_MAX`, or refuses a list at the maximum."""
+    from server.auth import authz
+
+    real, reads = authz.grant_role_for, []
+
+    async def _counted(org: str, namespace: str, subject: str) -> Role | None:
+        reads.append(namespace)
+        return await real(org, namespace, subject)
+
+    monkeypatch.setattr(authz, "grant_role_for", _counted)
+    path, headers = _caller_route(monkeypatch, route)
+    named = [f"team-{index:03d}" for index in range(naming.MINT_NAMESPACES_MAX + 1)]
+    store = client.app.state.token_store
+    r = client.post(path, json={"name": "agent", "namespaces": named}, headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == {
+        "code": "VALIDATION_FAILED",
+        "message": f"namespaces holds at most {naming.MINT_NAMESPACES_MAX} entries",
+    }
+    assert reads == [] and store.writes == [] and store.rows == {}
+    at_most = named[: naming.MINT_NAMESPACES_MAX]
+    r = client.post(path, json={"name": "agent", "namespaces": at_most}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["namespaces"] == at_most
+    if route.endswith("auth-on"):
+        # One read a name: the stand-in is the function the route reads its grants with.
+        assert sorted(reads) == at_most
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"namespaces": ["home", ""]},
+        {"namespaces": ["home", "  "]},
+        {"namespaces": [""]},
+        {"namespaces": [" home "]},
+        {"namespaces": ["-"]},
+        {"ns_roles": {"": "admin"}},
+        {"ns_roles": {" ": "admin", "home": "writer"}},
+    ],
+    ids=["empty", "blank", "only-empty", "padded", "sentinel", "empty-key", "blank-key"],
+)
+def test_with_auth_off_token_mint_refuses_an_entry_that_names_no_namespace(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, named: dict[str, Any]
+) -> None:
+    """Fails when `token.mint` with auth off signs or saves a token for an entry of
+    `namespaces` or a key of `ns_roles` that is empty, blank, padded with white space
+    or `-`, or repeats the entry in its refusal."""
+    from server.auth import jwt as jwt_mod
+
+    claims: dict[str, Any] = {}
+    monkeypatch.setattr(jwt_mod, "mint_token", lambda **kw: claims.update(kw) or "jwt")
+    token = {"name": "ci-bot", "org": "acme"}
+    r = client.post("/v1/admin/token.mint", json={**token, **named})
+    assert r.status_code == 422, r.text
+    # This app answers a refused body in the framework's form, where an error carries
+    # its input: the type, the place and the text are what the rule writes.
+    assert [(error["type"], error["loc"], error["msg"]) for error in r.json()["detail"]] == [
+        ("value_error", ["body"], f"Value error, {naming.NO_NAMESPACE_NAMED}")
+    ]
+    store = client.app.state.token_store
+    assert claims == {} and store.writes == [] and store.rows == {}
+    # The name is not taken: a namespace as written mints under it.
+    r = client.post("/v1/admin/token.mint", json={**token, "namespaces": ["home"]})
+    assert r.status_code == 200, r.text
+    assert claims["namespaces"] == ["home"] and list(store.rows) == [("acme", "ci-bot")]
 
 
 def _identities(monkeypatch: pytest.MonkeyPatch) -> list[str]:

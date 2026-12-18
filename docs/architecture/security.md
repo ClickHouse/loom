@@ -534,13 +534,13 @@ An org admin's org-wide reads of a person's data leave the same repositories out
 namespace-list and speaker sagas `erasure.status` and `erasure.list` show; any flat token
 of the org reads a namespace-list saga only where it names none of the namespaces this read
 hides from that token. An export that cannot tell what to leave out is refused with a
-retryable 403 `AUTH_INSUFFICIENT`. Its org-wide erasure does not: `erasure.request` of a
-user reaches every namespace that holds the user's rows, repositories included, and a
-speaker erasure's own check admits a repository it names (`speaker_authz.org_wide_view`
-with `erasing`), since deleting a person's rows reads none of them and an erasure must be
-complete. The request's answer says what it found, and a speaker saga that names such a
-repository then stays hidden from the org admin in `erasure.status` and `erasure.list`, as
-every read of the repository does.
+retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does not leave them out:
+`erasure.request` of a user reaches every namespace that holds the user's rows,
+repositories included, and a speaker erasure's own check admits a repository it names
+(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
+of them and an erasure must be complete. The request's answer says what it found, and a
+speaker saga that names such a repository then stays hidden from the org admin in
+`erasure.status` and `erasure.list`, as every read of the repository does.
 
 A namespace, session or namespace-list erasure by an org admin's org-wide view needs every
 namespace it names to be one an org-wide read shows the caller
@@ -553,13 +553,14 @@ names sent are read, and a name refused for sure is refused whatever else could 
 read. Otherwise an unread grant or restricted set answers a retryable 403
 `AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does, and an
 unread repository registry a 503, which a namespace or session erasure outside the caller's
-claim already meets in its admin check. No namespace saga is left that its requester cannot
-read; a session saga's status still asks admin of the namespace of anyone but the session's
-owner. A platform admin and the namespace's own admins erase it. A collection the org
-admin's grants do not open is erased, and its saga's status is the org admin's to read.
-`erasure.list` and `erasure.status` decide a platform admin the same way as an org admin:
-one that holds no grant on a restricted namespace does not see a namespace-list saga naming
-it, its own included, as for a namespace saga.
+claim already meets in its admin check. A grant map that could not be read answers a 503
+too. No namespace saga is left that its requester cannot read; a session saga's status
+still asks admin of the namespace of anyone but the session's owner. A platform admin and
+the namespace's own admins erase it. A collection the org admin's grants do not open is
+erased, and its saga's status is the org admin's to read. In `erasure.list` and
+`erasure.status`, a platform admin that the restricted gate does not admit to a restricted
+namespace other than a repository does not see a namespace-list saga naming it, its own
+included, as for a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,

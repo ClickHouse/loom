@@ -400,16 +400,22 @@ async def rollup_member_namespaces(org: str) -> list[str]:
     return ns_list
 
 
+def reads_every_repository(auth: AuthInfo, org: str) -> bool:
+    """A platform admin and a `*` claim of `org` read every repository of it."""
+    from server.operations.base import Role
+
+    return auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org))
+
+
 async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
     reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
-    its claim, a grant or org-wide readability does not admit. Empty for a platform admin
-    and a `*` claim of `org`, which read every repository; `["*"]` when the repository
-    registry cannot be read."""
+    its claim, a grant or org-wide readability does not admit. Empty for a caller that
+    `reads_every_repository`; `["*"]` when the repository registry cannot be read."""
     from server.auth.authz import CachedGate
     from server.operations.base import Role
 
-    if auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org)):
+    if reads_every_repository(auth, org):
         return []
     try:
         names = await directory().repositories(org)
@@ -432,6 +438,31 @@ async def org_wide_read_hidden(org: str) -> list[str]:
         return hidden
     repositories = await repositories_hidden(auth, org)
     return ["*"] if repositories == ["*"] else sorted(set(hidden) | set(repositories))
+
+
+async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
+    """Whether an org-wide read by `gate.auth` shows `ns`, decided for that one name as
+    `org_wide_read_hidden` decides the whole org: a restricted namespace only where the
+    restricted gate admits a viewer, a repository only where the token without its own
+    reach is admitted or it `reads_every_repository`. None when a grant or the restricted
+    set could not be read. Raises `ClassificationUnavailable` when the repository registry
+    cannot be read and `BackendUnavailableError` when a grant map cannot."""
+    from server.auth.authz import restricted_verdict
+    from server.operations.base import Role
+
+    org = gate.org
+    try:
+        if await directory().is_restricted(org, ns):
+            verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
+            if not verdict:
+                return verdict
+    except ClassificationUnavailable:
+        return None
+    if reads_every_repository(gate.auth, org):
+        return True
+    if not await directory().is_repository(org, ns, self_service_off_too=True):
+        return True
+    return await gate.admits_without_reach(ns, Role.VIEWER)
 
 
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
@@ -544,9 +575,11 @@ __all__ = [
     "every_namespace_scope",
     "named_claims",
     "org_wide_read_hidden",
+    "org_wide_read_shows",
     "readable_collections",
     "readable_named_claims",
     "reads_every_namespace",
+    "reads_every_repository",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

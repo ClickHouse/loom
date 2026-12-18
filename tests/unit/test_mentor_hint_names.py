@@ -29,6 +29,7 @@ from fastapi import Response
 import tests.unit.test_mentor as tm
 from server.code.domain.index import repos as code_repos
 from server.core import ch as core_ch
+from server.core import ttl_cache
 from server.insights.api.models_mentor import MentorBriefInput, MentorBriefOutput
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
@@ -339,3 +340,24 @@ def test_the_brief_of_another_org_names_no_tracker_source_and_reports_no_tracker
     assert _SOURCE not in out.model_dump_json()
     assert _SOURCE not in handler.render_table(out)
     assert _planes(out)["tracker"] is False
+
+
+def test_a_removed_tracker_source_leaves_the_profile_when_the_profile_is_read_again(
+    tracker_of_acme: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A profile is kept for `LOOM_MENTOR_TTL_SECONDS`: until then it lists a source the
+    configuration no longer holds and sends no statement, and the next read lists none."""
+    clock = [1000.0]
+    frozen = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(ttl_cache, "time", frozen)
+    monkeypatch.setattr(m, "time", frozen)
+    assert _profile().facts["tracker_sources"] == [_SOURCE]
+    monkeypatch.setattr(settings, "tracker_sources_json", "", raising=False)
+    monkeypatch.setattr(settings, "tracker_credentials_json", "", raising=False)
+    sent = len(core_ch.get_client().sqls)
+    clock[0] += settings.mentor_ttl_seconds - 1
+    assert _profile().facts["tracker_sources"] == [_SOURCE]
+    assert len(core_ch.get_client().sqls) == sent
+    clock[0] += 2
+    assert _profile().facts["tracker_sources"] == []
+    assert len(core_ch.get_client().sqls) > sent

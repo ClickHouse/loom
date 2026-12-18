@@ -945,7 +945,8 @@ class ClickHouseSettings(BaseModel):
     # A point lookup that may follow a write (memory.get_by_id, memory.bulk_get) re-reads a
     # miss once with select_sequential_consistency=1; a read that feeds a write (verify,
     # update_by_id, delete) reads that way at once. memory.get reads in its own-write scope,
-    # sequential whatever this setting says. A no-op on single-node MergeTree.
+    # sequential whatever this setting says. Off also turns off memory.search's re-reads
+    # after a write and facts.traverse's sequential walk. A no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage

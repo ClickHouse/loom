@@ -608,7 +608,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
       `*` and a collection before `*`, which N-1 mints (dropping `saves_to`). A retry once
       the rollout ends works. N also refuses a `roles` entry of `admin/token.mint` that is
       not `viewer`, `writer` or `admin` as written, which N-1 serves; the name as written
-      works on both builds.
+      works on both builds. N also refuses a mint with an entry that names no namespace
+      (empty, blank, padded with white space or `-`), an entry of
+      `service_accounts.create` that is neither a name nor an object, and a mint past
+      its maximum (500 namespaces, and three `roles` entries on `admin/token.mint`). N-1
+      mints past the maximum; on `service_accounts.create` it leaves out an empty entry,
+      trims a padded one and reads any other value as its text, and it mints the rest
+      where its grant read admits it. Both builds serve those tokens. A mint that names
+      each namespace as written, within the maximum, works on both builds.
     - _A mint N-1 accepts._ A named list mint is saved by N-1, which answers without
       `saves_to`, `mcp_url`, `reads_everything`, `roles` and `clients`; N's dashboard
       fills those from the page (its own `/mcp`, the claim) and shows the token. A list
@@ -8532,17 +8539,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends, refuses a name it
      refuses for sure whatever else could not be read, and otherwise refuses with a
      retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a named namespace's
-     grant cannot be read, and with a 503 while the repository registry cannot be read;
-     N-1 admits each. A platform admin and the namespace's admins erase it on both
-     builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga that
-     names a namespace an org-wide read hides from the caller, which N-1 lists to an org
-     admin and serves by id to any flat token of the org; a platform admin is decided the
-     same way, so one that holds no grant on a restricted namespace no longer sees its
-     own namespace-list saga naming it, as for a namespace saga. N's `erasure.export`
-     that cannot tell what to leave out refuses with a retryable 403, N-1's with one that
-     is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
-     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as
-     unknown, names `add_org_admin` in `ignored_args` and refuses that update as one that
+     grant cannot be read, and with a 503 while the repository registry or a grant map
+     cannot be read; N-1 admits each. A platform admin and the namespace's admins erase it
+     on both builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga
+     that names a namespace an org-wide read hides from the caller, which N-1 lists to an
+     org admin and serves by id to any flat token of the org; a platform admin that the
+     restricted gate does not admit to a restricted namespace other than a repository no
+     longer sees its own namespace-list saga naming it, as for a namespace saga. N's
+     `erasure.export` that cannot tell what to leave out refuses with a retryable 403, N-1's
+     with one that is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
+     names `add_org_admin` in `ignored_args` and refuses that update as one that
      makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
      change on an answer from N-1. Both builds read and write the same `loom.org_admins`
      rows, so an org admin N made carries `org_admin` from a sign-in on either; after a
@@ -8989,6 +8996,22 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`tests/integration/_moved_tables.py`) check that under the Postgres authority no
      server statement but the copy's and org deletion's names the ClickHouse tables. The
      mixed-version gate does not check this rule.
+
+447. **A narrowed call is told a per-call hint only when its scope completes on every
+     operation the hint points at, and a brief names a key only while a live row holds
+     it** (no migration, no stored form): on N a call narrowed to one user or session is
+     told a per-call mentor hint only when its own read scope completes on every
+     operation the hint points at, and never `set_large_value`; `mentor.brief` names a
+     key or a key prefix only while a live row holds it; `coordination_loop` and
+     `records_for_identities` count calls that returned without an error; and a
+     session's hint state is filed under the subject the call acts as (a call sent with
+     the `X-Loom-On-Behalf-Of` header counts under the subject it acts for) as well as its
+     org, namespace, user id and session id. A process answers by its own build, so this
+     holds for every such call and brief once every process runs N. Nothing is stored in
+     a new shape, and a rollback needs no step.
+     `tests/unit/test_mentor_narrowed_caller.py`, `tests/unit/test_mentor_profile_keys.py`
+     and `tests/unit/test_mentor_session_state.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

@@ -248,6 +248,14 @@ async def test_strong_respects_the_flag(monkeypatch: pytest.MonkeyPatch) -> None
     ch = _CH([_ROW])
     await memory_repo.get_by_key(_ident(), "k", ch=ch, strong=True, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
     assert len(ch.sqls) == 1 and "select_sequential_consistency" not in ch.sqls[0]
+    # A strong bulk read locates, then fetches the whole rows: neither asks for it.
+    located = {k: _ROW[k] for k in ("memory_id", "version", "agent", "user_id", "session_id")}
+    many = _CHMany([[{**located, "memory_key": "k"}], [_ROW]])
+    rows = await memory_repo.get_many_by_keys(
+        _ident(), ["k"], ch=many, strong=True, scope=WHOLE_NAMESPACE
+    )  # type: ignore[arg-type]
+    assert [r.memory_key for r in rows] == ["k"] and len(many.sqls) == 2
+    assert not any("select_sequential_consistency" in q for q in many.sqls)
 
 
 @pytest.mark.asyncio
