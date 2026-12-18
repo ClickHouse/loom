@@ -15,7 +15,7 @@ import {
 } from "../lib/state";
 import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
-import { reviewBadge, settles } from "../api/reviewWork";
+import { reviewBadge, reviewBadgeLabel, settles } from "../api/reviewWork";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHealth, sharedUpstreamProbe } from "../lib/sharedReads";
@@ -184,8 +184,8 @@ export function reviewEntry(
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
  *  listed with its badge. The badge counts the decisions waiting that the caller's role
- *  settles (`reviewBadge`), the sum of those Review queue tabs' counts; a count that is not
- *  known shows none. Runs
+ *  settles (`reviewBadge`), the sum of those Review queue tabs' counts, and its name says so;
+ *  a count that is not known shows none. Runs
  *  counts the viewer's runs that need them (`runsNeedYou`). The sidebar and the phone's More
  *  sheet both list these. */
 export function railGroups(
@@ -202,7 +202,15 @@ export function railGroups(
       if (item.id !== "admin:review_queue" || entry === "listed") return [item];
       if (entry === "hidden") return [];
       // Open conflicts the role decides warn; otherwise the entry keeps its icon.
-      return [{ ...item, icon: badges?.conflicts ? "warning" : item.icon, badge: badges?.review ?? 0 }];
+      const review = badges?.review ?? 0;
+      return [
+        {
+          ...item,
+          icon: badges?.conflicts ? "warning" : item.icon,
+          badge: review,
+          badgeLabel: reviewBadgeLabel(review),
+        },
+      ];
     }),
   }));
 }
@@ -769,9 +777,16 @@ function NavBtn({
       )}
     </a>
   );
+  // Collapsed, the tip says the item's name; expanded, where the label shows, what a named
+  // badge counts. Either is already the link's name, so neither describes it.
+  const named = !!item.badge && !!item.badgeLabel;
   return (
-    // The tip only says the label the collapsed item's name already starts with.
-    <Tip content={item.label} side="right" disabled={!collapsed} describes={false}>
+    <Tip
+      content={collapsed ? collapsedName(item) : item.badgeLabel}
+      side="right"
+      disabled={!collapsed && !named}
+      describes={false}
+    >
       {anchor}
     </Tip>
   );

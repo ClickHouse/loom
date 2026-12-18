@@ -328,9 +328,10 @@ class MemoryProposalDecideInput(BaseModel):
     # on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting
     # again.
     decision: Literal["accept", "reject", "reopen"]
-    # For each key, the `content_sha256` of the text the reviewer read; a key with no
-    # hash is left undecided (`hash_required`). The hash comes from `memory.get_by_id` to
-    # accept, from it or from `memory.proposals` to reject; a reopen names the hash the
+    # Required to decide a key: its `content_sha256` for the text the reviewer read, as
+    # `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left
+    # undecided (`hash_required`). An accept takes the hash `memory.get_by_id` served, a
+    # reject that one or the one `memory.proposals` served, and a reopen the hash the
     # proposal held when it was rejected (the `content_sha256` the listing served).
     # Among several rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500, fail_fast=True)

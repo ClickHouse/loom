@@ -151,6 +151,7 @@
   "memory.demonstrate::namespace_scope": 1,
   "memory.get::include_recall_breakdown": 1,
   "memory.get::include_reviews": 1,
+  "memory.get::include_shared": 1,
   "memory.get_by_id::include_reviews": 1,
   "memory.get_by_id::omit_high_value": 1,
   "memory.lineage::scope": 1,

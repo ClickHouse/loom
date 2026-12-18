@@ -679,6 +679,12 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   the document-source registry, its push setups and the mirrors, which after a restore to
   a point before one passed copy the frozen ClickHouse rows again, so the steps below find
   the sources;
+- after a Postgres restore, before the erasures (step `grants_head`): runs the copy of the
+  namespace grants from ClickHouse, which reads only its record when the restored Postgres
+  holds its end; after a restore to a point before the copy ended it copies again the
+  ClickHouse rows that copy left frozen: the grants as they were at the copy, less the rows
+  a user erasure deleted since
+  ([rolling-upgrade rule 496](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a

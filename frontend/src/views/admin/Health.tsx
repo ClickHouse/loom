@@ -342,7 +342,7 @@ export function Health() {
               <Section
                 id="opmix"
                 title="How agents use memory"
-                about="What agents' recent calls did: read, create, revise or delete. Memory that only grows and is never revised goes stale; many reads per write can mean an agent is polling."
+                about="What agents' recent calls did: read, create, revise or delete. Memory that only grows and is never revised goes stale; many reads per write can mean an agent is polling. The calls this dashboard and Ask AI make for you are not counted."
                 arrived={arrived("opmix")}
               >
                 <OpMixPanel />

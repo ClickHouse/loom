@@ -12212,6 +12212,7 @@ export interface MemoryGetOutput {
   locked_by?: string;
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
+  shared?: boolean | null;
 }
 
 export interface EventRef {
@@ -13384,6 +13385,7 @@ export interface MemoryGetInput {
   fields?: string[];
   follow?: boolean;
   include_reviews?: boolean;
+  include_shared?: boolean;
 }
 
 export interface MemoryGetByIdInput {

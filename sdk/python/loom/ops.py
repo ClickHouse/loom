@@ -24174,6 +24174,7 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+    shared: NotRequired[Optional[bool]]
 
 
 class EventRef(TypedDict, total=False):
@@ -24702,7 +24703,7 @@ class CopyRuleLastRun(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
-    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match"
 
     org: Required[str]
     namespace: Required[str]
@@ -24713,7 +24714,7 @@ class MemoryCopyRuleRunInput(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunBody(TypedDict, total=False):
-    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -24809,7 +24810,7 @@ class MemoryCopyRuleSetOutput(TypedDict, total=False):
 
 
 class MemoryCopyToInput(TypedDict, total=False):
-    "Self-service copy of a memory into another namespace."
+    "Write a live copy of a memory into another namespace now, with no review."
 
     from_org: Required[str]
     from_namespace: Required[str]
@@ -24824,7 +24825,7 @@ class MemoryCopyToInput(TypedDict, total=False):
 
 
 class MemoryCopyToBody(TypedDict, total=False):
-    "Self-service copy of a memory into another namespace."
+    "Write a live copy of a memory into another namespace now, with no review."
 
     from_org: Required[str]
     from_namespace: Required[str]
@@ -25769,6 +25770,7 @@ class MemoryGetInput(TypedDict, total=False):
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_shared: NotRequired[bool]
 
 
 class MemoryGetBody(TypedDict, total=False):
@@ -25788,6 +25790,7 @@ class MemoryGetBody(TypedDict, total=False):
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_shared: NotRequired[bool]
 
 
 class MemoryGetByIdInput(TypedDict, total=False):

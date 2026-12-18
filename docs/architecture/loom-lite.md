@@ -18,6 +18,12 @@ and from a checkout `loom lite` needs that chdb-core installed. `LOOM_STORAGE=ch
 the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that
 holds its data.
 
+`npx @clickhouse/loom-lite` starts the same supervisor. The launcher in
+`lite/npm` verifies the platform's uv archive against a pinned SHA-256 digest,
+then uses uv to install Python 3.13 and the Lite wheel at the npm package's
+version. It keeps the executable under `~/.loom/runtimes/<platform>/<version>`
+so clearing the npm cache leaves a login service working.
+
 ## One code path
 
 Lite changes the transport, not the statements. Every statement goes through
@@ -164,7 +170,10 @@ The settings refuse what would open the directory from a second process:
 For a solo coding agent, use `clickhouse-loom-lite service install` to keep Lite
 available across terminal sessions. It runs the same supervisor at login on macOS
 and Linux with a systemd user manager. `loom lite service` accepts the same commands.
-Both entry points run in the foreground when called without a subcommand.
+`npx @clickhouse/loom-lite service install` records the installed Python
+command. To upgrade the service, run `npx @clickhouse/loom-lite@latest service install`
+with the same path and port. All three entry points run in the foreground when
+called without a subcommand.
 
 `server/cli/lite_service.py` writes one service per user. Install records the absolute
 command and data directory and the loopback port. It refuses root, a directory held by
@@ -365,9 +374,11 @@ and so does a release's check when PyPI does not answer, which turns the run red
 a final, holds the Python SDK until its failed jobs are re-run.
 It builds both wheels, checks what the server wheel carries, scans the pinned set for a
 critical CVE with a fix, installs binaries only on each platform with Python 3.12 and
-3.13, and runs `scripts/gates/lite_smoke.py`. It publishes nothing itself: the release
-workflow calls it at the tag (`lite`), and `pypi-lite` publishes both wheels of a final
-release with trusted publishing once the release is out. It runs on a pull request that
+3.13, and runs `scripts/gates/lite_smoke.py`. It also packs the npx launcher and
+checks that it can invoke the Lite command from the built wheels on each platform.
+The release workflow calls it at the tag (`lite`). On a final release, `pypi-lite`
+publishes both wheels before `npm-lite` publishes the tested tarball.
+The Lite workflow runs on a pull request that
 touches anything the server wheel ships or the Python SDK the smoke drives, on every
 cell when Lite's own files change and on one cell (Linux x86_64, Python 3.12) otherwise,
 and on every cell on main and nightly. In the release workflow the preflight reports the

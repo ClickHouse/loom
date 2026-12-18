@@ -648,7 +648,7 @@ List the namespace's copy rules by id, or the one named.
 
 ## `memory.copy_rule.run`
 
-Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
+Preview a copy rule memory by memory, or with `dry_run: false` propose each new match for review.
 
 `POST /v1/memory.copy_rule.run` · MCP `loom_memory_copy_rule_run` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -707,7 +707,7 @@ Save a copy rule in the namespace it writes into, or consent to its schedule; a 
 
 ## `memory.copy_to`
 
-Self-service copy of a memory into another namespace.
+Write a live copy of a memory into another namespace now, with no review.
 
 `POST /v1/memory.copy_to` · MCP `loom_memory_copy_to` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -1196,6 +1196,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `fields` | `list[str]` | *(computed)* | A whitelist of output field names (`value`, `tags`, `status`, `memory_type`, `recall_count`, `created_at`, …). |
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
+| `include_shared` | `bool` | `False` | True also answers `shared`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1283,6 +1284,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `locked_by` | `str` | Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked. |
 | `recall_by_agent` | `list[_RecallByAgent]` | Agent reads of the key per named agent (last 30 days, credited or not); populated only when include_recall_breakdown=True. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
+| `shared` | `bool \| None` | With include_shared: whether the namespace holds a live shared copy under the key (memory.promote's, from whichever agent's row), which memory.demote removes. |
 
 ## `memory.get_by_id`
 
@@ -2023,7 +2025,7 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | For each key, the `content_sha256` of the text the reviewer read; a key with no hash is left undecided (`hash_required`). |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Required to decide a key: its `content_sha256` for the text the reviewer read, as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
