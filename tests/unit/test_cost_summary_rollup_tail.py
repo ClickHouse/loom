@@ -240,24 +240,34 @@ def test_the_limit_counts_data_rows_only(monkeypatch) -> None:
     assert len(out.rows) == 5000
 
 
-def test_the_rollup_statement_counts_unpriced_ops_by_its_own_grain(monkeypatch) -> None:
+def test_the_rollup_statement_counts_unpriced_ops_by_the_callers_keys(monkeypatch) -> None:
     ch = _CH([{**_row("memory.ask", 4), "day": date(2026, 9, 3), "unpriced_ops": 3}])
     out = _run(monkeypatch, ch, agent="a", group_by=["day", "operation"], include_cache=False)
     ((sql, _),) = ch.calls
-    # The third leg counts by the roll-up's grain, in the window and the caller's
-    # filters, and adds no state: the outer GROUP BY, HAVING and LIMIT take it in.
+    # The third leg counts in the window and the caller's filters, grouped by the
+    # caller's keys alone, each other key of the grain a constant set outside the
+    # filter, and adds no state: the outer GROUP BY, HAVING and LIMIT take it in.
     assert (
-        f"SELECT org, namespace, agent, toDate(ts) AS day, operation, {cost_store._NO_STATES}, "
-        "toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm, count() AS unpriced "
+        f"SELECT org, '' AS namespace, '' AS agent, day, operation, {cost_store._NO_STATES}, "
+        "toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm, unpriced FROM ( "
+        "SELECT org, toDate(ts) AS day, operation, count() AS unpriced FROM "
     ) in sql
     assert (
         "toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date} AND unpriced_calls > 0 "
         "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String} "
-        f"GROUP BY {cost_store.ROLLUP_DIMS} )"
+        "GROUP BY org, day, operation ) )"
     ) in sql
     assert sql.count("toUInt64(0) AS unpriced") == 2 and "sum(unpriced) AS unpriced_ops" in sql
     assert [(r.operation, r.unpriced_ops) for r in out.rows] == [("memory.ask", 3)]
     assert out.total_unpriced_ops == 3
+
+
+def test_without_dimensions_the_unpriced_leg_groups_by_org_alone(monkeypatch) -> None:
+    ch = _CH([])
+    _run(monkeypatch, ch, group_by=[], include_cache=False)
+    ((sql, _),) = ch.calls
+    assert "SELECT org, '' AS namespace, '' AS agent, toDate(0) AS day, '' AS operation" in sql
+    assert "SELECT org, count() AS unpriced FROM " in sql and "GROUP BY org ) )" in sql
 
 
 @pytest.mark.parametrize("operator", [False, True])

@@ -350,6 +350,11 @@ async def test_each_rollup_row_carries_its_unpriced_count_under_the_limit(
         "marked-only": (1, 1),
         "zero": (1, 0),
     }
+    # A filter on a key the caller does not group by still filters the count.
+    out = await world.summary(monkeypatch, group_by=["day"])
+    assert out.total_unpriced_ops == 2
+    out = await world.summary(monkeypatch, group_by=["day"], agent="marked-only")
+    assert (out.total_ops, out.total_unpriced_ops) == (1, 1)
     monkeypatch.setattr(cost, "SUMMARY_LIMIT", 1)
     out = await world.summary(monkeypatch, group_by=["agent"])
     assert [(r.agent, r.ops, r.unpriced_ops) for r in out.rows] == [("shared", 2, 1)]

@@ -60,7 +60,7 @@ flowchart LR
    rows past each month's mark, so a readout is exact; when a refresh lands between its
    two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. The
    roll-up keeps no count of unpriced calls, so the same statement counts the window's
-   ops that made one from the ledger, by the roll-up's keys. A ledger row dated before
+   ops that made one from the ledger, by the caller's groups. A ledger row dated before
    the previous month, or whose insert committed more than 70 seconds after ClickHouse
    took it, is never folded: `loom.cost.rollup_missed_rows` counts them. Budgets read
    their own hourly roll-up ([the spend read](../../architecture/cost-budgets.md#the-spend-read))

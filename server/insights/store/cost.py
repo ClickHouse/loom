@@ -38,6 +38,8 @@ ROLLUP_STATES = ", ".join(name for name, _ in _STATE_TYPES)
 _NO_STATES = ", ".join(
     f"defaultValueOfTypeName('AggregateFunction({kind})') AS {name}" for name, kind in _STATE_TYPES
 )
+# The value that leg gives each key of the grain after `org` the caller does not group by.
+_UNGROUPED = {"namespace": "''", "agent": "''", "day": "toDate(0)", "operation": "''"}
 TAIL_STATES = (
     "sumStateIf(upstream_cost_usd, mirror_marked = 0) AS cost_usd_state, "
     "sumStateIf(toUInt64(input_tokens) + toUInt64(output_tokens), mirror_marked = 0) "
@@ -373,9 +375,8 @@ def _rollup_summary_sql(
     # A sentinel groups apart from the data (`is_mark`, and its month), sorts
     # first and is kept whatever its counts, so neither HAVING nor LIMIT drops
     # it; LIMIT adds room for the two window months' sentinels. The roll-up keeps
-    # no unpriced count: a third leg counts the window's ops that called a model with
-    # no price, by the roll-up's grain (`unpriced_calls_idx` skips the granules
-    # without one), so each row carries its count and the same LIMIT bounds both.
+    # no unpriced count: a third leg counts it (`_unpriced_leg`), so each row
+    # carries its own and the same LIMIT bounds both.
     group_by = ", ".join([*dims, "is_mark", "mark_month"])
     return f"""
         SELECT {select_dims + (", " if select_dims else "")}{base_select},
@@ -405,20 +406,35 @@ def _rollup_summary_sql(
               {where}
             GROUP BY {ROLLUP_DIMS}
             UNION ALL
-            SELECT org, namespace, agent, toDate(ts) AS day, operation, {_NO_STATES},
-                   toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm,
-                   count() AS unpriced
-            FROM {ALL_EVENTS}
-            WHERE org = {{org:String}}
-              AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-              AND {_unpriced(unpriced_marked)}
-              {where}
-            GROUP BY {ROLLUP_DIMS}
+            {_unpriced_leg(where, dims=dims, unpriced_marked=unpriced_marked)}
         )
         GROUP BY {group_by}
         HAVING ops > 0 OR is_mark
         ORDER BY is_mark DESC, ops DESC
         LIMIT {SUMMARY_LIMIT + 2}
+    """
+
+
+def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> str:
+    """The roll-up statement's third leg: the window's ops that called a model with no
+    price (`unpriced_calls_idx` skips the granules without one), with no state. It groups
+    by the caller's `dims` alone, cheaper than the whole grain where most ops are
+    unpriced; each other key of the grain is a constant, set outside the filter, where its
+    alias would shadow the column the filter reads."""
+    keys = ", ".join(d if d in dims else f"{unset} AS {d}" for d, unset in _UNGROUPED.items())
+    inner_dims = _select_dims(dims)
+    return f"""
+        SELECT org, {keys}, {_NO_STATES},
+               toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm, unpriced
+        FROM (
+            SELECT org, {inner_dims + ", " if inner_dims else ""}count() AS unpriced
+            FROM {ALL_EVENTS}
+            WHERE org = {{org:String}}
+              AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+              AND {_unpriced(unpriced_marked)}
+              {where}
+            GROUP BY {", ".join(["org", *dims])}
+        )
     """
 
 
