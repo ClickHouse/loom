@@ -47,15 +47,28 @@ def _resolved(op: Any, body: dict[str, Any]) -> dict[str, Any]:
     return resolved
 
 
-def _post(op: str, body: dict[str, Any], role: str = "viewer") -> Any:
+def _post(
+    op: str, body: dict[str, Any], role: str = "viewer", *, token: str = "", host: str = ""
+) -> Any:
+    """POST `body` with `token` (else a `role` token of org globex), on the org host
+    of `host` where one is named."""
+    from server.auth import org_host
     from server.transport.http import build_router
 
     app = FastAPI()
     app.include_router(build_router())
-    tok = mint_token(
+
+    async def on_host(scope: Any, receive: Any, send: Any) -> None:
+        bound = org_host.bind(host)
+        try:
+            await app(scope, receive, send)
+        finally:
+            org_host.unbind(bound)
+
+    tok = token or mint_token(
         subject="probe", org="globex", namespaces=["ns1"], roles=[role], ttl_seconds=300
     )
-    return TestClient(app, raise_server_exceptions=False).post(
+    return TestClient(on_host if host else app, raise_server_exceptions=False).post(
         f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {tok}"}
     )
 
@@ -439,33 +452,53 @@ def test_an_http_call_that_leaves_out_org_runs_under_the_tokens_org(
     assert seen == [("MemoryGetInput", "globex", "ns1"), ("MemorySetInput", "globex", "ns1")]
 
 
-def test_an_org_wide_token_that_leaves_out_org_is_refused_for_it() -> None:
-    """A `*` token names no org of its own, so the call still names one: validation
-    names `org` rather than the call running anywhere."""
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport.gates import with_resolved_org
+def _org_wide() -> str:
+    return mint_token(subject="ops", org="*", namespaces=["*"], roles=["admin"], ttl_seconds=300)
 
-    auth = verify_token(
-        mint_token(subject="ops", org="*", namespaces=["*"], roles=["admin"], ttl_seconds=300)
-    )
-    op = OPERATIONS_BY_NAME["memory.get"]
+
+def _missing(response: Any) -> set[str]:
+    assert response.status_code == 422, response.text
+    return {e["loc"][-1] for e in response.json()["detail"]["errors"]}
+
+
+def test_an_org_wide_token_that_leaves_out_org_is_refused_for_it(
+    seen: list[tuple[str, str, str]],
+) -> None:
+    """A `*` token names no org of its own, so its call names one: validation names
+    `org` rather than the call running anywhere."""
     body = {"namespace": "ns1", "agent": "a", "memory_key": "k"}
-    assert with_resolved_org(op, body, auth, fill_missing=True) == body
+    assert _missing(_post("memory.get", body, token=_org_wide())) == {"org"}
+    assert seen == []
 
 
-def test_a_misspelled_org_key_is_not_filled() -> None:
-    """A key that misspells `org` means the call named one: validation names it
-    rather than the call running in the token's org."""
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport.gates import with_resolved_org
+def test_on_an_org_host_an_org_wide_token_that_leaves_out_org_runs_in_the_hosts_org(
+    seen: list[tuple[str, str, str]],
+) -> None:
+    body = {"namespace": "ns1", "agent": "a", "memory_key": "k"}
+    _post("memory.get", body, token=_org_wide(), host="acme")
+    assert seen == [("MemoryGetInput", "acme", "ns1")]
 
-    auth = verify_token(
-        mint_token(subject="p", org="globex", namespaces=["ns1"], roles=["viewer"], ttl_seconds=300)
-    )
-    body = {"orgg": "acme", "namespace": "ns1", "agent": "a", "memory_key": "k"}
-    assert (
-        with_resolved_org(OPERATIONS_BY_NAME["memory.get"], body, auth, fill_missing=True) == body
-    )
+
+def test_on_an_org_host_a_call_naming_another_org_is_told_the_hosts_org(
+    seen: list[tuple[str, str, str]],
+) -> None:
+    tok = mint_token(subject="p", org="acme", namespaces=["ns1"], roles=["viewer"], ttl_seconds=300)
+    body = {"org": "beta", "namespace": "ns1", "agent": "a", "memory_key": "k"}
+    response = _post("memory.get", body, token=tok, host="acme")
+    assert response.status_code == 403, response.text
+    said = "token is for another org: this address serves org 'acme'"
+    assert response.json()["detail"]["message"] == said
+    assert seen == []
+
+
+@pytest.mark.parametrize("key", ["orgg", "Org", "ORG", "orgId", "organization"])
+def test_a_key_that_names_an_org_is_not_filled(seen: list[tuple[str, str, str]], key: str) -> None:
+    """A key the op does not read that names an org means the call meant one:
+    validation names `org` rather than the call running in the token's org, so a
+    platform admin's `organization` never acts in its home org."""
+    body = {key: "acme", "namespace": "ns1", "agent": "a", "memory_key": "k"}
+    assert _missing(_post("memory.get", body)) == {"org"}
+    assert seen == []
 
 
 def test_an_optional_org_left_out_keeps_its_default() -> None:

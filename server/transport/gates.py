@@ -247,14 +247,14 @@ def with_resolved_org(
 
 def _fills_missing_org(op: Operation, args: dict[str, Any]) -> bool:
     """Whether a call that left out `org` takes the org it acts in, as a "-" one does: the
-    op requires an org, and no key the call sent misspells it (`orgg`), which means it
-    named one. An optional org keeps its default for `with_target`."""
-    from server.transport.arg_check import did_you_mean, unknown_args
-
-    field = op.input_model.model_fields.get("org")
+    op requires an org, and no key the op does not read holds "org" in any case (`orgg`,
+    `Org`, `organization`), which means the call named one. An optional org keeps its
+    default for `with_target`."""
+    fields = op.input_model.model_fields
+    field = fields.get("org")
     if "org" in args or field is None or not field.is_required():
         return False
-    return "org" not in did_you_mean(op.input_model, unknown_args(op.input_model, args)).values()
+    return not any(isinstance(k, str) and k not in fields and "org" in k.casefold() for k in args)
 
 
 async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:

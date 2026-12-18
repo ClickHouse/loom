@@ -248,8 +248,8 @@ curl -sX POST "$LOOM/v1/memory.set" \
   key that misspells one of these (`namepsace`) is taken as naming it, so that field
   is not filled and, where the op requires it, the call is refused. Every other op
   names its own namespace and agent. A call with a token (one the Python SDK finds by
-  itself included: [Credentials](python-sdk.md#credentials)) gets nothing filled, and
-  neither does any call in another identity mode.
+  itself included: [Credentials](python-sdk.md#credentials)) gets no namespace or agent
+  filled, and neither does any call in another identity mode.
 - **`consumer`.** Any body may carry `consumer`, a short tag for the product or
   module calling; it is stored on the request and audit ledgers. A token minted
   with a consumer overrides it. See
@@ -298,7 +298,10 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   except the `code.repo.*` writes, which must name their repository), any other
   op the token's own org (on a single-user server with no token, the install's
   org and, on the ops listed under Identity above, its namespace), and a
-  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A blank or
+  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A `*` token's
+  call that leaves out `org`, where no plane or org host fills it, answers `422 VALIDATION_FAILED` naming
+  `org`, and so does a call whose body holds another key with `org` in its name
+  (`Org`, `organization`), which is taken as naming one. A blank or
   `"-"` namespace that nothing fills is left out of the body before validation: an
   op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; one where
   it is optional runs without it, except a `code.*` op, which takes the code

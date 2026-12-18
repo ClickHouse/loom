@@ -279,15 +279,14 @@ def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
 
 
 def another_org(auth: AuthorizationClaims, org: str) -> str:
-    """Why `may_act_in_org` refuses `auth` in `org`, naming both orgs: the token's (on an
-    org host, the host's) and the one the call names. The caller holds the token and sent
-    the name, so neither is news to it, and the sentence is the same whether `org` exists."""
+    """Why `may_act_in_org` refuses `auth` in `org`, naming the org the caller may act in:
+    the token's, or on an org host the host's. Never `org`, which a plane may have filled
+    in (a code or tracker org the caller never sent), and the sentence is the same whether
+    `org` exists."""
     host = org_host.current()
     if host and org != host:
-        held = f"this address serves org {quoted_name(host)}"
-    else:
-        held = f"the token's org is {quoted_name(auth.org)}"
-    return f"token is for another org: {held}, and the call names {quoted_name(org)}"
+        return f"token is for another org: this address serves org {quoted_name(host)}"
+    return f"token is for another org: the token's org is {quoted_name(auth.org)}"
 
 
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"

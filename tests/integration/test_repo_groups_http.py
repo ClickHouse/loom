@@ -252,7 +252,7 @@ async def test_another_orgs_token_is_refused_alike_whatever_the_org_holds(
         own = await c.post("/v1/code.repo_group.list", json={"org": other})
     assert held.status_code == never.status_code == listed.status_code == 403, held.text[:300]
     assert held.json() == never.json() == listed.json()
-    another = f"token is for another org: the token's org is '{other}', and the call names '{org}'"
+    another = f"token is for another org: the token's org is '{other}'"
     assert held.json()["detail"]["message"] == another
     assert own.status_code == 200 and own.json() == {"groups": []}
     kept = await store.fetch_group(org, "checkout")
@@ -308,7 +308,7 @@ async def test_another_orgs_token_finds_no_group_to_read(
     assert held.json()["detail"]["message"] == "code.search: no repository group 'checkout'"
     assert never.json()["detail"]["message"] == "code.search: no repository group 'never'"
     assert named.status_code == 403, named.text[:300]
-    another = f"token is for another org: the token's org is '{other}', and the call names '{org}'"
+    another = f"token is for another org: the token's org is '{other}'"
     assert named.json()["detail"]["message"] == another
 
 

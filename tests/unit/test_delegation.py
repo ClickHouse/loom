@@ -711,8 +711,9 @@ async def test_another_orgs_request_is_refused_before_any_account_read(
     child = await _child(_login(), {"*": None})
     monkeypatch.setattr(delegation, "creator_account_active", account_active)
     for org in ("evil-1", "evil-2"):
-        said = f"^token is for another org: the token's org is 'o', and the call names '{org}'$"
-        with pytest.raises(PermissionError, match=said):
+        with pytest.raises(
+            PermissionError, match="^token is for another org: the token's org is 'o'$"
+        ):
             await authz.check_authorized(child, Role.VIEWER, org, "a")
     assert reads == []
 
