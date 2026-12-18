@@ -21,7 +21,8 @@ import {
 import { useIdentity, useStore, type SpeakerErasureStart } from "../../lib/state";
 import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
 import { kindLabel } from "../../lib/knowledgeSources";
-import { hasAdminClaim, hasOrgAdminClaim, hasWriterClaim } from "../../lib/role";
+import { hasAdminClaim, hasOrgAdminClaim } from "../../lib/role";
+import { hasWriterClaim } from "../../lib/namespaceUpdate";
 import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -118,18 +119,22 @@ export function ErasuresPanel() {
   const eraseHere: ScopeKind[] = role === "admin" && hasWriterClaim(whoami) ? here : [];
   const eraseScopes: ScopeKind[] = [...eraseHere, ...orgWide];
   const eraseChoices: Choice[] = [...eraseScopes, ...(eraseHere.length || orgWide.length ? ["speaker" as const] : [])];
-  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? here : []), ...orgWide];
+  // A namespace export needs an admin claim and admin here, which a flat admin claim always
+  // is; the gate caps a delegated token's claim at its creator's grant (`roleOnNamespace`).
+  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) && role === "admin" ? here : []), ...orgWide];
   // Both stay in view for whoever reaches no scope, with what the token or the role lacks:
-  // export gates on the token's flat claim alone, erasure on admin here and a writer claim.
-  // Before whoami is read neither is known, and export never turns on a namespace role.
+  // export gates on an admin claim and admin here, erasure on admin here and a writer claim.
+  // Before whoami is read neither is known.
   const exportReason =
     exportScopes.length > 0
       ? null
       : !whoami
         ? ACCESS_LOADING
-        : hasAdminClaim(whoami)
-          ? NO_NAMESPACE_PICKED
-          : "Exporting data needs a token with an admin claim.";
+        : !hasAdminClaim(whoami)
+          ? "Exporting data needs a token with an admin claim."
+          : !identity.namespace
+            ? NO_NAMESPACE_PICKED
+            : (roleGap(roleRead, whoami, identity.namespace) ?? needsRole("admin", identity.namespace, whoami, role));
   // erasure.request names no namespace to the transport, which refuses a token scoped per
   // namespace outright (`_check_scoped_without_target`): its line is the flat claim's, never
   // the server-decides one roleGap gives such a token.
@@ -456,7 +461,8 @@ function ScopeDialog({
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
   // A refusal that lands once the gate has a reason leaves the dialog open with no scope offered.
   const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
-  const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user id ${scope.scope_value} across the org`;
+  const target =
+    kind === "namespace" ? `namespace ${scope.scope_value}` : `user id ${scope.scope_value} across the org`;
   const erase = mode === "request";
   const choosing = scopes.length > 1 && scopes.includes(kind);
 
@@ -717,11 +723,7 @@ function WrittenLeft({ status }: { status: ErasureStatus }) {
   const left = status.memories_written_left;
   if (status.scope_type !== "user_id" || left === undefined || left?.length === 0) return null;
   const text = writtenLeftText(status.scope_value ?? "", left, status.memories_written_left_truncated);
-  return (
-    <MetaRow label="Not erased">
-      {text ?? `${UNCOUNTED}. Open the details again in a moment.`}
-    </MetaRow>
-  );
+  return <MetaRow label="Not erased">{text ?? `${UNCOUNTED}. Open the details again in a moment.`}</MetaRow>;
 }
 
 /** The speaker page a user erasure opens: its email filled in when the user id is one. */
@@ -796,15 +798,7 @@ function HoldBadge({ waiting }: { waiting: WaitingOnHold[] | undefined }) {
 }
 
 /** Nothing left behind, less the documents legal holds keep: each hold a link to it. */
-function HeldLeft({
-  nothing,
-  waiting,
-  onClose,
-}: {
-  nothing: string;
-  waiting: WaitingOnHold[];
-  onClose: () => void;
-}) {
+function HeldLeft({ nothing, waiting, onClose }: { nothing: string; waiting: WaitingOnHold[]; onClose: () => void }) {
   const navigate = useStore((s) => s.navigate);
   if (waiting.length === 0) return <>{nothing}</>;
   return (

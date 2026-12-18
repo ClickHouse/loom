@@ -396,6 +396,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "cost.summary": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "curator.opinions_request": (

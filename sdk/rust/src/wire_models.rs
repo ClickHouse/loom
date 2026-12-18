@@ -7243,8 +7243,54 @@ pub enum UpstreamChangeChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum UpstreamCauseKind {
+    #[serde(rename = "experiment")]
+    Experiment,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "set_aside")]
+    SetAside,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum UpstreamCauseReason {
+    #[serde(rename = "priority")]
+    Priority,
+    #[serde(rename = "constraint")]
+    Constraint,
+    #[serde(rename = "scope")]
+    Scope,
+    #[serde(rename = "premise")]
+    Premise,
+    #[serde(rename = "other")]
+    Other,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UpstreamCause {
+    pub kind: UpstreamCauseKind,
+    #[serde(default = "default_upstream_cause_experiment_key")]
+    pub experiment_key: String,
+    #[serde(default = "default_upstream_cause_reason")]
+    pub reason: Option<UpstreamCauseReason>,
+    #[serde(default = "default_upstream_cause_note")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7326,6 +7372,8 @@ pub struct UpstreamChange {
     pub changed_at: String,
     #[serde(default = "default_upstream_change_changed_by")]
     pub changed_by: Option<String>,
+    #[serde(default = "default_upstream_change_cause")]
+    pub cause: Option<UpstreamCause>,
     #[serde(default = "default_upstream_change_successor")]
     pub successor: Option<SuccessorRef>,
     pub since: String,
@@ -8274,6 +8322,10 @@ pub enum UpstreamFlagChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
     #[serde(other)]
     Unknown,
 }
@@ -31375,6 +31427,10 @@ pub enum SettledNoteChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
     #[serde(other)]
     Unknown,
 }
@@ -81970,6 +82026,32 @@ pub struct WorklistItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum WorklistEntryDependentKind {
+    #[serde(rename = "requirement")]
+    Requirement,
+    #[serde(rename = "hypothesis")]
+    Hypothesis,
+    #[serde(rename = "experiment")]
+    Experiment,
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorklistEntryDependentState {
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceWorklistOutputOpenDraftOutAuthorKind {
     #[serde(rename = "person")]
     Person,
@@ -82035,6 +82117,10 @@ pub struct WorklistEntry {
     pub upstream_changed_rows: Option<Integer>,
     #[serde(default = "default_worklist_entry_upstream_dependents_flagged")]
     pub upstream_dependents_flagged: Option<Integer>,
+    #[serde(default = "default_worklist_entry_dependent_kind")]
+    pub dependent_kind: Option<WorklistEntryDependentKind>,
+    #[serde(default = "default_worklist_entry_dependent_state")]
+    pub dependent_state: Option<WorklistEntryDependentState>,
     #[serde(default = "default_worklist_entry_open_drafts")]
     pub open_drafts: Option<Vec<NamespaceWorklistOutputOpenDraftOut>>,
 }
@@ -102013,6 +102099,18 @@ fn default_instruction_ref_rewrite_declined() -> bool {
 fn default_upstream_change_changed_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_upstream_cause_experiment_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_upstream_cause_reason() -> Option<UpstreamCauseReason> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_cause_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_upstream_change_cause() -> Option<UpstreamCause> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_upstream_change_successor() -> Option<SuccessorRef> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -114743,6 +114841,12 @@ fn default_worklist_entry_upstream_changed_rows() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_upstream_dependents_flagged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_dependent_kind() -> Option<WorklistEntryDependentKind> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_dependent_state() -> Option<WorklistEntryDependentState> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_worklist_output_open_draft_out_clears_marks() -> Vec<String> {

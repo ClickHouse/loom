@@ -18,6 +18,7 @@ Error codes are listed in docs/reference/errors.md.
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import time
@@ -48,6 +49,7 @@ from server.core.errors import (
     handler_failure_detail,
     unverified_class,
 )
+from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import present
 from server.identity.app.me_callers import route_operation
 from server.memory.domain.request_repo import (
@@ -95,8 +97,9 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import named_argument_error, unencodable_identity
+from server.transport.arg_check import ignored_block, named_argument_error, unencodable_identity
 from server.transport.arg_check import response_body as arg_response_body
+from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
 
 SENTINEL = "-"
@@ -436,13 +439,19 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
             ledger_identity(op.name, body, failed=True),
         )
         left_out = errors_more(e, errors)
+        # The field an unknown key meant, as a served read names it: `key` for `memory_key`.
+        unread = ignored_block(op, body)
+        guesses = unread.get("did_you_mean") or {}
+        meant = ", ".join(f"{v!r} for {k!r}" for k, v in sorted(guesses.items()))
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "VALIDATION_FAILED",
-                "message": "Input validation failed",
+                "message": "Input validation failed"
+                + (f"; did you mean {meant}?" if meant else ""),
                 "errors": errors,
                 **({"errors_more": left_out} if left_out else {}),
+                **unread,
             },
         ) from e
     return payload
@@ -1138,9 +1147,34 @@ def _emit_event(
     )
 
 
+async def _route_miss(request: Request, exc: Exception) -> Response:
+    """A 404, answered by the app's handler of every HTTP error. A POST to `/v1/<name>`
+    that matched no route names no operation, and is answered as `loom_op` answers one:
+    `UNKNOWN_OP` with the closest names."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    name = request.url.path.removeprefix("/v1/")
+    missed = "endpoint" not in request.scope  # a matched route raises its own 404
+    if request.method == "POST" and missed and name != request.url.path and "/" not in name:
+        # The search is linear in the name: it runs only on a name the answer can repeat.
+        known = shown_name(name) is not None
+        names = [op.name for op in ALL_OPERATIONS]
+        near = difflib.get_close_matches(name, names, n=5, cutoff=0.6) if known else []
+        said = f"no operation {quoted_name(name)}" if known else "no such operation"
+        detail = {
+            "code": UNKNOWN_OP,
+            "message": f"{said}; GET /v1/operations lists them",
+            "did_you_mean": near,
+        }
+        exc = HTTPException(404, detail=detail)
+    handler = request.app.exception_handlers[StarletteHTTPException]
+    return await handler(request, exc)  # type: ignore[no-any-return]
+
+
 def attach(app: FastAPI) -> None:
     components: dict[str, Any] = {}
     app.include_router(build_router(components))
+    app.add_exception_handler(404, _route_miss)
     app.middleware("http")(me_route_measured)
     # Outermost: what a request deferred is committed before its answer starts.
     from server.core.request_tail import RequestTailMiddleware

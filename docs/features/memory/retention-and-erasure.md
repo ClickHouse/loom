@@ -995,9 +995,9 @@ After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
 then escalate. An attempt that found a namespace's credit-retraction claim held by
 another erasure's step is not counted; one that found it held by a credit retraction is.
-An attempt whose `memory.refusals` drain met a write fence left to expire is not counted
-either: that fence expires within one lease TTL, about 142 s at the defaults, and the next
-run takes it over. The server log's
+With ClickHouse alone, an attempt whose `memory.refusals` drain met a write fence left to
+expire is not counted either: that fence expires within one lease TTL, about 142 s at the
+defaults, and the next run takes it over. The server log's
 `erasure <id> failed at step memory.refusals (transient, will retry, attempt not counted)`
 line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
@@ -1248,6 +1248,12 @@ its mirrors, removes the copies.
 
 How the steps, suppression, holds and recovery work:
 [speaker erasure](../../architecture/speaker-erasure.md#the-erasure).
+
+**Announced changes.** In a later minor release, not the one that first carries this notice, MCP
+refuses `erasure.request` with `scope_type` `speaker`, and the request is built around the
+preview's `preview_id`, so that release refuses the request an earlier release's SDK or CLI
+sends, or one built by hand. The upgrade notes list every change:
+[the speaker erasure request](../../operations/upgrades.md#the-speaker-erasure-request).
 
 #### Words kept out after erasures
 

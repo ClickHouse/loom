@@ -921,13 +921,17 @@ async def handle_namespace_list_mine(
         return NamespaceListMineOutput(rows=out_rows)
 
 
+def asks_token_role(auth: Any, role: str, status: str) -> bool:
+    """Whether list_mine answers the token's own role on a row of `role` and `status`: a
+    `jwt` row, and every row but a pending one of a token scoped per namespace (`ns_roles`)
+    or delegated (`creator`), whose grant row names the subject's role, which can be above
+    the token's (its map's entry, its creator's grant). A None answered there is no role."""
+    return role == "jwt" or (bool(auth.has_ns_roles() or auth.creator) and status != "pending")
+
+
 async def _say_token_roles(auth: Any, org: str, rows: list[_MineEntry]) -> None:
-    """Sets `token_role` on each `jwt` row, and on every active row of a token scoped per
-    namespace (`ns_roles`) or delegated (`creator`): a grant row names the subject's role,
-    and such a token's own role there can be lower (its map's entry, its creator's grant)
-    or none. Every other row keeps None."""
-    own = bool(auth.has_ns_roles() or auth.creator)
-    asked = [r for r in rows if r.role == "jwt" or (own and r.status != "pending")]
+    """Sets `token_role` on each row `asks_token_role` names. Every other row keeps None."""
+    asked = [r for r in rows if asks_token_role(auth, r.role, r.status)]
     held = await _held_roles(auth, org, [r.namespace for r in asked])
     for r in asked:
         r.token_role = held.get(r.namespace)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from server.core import write_deadline
 from server.core.errors import BackendUnavailableError
@@ -39,14 +39,34 @@ TAIL_STATES = (
     "countStateIf(mirror_marked != 0) AS marked_ops_state"
 )
 
+
 # The exact-prompt response cache's ledger reading. memory.ask rows carry
 # `out_llm_cache_hits` and `out_llm_cache_saved_usd` in `args` (event_args projection); a row
 # without the key (other ops) reads 0 under `toUInt64OrZero` / `toFloat64OrZero`. The roll-up
 # has no args, so on that path this is its own statement over the window's memory.ask rows
 # (bounded by the same org / namespace / date predicates as the readout).
-CACHE_SELECT = (
-    "sumIf(toUInt64OrZero(args['out_llm_cache_hits']), mirror_marked = 0) AS cache_hits, "
-    "sumIf(toFloat64OrZero(args['out_llm_cache_saved_usd']), mirror_marked = 0) AS cache_saved_usd"
+def _cache_select(counted: str) -> str:
+    return (
+        f"sumIf(toUInt64OrZero(args['out_llm_cache_hits']), {counted}) AS cache_hits, "
+        f"sumIf(toFloat64OrZero(args['out_llm_cache_saved_usd']), {counted}) AS cache_saved_usd"
+    )
+
+
+CACHE_SELECT = _cache_select("mirror_marked = 0")
+
+# One entry per model an op called: its own `cost_by_model`, or, for a row written without
+# one (no model call, or a build that does not write the column), the row's totals under
+# its `model`, the booking that row always had. The element types hold no LowCardinality,
+# which `if` cannot take inside a tuple.
+_ENTRY_TYPE = (
+    "Tuple(model String, kind String, calls UInt32, input UInt64, cache_read UInt64, "
+    "cache_write UInt64, output UInt64, cost Decimal(18, 6), unpriced UInt32)"
+)
+MODEL_ENTRY_SQL: Final = (
+    "if(empty(cost_by_model), "
+    "[CAST(tuple(toString(model), 'llm', toUInt32(llm_calls), toUInt64(input_tokens), "
+    "toUInt64(0), toUInt64(0), toUInt64(output_tokens), upstream_cost_usd, toUInt32(0)), "
+    f"'{_ENTRY_TYPE}')], CAST(cost_by_model, 'Array({_ENTRY_TYPE})'))"
 )
 
 # The optional equality filters of a summary: (column, bound parameter).
@@ -128,6 +148,11 @@ async def summary_rows(
         return await _rollup_summary_rows(
             where, params, dims=dims, include_marked=include_marked, ch=ch
         )
+    if "model" in dims:
+        sql = _model_scan_sql(
+            where, dims=dims, include_cache=include_cache, include_marked=include_marked
+        )
+        return list(await ch.query_all(sql, params=params))
     group_by_sql = ", ".join(dims)
     # per-event rows: plain sum/count/quantiles; `day = toDate(ts)` keeps day grouping
     select_dims_scan = ", ".join(
@@ -158,6 +183,51 @@ async def summary_rows(
         LIMIT {SUMMARY_LIMIT}
     """
     return list(await ch.query_all(sql, params=params))
+
+
+def _model_scan_sql(
+    where: str, *, dims: Sequence[str], include_cache: bool, include_marked: bool
+) -> str:
+    """The summary grouped by `dims`, `model` among them, one row per model an op called
+    (`MODEL_ENTRY_SQL`): `cost_usd`, `tokens` and `embed_tokens` are that model's own;
+    `ops`, `errors` and latency are of the ops that called it, so an op of two models
+    counts in both rows. `primary_ops` and `primary_errors` count each op once, under its
+    first entry, the costliest; the cache columns count each op's hits there too."""
+    inner_dims = ", ".join("toDate(ts) AS day" if d == "day" else d for d in dims if d != "model")
+    outer_dims = ", ".join("tupleElement(e, 'model') AS model" if d == "model" else d for d in dims)
+    selected = (
+        f"{outer_dims}, "
+        "sum(tupleElement(e, 'cost')) AS cost_usd, "
+        "sumIf(tupleElement(e, 'input') + tupleElement(e, 'cache_read') "
+        "+ tupleElement(e, 'cache_write') + tupleElement(e, 'output'), "
+        "tupleElement(e, 'kind') = 'llm') AS tokens, "
+        "sumIf(tupleElement(e, 'input'), tupleElement(e, 'kind') = 'embedding') "
+        "+ sumIf(toUInt64(embedding_tokens), legacy) AS embed_tokens, "
+        "count() AS ops, "
+        "countIf(mirror_marked = 0 AND success = false) AS errors, "
+        "quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q, "
+        "countIf(idx = 1) AS primary_ops, "
+        "countIf(idx = 1 AND mirror_marked = 0 AND success = false) AS primary_errors"
+        + (", " + _cache_select("mirror_marked = 0 AND idx = 1") if include_cache else "")
+    )
+    return f"""
+        SELECT {selected}
+        FROM (
+            SELECT {inner_dims + ", " if inner_dims else ""}latency_ms, success, mirror_marked,
+                   embedding_tokens, empty(cost_by_model) AS legacy,
+                   {MODEL_ENTRY_SQL} AS entries{", args" if include_cache else ""}
+            FROM {ALL_EVENTS}
+            WHERE org = {{org:String}}
+              AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+              {"" if include_marked else "AND mirror_marked = 0"}
+              {where}
+        )
+        ARRAY JOIN entries AS e, arrayEnumerate(entries) AS idx
+        GROUP BY {", ".join(dims)}
+        HAVING ops > 0
+        ORDER BY ops DESC
+        LIMIT {SUMMARY_LIMIT}
+    """
 
 
 # The rollup's marks: one sentinel row per month (every key '' and day = the

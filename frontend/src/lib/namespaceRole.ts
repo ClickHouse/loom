@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 import { adminEverywhere, rolePerRow, rowRole, wieldedRoles } from "./role";
-import { isPersonalCollection, repoRoleWord } from "./namespace";
+import { repoRoleWord } from "./namespace";
 
 /**
  * The caller's role on one namespace — what the role chip next to ScopeBadge shows and
@@ -147,26 +147,4 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
     loading: needsFetch && !!org && !answered,
     rows,
   };
-}
-
-/** Whether the caller may write the namespace's guide: a known writer or admin, never a
- *  personal collection; an unknown role reads. */
-export function canEditGuide(role: NamespaceRole | null, namespace: string): boolean {
-  return (role === "writer" || role === "admin") && !isPersonalCollection(namespace);
-}
-
-/** Why the caller cannot write each namespace, for controls that send a write to documents
- *  of several (a group confirm): `needsRole("writer", …)` for a known viewer, else null, so
- *  an unknown role never locks a control. `name` and `isCode` name a repository's trunk by
- *  its label, in its words. */
-export function useWriterReason(): (namespace: string, name?: string, isCode?: boolean) => string | null {
-  const whoami = useStore((s) => s.whoami);
-  const { rows } = useNamespaceRoleRead(undefined);
-  return useCallback(
-    (namespace: string, name = namespace, isCode = false) => {
-      const role = roleOnNamespace(whoami, rows, namespace);
-      return canWrite(role) ? null : needsRole("writer", name, whoami, role, isCode);
-    },
-    [whoami, rows],
-  );
 }

@@ -34,7 +34,8 @@ import {
   withdrawWords,
 } from "../lib/namespace";
 import { RANK } from "../lib/canCall";
-import { canEditGuide, roleOnNamespace } from "../lib/namespaceRole";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { canEditGuide } from "../lib/namespaceUpdate";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
 import { InvitationCard } from "./InvitationCard";

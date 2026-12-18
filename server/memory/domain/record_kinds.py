@@ -59,6 +59,9 @@ KINDS_MIGRATION: Final = 257
 
 # Each reason by its tag value; any other value reads `other`.
 _REASONS: Final[Mapping[str, SetAsideReason]] = {r: r for r in get_args(SetAsideReason)}
+# The `set-aside:` tag of each reason, which a row the server set aside holds: what a read
+# finds a set-aside decision by through the tags' bloom filter index.
+SET_ASIDE_TAGS: Final = tuple(f"{SET_ASIDE}{r}" for r in _REASONS)
 # The words a set-aside label prints for each reason; `other` prints the note's first
 # words instead (`served_label.set_aside_words`). A premise set aside or revised may still
 # be right, so `premise` says it changed, not that it no longer holds.

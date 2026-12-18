@@ -144,7 +144,11 @@ def _row_scopes(row: Mapping[str, Any]) -> tuple[str, str, str]:
 def fence_slots(rows: Sequence[Mapping[str, Any]]) -> list[leases.SlotGroup]:
     """A publication's refusal fence: one stripe of each scope its rows are in, any free
     one, while no deletion holds the scope's gate. Its row count does not matter: a
-    deletion takes every stripe of its scope, so any one excludes it."""
+    deletion takes every stripe of its scope, so any one excludes it. ClickHouse-only:
+    under Postgres the erasure's refusal step drains no fence, so a send that takes one
+    raises here, before any lock or insert."""
+    if pg.enabled():
+        raise RuntimeError("under Postgres no send takes a refusal fence")
     scopes = {scope for row in rows for scope in _row_scopes(row)}
     return [_group(scope) for scope in sorted(scopes)]
 
@@ -205,7 +209,7 @@ async def _refuse_unchecked_publication(
     otherwise refuse."""
     from server.memory.domain import suite_gate
     from server.memory.store import suite_gate as suite_reads
-    from server.memory.store.shared import writer_head
+    from server.memory.store.shared import fetch_shared
 
     # The hash the publication permit binds and a runner records results under.
     sha = sha256_value(source.value)
@@ -218,7 +222,7 @@ async def _refuse_unchecked_publication(
     else:
         if check is None:
             return
-    shared = await writer_head(pair[0], pair[1], target_key, ch=ch)
+    shared = await fetch_shared(pair[0], pair[1], target_key, strong=True, ch=ch)
     if (
         shared is not None
         and shared["tombstoned_at"] is None
@@ -1714,8 +1718,9 @@ async def publication(
     one no memory delivery publishes) takes no fence either: it commits a content delivery
     row before its checked transaction, sends under that row's lease, and deletes the row
     as the transaction's last statement (`content_deliveries.sending`); an erasure waits
-    until the row is gone. Every other sender, and every sender under ClickHouse alone,
-    holds the fence through its send. The three modes share the one body below."""
+    until the row is gone. Any other send raises under Postgres (`fence_slots`). Under
+    ClickHouse alone every sender holds the fence through its send. The three modes share
+    the one body below."""
     if delivered and content:
         raise ValueError("a send is a delivery's or a content send, not both")
     unfenced = delivered and pg.enabled()

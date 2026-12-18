@@ -232,6 +232,24 @@ describe("ErasuresPanel", () => {
     );
   });
 
+  it("offers a delegated admin token the export of a namespace only where it acts as admin", async () => {
+    // The gate caps a delegated token's admin claim at its creator's grant: writer on ns1.
+    const delegated: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles: ["ADMIN"], delegated: true };
+    const mine = (token_role: "admin" | "writer") => [
+      { namespace: "ns1", role: "admin", status: "active", token_role },
+    ];
+    useStore.setState({ whoami: delegated, myNamespaces: mine("writer") as never });
+    render(<ErasuresPanel />);
+    expect(await screen.findByText("No erasures yet")).toBeInTheDocument();
+    const exp = screen.getByRole("button", { name: "Export data" });
+    expect(exp).toHaveAttribute("aria-disabled", "true");
+    expect(exp).toHaveAccessibleDescription(
+      "Needs admin on ns1. This token acts as writer there: its own role, and any grant it acts within there, limit it.",
+    );
+    act(() => useStore.setState({ myNamespaces: mine("admin") as never }));
+    expect(screen.getByRole("button", { name: "Export data" })).not.toHaveAttribute("aria-disabled");
+  });
+
   it("opens the page that previews a person's words in place of the table, and back", async () => {
     signIn(["writer"], "admin");
     render(<ErasuresPanel />);
@@ -821,11 +839,7 @@ describe("ErasuresPanel", () => {
   it.each([
     ["none left", USER_ROW, userStatus({ memories_written_left: [] })],
     ["an answer without the count", USER_ROW, userStatus()],
-    [
-      "another scope",
-      ROW,
-      userStatus({ scope_type: "namespace", scope_value: "ns1", memories_written_left: null }),
-    ],
+    ["another scope", ROW, userStatus({ scope_type: "namespace", scope_value: "ns1", memories_written_left: null })],
   ])("shows no Not erased row for %s", async (_case, row, status) => {
     const dialog = await openDetails(row, status);
     expect(within(dialog).queryByText("Not erased")).toBeNull();
