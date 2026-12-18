@@ -5,7 +5,8 @@ owed; a job read again before any write, and one erased or taken since the due r
 alone; a claim read back before the call, and a lost one left alone; a hold leaving the
 job owed with no attempt spent until it ends; an error backing off from the failure until
 the attempts run out, a pass cut mid-call included; one job's error never stopping
-another; one cost event per job run; stale jobs ended, unless erased or moved on since
+another; at most the pass's concurrency of calls at once; a pass bound inside the job
+lease; one cost event per job run; stale jobs ended, unless erased or moved on since
 their read."""
 
 from __future__ import annotations

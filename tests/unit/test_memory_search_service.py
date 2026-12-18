@@ -19,7 +19,7 @@ from server.settings import settings
 
 
 @pytest.fixture(autouse=True)
-def _key_axis_pinned(monkeypatch: pytest.MonkeyPatch):
+def _key_axis_and_codes_pinned(monkeypatch: pytest.MonkeyPatch):
     """The deployment default is "auto", which probes
     the namespace's key reuse through the client before the fact leg runs;
     these shape tests stub one statement, so they pin the axis off unless a

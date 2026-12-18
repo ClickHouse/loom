@@ -1065,7 +1065,6 @@ def test_call_names_the_fields_the_server_did_not_apply_on_stderr(wire, capsys) 
     assert refused.out == "" and refused.err == (
         "loom call: not applied by this server: lines; try again after the upgrade\n"
     )
-    assert "not applied by the server" not in refused.err
 
 
 def test_notes_lists_ignored_fields_then_degraded_entries() -> None:
