@@ -92,9 +92,8 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
-    # The most input tokens one online answer judge call sends: its prompt, the
-    # criterion's rubric, the question, the answer and the cited excerpts. A longer input
-    # is not judged, never cut. Part of the judge's fingerprint.
+    # The online answer judge's input token budget, which its fingerprint names
+    # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
         default=32_000, ge=1_000, le=200_000
     )
@@ -5090,9 +5089,8 @@ class ModelSettings(BaseModel):
     # different model from the ones answering: a same-model judge measures
     # agreement, not quality.
     retrieval_judge_model: str = "gpt-6.1-sol"
-    # The online answer judge, which grades a finished assistant answer one criterion at
-    # a time. "" = no judge. Use another model family than the one answering: a
-    # same-family judge measures agreement, not quality. Part of the judge's fingerprint.
+    # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
+    # family other than the answering model's: a same-family judge measures agreement.
     answer_judge_model: Annotated[str, LIVE] = ""
 
     @model_validator(mode="after")

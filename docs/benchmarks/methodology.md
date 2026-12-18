@@ -100,23 +100,25 @@ PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --check   # the default
 PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --write   # after an intended change
 ```
 
-The registry reads named inputs, each a module-level object of the harness or, written
-`package.module:name`, of another module, so a harness keeps them where it can find them:
+The registry reads named inputs, each a module-level object or a method
+(`Class.method`) of the harness or, written `package.module:name`, of another module, so a
+harness keeps them where it can find them:
 
 - prompt text in module constants or files, and a rubric file's bytes as the judge reads
   them (the formatter skips `bench/rubrics/` and the online judge's Markdown);
 - budgets in int module constants;
 - the other constants its functions read, such as a label set or a reply pattern, as JSON
-  values or compiled regexes. The test fails when a registered function reads a non-text
-  module constant its entry does not name;
+  values, sets or compiled regexes. The test fails when a registered function reads a
+  non-text module constant its entry does not name;
 - the pinned judge model in a literal constant. An environment override such as
   `BENCH_JUDGE_MODEL` changes the run's model, never the pin. A judge whose model is
   chosen per run pins none, and its run's fingerprint adds the model it ran.
 
 The same test scans every module under `bench/`, subpackages included, for a module-level
-name like a judge's or a `--judge` / `--judge-model` option. Each one it finds is registered or listed in
-`NOT_A_JUDGE` with the reason it has no judge of its own, so a new judge cannot go
-unpinned.
+name like a judge's or a `--judge` / `--judge-model` option. Each module it finds is
+registered or listed in `NOT_A_JUDGE` with the reason it has no judge of its own. In a
+module an entry only reads a helper from, each such name must be named by an entry or
+listed in `NOT_A_JUDGE` as `package.module:name`, so a new judge cannot go unpinned.
 
 ## Metrics
 

@@ -84,7 +84,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_BUDGET_SHARE` | `float` | `0.5` |  | The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need. |
 | `LOOM_ASSISTANT_CONCURRENT_ANSWERS` | `int` | `2` |  | Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
-| `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The most input tokens one online answer judge call sends: its prompt, the criterion's rubric, the question, the answer and the cited excerpts. A longer input is not judged, never cut. Part of the judge's fingerprint. |
+| `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 
 ## Auth
 
@@ -1860,7 +1860,7 @@ Models: which model does each job.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_RETRIEVAL_JUDGE_MODEL` | `str` | `'gpt-6.1-sol'` |  | The sampled retrieval judge (retrieval_judge_sample_rate). Deliberately a different model from the ones answering: a same-model judge measures agreement, not quality. |
-| `LOOM_ANSWER_JUDGE_MODEL` | `str` | `''` | live | The online answer judge, which grades a finished assistant answer one criterion at a time. "" = no judge. Use another model family than the one answering: a same-family judge measures agreement, not quality. Part of the judge's fingerprint. |
+| `LOOM_ANSWER_JUDGE_MODEL` | `str` | `''` | live | The online answer judge's model, which its fingerprint names; "" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement. |
 
 ## Namespace
 

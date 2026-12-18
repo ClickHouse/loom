@@ -21,6 +21,7 @@ import pytest
 
 from bench import judge_configs as jc
 from bench import locomo_qa, longmemeval
+from bench.design_rationale import llm as design_llm
 from server.observability.judge_trust import text_digest
 
 BENCH = jc.ROOT / "bench"
@@ -44,17 +45,18 @@ def _module_path(module: str) -> Path:
     return jc.ROOT.joinpath(*module.split(".")).with_suffix(".py")
 
 
-def _names_a_judge(path: Path) -> bool:
-    """The module binds a module-level name like a judge's, or takes a judge option."""
+def _judge_symbols(path: Path) -> set[str]:
+    """The module-level names like a judge's that the module binds, and `--judge` when it
+    takes a judge option."""
     source = path.read_text(encoding="utf-8")
-    if JUDGE_OPTION.search(source):
-        return True
     table = symtable.symtable(source, str(path), "exec")
-    return any(
-        JUDGE_NAME.search(s.get_name())
+    found = {
+        s.get_name()
         for s in table.get_symbols()
-        if s.is_assigned() or s.is_imported() or s.is_namespace()
-    )
+        if (s.is_assigned() or s.is_imported() or s.is_namespace())
+        and JUDGE_NAME.search(s.get_name())
+    }
+    return found | {"--judge"} if JUDGE_OPTION.search(source) else found
 
 
 def test_the_pinned_file_is_current() -> None:
@@ -68,16 +70,33 @@ def test_the_pinned_file_is_current() -> None:
 
 
 def test_every_module_that_names_a_judge_is_classified() -> None:
-    found = {module for module, path in _bench_modules() if _names_a_judge(path)}
+    found = {module: s for module, path in _bench_modules() if (s := _judge_symbols(path))}
     assert "bench.design_rationale.run" in found  # the scan reaches subpackages
-    registered = set().union(*(spec.modules() for spec in jc.REGISTRY.values()))
+    registered = {spec.module for spec in jc.REGISTRY.values()}
     assert not registered & set(jc.NOT_A_JUDGE)
-    assert sorted(found - registered - set(jc.NOT_A_JUDGE)) == [], (
-        "a bench module names a judge: add its JudgeSpec to REGISTRY, or its reason to "
-        "NOT_A_JUDGE, in bench/judge_configs.py"
+    # In a module no entry is for, such as one an entry reads a helper from, each name
+    # counts only when an entry names it or NOT_A_JUDGE gives its reason.
+    cleared = set(jc.NOT_A_JUDGE) | {
+        f"{module}:{path.partition('.')[0]}"
+        for spec in jc.REGISTRY.values()
+        for module, path in spec.objects()
+    }
+    unclassified = [
+        f"{module}:{name}"
+        for module, names in sorted(found.items())
+        if module not in registered and module not in jc.NOT_A_JUDGE
+        for name in sorted(names)
+        if f"{module}:{name}" not in cleared
+    ]
+    assert unclassified == [], (
+        "a bench module names a judge: add its JudgeSpec to REGISTRY, name it in an entry, "
+        "or give its reason in NOT_A_JUDGE, in bench/judge_configs.py"
     )
-    for module in sorted(registered | set(jc.NOT_A_JUDGE)):
-        assert _module_path(module).is_file(), module
+    every_module = set().union(*(spec.modules() for spec in jc.REGISTRY.values()))
+    for key in sorted(every_module | set(jc.NOT_A_JUDGE)):
+        module, _, name = key.partition(":")
+        assert _module_path(module).is_file(), key
+        assert not name or name in found.get(module, ()), f"{key}: the scan finds no {name}"
     assert all(jc.NOT_A_JUDGE.values())
     assert jc.ONLINE_JUDGE not in jc.REGISTRY
 
@@ -93,7 +112,9 @@ def test_the_scan_sees_each_way_a_module_names_a_judge(tmp_path: Path) -> None:
     }
     for name, source in cases.items():
         (tmp_path / name).write_text(source)
-    assert {n for n in cases if _names_a_judge(tmp_path / n)} == set(cases) - {"unrelated.py"}
+    assert {n for n in cases if _judge_symbols(tmp_path / n)} == set(cases) - {"unrelated.py"}
+    assert _judge_symbols(tmp_path / "option.py") == {"--judge"}
+    assert _judge_symbols(tmp_path / "fallback.py") == {"JUDGED"}
 
 
 def _constants() -> list[tuple[str, str]]:
@@ -109,10 +130,12 @@ def _changed(value: Any) -> Any:
         return re.compile(value.pattern + "x", value.flags)
     if isinstance(value, str):
         return value + " x"
-    if isinstance(value, int):
+    if isinstance(value, int | float):
         return value + 1
     if isinstance(value, dict):
         return {**value, "x": "x"}
+    if isinstance(value, set | frozenset):
+        return type(value)({*value, "x"})
     return [*value, "x"]
 
 
@@ -141,14 +164,14 @@ def _globals_read(fn: Callable[..., Any]) -> set[str]:
 def test_every_non_text_constant_a_judge_reads_is_named() -> None:
     unnamed = []
     for name, spec in sorted(jc.REGISTRY.items()):
-        named = {(m.__name__, a) for m, a in (jc.resolve(spec, n) for n in spec.names())}
+        named = {(module, path.partition(".")[0]) for module, path in spec.objects()}
         for ref in (*spec.prompt_functions, *spec.scoring):
-            module, attr = jc.resolve(spec, ref)
-            fn = getattr(module, attr)
+            owner, attr = jc.resolve(spec, ref)
+            fn = getattr(owner, attr)
             for read in sorted(_globals_read(fn)):
                 value = fn.__globals__.get(read)
-                if isinstance(value, NON_TEXT_CONSTANT) and (module.__name__, read) not in named:
-                    unnamed.append(f"{name}: {module.__name__}.{attr} reads {read}")
+                if isinstance(value, NON_TEXT_CONSTANT) and (fn.__module__, read) not in named:
+                    unnamed.append(f"{name}: {fn.__module__}.{fn.__qualname__} reads {read}")
     assert not unnamed, (
         "a judge function reads a constant its JudgeSpec does not name: add it to the "
         "spec's budgets or constants in bench/judge_configs.py\n" + "\n".join(unnamed)
@@ -228,7 +251,7 @@ def test_a_rubric_byte_moves_the_fingerprint(
         assert jc.fingerprint_of(name) != before
 
 
-@pytest.mark.parametrize("name", jc.names())
+@pytest.mark.parametrize("name", jc.judge_names())
 def test_a_run_model_replaces_the_pinned_one(name: str) -> None:
     pinned = jc.config_of(name)
     run = jc.config_of(name, models=("other-model",))
@@ -248,7 +271,7 @@ def test_unknown_judges_and_misnamed_inputs_are_refused(monkeypatch: pytest.Monk
         jc.config_of("longmemeval")
     not_data = dataclasses.replace(spec, constants=("_llm_judge",))
     monkeypatch.setitem(jc.REGISTRY, "longmemeval", not_data)
-    with pytest.raises(ValueError, match="neither a JSON value nor a regex"):
+    with pytest.raises(ValueError, match="not a JSON value, a set or a regex"):
         jc.config_of("longmemeval")
     bad_budget = dataclasses.replace(spec, budgets=(("attempts", "_OFFICIAL_JUDGE_MODEL"),))
     monkeypatch.setitem(jc.REGISTRY, "longmemeval", bad_budget)
@@ -260,17 +283,35 @@ def test_unknown_judges_and_misnamed_inputs_are_refused(monkeypatch: pytest.Monk
         jc.config_of("longmemeval")
 
 
-def test_a_name_may_carry_its_module(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_name_may_carry_its_module_and_class(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = jc.JudgeSpec(
         "bench.longmemeval",
         prompts=("bench.locomo_qa:_JUDGE_TEMPLATE",),
-        scoring=("_llm_judge",),
+        scoring=("_llm_judge", "bench.design_rationale.llm:Model.__call__"),
     )
-    assert spec.modules() == {"bench.longmemeval", "bench.locomo_qa"}
+    assert spec.modules() == {"bench.longmemeval", "bench.locomo_qa", "bench.design_rationale.llm"}
     monkeypatch.setitem(jc.REGISTRY, "longmemeval", spec)
     config = jc.config_of("longmemeval")
     assert config.prompt_sha256 == text_digest(locomo_qa._JUDGE_TEMPLATE, jc.logic_digest())
-    assert config.scoring_sha256 == text_digest(jc.logic_digest(longmemeval._llm_judge))
+    assert config.scoring_sha256 == text_digest(
+        jc.logic_digest(longmemeval._llm_judge, design_llm.Model.__call__)
+    )
+    no_class = dataclasses.replace(spec, scoring=("bench.design_rationale.llm:Nope.__call__",))
+    monkeypatch.setitem(jc.REGISTRY, "longmemeval", no_class)
+    with pytest.raises(ValueError, match="Nope is not a class"):
+        jc.config_of("longmemeval")
+
+
+def test_a_set_constant_counts_by_its_members(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A set is digested as its members in sorted order, so the hash seed never moves it."""
+    module, attr = jc.resolve(jc.REGISTRY["supersession_audit"], "LABELS")
+    labels = getattr(module, attr)
+    monkeypatch.setattr(module, attr, tuple(sorted(labels, key=repr)))
+    in_order = jc.fingerprint_of("supersession_audit")
+    monkeypatch.setattr(module, attr, frozenset(labels))
+    assert jc.fingerprint_of("supersession_audit") == in_order
+    monkeypatch.setattr(module, attr, frozenset(labels[1:]))
+    assert jc.fingerprint_of("supersession_audit") != in_order
 
 
 def test_check_and_write(

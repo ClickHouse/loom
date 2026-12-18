@@ -97,11 +97,11 @@ def test_the_max_input_bounds() -> None:
 def test_each_criterion_has_its_rubric_section() -> None:
     files = aj.judge_files()
     assert set(files.rubrics) == set(aj.CRITERIA)
-    assert files.prompt == aj.PROMPT_PATH.read_text(encoding="utf-8")
+    assert files.prompt == aj.PROMPT_PATH.read_text(encoding="utf-8").rstrip()
     for criterion in aj.CRITERIA:
         system = files.system_for(criterion)
-        assert system.startswith(files.prompt)
-        assert system.endswith(files.rubrics[criterion])
+        assert system == files.prompt + "\n\n" + files.rubrics[criterion]
+        assert "\n\n\n" not in system  # one blank line between the two, never two
         assert files.rubrics[criterion].startswith(f"## {criterion}\n")
         others = set(aj.CRITERIA) - {criterion}
         assert not any(f"## {other}" in system for other in others)
@@ -178,6 +178,16 @@ def test_the_reply_rule_moves_the_fingerprint(
     assert judge_configs.fingerprint_of(judge_configs.ONLINE_JUDGE) != _pinned_online()
 
 
+def test_the_break_before_the_rubric_moves_the_fingerprint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = aj.fingerprint_in_force()
+    monkeypatch.setattr(aj, "_SECTION_BREAK", "\n\n\n")
+    _clear()
+    assert aj.judge_files().system_for("supported").count("\n\n\n") == 1
+    assert aj.fingerprint_in_force() != before
+
+
 def test_a_label_rule_moves_the_fingerprint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -209,6 +219,7 @@ def test_reformatting_the_json_keeps_the_fingerprint(
         {"excerpts": True},
         {"excerpt_chars": "600"},
         {"version": 2},
+        {"version": True},
         {"asker": "a@example.com"},
     ],
 )
@@ -245,6 +256,11 @@ def _broken_tables() -> Iterator[tuple[str, dict[str, Any]]]:
         base | {"rules": [{"when": {"conclusion_first": "no"}, "label": "wrong"}, *rules]},
     )
     yield "verdict", base | {"rules": [{"when": {"supported": "maybe"}, "label": "wrong"}, *rules]}
+    yield (
+        "list verdict",
+        base | {"rules": [{"when": {"supported": ["no"]}, "label": "wrong"}, *rules]},
+    )
+    yield "version", base | {"version": True}
 
 
 @pytest.mark.parametrize(("why", "table"), list(_broken_tables()), ids=lambda x: str(x)[:24])

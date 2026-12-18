@@ -12,7 +12,6 @@ import it.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,9 +53,9 @@ def text_digest(*parts: str) -> str:
 
 
 def json_digest(value: Any) -> str:
-    """`text_digest` of the value's canonical JSON, so a formatter that rewrites a JSON
-    file's layout never changes it."""
-    return text_digest(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+    """The SHA-256, hex, of the value's canonical JSON (`sha256_value`), so a formatter
+    that rewrites a JSON file's layout never changes it."""
+    return sha256_value(value)
 
 
 def fingerprint(config: JudgeConfig) -> str:

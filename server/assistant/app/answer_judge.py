@@ -5,7 +5,7 @@ asked and to which model answered. Every text, bound and rule a judge call uses 
 package data beside this module, so the fingerprint over those files, the judge's model
 and its two budgets names the judge exactly:
 
-- `answer_judge_prompt.md`: the system prompt, sent verbatim;
+- `answer_judge_prompt.md`: the system prompt, sent verbatim, then a blank line;
 - `answer_judge_rubric.md`: one `## <criterion>` section per criterion, sent after the
   prompt in that criterion's call;
 - `answer_judge_user.json`: the user message's template, the excerpt format and the
@@ -52,6 +52,8 @@ LABELS: Final = ("correct", "partly_correct", "wrong", "unknown")
 
 _VERSION = 1
 _HEADING = re.compile(r"^## (\S+)[ \t]*$", re.MULTILINE)
+# What stands between the prompt and a rubric section: one blank line.
+_SECTION_BREAK = "\n\n"
 # The user file's keys, and the fields each of its two templates fills.
 _USER_KEYS = frozenset(
     {"version", "template", "excerpt", "separator", "question_chars", "excerpts", "excerpt_chars"}
@@ -63,13 +65,13 @@ _SCORING_KEYS = frozenset({"version", "scored", "reported", "reply", "rules"})
 
 @dataclass(frozen=True, slots=True)
 class JudgeFiles:
-    prompt: str  # answer_judge_prompt.md, verbatim
+    prompt: str  # answer_judge_prompt.md, without its trailing newline
     rubrics: Mapping[str, str]  # criterion -> its section of the rubric, heading included
 
     def system_for(self, criterion: str) -> str:
         """The system text of one criterion's call: the prompt, a blank line, that
         criterion's rubric section. KeyError for a name outside CRITERIA."""
-        return self.prompt + "\n\n" + self.rubrics[criterion]
+        return self.prompt + _SECTION_BREAK + self.rubrics[criterion]
 
 
 @functools.cache
@@ -87,7 +89,7 @@ def judge_files() -> JudgeFiles:
     rubrics = {
         m.group(1): rubric[m.start() : end].strip() for m, end in zip(heads, ends, strict=True)
     }
-    return JudgeFiles(PROMPT_PATH.read_text(encoding="utf-8"), rubrics)
+    return JudgeFiles(PROMPT_PATH.read_text(encoding="utf-8").rstrip(), rubrics)
 
 
 def _load(path: Path, keys: frozenset[str]) -> dict[str, Any]:
@@ -95,7 +97,7 @@ def _load(path: Path, keys: frozenset[str]) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != keys:
         got = sorted(value) if isinstance(value, dict) else type(value).__name__
         raise ValueError(f"{path.name}: keys {got}, expected {sorted(keys)}")
-    if value["version"] != _VERSION:
+    if type(value["version"]) is not int or value["version"] != _VERSION:  # a bool is not 1
         raise ValueError(f"{path.name}: version {value['version']!r}, expected {_VERSION}")
     return value
 
@@ -160,7 +162,7 @@ def scoring_table() -> Mapping[str, Any]:
             or set(rule) != {"when", "label"}
             or not isinstance(when := rule["when"], dict)
             or not set(when) <= set(scored)
-            or not set(when.values()) <= set(VERDICTS)
+            or not all(isinstance(v, str) and v in VERDICTS for v in when.values())
             or rule["label"] not in LABELS
         ):
             raise ValueError(f"{SCORING_PATH.name}: rule {rule!r} is not {{when, label}}")
@@ -182,11 +184,12 @@ def scoring_label(criteria: Mapping[str, str], table: Mapping[str, Any] | None =
 
 @functools.cache
 def _digests() -> tuple[str, str, str]:
-    """(prompt, rubric, scoring) digests of the package data, checked first. The user
-    template is folded into the prompt's: it is the rest of the text each call sends."""
+    """(prompt, rubric, scoring) digests of the package data, checked first. The break
+    before the rubric section and the user template are folded into the prompt's: they
+    are the rest of the text each call sends."""
     judge_files()
     return (
-        text_digest(file_digest(PROMPT_PATH), json_digest(user_template())),
+        text_digest(file_digest(PROMPT_PATH), _SECTION_BREAK, json_digest(user_template())),
         file_digest(RUBRIC_PATH),
         json_digest(scoring_table()),
     )

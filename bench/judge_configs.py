@@ -32,7 +32,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
-from types import ModuleType
 from typing import Any, Final
 
 from server.assistant.app import answer_judge
@@ -62,9 +61,9 @@ _DESIGN_RATIONALE: Final = "bench.design_rationale"
 
 @dataclass(frozen=True, slots=True)
 class JudgeSpec:
-    """Where a harness keeps its judge's inputs. Each name is a module-level object of
-    `module`, or `package.module:name` for one of another module; `rubric_files` are
-    repo-relative paths."""
+    """Where a harness keeps its judge's inputs. Each name is an object of `module`, or
+    `package.module:name` for one of another module, where `name` is a module-level name
+    or `Class.method`; `rubric_files` are repo-relative paths."""
 
     module: str  # "bench.locomo_qa"
     models: tuple[str, ...] = ()  # str constants holding the pinned models, in tier order
@@ -73,7 +72,7 @@ class JudgeSpec:
     rubric_files: tuple[str, ...] = ()  # repo-relative files the judge reads
     budgets: tuple[tuple[str, str], ...] = ()  # (budget name, int constant)
     scoring: tuple[str, ...] = ()  # functions that send the request and read the reply
-    constants: tuple[str, ...] = ()  # other constants they read: JSON values or regexes
+    constants: tuple[str, ...] = ()  # other constants they read: JSON values, sets, regexes
 
     def names(self) -> tuple[str, ...]:
         """Every object the spec names."""
@@ -87,9 +86,18 @@ class JudgeSpec:
             *self.constants,
         )
 
+    def qualified(self, name: str) -> tuple[str, str]:
+        """The module one of the spec's names lives in, and its path there."""
+        module, _, path = name.rpartition(":")
+        return module or self.module, path
+
+    def objects(self) -> set[tuple[str, str]]:
+        """Every (module, path) the spec names."""
+        return {self.qualified(n) for n in self.names()}
+
     def modules(self) -> set[str]:
         """Every module the spec reads."""
-        return {self.module, *(n.rpartition(":")[0] for n in self.names() if ":" in n)}
+        return {self.module, *(module for module, _ in self.objects())}
 
 
 # A harness whose judge model is chosen per run pins no model: its run's fingerprint is
@@ -120,7 +128,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         "bench.code_intel_qa",
         models=("_JUDGE_MODEL",),
         prompts=("_JUDGE_SYSTEM",),
-        scoring=("judge_answers", "parse_verdict"),
+        scoring=("judge_one", "parse_verdict"),
     ),
     "coding_agent_qa": JudgeSpec(
         "bench.coding_agent_qa",
@@ -141,6 +149,8 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         budgets=(("max_output_tokens", "JUDGE_OUT_CAP"),),
         scoring=(
             "judge",
+            f"{_DESIGN_RATIONALE}.llm:Model.__call__",
+            f"{_DESIGN_RATIONALE}.llm:ProviderComplete.__call__",
             _ACHAT,
             f"{_DESIGN_RATIONALE}.llm:parse_json",
             f"{_DESIGN_RATIONALE}.score:readable",
@@ -148,6 +158,8 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             f"{_DESIGN_RATIONALE}.score:_supported",
         ),
         constants=(
+            f"{_DESIGN_RATIONALE}.llm:PROVIDER_TIMEOUT_S",
+            f"{_DESIGN_RATIONALE}.llm:CHARS_PER_TOKEN_WORST",
             f"{_DESIGN_RATIONALE}.score:REQUIRED",
             f"{_DESIGN_RATIONALE}.score:LIST_FIELDS",
             f"{_DESIGN_RATIONALE}.score:GOLD_LIST",
@@ -191,13 +203,13 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
     "msc_dmr": JudgeSpec(
         "bench.msc_dmr",
         prompts=("JUDGE_PROMPT",),
-        scoring=("run_one", "_chat", "parse_verdict"),
+        scoring=("judge_answer", "_chat", "parse_verdict"),
     ),
     "narrativeqa": JudgeSpec(
         "bench.narrativeqa",
         models=("_PINNED_JUDGE_MODEL",),
         prompts=("_JUDGE_PROMPT",),
-        scoring=("answer_question", "bench.memoryagentbench:_read", "parse_grade"),
+        scoring=("judge_prediction", "bench.memoryagentbench:_read", "parse_grade"),
     ),
     "perltqa": JudgeSpec("bench.perltqa", scoring=("_judge",)),
     "route_replay": JudgeSpec(
@@ -210,19 +222,24 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         "bench.supersession_audit",
         models=("DEFAULT_JUDGE",),
         prompts=("JUDGE_SYSTEM",),
-        scoring=("_judge", "parse_label"),
+        scoring=("_judge", "_identical", "parse_label"),
         constants=("LABELS",),
     ),
 }
 
-# Bench modules that name a judge without being one, and why. A module that grades
-# through a registered judge records that judge's fingerprint with its run's model.
+# Bench modules that name a judge without being one, and why; `package.module:name` clears
+# one name of a module an entry reads from. A module that grades through a registered
+# judge records that judge's fingerprint with its run's model.
 NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench._gate": "reads judged labels; calls no model",
     "bench.acceptance.harness": "grades through bench/locomo_qa.py and its pinned judge",
     "bench.conflict_resolver_scenario": "JUDGE holds the expected verdicts; calls no model",
     "bench.design_rationale.__main__": "the design_rationale command line: passes "
     "--judge-model to that judge",
+    "bench.design_rationale.score:judge_stability": "measures the design_rationale judge's "
+    "agreement across orders, repeats and models; calls no model",
+    "bench.design_rationale.score:judge_vs_human": "measures the design_rationale judge "
+    "against human labels; calls no model",
     "bench.docparse.downstream": "judges retrieval hits by the answer's words; calls no model",
     "bench.documents_scale": "judges measured rates against fixed bars; calls no model",
     "bench.judge_calibration": "calibrates the locomo_qa judge through its judge_label and "
@@ -238,7 +255,7 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
 }
 
 
-def names() -> tuple[str, ...]:
+def judge_names() -> tuple[str, ...]:
     """Every registered judge, the online one included."""
     return (*sorted(REGISTRY), ONLINE_JUDGE)
 
@@ -249,18 +266,24 @@ def logic_digest(*functions: Callable[..., Any]) -> str:
     return text_digest(*(logic_tokens(dedent(inspect.getsource(f))) for f in functions))
 
 
-def resolve(spec: JudgeSpec, name: str) -> tuple[ModuleType, str]:
-    """The module and the attribute one of the spec's names points at."""
-    module, _, attr = name.rpartition(":")
-    return importlib.import_module(module or spec.module), attr
+def resolve(spec: JudgeSpec, name: str) -> tuple[Any, str]:
+    """The module or class that holds one of the spec's names, and the attribute there."""
+    module, path = spec.qualified(name)
+    owner: Any = importlib.import_module(module)
+    *classes, attr = path.split(".")
+    for part in classes:
+        owner = getattr(owner, part, None)
+        if not inspect.isclass(owner):
+            raise ValueError(f"{module}.{path}: {part} is not a class")
+    return owner, attr
 
 
 def _value(spec: JudgeSpec, name: str) -> tuple[str, Any]:
-    module, attr = resolve(spec, name)
-    where = f"{module.__name__}.{attr}"
-    if not hasattr(module, attr):
+    owner, attr = resolve(spec, name)
+    where = ".".join(spec.qualified(name))
+    if not hasattr(owner, attr):
         raise ValueError(f"{where}: no such object")
-    return where, getattr(module, attr)
+    return where, getattr(owner, attr)
 
 
 def _constant(spec: JudgeSpec, name: str, kind: type) -> Any:
@@ -281,10 +304,12 @@ def _data_digest(spec: JudgeSpec, name: str) -> str:
     where, value = _value(spec, name)
     if isinstance(value, re.Pattern):
         value = {"pattern": value.pattern, "flags": value.flags}
+    elif isinstance(value, (set, frozenset)):
+        value = sorted(value, key=repr)  # JSON has no set, and a set has no order
     try:
         return json_digest(value)
     except (TypeError, ValueError) as e:
-        raise ValueError(f"{where}: {value!r} is neither a JSON value nor a regex") from e
+        raise ValueError(f"{where}: {value!r} is not a JSON value, a set or a regex") from e
 
 
 def _online_config(models: Sequence[str] | None) -> JudgeConfig:
@@ -303,7 +328,7 @@ def config_of(name: str, *, models: Sequence[str] | None = None) -> JudgeConfig:
         return _online_config(models)
     spec = REGISTRY.get(name)
     if spec is None:
-        raise ValueError(f"no registered judge {name!r}: one of {', '.join(names())}")
+        raise ValueError(f"no registered judge {name!r}: one of {', '.join(judge_names())}")
     pinned = tuple(_constant(spec, n, str) for n in spec.models)
     prompts = [_constant(spec, n, str) for n in spec.prompts]
     prompt_functions = [_function(spec, n) for n in spec.prompt_functions]
@@ -326,7 +351,7 @@ def fingerprint_of(name: str, *, models: Sequence[str] | None = None) -> str:
 def pinned() -> dict[str, Any]:
     """The pinned file's content as this checkout computes it."""
     judges = {}
-    for name in names():
+    for name in judge_names():
         config = config_of(name)
         judges[name] = {"fingerprint": fingerprint(config), "models": list(config.models)}
     return {"version": PINNED_VERSION, "judges": judges}

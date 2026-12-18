@@ -447,9 +447,9 @@ settings:
   # [restart]
   # retrieval_judge_model: "gpt-6.1-sol"
 
-  # The online answer judge, which grades a finished assistant answer one criterion at a
-  # time. "" = no judge. Use another model family than the one answering: a same-family
-  # judge measures agreement, not quality. Part of the judge's fingerprint. [live]
+  # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
+  # family other than the answering model's: a same-family judge measures agreement.
+  # [live]
   # answer_judge_model: ""
 
   # ===== Embedding and LLM providers =====
@@ -1270,9 +1270,8 @@ settings:
   # [restart]
   # assistant_answer_ceiling_usd: 0.1
 
-  # The most input tokens one online answer judge call sends: its prompt, the
-  # criterion's rubric, the question, the answer and the cited excerpts. A longer input
-  # is not judged, never cut. Part of the judge's fingerprint. [live]
+  # The online answer judge's input token budget, which its fingerprint names
+  # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000
 
   # ===== The code plane: ingest, indexes, search, ask, review =====

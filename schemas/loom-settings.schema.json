@@ -61,12 +61,12 @@
           "maximum": 200000,
           "minimum": 1000,
           "type": "integer",
-          "description": "The most input tokens one online answer judge call sends: its prompt, the criterion's rubric, the question, the answer and the cited excerpts. A longer input is not judged, never cut. Part of the judge's fingerprint."
+          "description": "The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`)."
         },
         "answer_judge_model": {
           "default": "",
           "type": "string",
-          "description": "The online answer judge, which grades a finished assistant answer one criterion at a time. \"\" = no judge. Use another model family than the one answering: a same-family judge measures agreement, not quality. Part of the judge's fingerprint."
+          "description": "The online answer judge's model, which its fingerprint names; \"\" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement."
         },
         "anthropic_base_url": {
           "default": "https://api.anthropic.com",
