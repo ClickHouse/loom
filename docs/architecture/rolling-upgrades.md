@@ -9086,12 +9086,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
        where N counts open conflicts (`open_conflicts`). The page opens on the first
        queue with a count above 0 and, where no queue has one, on Duplicates for an admin
        and on Meetings and chat for another role that reads it, unless an earlier queue's
-       count was cut short before it found any. That N-1 still counts the curator's
-       drafted answers (`curator_draft`), which the Learnings tab holds beside the
-       learnings it has no count of: an admin's badge counts them, so it can be higher
-       than the sum of the tab counts by those drafts. It also counts another writer's
-       captured session memory outside the caller's own namespace as a proposal, so the
-       Proposals count and badge can be higher than the Proposals tab lists.
+       count could not be read or was cut short before it found any. That N-1 still
+       counts the curator's drafted answers (`curator_draft`), which the Learnings tab
+       holds beside the learnings it has no count of: an admin's badge counts them, so it
+       can be higher than the sum of the tab counts by those drafts. It also counts
+       another writer's captured session memory outside the caller's own namespace as a
+       proposal, so the Proposals count and badge can be higher than the Proposals tab
+       lists.
 
      A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts`,
      `frontend/src/lib/sharedReads.test.ts` and `tests/unit/test_namespace_worklist.py`

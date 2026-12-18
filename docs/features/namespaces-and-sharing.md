@@ -1045,7 +1045,8 @@ kinds `kinds` names and lists none, as a badge asks: the answer leaves out every
 kind, and no item, entry or served read is read (`served_total` 0). The dashboard's
 Review queue badge and tab counts are one such read. `fresh: true` reads with sequential
 consistency, so a count asked right after a decision includes that decision whichever
-replica answers; the Review queue sends it on the count it reads after a decision.
+replica answers; the dashboard sends it on the first count it reads after a decision
+taken in the Review queue, a draft review or a skill's page.
 
 Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
 entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id

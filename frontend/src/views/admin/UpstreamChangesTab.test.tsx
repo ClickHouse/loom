@@ -379,6 +379,20 @@ describe("the Upstream changes tab", () => {
     expect(window.location.search).not.toContain("upstream=");
   });
 
+  // Fails when a read cut short that found nothing says nothing rests on a change, or,
+  // under one upstream, that it found no changed upstream.
+  it("says when a read was cut short before it found any, for all upstreams and for one", async () => {
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([], { capped: true }));
+    seed("viewer");
+    const all = render(<UpstreamChangesPanel />);
+    expect(await screen.findByText(U.CUT_SHORT)).toBeInTheDocument();
+    expect(screen.queryByText(U.EMPTY)).toBeNull();
+    all.unmount();
+    window.history.replaceState(null, "", "/admin/review_queue?tab=upstream&upstream=assumption%2Fpg");
+    render(<UpstreamChangesPanel />);
+    expect(await screen.findByText(U.CUT_SHORT_ONE)).toBeInTheDocument();
+  });
+
   it("offers one group alone, as at least when the list is capped", async () => {
     vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")], { capped: true }));
     seed("viewer");
