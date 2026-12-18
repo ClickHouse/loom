@@ -9307,19 +9307,22 @@ before.
      both builds. For a tracker op called with a token that default is the caller's own
      org, while HTTP takes the tracker org; both builds already treat `"-"` this way. N-1
      answers a call that leaves out a required `org` 422 `VALIDATION_FAILED` naming `org`
-     and runs nothing. A body with another key that has a word starting `org` (`Org`,
-     `orgId`, `organization`) gets no org filled on N, over HTTP, on a single-user server
-     and over MCP, so an op that requires `org` answers 422 naming it; N-1 fills the
-     default org over MCP and on a single-user server, where such a call runs in that org. While both builds serve, a client that leaves out
-     `org` gets that refusal from an N-1 replica, so a client sends `org`, or `"-"`, which
-     both builds fill, until every replica runs N. The Python SDK, the generated SDKs, the
-     CLI and the dashboard send `org` on every call, so they are not affected. A token of
-     every org (`*`) names its org on both builds, except on an org host. N's refusal of a
-     token in another org names the token's org, or an org host's, after the words
-     `token is for another org`, which N-1's refusal holds alone; a client that
-     matches the refusal reads those words. Nothing is stored, so a rollback needs no step.
-     `tests/unit/test_absent_org_runs_under_target.py` checks N's side; the mixed-version
-     gate does not check this rule.
+     and runs nothing. A body with another key that has a word starting `org` gets no org
+     filled on N, over HTTP, on a single-user server and over MCP, so an op that requires
+     `org` answers `VALIDATION_FAILED` naming it. N-1 fills the default org over MCP and
+     on a single-user server, where such a call runs in that org, except for a write op
+     that names a key close to `org` (`orgg`, `tenant_org`, not `Org`, `orgId` or
+     `organization`), which both builds refuse with `UNKNOWN_ARGUMENT`. While both builds
+     serve, a client that leaves out `org` gets that refusal from an N-1 replica, so a
+     client sends `org`, or `"-"`, which both builds fill, until every replica runs N. The
+     Python SDK, the generated SDKs, the CLI and the dashboard send `org` on every call,
+     so they are not affected. Over HTTP, a call with a token of every org (`*`) names its
+     org on both builds, except on an org host; over MCP both builds fill the sign-up org.
+     N's refusal of a token in another org names the token's org, or an org host's, after
+     the words `token is for another org`, which N-1's refusal holds alone; a client that
+     matches the refusal reads those words. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_absent_org_runs_under_target.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 456. **An MCP call that names no agent is recorded under its connection's agent on N**
      (`POST /mcp`; no migration, no stored form): on a connection that has identity
