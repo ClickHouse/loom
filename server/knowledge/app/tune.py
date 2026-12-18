@@ -14,8 +14,9 @@ document's text through `chunk_document`, an ingested one's stored artifact thro
 `chunk_artifact`. Nothing is written and no text leaves this module. A draft is made by
 one of two rules (version 1), judged on the sample:
 
-- over the limit: a chunk's embedding input is over the embedder's input limit, which
-  that provider refuses: the largest smaller size that brings every input under it;
+- over the limit: a chunk's embedding input is over the embedder's input limit, past
+  which it is embedded cut short: the largest smaller size that brings every input under
+  it;
 - sections cut: the size cuts more than a quarter of the sampled sections into more
   chunks than their structure alone makes, over at least `MIN_SAMPLE_DOCUMENTS`
   documents, and the embedder's limit is known: the smallest larger size, up to four
@@ -352,7 +353,7 @@ async def _chunking(
         why = (
             f"{cur.over_input_limit} of {cur.chunks} sampled chunks have an embedding input "
             f"over {model}'s {limit}-token limit (the largest is {cur.max_input_tokens}), "
-            "which the provider refuses, so a write cut like them fails"
+            "past which a chunk is embedded cut short, so its vector misses its end"
         )
         fits = "every input under the limit"
     elif cur.sections and cur.sections_cut > CUT_SHARE * cur.sections:

@@ -561,7 +561,7 @@ async def _vectors_for(
     vectors: dict[int, list[float]] = {}
     for i in todo:
         try:
-            vectors[i] = await embed_shrinking(embedder, texts[i])
+            vectors[i] = await embed_shrinking(embedder, texts[i], path="code")
             outage.answered()
         except customer.HOLDS:
             raise
@@ -604,7 +604,6 @@ async def _embed_rows(
         return EmbedCall(0, [])
     from server.code.app.index.embed_text import clip_for_embedding
 
-    counter = getattr(embedder, "_count_tokens", None)
     replacements: list[dict[str, Any]] = []
     embedded = 0
     unanswered: list[dict[str, Any]] = []
@@ -621,7 +620,7 @@ async def _embed_rows(
         source = _reuse_source(table, org, ns)
         for start in range(0, len(whole), batch):
             group = whole[start : start + batch]
-            texts = [clip_for_embedding(text_of(r), count_tokens=counter) for r in group]
+            texts = [clip_for_embedding(text_of(r), embedder) for r in group]
             staged = await _group_vectors(
                 repo, org, ns, source, group, texts, embedder, result, calls
             )

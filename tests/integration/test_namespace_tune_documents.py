@@ -5,8 +5,8 @@ ingested through the wire whose job runs in this process with no extractor confi
 knowledge_ingest worker pass runs one, so it fails `format_unavailable` as production fails
 it on a deployment with no extractor for Parquet.
 Tune cuts the documents again in process and reports the cut: every section is cut, and
-no larger size is drafted because the test embedder states no input limit, which
-`skipped` says. The Parquet file is named in `skipped` with no route drafted: as a source to
+since the test embedder states its input limit, the nearest larger size that cuts at most
+the rule's share of sections, with every input under the limit, is drafted. The Parquet file is named in `skipped` with no route drafted: as a source to
 upload again when the server's extractor declares Parquet, else as one no configured
 extractor declares. Decision extraction is said to take no instructions, the same sample
 comes back on a second call, and nothing is written: the document rows and chunks are as
@@ -23,6 +23,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.embedding.fake import FakeNGramEmbedder
+from server.knowledge.app.tune import CUT_SHARE
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -134,14 +136,19 @@ async def test_tune_cuts_the_documents_again_and_writes_nothing(
     cur = sample["current"]
     assert cur["sections"] == 18 and cur["sections_cut"] == 18
     assert cur["chunks"] > 18 and cur["max_chars"] <= cur["size"]
-    # The test embedder states no input limit: nothing over it is counted, and no larger
-    # size is drafted.
-    assert sample["input_token_limit"] is None and cur["over_input_limit"] is None
+    # The test embedder states its input limit: no sampled chunk is over it, and a larger
+    # size that cuts at most the rule's share of sections is drafted.
+    assert sample["input_token_limit"] == FakeNGramEmbedder.max_input_tokens
+    assert cur["over_input_limit"] == 0
     assert again["chunking"] == sample
+    drafts = [p for p in out["proposals"] if p["target"] == "settings.knowledge_chunking"]
+    assert len(drafts) == 1, out["proposals"]
+    after = drafts[0]["preview"]["after"]
+    assert after["size"] > cur["size"] and after["over_input_limit"] == 0
+    assert after["sections_cut"] <= CUT_SHARE * after["sections"]
     targets = {p["target"] for p in out["proposals"]}
-    assert "settings.knowledge_chunking" not in targets
     skipped = out["skipped"]
-    assert any(s.startswith("chunking:") and "input limit is not known" in s for s in skipped)
+    assert not any(s.startswith("chunking:") for s in skipped), skipped
     # The failed source is said, and no route is invented: the server's extractor
     # declares parquet now (the reference extractor does), or none does.
     assert "settings.document_extractors_json" not in targets

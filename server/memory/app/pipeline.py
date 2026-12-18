@@ -20,6 +20,7 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import PreconditionFailedError, caller_text
 from server.core.hashing import hash_text
 from server.core.naming import SENTINEL
+from server.embedding.documents import fit_inputs
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REFUSED,
@@ -921,7 +922,8 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
 
     try:
         # Document vectors, the space the stored rows are in.
-        vectors = await get_embedder().embed_many(wanted)
+        embedder = get_embedder()
+        vectors = await embedder.embed_many(fit_inputs(embedder, wanted, path="memory"))
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)

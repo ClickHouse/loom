@@ -120,7 +120,7 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
         [Unit(r["path"], r["context_text"]) for r in pool],
         size=size,
     )
-    clip = partial(clip_for_embedding, count_tokens=getattr(embedder, "_count_tokens", None))
+    clip = partial(clip_for_embedding, embedder=embedder)
     probes.positives = [(q, clip(text)) for q, text in probes.positives]
     probes.distractors = [(q, clip(text)) for q, text in probes.distractors]
     return probes

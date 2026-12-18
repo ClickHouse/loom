@@ -191,7 +191,8 @@ scip = [
 # Lazy-imported by server/embedding/local.py with an actionable error
 # message when missing.
 local-embedder = [
-  "fastembed>=0.9.1", # the first to allow pillow 13, which fixes critical CVEs in 12.x
+  "fastembed>=0.9.1",   # the first to allow pillow 13, which fixes critical CVEs in 12.x
+  "tokenizers>=0.23.2", # counts an input in the model's own tokens before inference
 ]
 
 [project.scripts]
@@ -276,12 +277,20 @@ exclude = ["tests/"]
 
 # Optional packages imported lazily with a fallback, present in some
 # environments and not others: lemmagen3 comes with `[dev]` and `[lemma]`,
-# fastembed with `[local-embedder]`, and tiktoken is undeclared (the
-# embedders approximate token counts without it). mypy's error for them
-# would differ by environment; their call sites are typed through local
-# Protocols.
+# fastembed and tokenizers with `[local-embedder]`, and tiktoken is
+# undeclared (the embedders approximate token counts without it). mypy's error
+# for them would differ by environment; their call sites are typed through
+# local Protocols.
 [[tool.mypy.overrides]]
-module = ["fastembed", "fastembed.*", "lemmagen3", "tiktoken", "tiktoken.*"]
+module = [
+  "fastembed",
+  "fastembed.*",
+  "lemmagen3",
+  "tiktoken",
+  "tiktoken.*",
+  "tokenizers",
+  "tokenizers.*",
+]
 ignore_missing_imports = true
 
 # chDB (the engine Loom Lite runs in-process, `server/core/chdb.py`) is installed only with

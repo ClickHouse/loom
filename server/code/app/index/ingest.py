@@ -117,7 +117,7 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
 
         for i, text in enumerate(batch):
             try:
-                result.vectors[start + i] = await embed_shrinking(embedder, text)
+                result.vectors[start + i] = await embed_shrinking(embedder, text, path="code")
             except customer.HOLDS:
                 raise
             except Exception as e:  # noqa: BLE001 — a failed chunk becomes a stub, not a failed ingest
@@ -776,8 +776,7 @@ async def _embed_new_chunks(
     if todo:
         from server.code.app.index.embed_text import clip_for_embedding
 
-        counter = getattr(embedder, "_count_tokens", None)
-        clipped = {i: clip_for_embedding(context_texts[i], count_tokens=counter) for i in todo}
+        clipped = {i: clip_for_embedding(context_texts[i], embedder) for i in todo}
         # The round embedded these exact texts already
         hints = getattr(repo, "embed_hints", None) or {}
         for i in todo:

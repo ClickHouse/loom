@@ -3,7 +3,9 @@
 Character trigrams of the lowercased text, each hashed (MD5) into one of
 `dim` buckets, then L2-normalised. The same text gives the same vector in
 every process; texts sharing trigrams score high cosine. It ranks nothing
-like a real model, so production sets `LOOM_EMBEDDING_MODEL`.
+like a real model, so production sets `LOOM_EMBEDDING_MODEL`. It counts and limits
+inputs as a hosted model does (cl100k, 8,191 tokens), so a path that would send a
+provider an input past its limit fails here too.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import hashlib
 import math
 from typing import ClassVar
 
+from server.embedding import _provider
 from server.embedding.normalize import query_text
 from server.llm import customer
 
@@ -25,6 +28,9 @@ class FakeNGramEmbedder:
     # The module that reports this client's usage (usage meter); "": it sends no provider
     # request.
     usage_reporter: ClassVar[str] = ""
+    # Not a setting: the most tokens one input may hold, a hosted model's.
+    max_input_tokens: ClassVar[int] = 8191
+    count_tokens = staticmethod(_provider.count_tokens)
 
     def __init__(self, *, dim: int = 1024) -> None:
         self.dim = dim
@@ -35,7 +41,7 @@ class FakeNGramEmbedder:
         # `embed_many` (the write path) is raw. It checks the call's customer
         # as a metered provider would, so a path that names none fails in tests.
         await customer.require()
-        return self._embed_raw(query_text(text))
+        return self._embed_raw(query_text(_provider.fit_query(self, text)))
 
     def _embed_raw(self, text: str) -> list[float]:
         text = text.lower().strip()
@@ -55,6 +61,8 @@ class FakeNGramEmbedder:
         return vec
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        """One vector per raw text, in input order."""
+        """One vector per raw text, in input order; a text past the limit refuses the call."""
         await customer.require()
+        for text in texts:
+            _provider.check_size(text, self.max_input_tokens, self.model_name)
         return [self._embed_raw(t) for t in texts]

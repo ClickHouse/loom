@@ -26,6 +26,7 @@ from server.core import org_registry
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
+from server.embedding.documents import fit_inputs
 from server.llm import customer
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.import_keys import IMPORT_KEY_MATCH
@@ -540,7 +541,8 @@ async def _rewrite_page(
             with customer.attributed(who):
                 if vecs is not None:
                     texts = [str(chunk[i].get(cfg["text"]) or "") for i in positions]
-                    for i, v in zip(positions, await embedder.embed_many(texts), strict=True):
+                    vectors = await embedder.embed_many(fit_inputs(embedder, texts, path="memory"))
+                    for i, v in zip(positions, vectors, strict=True):
                         vecs[i] = v
                 if kvecs is not None:
                     # A key without axis text (an imported item's digest) is never sent: its
@@ -548,7 +550,9 @@ async def _rewrite_page(
                     key_texts = {i: _key_input(chunk[i]) for i in positions}
                     keyed = [i for i in positions if key_texts[i]]
                     if keyed:
-                        vectors = await embedder.embed_many([key_texts[i] for i in keyed])
+                        vectors = await embedder.embed_many(
+                            fit_inputs(embedder, [key_texts[i] for i in keyed], path="memory")
+                        )
                         for i, v in zip(keyed, vectors, strict=True):
                             kvecs[i] = v
         except customer.GROUP_HOLDS:

@@ -38,6 +38,7 @@ from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
+from server.embedding.documents import fit_inputs
 from server.knowledge.api.models_anchors import ConfirmResultOut, DecisionWarningOut, MarkRef
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
@@ -418,8 +419,11 @@ async def _resolve_blob(
 
 
 async def _embed_inline_batch(embedder: Embedder, contents: list[str]) -> list[list[float]]:
-    """One upstream call for all of a document's chunks."""
-    return await embedder.embed_many(contents) if contents else []
+    """One upstream call for all of a document's chunks, each cut to the embedder's limit
+    (counted): a chunk is sized in characters, not in the embedder's tokens."""
+    if not contents:
+        return []
+    return await embedder.embed_many(fit_inputs(embedder, contents, path="knowledge"))
 
 
 def chunk_contexts(chunks: list[Chunk], title: str, description: str) -> list[str]:

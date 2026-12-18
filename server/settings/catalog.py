@@ -5738,6 +5738,18 @@ def _llm_max_tokens_map(raw: str) -> str:
 LlmMaxTokensMap = AfterValidator(_llm_max_tokens_map)
 
 
+_EMBEDDING_INPUT_LIMIT_MIN = 64  # not a setting: below it a query's head would be the mark
+
+
+def _embedding_input_limit(tokens: int) -> int:
+    if 0 < tokens < _EMBEDDING_INPUT_LIMIT_MIN:
+        raise ValueError(
+            f"embedding_max_input_tokens must be 0 (unknown) or at least "
+            f"{_EMBEDDING_INPUT_LIMIT_MIN}"
+        )
+    return tokens
+
+
 class ProviderSettings(ModelSettings):
     """Embedding and LLM providers.
 
@@ -5765,6 +5777,12 @@ class ProviderSettings(ModelSettings):
     # Send the optional dimensions request parameter to a compatible endpoint.
     # False uses its native output width; responses must still match embedding_dim.
     embedding_send_dimensions: bool = False
+    # Tokens one input to a compatible endpoint may hold, as its model states its context:
+    # 0 = unknown, and no input is checked or cut; otherwise at least 64. Loom counts with
+    # cl100k, so the embedder keeps 0.8 of it.
+    embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = Field(
+        default=0, ge=0
+    )
     # Attempts an embedding call makes on a retryable failure.
     embedding_retry_attempts: Annotated[int, LIVE] = Field(default=3, ge=1)
     # Longest backoff, in seconds, between two attempts of an embedding call.

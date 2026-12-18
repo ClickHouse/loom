@@ -1,23 +1,46 @@
-"""Document embeddings for writes, including single-item and recovery paths."""
+"""Document embeddings for writes, including single-item and recovery paths, and the
+explicit cut of an input that is not a document window to its embedder's limit."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
-from server.clients._retry import is_retryable
-from server.core.errors import ProviderUnavailableError
-from server.embedding._provider import MalformedEmbedding, vector
+from server.core.token_counter import TRUNCATION_MARK, fit_text
+from server.embedding._provider import MalformedEmbedding, looks_too_long, vector
+from server.embedding.embedder import input_token_limit
+from server.observability.metrics import record_embed_input_cut
 
 if TYPE_CHECKING:
     from server.embedding.embedder import Embedder
 
-# Appended to a text cut short for embedding; the stored text keeps its whole content.
-TRUNCATION_MARK = "\n…[truncated for embedding]"
+# Who sends an input that is cut to the embedder's limit rather than refused past it.
+# "knowledge" is a document window, sized in characters rather than the embedder's tokens.
+CutPath = Literal["query", "memory", "code", "tracker", "conversation", "knowledge"]
 
 
-async def document_vectors(embedder: Embedder, texts: list[str]) -> list[list[float]]:
-    """Embed raw document text with one validated vector per input."""
-    values = await embedder.embed_many(texts)
+def fit_inputs(embedder: Embedder, texts: Sequence[str], *, path: CutPath) -> list[str]:
+    """Each text cut to the embedder's limit with TRUNCATION_MARK, one
+    loom.embed.inputs_cut{path} per text cut. An embedder that states no limit leaves
+    them unchanged. Only what is embedded is cut, never what is stored."""
+    limit = input_token_limit(embedder)
+    if limit is None:
+        return list(texts)
+    out: list[str] = []
+    for text in texts:
+        fitted, cut = fit_text(text, embedder, limit)
+        if cut:
+            record_embed_input_cut(path)
+        out.append(fitted)
+    return out
+
+
+async def document_vectors(
+    embedder: Embedder, texts: list[str], *, path: CutPath
+) -> list[list[float]]:
+    """Embed raw document text, each cut to the embedder's limit, with one validated
+    vector per input."""
+    values = await embedder.embed_many(fit_inputs(embedder, texts, path=path))
     if len(values) != len(texts):
         raise MalformedEmbedding(
             f"provider returned {len(values)} document vectors for {len(texts)} inputs"
@@ -25,41 +48,22 @@ async def document_vectors(embedder: Embedder, texts: list[str]) -> list[list[fl
     return [vector(value, embedder.dim) for value in values]
 
 
-async def document_vector(embedder: Embedder, text: str) -> list[float]:
+async def document_vector(embedder: Embedder, text: str, *, path: CutPath) -> list[float]:
     """A single stored document uses the same provider purpose as a batch."""
-    return (await document_vectors(embedder, [text]))[0]
+    return (await document_vectors(embedder, [text], path=path))[0]
 
 
-# httpx's HTTPStatusError carries only "Client error '400 Bad Request' for
-# url ..." — the provider's "maximum context length" body never reaches the
-# message. An embeddings endpoint's 400 is, in practice, a length rejection
-# (the model name and key are fixed per process), so treat it as one: a
-# genuinely different 400 shrinks a few times and then raises unchanged. A
-# refused key is not (Gemini answers one with a 400): it raises at once.
-_TOO_LONG_MARKERS = (
-    "context length",
-    "maximum context",
-    "too large",
-    "tokens",
-    "400 bad request",
-)
-
-
-def looks_too_long(exc: BaseException) -> bool:
-    # A rate limit or an overload is retried, never shrunk: OpenAI's tokens-per-minute
-    # 429 names `type=tokens`, and a shorter text would succeed on the next call.
-    if isinstance(exc, ProviderUnavailableError) or is_retryable(exc):
-        return False
-    msg = str(exc).lower()
-    return any(m in msg for m in _TOO_LONG_MARKERS)
-
-
-async def embed_shrinking(embedder: Any, text: str, *, attempts: int = 5) -> list[float]:
+async def embed_shrinking(
+    embedder: Any, text: str, *, path: CutPath, attempts: int = 5
+) -> list[float]:
     """One stored vector for `text` (`embed_many`: the raw text, as ingest
     stores it; `embed` is the query path and normalises), halving the input on
-    a provider "too long" rejection. Provider-driven on purpose: the local token counter degrades to
+    a provider "too long" rejection, each halving counted as a cut of `path`.
+    Provider-driven on purpose: the local token counter degrades to
     len//4 without tiktoken and undercounts hex-heavy SQL threefold, so only
-    the provider knows the true length. Non-length errors propagate at once."""
+    the provider knows the true length. The first try is the text cut to the
+    embedder's own limit (`fit_inputs`). Non-length errors propagate at once."""
+    text = fit_inputs(embedder, [text], path=path)[0]
     last: BaseException | None = None
     for _ in range(attempts):
         try:
@@ -74,5 +78,6 @@ async def embed_shrinking(embedder: Any, text: str, *, attempts: int = 5) -> lis
                 raise
             last = e
             text = text[: max(256, len(text) // 2)] + TRUNCATION_MARK
+            record_embed_input_cut(path)
     assert last is not None
     raise last

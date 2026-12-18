@@ -707,6 +707,7 @@ async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[fl
     namespace already embedded under the live model keeps its stored vector."""
     from server.core.vectors import codes_state
     from server.embedding import get_embedder
+    from server.embedding.documents import fit_inputs
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = get_embedder()
@@ -716,7 +717,10 @@ async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[fl
         job["org"], job["namespace"], embedder.model_name, embedder.dim, sorted(set(shas))
     )
     missing = sorted({i for i, sha in zip(inputs, shas, strict=True) if sha not in stored})
-    fresh = dict(zip(missing, await embedder.embed_many(missing), strict=True)) if missing else {}
+    # Each cut to the embedder's limit (counted): a chunk is sized in characters, not in
+    # the embedder's tokens. The reuse key stays the whole input.
+    sent = fit_inputs(embedder, missing, path="knowledge")
+    fresh = dict(zip(missing, await embedder.embed_many(sent), strict=True)) if missing else {}
     out = [stored[sha] if sha in stored else fresh[i] for i, sha in zip(inputs, shas, strict=True)]
     return out, len(inputs) - sum(1 for sha in shas if sha not in stored)
 

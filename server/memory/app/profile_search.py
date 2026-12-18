@@ -34,6 +34,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.temporal_sql import served_status_sql
 from server.observability import degradations
@@ -292,7 +293,7 @@ async def _score_unvectored(
         for i in todo
     ]
     try:
-        vecs = await embedder.embed_many(texts)
+        vecs = await embedder.embed_many(fit_inputs(embedder, texts, path="memory"))
     except Exception as e:  # noqa: BLE001 — the word rule still answers
         degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: on-the-fly embed failed: %s", e)

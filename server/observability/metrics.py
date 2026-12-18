@@ -113,6 +113,8 @@ _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
 _budget_backoff_served: Any = None
 _budget_unverified: Any = None
+_embed_inputs_cut: Any = None
+_embed_inputs_refused: Any = None
 
 _initialized = False
 
@@ -172,6 +174,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
+        _init_embed_input_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
         _init_assistant_instruments(meter)
@@ -635,6 +638,23 @@ def _init_cost_instruments(meter: Any) -> None:
     # A zero each, so the first increase after a start moves increase().
     _budget_backoff_served.add(0)
     _budget_unverified.add(0)
+
+
+def _init_embed_input_instruments(meter: Any) -> None:
+    """The embedding input-limit instruments: every input past its embedder's limit is
+    either cut with the truncation mark (by who sent it) or refused (by model), never cut
+    silently."""
+    global _embed_inputs_cut, _embed_inputs_refused
+    _embed_inputs_cut = meter.create_counter(
+        name="loom.embed.inputs_cut",
+        description="Embedding inputs cut to the embedder's limit with a mark, by path",
+        unit="1",
+    )
+    _embed_inputs_refused = meter.create_counter(
+        name="loom.embed.inputs_refused",
+        description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
 
 
 def _init_worker_instruments(meter: Any) -> None:
@@ -1839,6 +1859,30 @@ def record_org_delete(*, waiting: int, stuck: int) -> None:
     if _org_delete_waiting is not None and _org_delete_stuck is not None:
         _org_delete_waiting.set(waiting)
         _org_delete_stuck.set(stuck)
+
+
+@public_only
+def record_embed_input_cut(path: str) -> None:
+    """One embedding input cut to its embedder's limit with the truncation mark. `path`
+    is one of `documents.CutPath`'s names."""
+    if _embed_inputs_cut is None:
+        return
+    try:
+        _embed_inputs_cut.add(1, attributes={"path": path})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_embed_input_refused(model: str) -> None:
+    """One embedding input refused past its embedder's limit. `model` is the embedder's
+    configured name, never a request's, cut at 64 characters."""
+    if _embed_inputs_refused is None:
+        return
+    try:
+        _embed_inputs_refused.add(1, attributes={"model": _short_label(model)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
 
 
 def record_budget_backoff_served() -> None:

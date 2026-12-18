@@ -10,15 +10,17 @@ from typing import Protocol
 
 from server.core.embedding_space import inferred_provider
 from server.core.provider_keys import provider_key
+from server.core.token_counter import TokenCounter
 from server.embedding.alias import PREFIX as ALIAS_PREFIX
 from server.llm import customer, gateway
 from server.settings import settings
 
 
-class Embedder(Protocol):
-    """Contract for any embedding provider."""
+class Embedder(TokenCounter, Protocol):
+    """Contract for any embedding provider: its own token count and input limit
+    (`TokenCounter`), and its vectors. `embed_many` refuses an input past the limit and
+    never cuts one; a caller cuts what it may cut first (`documents.fit_inputs`)."""
 
-    model_name: str
     dim: int
 
     async def embed(self, text: str) -> list[float]:
@@ -216,6 +218,7 @@ def _build(spec: str, provider: str) -> Embedder:
             base_url=settings.embedding_base_url,
             api_key=provider_key("compatible"),
             send_dimensions=settings.embedding_send_dimensions,
+            max_input_tokens=settings.embedding_max_input_tokens or None,
         )
     if provider == "prefix":
         from server.embedding.prefix import PrefixEmbedder
@@ -294,9 +297,9 @@ def effective_embedding_dim() -> int:
 
 
 def input_token_limit(embedder: Embedder) -> int | None:
-    """The most tokens one input to `embedder` may hold, which its provider refuses past;
-    None for a provider that states none Loom checks (local, compatible, fake). A prefix
-    or alias label is its base model's."""
+    """The most tokens one input to `embedder` may hold, by its own count; None when the
+    deployment states none (a compatible endpoint with `embedding_max_input_tokens` 0), or
+    for a test double that has no limit. A prefix or alias label is its base model's."""
     while (base := getattr(embedder, "base", None)) is not None:
         embedder = base
     limit = getattr(embedder, "max_input_tokens", None)

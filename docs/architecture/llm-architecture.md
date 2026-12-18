@@ -96,8 +96,8 @@ process keeps one session whose inference holds every thread the process has.
 
 ### Protocol and paths
 
-The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
-`async embed_many(texts)`.
+The `Embedder` protocol is `model_name`, `dim`, `max_input_tokens`, `count_tokens(text)`,
+`async embed(text)` and `async embed_many(texts)`.
 
 | Path                 | Sends                      | Used by                                                                  |
 | -------------------- | -------------------------- | ------------------------------------------------------------------------ |
@@ -129,6 +129,43 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   `LOOM_CODE_SEARCH_VECTOR_MODELS`. A secondary embedder never falls back to the fake; a
   missing key raises.
 
+### Input limits
+
+Every embedder counts an input's tokens its own way (`count_tokens`) and states the most
+one input may hold (`max_input_tokens`). Nothing past the limit is cut silently:
+
+| Embedder   | Counts with                                        | Limit                                                                                                   |
+| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| local      | the model's own tokenizer, special tokens counted  | pinned per model (`PinnedModel.max_input_tokens`): 512 for `bge-small` and `bge-base`, 256 for `minilm` |
+| openai     | cl100k (tiktoken), else about 4 characters a token | 8191, the stated limit: cl100k is the model's own tokenizer                                             |
+| gemini     | the same                                           | 0.8 of the stated 2048                                                                                  |
+| bedrock    | the same                                           | 0.8 of the stated 128,000                                                                               |
+| compatible | the same                                           | 0.8 of `LOOM_EMBEDDING_MAX_INPUT_TOKENS`; none when it is 0                                             |
+| fake       | the same                                           | 8191                                                                                                    |
+
+The 0.8 is a class constant (`COUNT_SHARE`): a provider whose tokenizer is not cl100k can
+count more tokens than Loom does for the same text, and every reader of the limit keeps
+that margin. The image build checks each local pin against the model's tokenizer files
+(`python -m server.embedding.local_models fetch`); the limit is known without the files,
+which only a count reads.
+
+- **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
+  before any call, never cutting it. A provider's answer to a request of one input whose
+  own words name its length (a bare 400 does not) is refused the same way, as that
+  input's failure, never retried. Its answer to a request of several inputs does not say
+  which one, so it is raised as the provider's error; `_provider.length_refusal` names
+  both kinds of length answer to a caller that sends many inputs. The Bedrock client
+  keeps none of the provider's words, so for `bedrock` the check before the call is the
+  only refusal. Each refusal counts `loom.embed.inputs_refused{model}`.
+- **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt and a
+  knowledge-gap head are cut to the limit before they are sent: the longest head that
+  holds the mark `…[truncated for embedding]` within the limit by the embedder's own
+  count (`server/core/token_counter.py`, `fit_text`). A document window, sized in
+  characters rather than in the embedder's tokens, takes the same cut. Only what is
+  embedded is cut; the stored text keeps its whole content. Each cut counts
+  `loom.embed.inputs_cut{path}`, `path` naming who sent it (`query`, `memory`, `code`,
+  `tracker`, `conversation`, `knowledge`).
+
 ### Provider calls
 
 OpenAI and Gemini share `server/embedding/_provider.py`:
@@ -136,7 +173,7 @@ OpenAI and Gemini share `server/embedding/_provider.py`:
 | Concern      | Behaviour                                                                                                                                                                                                                   |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504; `LOOM_EMBEDDING_RETRY_ATTEMPTS` (3) attempts, exponential backoff (0.5 s base, `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` cap, 10 s).                                   |
-| Input guard  | Inputs are token-counted first (8191 tokens for OpenAI, 2048 for Gemini); an oversize input raises instead of being truncated.                                                                                              |
+| Input guard  | Inputs are token-counted first against the embedder's limit ([input limits](#input-limits)); an oversize input raises instead of being truncated.                                                                           |
 | Output guard | An empty vector, a width mismatch or a non-finite value raises `MalformedEmbedding`.                                                                                                                                        |
 | Timeouts     | The shared HTTP client's `LOOM_HTTP_CLIENT_TIMEOUT_S` (20 s; `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S`, 5 s, to connect). A search's embeds have their own bound: see [Search embeddings](failure-and-recovery.md#backpressure). |
 | Health       | Calls report to `/v1/health`. A cancellation is not a provider failure.                                                                                                                                                     |

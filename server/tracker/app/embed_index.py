@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.hashing import sha256_text as text_sha256
+from server.embedding.documents import fit_inputs
 from server.settings import settings
 
 log = logging.getLogger("loom.tracker.embed_index")
@@ -108,14 +109,11 @@ def embed_text(title: str, body: str, *, body_chars: int) -> str:
 
 
 async def embed_many(emb: Any, texts: list[str]) -> list[list[float]]:
-    """The embedder's batch API when it has one (the provider's batch limit
-    and retry live inside it), else one call per text."""
+    """One batch call (the provider's batch limit and retry live inside it), each text
+    cut to the embedder's limit, counted."""
     if not texts:
         return []
-    many = getattr(emb, "embed_many", None)
-    if many is not None:
-        return list(await many(texts))
-    return [await emb.embed(t) for t in texts]
+    return list(await emb.embed_many(fit_inputs(emb, texts, path="tracker")))
 
 
 def build_rows(

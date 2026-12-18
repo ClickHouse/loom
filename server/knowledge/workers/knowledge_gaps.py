@@ -218,12 +218,14 @@ async def _embed(org: str, namespace: str, texts: list[str]) -> list[list[float]
     """The heads' vectors, as a call made for the org: its model-call switch and the
     inference attribution apply, and the spend lands in its cost events."""
     from server.embedding import get_embedder
+    from server.embedding.documents import fit_inputs
 
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
         with customer.for_org(org, namespace=namespace):
-            return await get_embedder().embed_many(texts)
+            e = get_embedder()
+            return await e.embed_many(fit_inputs(e, texts, path="query"))
     finally:
         emit_worker_cost_event_for(
             org=org, namespace=namespace, operation="worker.knowledge_gaps", started=started

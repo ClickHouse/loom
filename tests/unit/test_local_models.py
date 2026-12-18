@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ _BODY = {"model.onnx": b"weights", "tokenizer.json": b"{}"}
 _TOY = PinnedModel(
     revision="r1",
     files={name: hashlib.sha256(body).hexdigest() for name, body in _BODY.items()},
+    max_input_tokens=512,
 )
 
 
@@ -99,3 +101,79 @@ def test_a_changed_file_on_disk_is_refused(toy: list[str], tmp_path: Path) -> No
     (where / "model.onnx").write_bytes(b"tampered")
     with pytest.raises(ModelFileMismatch, match="model.onnx"):
         local_models.model_dir("toy")
+
+
+_TOKENIZER_BODY = {
+    "model.onnx": b"weights",
+    "config.json": json.dumps({"max_position_embeddings": 512}).encode(),
+    "special_tokens_map.json": b"{}",
+    "tokenizer.json": b"{}",
+    "tokenizer_config.json": json.dumps({"model_max_length": 512}).encode(),
+}
+
+
+def _pinned(body: dict[str, bytes], limit: int = 512) -> PinnedModel:
+    files = {name: hashlib.sha256(data).hexdigest() for name, data in body.items()}
+    return PinnedModel(revision="r2", files=files, max_input_tokens=limit)
+
+
+@pytest.fixture
+def toy_tokenizer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """A pinned toy model with tokenizer files; returns the file names fetched."""
+    fetched: list[str] = []
+
+    def urlopen(url: str, timeout: float) -> io.BytesIO:
+        name = url.rsplit("/", 1)[1]
+        fetched.append(name)
+        return io.BytesIO(_TOKENIZER_BODY[name])
+
+    monkeypatch.setitem(PINNED, "toy", _pinned(_TOKENIZER_BODY))
+    monkeypatch.setattr(local_models, "_source", lambda alias: "org/toy")
+    monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
+    monkeypatch.setattr(local_models.urllib.request, "urlopen", urlopen)
+    return fetched
+
+
+def test_every_pin_states_the_limit_its_tokenizer_files_carry() -> None:
+    assert {alias: m.max_input_tokens for alias, m in PINNED.items()} == {
+        "bge-small": 512,
+        "bge-base": 512,
+        "minilm": 256,
+    }
+    assert all(set(local_models.TOKENIZER_FILES) <= set(m.files) for m in PINNED.values())
+
+
+def test_the_tokenizer_directory_fetches_only_the_tokenizer_files(
+    toy_tokenizer: list[str], tmp_path: Path
+) -> None:
+    where = local_models.tokenizer_dir("toy")
+    assert where == tmp_path / "toy" / "r2"
+    assert sorted(toy_tokenizer) == sorted(local_models.TOKENIZER_FILES)
+    assert not (where / "model.onnx").exists()
+
+
+def test_the_stated_limit_is_the_least_the_files_state(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text(json.dumps({"max_position_embeddings": 512}))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"model_max_length": 256}))
+    assert local_models.stated_input_limit(tmp_path) == 256
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": 10**30, "max_length": 384})
+    )
+    assert local_models.stated_input_limit(tmp_path) == 384
+
+
+def test_fetch_refuses_a_pin_its_files_do_not_state(
+    toy_tokenizer: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stated_256 = {
+        **_TOKENIZER_BODY,
+        "tokenizer_config.json": json.dumps({"model_max_length": 256}).encode(),
+    }
+    monkeypatch.setitem(
+        _TOKENIZER_BODY, "tokenizer_config.json", stated_256["tokenizer_config.json"]
+    )
+    monkeypatch.setitem(PINNED, "toy", _pinned(stated_256, limit=512))
+    monkeypatch.setattr(local_models, "check_listing", lambda: None)
+    monkeypatch.setattr(local_models, "_embeds", lambda alias, where: None)
+    with pytest.raises(ModelFileMismatch, match="pins max_input_tokens 512; its files state 256"):
+        local_models.main(["fetch", "toy"])
