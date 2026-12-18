@@ -78758,9 +78758,9 @@ pub struct NamespaceRegisterInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub tags: Option<Vec<String>>,
+    pub tags: Option<Option<Vec<String>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -79043,7 +79043,11 @@ impl NamespaceRegisterInput {
         self
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self.tags = Some(Some(tags.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn tags_null(mut self) -> Self {
+        self.tags = Some(None);
         self
     }
     pub fn traffic_class(mut self, traffic_class: NamespaceRegisterInputTrafficClass) -> Self {

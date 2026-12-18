@@ -206,7 +206,10 @@ def registry_row(
     # mark binds the owner.
     stored = [str(t) for t in (existing or {}).get("tags") or [] if str(t).startswith(MACHINE_TAG)]
     trust_made = [t for t in stored if t != CLAIMED_TAG]
-    tags = [t for t in input.tags if not str(t).startswith(MACHINE_TAG)] + stored
+    # Omitted tags keep the row's, the `auto-registered` marker among them: an owner who
+    # completes the registration without them keeps the right to edit it.
+    sent = input.tags if input.tags is not None else (existing or {}).get("tags") or []
+    tags = [str(t) for t in sent if not str(t).startswith(MACHINE_TAG)] + stored
     kind = input.kind
     if input.traffic_class:
         from server.observability.traffic_class import TAG_PREFIX

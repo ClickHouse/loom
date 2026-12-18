@@ -1,7 +1,7 @@
 """`namespace.register` keeps every setting a re-register omits: the stored value carries
-forward, a fresh row takes the defaults, and an explicit value always wins. `tags` are the
-one field replaced whole; `conflict_threshold` tells an omitted value (keep) from an
-explicit null (inherit the server's threshold)."""
+forward, a fresh row takes the defaults, and an explicit value always wins. A `tags` list
+sent replaces the stored one whole; `conflict_threshold` tells an omitted value (keep) from
+an explicit null (inherit the server's threshold)."""
 
 from __future__ import annotations
 
@@ -104,9 +104,18 @@ def test_an_explicit_null_inherits_and_an_omitted_one_keeps(field: str, stored: 
     assert _row(None)[field] is None
 
 
-def test_tags_are_replaced_whole() -> None:
-    assert _row(_existing())["tags"] == []
+def test_omitted_tags_keep_the_stored_ones_and_a_list_sent_replaces_them_whole() -> None:
+    assert _row(_existing())["tags"] == ["qa"]
     assert _row(_existing(), tags=["x"])["tags"] == ["x"]
+    assert _row(_existing(), tags=[])["tags"] == []
+    assert _row(None)["tags"] == []
+
+
+def test_a_completion_that_omits_tags_keeps_the_auto_registered_marker() -> None:
+    """The owner a first write named edits the row while its marker stands
+    (`namespace._is_auto_registered_owner`): a call without tags must not drop it."""
+    row = _row(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]), join_policy="approval")
+    assert row["tags"] == [AUTO_REGISTER_TAG] and row["join_policy"] == "approval"
 
 
 def test_description_save_keeps_a_policy_changed_by_another_admin() -> None:

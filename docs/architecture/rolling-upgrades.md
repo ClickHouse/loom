@@ -9394,6 +9394,21 @@ before.
      `tests/unit/test_memory_provenance_thread.py` check N's side; the mixed-version gate
      does not check this rule.
 
+457. **A `namespace.register` that omits `tags` keeps the stored tags** (no migration, no
+     stored form): N writes the row's tags forward when the call sends none, the
+     `auto-registered` marker among them, so the owner a first write named keeps the right
+     to change the registration it completed; a list sent replaces the stored one whole on
+     both builds. N-1 writes an empty list for an omitted `tags`, so while both serve, such
+     a call that N-1 answers clears the row's tags, the marker included, as it does before
+     the upgrade: the owner then needs an admin of the namespace or an org admin to change
+     the row, or to send the tags back. N's Python SDK sends `tags` only when given, where
+     N-1's sent an empty list, so against an N-1 replica it clears them as N-1's SDK did.
+     The dashboard and `loom namespace set` send the stored tags on both builds. N-1 reads
+     the rows N writes as its own, and a rollback leaves nothing behind.
+     `tests/unit/test_namespace_register_preserve.py` and
+     `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

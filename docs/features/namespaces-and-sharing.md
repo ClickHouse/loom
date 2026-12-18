@@ -30,11 +30,13 @@ owner, or nobody:
 | Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
 
 A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
-in use. The row's description names the token that wrote first. The owner may complete the registration while nobody
-else holds a live grant on the name; a token with a role map completes it only where it holds writer. An admin of the
-name completes a row with no owner.
+in use. The row's description names the token that wrote first. The owner may complete the registration, and change
+it again, while nobody else holds a live grant on the name; a token with a role map completes it only where it holds
+writer. Completing it grants the owner no role: members, join requests and an admin grant are the business of an admin
+of the namespace or an org admin. An admin of the name completes a row with no owner.
 
-Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
+Re-registering is a partial update: an omitted field keeps its stored value, `tags` included (the `auto-registered`
+marker the owner's right rests on among them), and a `tags` list sent replaces the stored one whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
 `proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
