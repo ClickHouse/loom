@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from unittest import mock
 
-from server.core.read_envelope import Coverage, fanout_coverage
+from server.core.read_envelope import Coverage, LegCoverage, fanout_coverage
 from server.knowledge.api.models_conversations import ConversationSearchOutput
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search.sections import SearchPlan
@@ -92,10 +92,20 @@ def turns_found(hits: Sequence[Any] = ()) -> ConversationSearchOutput:
     )
 
 
+def searched(*names: str) -> Coverage:
+    """The coverage of an answer whose sections `names` were each searched."""
+    legs = [LegCoverage(leg=name, state="searched") for name in names]
+    return Coverage(complete=True, summary="", legs=legs)
+
+
+# The corpora a stand-in answer may hold, in the order `search_sections` lists them.
+_LEGS = ("memory", "knowledge", "profile", "conversations", "tracker", "live")
+
+
 def answered(payload: dict[str, Any]) -> tuple[dict[str, Any], Coverage]:
     """What a stand-in for `search_sections` returns: `payload` and a coverage block
-    with no legs."""
-    return payload, SEARCHED.model_copy()
+    with a searched leg for each section it holds."""
+    return payload, searched(*(name for name in _LEGS if name in payload))
 
 
 def held_back_text(payload: dict[str, Any]) -> str:

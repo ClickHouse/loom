@@ -34,6 +34,7 @@ from server.core.read_envelope import (
     coverage_add_leg,
     coverage_trim,
     coverage_withhold,
+    fanout_leg,
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import live_search, repo_docs, source_publication
@@ -436,12 +437,7 @@ def _searched(
 ) -> SectionResult:
     """Section `name` serving `value`: searched, or partly searched when a namespace limit
     left the readable `unread` names out, for `reason`."""
-    leg = (
-        LegCoverage(leg=name, state="partial", reason=reason, namespaces=[*unread])
-        if unread
-        else LegCoverage(leg=name, state="searched")
-    )
-    return SectionResult(name, value, leg)
+    return SectionResult(name, value, fanout_leg(name, unread, reason=reason))
 
 
 def _skipped(name: str, reason: str) -> LegCoverage:

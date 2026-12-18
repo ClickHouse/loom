@@ -18,7 +18,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
-from server.core.read_envelope import SERVED_STATES, CoverageView
+from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
@@ -1207,8 +1207,6 @@ def _memory_section_lines(
 
 # How many skipped namespaces the loom_search text names before "+N more".
 _SKIPPED_NAMED = 5
-# The leg reasons whose `namespaces` a limit left unread.
-_UNREAD_REASONS = frozenset({"fanout_limit", "scope_ceiling"})
 
 
 def _held_back(payload: dict[str, Any]) -> str:
@@ -1225,7 +1223,7 @@ def _not_read(payload: dict[str, Any]) -> str:
         dict.fromkeys(
             (tuple(leg.get("namespaces") or ()), int(leg.get("namespaces_more") or 0))
             for leg in (payload.get("coverage") or {}).get("legs") or ()
-            if leg.get("reason") in _UNREAD_REASONS
+            if leg.get("reason") in UNREAD_REASONS
         )
     )
     names = list(dict.fromkeys(ns for listed, _ in unread for ns in listed))
@@ -1268,16 +1266,12 @@ def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str
     counts: those whose coverage leg served a search, and at another time the memory
     section alone. A section the request left out, or one skipped, cut off or failed,
     gets no count, since a zero would read as "searched, nothing found": the coverage
-    summary the text starts with names it. A block with no leg counts every section."""
+    summary the text starts with names it."""
     cov = payload.get("coverage") or {}
     if cov.get("clock") is not None:
         return [("memory", counts[0])]
-    states = {leg.get("leg"): leg.get("state") for leg in cov.get("legs") or ()}
-    return [
-        (word, n)
-        for (name, word), n in zip(_COUNTED, counts, strict=True)
-        if not states or states.get(name) in SERVED_STATES
-    ]
+    served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
+    return [(word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served]
 
 
 def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
@@ -1298,23 +1292,24 @@ def _count_lines(
     arguments: dict[str, Any],
     top_k: int,
     counts: tuple[int, int, int, int],
+    *,
+    reviewed_only: bool,
 ) -> list[str]:
     """The lines the text starts with: the tracker verdict and the hits of each section
     that served a search (`_counted`; `counts`: memory, profile, knowledge,
     conversations). A `reviewed_only` answer says its hits were verified by another
     person and names what it did not search."""
     query = arguments.get("query", "")
-    reviewed = arguments.get("reviewed_only") is True
     lines = tracker_text_lines(payload.get("tracker"), top_k)
     if counted := _counted(payload, counts):
         hits = sum(n for _, n in counted)
         each = ", ".join(f"{n} {word}" for word, n in counted)
-        verified = " verified by another person" if reviewed else ""
+        verified = " verified by another person" if reviewed_only else ""
         lines.append(
             f"loom_search '{query}': {each} hit{'' if hits == 1 else 's'}{verified}."
             f"{_held_back(payload)}"
         )
-    if reviewed and (not_searched := _not_searched(payload, arguments)):
+    if reviewed_only and (not_searched := _not_searched(payload, arguments)):
         lines.append(not_searched)
     return lines
 
@@ -1387,13 +1382,19 @@ def _knowledge_hit_lines(
 
 
 def search_answer(
-    payload: dict[str, Any], arguments: dict[str, Any], namespace: str, session: CallerSession
+    payload: dict[str, Any],
+    arguments: dict[str, Any],
+    namespace: str,
+    session: CallerSession,
+    *,
+    reviewed_only: bool = False,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, a line for each
     name a person marked not an entity, then each section's hits — and the lean
     structured result. `payload` is the op's output as the handler assembled it;
-    `namespace` the one it addressed.
+    `namespace` the one it addressed; `reviewed_only` the validated input's flag, which
+    the raw `arguments` may spell as a string or a number.
     The counts name only the sections that served a search, and a `reviewed_only`
     answer names what it did not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
@@ -1404,7 +1405,11 @@ def search_answer(
     conv = payload["conversations"]
     conv_hits = conv.get("results") or conv.get("hits") or []
     lines = _count_lines(
-        payload, arguments, top_k, (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits))
+        payload,
+        arguments,
+        top_k,
+        (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits)),
+        reviewed_only=reviewed_only,
     )
     if not_read := _not_read(payload):
         lines.append(not_read)

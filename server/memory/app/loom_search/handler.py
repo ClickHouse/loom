@@ -9,7 +9,7 @@ from typing import Any
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.past_time import Instants, Kind
-from server.core.read_envelope import Coverage, finish_coverage
+from server.core.read_envelope import UNREAD_REASONS, Coverage, finish_coverage
 from server.core.request_work import mirror_marked
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -103,8 +103,6 @@ async def handle_search(input: SearchInput) -> SearchOutput:
 
 # The held-back reasons that mean an answer led and the rest was set aside.
 _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
-# The leg reasons that mean the fan-out stopped short of a readable namespace.
-_STOPPED_SHORT = frozenset({"fanout_limit", "scope_ceiling"})
 
 
 def _record_gap_miss(
@@ -127,7 +125,7 @@ def _record_gap_miss(
         return  # a later page was judged with the first; tags narrow the search
     if any(leg.held_back and leg.held_back.reason in _ANSWER_LED for leg in cov.legs):
         return  # an answer led and withheld the rest
-    if payload.get("tracker") or any(leg.reason in _STOPPED_SHORT for leg in cov.legs):
+    if payload.get("tracker") or any(leg.reason in UNREAD_REASONS for leg in cov.legs):
         return  # tracker evidence answered, or the fan-out stopped short
     if any(leg.state in ("unavailable", "cut_off") for leg in cov.legs):
         return  # a section failed or ran out of time

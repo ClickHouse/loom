@@ -51,6 +51,9 @@ NARROWING_REASONS: Final[frozenset[str]] = frozenset(
 )
 # A leg in one of these states served its read, `partial` with a part left unread.
 SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
+# A leg partly searched for one of these reasons names, in `namespaces`, the readable
+# namespaces a limit left unread.
+UNREAD_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
 WithheldReason = Literal[
     "unverified_copy",
@@ -438,19 +441,24 @@ def finish_coverage(
     return out
 
 
+def fanout_leg(
+    leg: str, unread: Sequence[str], *, reason: str = "fanout_limit", hits: int | None = None
+) -> LegCoverage:
+    """Leg `leg` of a read over the caller's namespaces: searched, or partly searched
+    when a limit (`reason`, one of `UNREAD_REASONS`) left the readable `unread` names
+    out. `hits` counts what the answer holds, when the leg reports it."""
+    if unread:
+        return LegCoverage(leg=leg, state="partial", reason=reason, hits=hits, namespaces=[*unread])
+    return LegCoverage(leg=leg, state="searched", hits=hits)
+
+
 def fanout_coverage(
     leg: str, *, unread: Sequence[str], hits: int, view: CoverageView = "summary"
 ) -> Coverage:
     """The finished coverage (`view`) of a read with one leg over the caller's
-    namespaces: searched, or partly searched when the fan-out's limit left the readable
-    `unread` names out. `hits` counts what the answer holds."""
-    one = (
-        LegCoverage(
-            leg=leg, state="partial", reason="fanout_limit", hits=hits, namespaces=[*unread]
-        )
-        if unread
-        else LegCoverage(leg=leg, state="searched", hits=hits)
-    )
+    namespaces (`fanout_leg`, cut by the fan-out's limit). `hits` counts what the answer
+    holds."""
+    one = fanout_leg(leg, unread, hits=hits)
     return finish_coverage(
         Coverage(complete=True, legs=[one], summary=""), empty=hits == 0, view=view
     )

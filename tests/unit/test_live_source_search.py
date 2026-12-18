@@ -419,6 +419,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        input_obj=request,
         arguments={"query": "question", "top_k": 2},
         rl_ns="allowed",
         auth=None,

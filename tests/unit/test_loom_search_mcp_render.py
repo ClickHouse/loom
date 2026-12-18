@@ -28,6 +28,7 @@ from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.domain import code_change
 from server.operations.base import Role
 from server.transport.mcp_runs import caller_session
+from tests.unit._search_plan import searched
 from tests.unit.test_mcp_lean_results import PAYLOAD as _SEARCH
 
 FIXTURE = Path(__file__).with_name("fixtures") / "loom_search_mcp_answers.json"
@@ -985,8 +986,9 @@ def test_the_text_names_the_sections_not_searched() -> None:
     section out of the line, or names the live sources for a call that did not ask."""
     from server.transport.mcp_tools import search_answer
 
-    def lines(payload: dict[str, Any], **arguments: Any) -> list[str]:
-        out = search_answer(payload, {"query": "freeze", **arguments}, "team", NO_SESSION)
+    def lines(payload: dict[str, Any], reviewed_only: bool = False, **arguments: Any) -> list[str]:
+        asked = {"query": "freeze", **arguments}
+        out = search_answer(payload, asked, "team", NO_SESSION, reviewed_only=reviewed_only)
         return str(out["content"][0]["text"]).splitlines()
 
     text = lines(_reviewed_payload(), reviewed_only=True)
@@ -1009,18 +1011,32 @@ def test_the_text_names_the_sections_not_searched() -> None:
         "Not searched (reviewed_only): tracker",
     ]
     # An answer whose sections ran keeps the four counts and has no such line.
-    searched = [{"leg": n, "state": "searched"} for n in ("memory", *_NOT_RUN_SECTIONS)]
     plain = lines(
         {
             **_reviewed_payload(),
             **{k: {"results": []} for k in _NOT_RUN_SECTIONS},
-            "coverage": {"complete": True, "summary": "", "legs": searched},
+            "coverage": searched("memory", *_NOT_RUN_SECTIONS).model_dump(),
         }
     )
     assert (
         plain[0] == "loom_search 'freeze': 2 memory, 0 profile, 0 knowledge, 0 conversation hits."
     )
     assert not any(line.startswith("Not searched") for line in plain)
+    # A block with no leg searched nothing, so it counts nothing.
+    assert not any(
+        line.startswith("loom_search")
+        for line in lines({**_reviewed_payload(), "coverage": searched().model_dump()})
+    )
+
+
+def test_the_text_of_a_reviewed_only_search_reads_the_validated_flag() -> None:
+    """Fails when the text reads `reviewed_only` from the raw arguments: a flag sent as a
+    string the input coerces runs the search reviewed-only, and its text must say so."""
+    text = str(_rendered(_reviewed_payload(), reviewed_only="true")["content"][0]["text"])
+    assert text.splitlines()[:2] == [
+        "loom_search 'q': 2 memory hits verified by another person.",
+        "Not searched (reviewed_only): knowledge, profile, conversations, tracker",
+    ]
 
 
 _NOT_RUN_SECTIONS = ("knowledge", "profile", "conversations")
@@ -1079,15 +1095,20 @@ def test_the_lean_pack_keeps_the_line() -> None:
 _NOTE = "rerank: input_order_kept (ReadTimeout)"
 
 
-def _rendered(payload: dict[str, Any], request_id: str = REQUEST_ID) -> dict[str, Any]:
+def _rendered(
+    payload: dict[str, Any], request_id: str = REQUEST_ID, **arguments: Any
+) -> dict[str, Any]:
     """The search tool's result for `payload`, as the transport renders it for a call
-    bound to `request_id`."""
+    bound to `request_id` that sent `arguments` (by default, the query alone)."""
+    from server.memory.api.models_loom_search import SearchInput
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
 
+    arguments = {"query": "q", **arguments}
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
-        arguments={"query": "q"},
+        input_obj=SearchInput(org="o", namespace="alice", **arguments),
+        arguments=arguments,
         rl_ns="alice",
         auth=None,
         mcp_session_id="",
@@ -1384,7 +1405,13 @@ def _identity_text(block: list[Any], hits: list[Any] | None = None) -> str:
     memory = MemorySearchOutput(
         results=hits or [], embedding_model="test", identity=block or None
     ).model_dump()
-    payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+    payload = {
+        "memory": memory,
+        "knowledge": {},
+        "profile": {},
+        "conversations": {},
+        "coverage": searched("memory", "profile", "knowledge", "conversations").model_dump(),
+    }
     return search_answer(payload, {"query": "todo"}, "team", NO_SESSION)["content"][0]["text"]
 
 

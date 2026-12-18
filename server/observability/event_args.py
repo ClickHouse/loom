@@ -385,6 +385,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "status",
         "decision",
         "outcome",
+        "sections",
+        "coverage",
         "search_mode",
         "contains_whole",
         "read_scope",

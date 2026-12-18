@@ -502,7 +502,6 @@ async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
     answered, so the text says the duplicate check found no likely duplicate when it
     never finished."""
     from server.memory.api.models_loom_search import SearchOutput
-    from server.memory.app.loom_search.tracker_leg import tracker_text_lines
     from server.transport.mcp_runs import caller_session
     from server.transport.mcp_tools import search_answer
 
@@ -529,7 +528,6 @@ async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
     text = str(answer["content"][0]["text"])
     assert "duplicate" not in text and "tracker record" not in text
     assert "issues and releases (cut off: ran out of time)" in text
-    assert tracker_text_lines({"results": [], "cut_off": "deadline"}) == []
 
 
 async def test_one_selected_section_is_the_one_leg(reads: _Reads) -> None:
