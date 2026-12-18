@@ -9060,9 +9060,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      where `decision.chain` served the active record: `memory.chain` answers 404
      `NOT_FOUND` there, or `seed_decision: null` beside rows of another type. For a record
      written alone, or one whose writer's row was cleared, rolled back, moved with a
-     redirect, superseded, expired or rewritten with another `memory_type`, a question's
-     panel on N shows the answer's label alone, **Edit and confirm** says it couldn't read
-     the record, and `loom review correct` prints `(could not be read)`.
+     redirect, superseded, expired with `on_expire` `tombstone` (or `anonymize`, until the
+     expiry sweep runs) or rewritten with another `memory_type`, a question's panel on N
+     shows the answer's label alone, **Edit and confirm** says it couldn't read the
+     record, and `loom review correct` prints `(could not be read)`.
 
      **Rollback**: N-1's callers read `decision.chain` again; nothing is stored.
      `frontend/src/api/decisions.test.ts`, `tests/unit/test_sdk_review_command.py` and

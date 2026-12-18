@@ -52,13 +52,13 @@ export async function listPrecedents(
   return { precedents: out.precedents ?? [], ignoredArgs: out.ignored_args ?? [] };
 }
 
-/** memory.chain's answer for a key with no live row the caller can read. */
+/** memory.chain's answer for a key with no served row the caller can read. */
 const missing = (e: unknown) => e instanceof ApiError && e.code === "NOT_FOUND";
 /** A replica a release behind serves no memory.chain: its 404 carries no Loom code. */
 const notServed = (e: unknown) => e instanceof ApiError && e.status === 404 && e.code === "";
 
 /** The decision recorded under `memoryKey`, as it reads now: the seed of its chain one edge
- *  deep. Null when the key holds no live decision row the caller can read, or no record. */
+ *  deep. Null when the key holds no served decision row the caller can read, or no record. */
 export async function readDecision(id: Caller, memoryKey: string): Promise<DecisionRow | null> {
   const read = () => readChain(id, memoryKey, { direction: "why", depth: 1 });
   // Sent again, a read an older replica refused may reach one that serves the op. A key the

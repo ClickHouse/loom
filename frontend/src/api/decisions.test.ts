@@ -66,7 +66,7 @@ describe("readDecision", () => {
     expect(sent()).toHaveLength(2);
   });
 
-  // The second send reaches this release for a key with no live row: a missing decision.
+  // The second send reaches this release for a key with no served row: a missing decision.
   it("a bare 404 then NOT_FOUND gives null", async () => {
     const sent = wire(NOT_SERVED, MISSING);
     expect(await readDecision(SCOPE, "decision:gone")).toBeNull();

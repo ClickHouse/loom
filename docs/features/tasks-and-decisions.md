@@ -406,11 +406,13 @@ superseded in the record plane and does not keep the record.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
   `decision.outcome` answers not-found for it; record decisions with `decision.record`.
 - **`memory.chain`**: serves an active record as `seed_decision` only while a served row of type `decision` (active or
-  conflicted, not expired, within its validity) stands at its key. When the key holds no served row, it answers 404
-  `NOT_FOUND`: after `memory.clear` or `namespace.rollback`, after a `memory.move` with `keep_redirect=true` (its
-  redirect row is a `duplicate`), after a supersession of the writer's row, once the writer's row expires, and for a
-  record written alone. When it holds only rows of another type, as after a `memory.set` that rewrites the key with
-  another `memory_type`, `seed_decision` is null.
+  conflicted, within its validity, and not expired unless its `on_expire` is `demote`) stands at its key. When the key
+  holds no served row, it answers 404 `NOT_FOUND`: after `memory.clear` or `namespace.rollback`, after a `memory.move`
+  with `keep_redirect=true` (its redirect row is a `duplicate`), after a supersession of the writer's row, once the
+  writer's row expires with `on_expire` `tombstone`, and for a record written alone. A writer's row that expires with
+  `on_expire` `anonymize` answers 404 until the expiry sweep anonymizes it; the shell row the sweep leaves has no
+  expiry, so the record is served again. When the key holds only rows of another type, as after a `memory.set` that
+  rewrites the key with another `memory_type`, `seed_decision` is null.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
   the writer's row is not live. Its row write is conditional on the row it read: it answers 409 `PRECONDITION_FAILED`
   when the decision changes during the call or another conditional write holds the key, and, under the ClickHouse
