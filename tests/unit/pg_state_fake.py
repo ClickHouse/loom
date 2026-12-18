@@ -259,9 +259,9 @@ class Session:
             return "SELECT 1"
         if sql == s.COPY_ROWS:
             new = 0
-            for org, ns, slot, value, detail, actor, ms in zip(*args, strict=True):
+            for org, ns, slot, value, detail, actor, ms, cls in zip(*args, strict=True):
                 parsed = json.loads(detail)
-                self.db._check([org, ns, slot, value, actor, parsed])
+                self.db._check([org, ns, slot, value, actor, parsed, cls])
                 if (org, ns, slot) not in self.db.rows:
                     new += 1
                     self.db.rows[(org, ns, slot)] = {
@@ -269,6 +269,7 @@ class Session:
                         "detail": parsed,
                         "actor": actor,
                         "written_ms": ms,
+                        "vector_class": cls,
                     }
             return f"INSERT 0 {new}"
         if sql == mode_steps._ADVANCE:

@@ -9850,7 +9850,76 @@ in ClickHouse as before.
      `frontend/src/flows/NamespaceSettingsDialog.roles.test.tsx` check N's side; the
      mixed-version gate does not check this rule.
 
-480. **The compiler tiers a head's tree calls for** (`tree_producers` in
+480. **Vector classes and method slots** (`vector_class` in `loom.chunk_vector_state`,
+     ClickHouse migration `271_vector_state_class.sql` and Postgres migration
+     `108_chunk_vector_state_class.sql`; the live settings `vector_method_default_<class>`):
+     N names a vector class (`documents`, `memory`, `code`, `conversations`, `entities`,
+     `tracker` or `other`) for every vector column, and reads a method per class and
+     scope ([vector classes](clickhouse.md#vector-classes)). The namespace-wide scope of
+     documents and of memory keeps the slot names both builds read (`method`, `build`,
+     ...), and every other class or scope is `<kind>/<class>/<scope>`. N writes no such
+     slot and no method N-1 does not know: every row either build writes is a documents
+     row, which the column's default names, and both insert their rows by named columns.
+     The boot copy into Postgres carries the column. No search reads the class defaults:
+     both builds read a `method` row that says `hnsw` as the index and any other value as
+     brute force, `ivf`, a word neither knows and a row of another class's slot included,
+     so both rank the same rows. N's `knowledge.vector_search_status` adds
+     `class_defaults`, which N-1 answers without. N's `knowledge.vector_search_set`
+     compares a `brute_force` request with the stored value, so over a `method` row a
+     later release wrote (`ivf`, say) it writes `brute_force` where N-1 answers no change.
+     A later release that writes a slot of another class or scope, or a method other than
+     `hnsw` and `brute_force`, waits for `machines.fleet_at(ch, METHOD_SLOTS_MIGRATION)`,
+     so it serves only beside builds that read every slot and method as N does. A
+     rollback needs no step: N-1 ignores the column and the settings, and reads every row
+     N wrote. `tests/unit/test_vector_methods.py` and
+     `tests/unit/test_vector_search_option.py` check N's reads and the set, and the
+     mixed-version gate checks the searches, the status and the set across both builds
+     (`vector_methods_across`).
+
+481. **Each author's row of an operator edge is kept** (migration
+     `272_operator_edges_author_key.sql`): the sort key of `loom.operator_edges` gains
+     `author`, a column every build already writes, so nothing is gated. A sort key is
+     CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table, and on a
+     table with rows it stops with `RebuildBlocked` until the operator has run
+     `scripts/ops/table_rebuild.py --table operator_edges`, which N-1 serves through, the
+     columns being unchanged; `loom migrate --dry-run --strict` fails until then. Loom
+     Lite copies the rows at boot. Under the old key a removal replaced every author's row
+     written before it, so the file's statement before the target tombstones, one second
+     before the removal, each author's live row older than its edge's newest tombstone. It
+     is a step on the old key: the tool runs it on the live table before its copy and
+     again before its swap, then reads the old table into the new one with it after the
+     swap, for a removal written in the last seconds before the exchange; a run stopped
+     after its exchange finishes with `--yes`, which runs it that way again. Loom Lite
+     runs it before its copy; the runner skips it after the tool's swap, where N-1 writes
+     on the new key. Its tombstone is never an edge's newest row under the old key, so it
+     changes no read there; a rerun on the old key writes nothing, and a repeat after the
+     swap writes rows the new key collapses. From the post-swap step on, every build reads
+     an edge removed under the old key as removed. N reads an edge's rows as one edge
+     (`operator_edges.collapse`): live while any author's row is live. N's `memory.link`
+     refuses a self link with `SELF_LINK`, and its tombstone rescinds the caller's row
+     alone and answers `other_authors`; its re-point and an experiment outcome it replaces
+     tombstone every author's row. N-1 on the rebuilt table keeps its rows per author too,
+     so a tombstone it writes rescinds its caller's row only. Its reads of the edges out
+     of a key take each edge's newest row, so they read as removed an edge whose newest
+     row is a tombstone while another author's row is live, and its
+     `memory.export_evidence` may list an edge once per author holding it. N-1 still
+     accepts a self link. Every write is a row each build reads, so nothing is left to do
+     once every replica runs N.
+     **Rollback**: N-1 runs on the rebuilt table as above, or the tool's `--rollback` puts
+     the old key back while `loom.operator_edges_pre_rebuild` exists, with the rows
+     written since; that key merges an edge's rows into its newest, as N-1 reads it. The
+     erasure step `curation.tombstone` deletes by org and namespace and does not reach the
+     rollback copy, which holds link explanations and evidence: drop it with
+     `--drop-pre-rebuild` once the result is checked, before an erasure runs.
+     `tests/unit/test_migrations_additive.py` checks the target,
+     `tests/unit/test_operator_edges_authors_sql.py` the step, a link and a removal in one
+     second and a removal written before the exchange included, and the reads,
+     `tests/unit/test_table_rebuild.py` and `tests/unit/test_table_rebuild_tool.py` where
+     the step runs, and `tests/unit/test_memory_link_self.py` and
+     `tests/integration/test_memory_link_authors.py` N's link; the mixed-version gate does
+     not check this rule.
+
+482. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -9878,11 +9947,11 @@ in ClickHouse as before.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-481. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+483. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
-     `271_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
+     `273_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
      column on the repository registry's head, Postgres migration
-     `108_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
+     `109_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
      `code.repo.add_branch` writes the source entry's list into the branch's row, and N
      reads it back into the branch's entry. N-1 ignores the key and never reads the column.
      For an entry that names a producer, N-1 runs that tier and its
@@ -9909,7 +9978,7 @@ in ClickHouse as before.
      add's list, the registry read and the copy; the mixed-version gate does not check
      this rule.
 
-482. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
+484. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
      `code_index_state`; no migration): where N's ingest pass finds the slice cursor of a
      commit it will not resume (the branch moved back to the watermark or past the
      commit, or a watermark reset), it adds that cursor to `abandoned_slice` before it
@@ -10001,6 +10070,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
   rule 148). The check prints which reads of the base build served the copy and does not
   judge them: a base build without the bound serves it;
+- a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
+  later release writes them, is searched by each build as a search that asks for brute
+  force is; each build answers its status, this build with a default method for every
+  vector class; and a `brute_force` set through this build writes its row over the
+  `ivf` one (`vector_methods_across`, rule 480; the base build's checks skipped where it
+  has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves

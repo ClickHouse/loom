@@ -22970,6 +22970,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
     changed: NotRequired[bool]
 
 
@@ -22990,6 +22991,16 @@ class VectorSearchReference(TypedDict, total=False):
     recall_brute_force: Required[float]
     p95_hnsw_ms: Required[float]
     p95_brute_force_ms: Required[float]
+
+
+class VectorClassDefault(TypedDict, total=False):
+    "One vector class and its default method, a platform setting no search reads."
+
+    vector_class: Required[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    exact_tables: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -23041,6 +23052,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -25383,7 +25395,7 @@ class EvidenceDigest(TypedDict, total=False):
 
 
 class EvidenceEdge(TypedDict, total=False):
-    "One live `loom.operator_edges` row: a typed link the"
+    "One live typed link of `loom.operator_edges`, once whichever authors hold it: the"
 
     from_key: Required[str]
     to_key: Required[str]
@@ -26703,6 +26715,7 @@ class MemoryLinkOutput(TypedDict, total=False):
     kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
     status_set: NotRequired[list["StatusSet"]]
     status_deferred: NotRequired[bool]
+    other_authors: NotRequired[int]
 
 
 class KeptOldEdge(TypedDict, total=False):

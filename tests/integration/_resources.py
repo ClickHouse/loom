@@ -224,15 +224,17 @@ def ch_client_from_env(**kwargs: Any) -> Any:
 
 async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Namespace registry rows as a server stores them: under the Postgres authority in
-    the head, with one pass of the mirror's sender in this process, since a test's own
-    database has no sender process; else in `loom.namespaces` through `ch`, a
-    `server.core.ch` client."""
+    the head, landed in the mirror before this returns, by one pass of the mirror's sender
+    in this process (a test's own database has no sender process) or by the server's or
+    the suite's sender, which may claim the deliveries first; else in `loom.namespaces`
+    through `ch`, a `server.core.ch` client."""
     from server.core import grant_cache, pg, pg_mirrors, pg_registry
 
     if pg.enabled():
         async with grant_cache.writing() as w:  # a write that does not wait for its sender
-            await pg_registry.put(w, rows)
+            owed = await pg_registry.put(w, rows)
         await pg_mirrors.send_pass(pg_registry.TABLE)
+        await pg_registry.land(owed)
     else:
         await ch.insert("loom.namespaces", rows)
 

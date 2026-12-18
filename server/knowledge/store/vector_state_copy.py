@@ -10,10 +10,10 @@ from typing import Any
 from server.core.repo_base import _CHClient, _default_client
 
 # A page of the table in key order after `(org, ns, slot)`, each version in epoch
-# milliseconds. The step reads it under `sequential_reads`, so no acknowledged row is
-# missed.
+# milliseconds, each row with its vector class. The step reads it under
+# `sequential_reads`, so no acknowledged row is missed.
 PAGE = (
-    "SELECT org, namespace, slot, value, detail, actor, "
+    "SELECT org, namespace, slot, value, detail, actor, vector_class, "
     "toUnixTimestamp64Milli(written_at) AS written_ms FROM loom.chunk_vector_state FINAL "
     "WHERE (org, namespace, slot) > ({org:String}, {ns:String}, {slot:String}) "
     "ORDER BY org, namespace, slot LIMIT {n:UInt32}"

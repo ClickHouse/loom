@@ -21,7 +21,13 @@ vi.mock("../../components/Toast", async (orig) => ({
   toastErrorLine: vi.fn(),
 }));
 
+vi.mock("../../lib/navigation", async (orig) => ({
+  ...(await orig<typeof import("../../lib/navigation")>()),
+  replacePage: vi.fn(),
+}));
+
 import { confirmAction } from "../../components/ConfirmDialog";
+import { replacePage } from "../../lib/navigation";
 import { toast, toastErrorLine } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
@@ -71,7 +77,10 @@ const menuOf = async (name: string) => {
 
 beforeEach(() => {
   api.listOrgs.mockResolvedValue({ orgs: ROWS, next_cursor: "" });
-  useStore.setState({ whoami: { authenticated: true, org: "root", roles: ["platform_admin"] } as never });
+  useStore.setState({
+    whoami: { authenticated: true, org: "root", roles: ["platform_admin"] } as never,
+    identity: null,
+  });
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -214,13 +223,38 @@ describe("Orgs", () => {
       owner_claim: "",
     }));
     render(<Orgs />);
-    expect(await menuOf("acme")).toEqual(["Edit display name", "Issue owner claim", "Suspend"]);
+    expect(await menuOf("acme")).toEqual(["Open in dashboard", "Edit display name", "Issue owner claim", "Suspend"]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Suspend" }));
     await waitFor(() => expect(api.updateOrg).toHaveBeenCalledWith(ROWS[0], { state: "suspended" }));
     expect(vi.mocked(confirmAction).mock.calls[0]?.[0].message).toMatch(/Nothing is deleted/);
     expect(await menuOf("beta")).toEqual(["Edit display name", "Issue owner claim", "Reactivate", "Delete"]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Reactivate" }));
     await waitFor(() => expect(api.updateOrg).toHaveBeenLastCalledWith(ROWS[1], { state: "active" }));
+  });
+
+  it("opens an active org in the dashboard for this tab, and the token's own org again", async () => {
+    useStore.setState({ identity: { org: "acme", namespace: "", agent: "loom-ui" } });
+    render(<Orgs />);
+    // Not the org the dashboard shows, and not an org that does not serve.
+    expect(await menuOf("acme")).not.toContain("Open in dashboard");
+    await userEvent.keyboard("{Escape}");
+    expect(await menuOf("beta")).not.toContain("Open in dashboard");
+    await userEvent.keyboard("{Escape}");
+    cleanup();
+    useStore.setState({ identity: { org: "root", namespace: "", agent: "loom-ui" } });
+    render(<Orgs />);
+    await menuOf("acme");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open in dashboard" }));
+    expect(sessionStorage.getItem("loom_opened_org_v1")).toBe("acme");
+    expect(replacePage).toHaveBeenCalledWith("/admin/users");
+    // From another org, the token's own org (`root`) is opened by forgetting the pick.
+    cleanup();
+    api.listOrgs.mockResolvedValue({ orgs: [...ROWS, org({ name: "root" })], next_cursor: "" });
+    useStore.setState({ identity: { org: "acme", namespace: "", agent: "loom-ui" } });
+    render(<Orgs />);
+    await menuOf("root");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open in dashboard" }));
+    expect(sessionStorage.getItem("loom_opened_org_v1")).toBeNull();
   });
 
   it("does not offer the suspension of the org the token acts in", async () => {

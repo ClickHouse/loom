@@ -13646,6 +13646,7 @@ type MemoryLinkOutput struct {
 	KeptOldEdge       Optional[KeptOldEdge] `json:"kept_old_edge,omitempty"`
 	StatusSet         *[]StatusSet          `json:"status_set,omitempty"`
 	StatusDeferred    *bool                 `json:"status_deferred,omitempty"`
+	OtherAuthors      *int64                `json:"other_authors,omitempty"`
 }
 
 // MemoryListEntry is a model used by Loom operations.
@@ -22954,6 +22955,13 @@ type ValidBasis struct {
 	FirstWrite *int64 `json:"first_write,omitempty"`
 }
 
+// VectorClassDefault is a model used by Loom operations.
+type VectorClassDefault struct {
+	VectorClass string    `json:"vector_class"`
+	Method      string    `json:"method"`
+	ExactTables *[]string `json:"exact_tables,omitempty"`
+}
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip struct {
 	Namespace string `json:"namespace"`
@@ -23018,6 +23026,7 @@ type VectorSearchSetOutput struct {
 	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
 	Eligible       bool                            `json:"eligible"`
 	Refusal        *string                         `json:"refusal,omitempty"`
+	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	Changed        *bool                           `json:"changed,omitempty"`
 }
 
@@ -23053,6 +23062,7 @@ type VectorSearchStatusOutput struct {
 	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
 	Eligible       bool                            `json:"eligible"`
 	Refusal        *string                         `json:"refusal,omitempty"`
+	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

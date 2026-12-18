@@ -666,7 +666,8 @@ def _apply_file(
     cutover = view_cutover.targets_in(sql, stmts)
     first_cutover = next(iter(cutover), None)
     if rebuilds:
-        table_rebuild.preflight(ch, sql)  # fails before any change when a table holds rows
+        # Fails before any change when a table holds rows, except on chDB, which copies them.
+        stmts = table_rebuild.statements_to_run(stmts, rebuilds, table_rebuild.preflight(ch, sql))
     if dry:
         print(f"    {len(stmts)} statement(s) — dry-run, not executed")
         return
