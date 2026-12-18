@@ -7,6 +7,7 @@ import gzip
 import json
 import os
 import socket
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,38 @@ def counter(tokens: int, requests: list[httpx.Request], status: int = 200) -> ht
         return httpx.Response(status, json={"tokens": tokens})
 
     return httpx.MockTransport(handle)
+
+
+def flat_spans(tmp_path: Path, *spans: tuple[str, str, str, int, int, dict[str, Any]]) -> Path:
+    """A JSONL file of flat spans, each (trace, question, service, start ms, end ms,
+    attributes); the question travels in `session.id`."""
+    path = tmp_path / "spans.jsonl"
+    path.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "trace_id": trace,
+                    "span_id": f"{n:016x}",
+                    "name": "span",
+                    "start_time_unix_nano": start * 10**6,
+                    "end_time_unix_nano": end * 10**6,
+                    "attributes": {"session.id": question, **attrs},
+                    "resource": {"service.name": service},
+                }
+            )
+            + "\n"
+            for n, (trace, question, service, start, end, attrs) in enumerate(spans, 1)
+        )
+    )
+    return path
+
+
+def chat(tokens: tuple[int, int] | None = None) -> dict[str, Any]:
+    """A chat span's attributes on the fixture model, with (input, output) usage if given."""
+    attrs: dict[str, Any] = {"gen_ai.operation.name": "chat", "gen_ai.request.model": MODEL}
+    if tokens is not None:
+        attrs["gen_ai.usage.input_tokens"], attrs["gen_ai.usage.output_tokens"] = tokens
+    return attrs
 
 
 def test_a_cached_prefix_splits_in_prompt_order_and_prices_each_cache_share(tmp_path: Path) -> None:
@@ -193,6 +226,36 @@ def test_an_empty_definitions_array_is_an_exact_zero() -> None:
     assert parts["unsplit_input"].tokens == 100
 
 
+def test_the_input_no_region_accounts_for_stands_where_the_absent_definitions_would() -> None:
+    """Without definitions the unsplit input takes their place, first in the prompt, so
+    the cache read covers it before the system prompt and the history."""
+    spec = td.load_cohorts(COHORTS)
+    call = td.Call(
+        question="q",
+        trace_id="t",
+        start_ns=0,
+        end_ns=1,
+        model=MODEL,
+        input_tokens=10_000,
+        output_tokens=0,
+        cache_read=6_000,
+        cache_write=0,
+        reasoning=0,
+        usage_exact=True,
+        definitions_hash=None,
+        definitions=(),
+        system_tokens=1_000,
+        messages=(td.Message("user", 2_000, "", "", "digest"),),
+    )
+    parts = td.decompose_call(call, td.DefinitionCounts(), spec)
+    rates = token_rates_per_1k(MODEL, input_tokens=10_000)
+    assert parts["unsplit_input"].tokens == 7_000
+    unsplit = (6_000 * rates.cache_read + 1_000 * rates.fresh) / 1000
+    assert parts["unsplit_input"].cost_usd == pytest.approx(unsplit, abs=1e-12)
+    assert parts["system"].cost_usd == pytest.approx(1_000 * rates.fresh / 1000, abs=1e-12)
+    assert parts["history"].cost_usd == pytest.approx(2_000 * rates.fresh / 1000, abs=1e-12)
+
+
 def test_a_parallel_batch_adds_only_its_slowest_call_to_the_critical_path(tmp_path: Path) -> None:
     """Tools of 200, 900 and 400 ms between two generations."""
     _, _, records = run(tmp_path, "parallel_batch.otlp.json")
@@ -254,6 +317,26 @@ def test_first_evidence_ends_at_the_first_tool_result_holding_a_cited_id(tmp_pat
 
     _, _, without_map = run(tmp_path, "first_evidence.otlp.json")
     assert {r["first_evidence"] for r in without_map.values()} == {"unavailable"}
+
+
+def test_a_tool_result_is_checked_against_its_known_questions_citations_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a trace's root named its question, a child tool span's result is checked
+    against that question's entry alone; a child read before its root, as in an export
+    written in end order, is checked against every entry."""
+    checked: list[td.Cited] = []
+    found_in = td.Cited.found_in
+
+    def counting(entry: td.Cited, text: str) -> bool:
+        checked.append(entry)
+        return found_in(entry, text)
+
+    monkeypatch.setattr(td.Cited, "found_in", counting)
+    cited = td.load_citation_map(FIXTURES / "citation_map.jsonl")
+    td.read_spans([FIXTURES / "first_evidence.otlp.json"], td.load_cohorts(COHORTS), cited)
+    # three tool spans after their root, one entry each; one before its root, both entries
+    assert len(checked) == 3 * 1 + 1 * len(cited)
 
 
 def test_the_harness_runs_with_no_server_no_network_and_no_credential(
@@ -330,6 +413,36 @@ def test_both_generations_of_the_conventions_give_identical_components(tmp_path:
     assert results["by_class"]["consumer_read"] == results["tokens"]
 
 
+def test_a_tool_result_takes_the_name_of_its_own_questions_tool_call(tmp_path: Path) -> None:
+    """Two questions number their tool calls alike and get the same result text: each
+    result is booked under the tool its own question called."""
+    response = {
+        "role": "tool",
+        "parts": [{"type": "tool_call_response", "id": "call_0", "response": "ok"}],
+    }
+    spans: list[tuple[str, str, str, int, int, dict[str, Any]]] = []
+    for trace, question, tool in (
+        ("t1", "q-search", "search_notes"),
+        ("t2", "q-write", "write_note"),
+    ):
+        called = {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": tool,
+            "gen_ai.tool.call.id": "call_0",
+        }
+        spans += [
+            (trace, question, "agent-a", 0, 100, called),
+            (trace, question, "agent-a", 200, 300, {**chat(), "gen_ai.input.messages": [response]}),
+        ]
+    spec = td.load_cohorts(COHORTS)
+    read = td.read_spans([flat_spans(tmp_path, *spans)], spec, {})
+    by_class = {
+        c.question: td.decompose_call(c, td.DefinitionCounts(), spec)["tool_results"].by_class
+        for c in read.calls
+    }
+    assert by_class == {"q-search": {"consumer_read": 1}, "q-write": {"consumer_write": 1}}
+
+
 def test_input_tokens_that_exclude_the_cache_are_read_as_the_uncached_share(tmp_path: Path) -> None:
     """1,000 input tokens beside 6,000 read and 2,000 written: `auto` reads the input as
     the uncached share, `true` as the whole input."""
@@ -362,6 +475,51 @@ def test_an_unpriced_model_keeps_its_tokens_and_leaves_the_cohort_cost_unknown(
     assert cohort["cost_usd_priced"] > 0
 
 
+def test_spans_of_other_operations_that_carry_usage_add_no_call(tmp_path: Path) -> None:
+    """The agent span carries the run's whole usage and the search's embedding span its
+    own, on a model the completion table does not price: neither is a model call."""
+    _, report, records = run(tmp_path, "non_generation_usage.jsonl")
+    record = records["q-non-generation"]
+    assert record["calls"] == 2
+    assert sum(record["tokens"].values()) == (900 + 50) + (1200 + 60)
+    usage = ((900, 50), (1200, 60))
+    whole = sum(turn_cost_usd(MODEL, input_tokens=i, output_tokens=o) for i, o in usage)
+    assert sum(record["cost_usd"].values()) == pytest.approx(whole, abs=1e-12)
+    # model time is the two generations, not the agent span's whole interval
+    assert (record["wall_ms"], record["model_ms"]) == (3000, 800 + 900)
+    cohort = report["cohorts"]["cohort-a"]
+    assert cohort["unpriced_share"] == 0 and cohort["cost_usd"] is not None
+    assert [model for model, _, _ in cohort["models"]] == [MODEL]
+
+
+def test_a_cost_no_call_measured_reads_unavailable_and_a_partial_one_says_so(
+    tmp_path: Path,
+) -> None:
+    """A cohort whose calls carry no usage has no cost, never a 0; one where some calls
+    lack usage gives the cost of the rest and the share of calls it leaves out."""
+    path = flat_spans(
+        tmp_path,
+        ("t1", "q-unmeasured", "agent-a", 0, 100, chat()),
+        ("t2", "q-half", "agent-b-web", 0, 100, chat((900, 50))),
+        ("t2", "q-half", "agent-b-web", 200, 300, chat()),
+    )
+    code, report, records = run(tmp_path, path)
+    assert code == td.EXIT_OK
+    unmeasured, half = report["cohorts"]["cohort-a"], report["cohorts"]["cohort-b"]
+    assert unmeasured["cost_usd"] is unmeasured["cost_usd_priced"] is None
+    assert unmeasured["no_usage_share"] == 1
+    assert set(records["q-unmeasured"]["cost_usd"].values()) == {None}
+    measured = turn_cost_usd(MODEL, input_tokens=900, output_tokens=50)
+    assert half["cost_usd"] == pytest.approx(measured, abs=1e-12)
+    assert half["no_usage_share"] == 0.5
+    markdown = (tmp_path / "out" / "components.md").read_text()
+    total = next(line for line in markdown.splitlines() if line.startswith("| total |"))
+    assert total == (
+        f"| total | unavailable (no call carried usage) | {measured:.6f}"
+        " (no usage on 50.0% of calls) |"
+    )
+
+
 def test_a_question_takes_the_first_cohort_rule_any_of_its_spans_matches(tmp_path: Path) -> None:
     _, report, records = run(tmp_path, "first_evidence.otlp.json")
     # spans of both services: the first rule wins
@@ -390,6 +548,39 @@ def test_failed_statements_are_classed_and_re_issues_counted_within_the_window(
     assert statements["statements"] == 8
     assert statements["per_turn"]["failed"] == 5 / report["cohorts"]["cohort-a"]["turns"]
     assert report["cohorts"]["cohort-b"]["statements"] is None
+
+
+def test_query_log_rows_of_another_cohort_or_an_unknown_question_count_as_unmatched(
+    tmp_path: Path,
+) -> None:
+    """A failure logged for a question of another cohort, and one for a question the
+    spans lack, add to neither the named cohort's figures nor any question's."""
+    extra_rows = [
+        {
+            "event_time": "2026-03-03T09:20:00Z",
+            "session": session,
+            "query": "SELEC 1",
+            "exception": "Syntax error",
+        }
+        for session in ("q-live-seq", "q-absent")
+    ]
+    log = _write(
+        tmp_path,
+        "query_log.jsonl",
+        (FIXTURES / "query_log.jsonl").read_text()
+        + "".join(json.dumps(row) + "\n" for row in extra_rows),
+    )
+    _, report, records = run(tmp_path, "parallel_batch.otlp.json", extra=("--query-log", str(log)))
+    statements = report["cohorts"]["cohort-a"]["statements"]
+    assert (statements["statements"], statements["failed"], statements["unmatched_rows"]) == (
+        8,
+        5,
+        2,
+    )
+    assert records["q-live-seq"]["failed_statements"] == 0
+    assert report["cohorts"]["cohort-b"]["statements"] is None
+    markdown = (tmp_path / "out" / "components.md").read_text()
+    assert "| query-log rows matching no question (count) | 2 | - |" in markdown
 
 
 def test_a_statement_shape_ignores_its_literals() -> None:
@@ -534,6 +725,79 @@ def test_a_setup_error_exits_2_with_one_line_naming_the_field(
     assert code == td.EXIT_SETUP and not report
     err = capsys.readouterr().err.strip()
     assert len(err.splitlines()) == 1 and field in err
+
+
+Edit = Callable[[dict[str, Any]], None]
+
+
+@pytest.mark.parametrize(
+    ("name", "edit", "message"),
+    [
+        (
+            "cohorts.json",
+            lambda d: d.update(input_includes_cache=["auto"]),
+            "input_includes_cache must be auto, true or false",
+        ),
+        (
+            "cohorts.json",
+            lambda d: d.update(input_includes_cache=1),
+            "input_includes_cache must be auto, true or false",
+        ),
+        (
+            "cohorts.json",
+            lambda d: d.update(cache_write_ttl={"ttl": "1h"}),
+            "cache_write_ttl must be 5m or 1h",
+        ),
+        (
+            "cohorts.json",
+            lambda d: d["cohorts"][1].update(prefx="agent-b"),
+            "cohorts[1].prefx is not a cohort rule field",
+        ),
+        (
+            "cohorts.json",
+            lambda d: d["query_log"].update(cohrt="cohort-a"),
+            "query_log.cohrt is not a query_log field",
+        ),
+        (
+            "integration_map.json",
+            lambda d: d.update(holdbak_attribute="holdback"),
+            "holdbak_attribute is not an integration map field",
+        ),
+        (
+            "integration_map.json",
+            lambda d: d["integrations"][0].update(cutovr="2026-03-09T00:00:00Z"),
+            "integrations[0].cutovr is not an integration field",
+        ),
+    ],
+    ids=[
+        "includes-cache-list",
+        "includes-cache-number",
+        "ttl-object",
+        "rule-typo",
+        "query-log-typo",
+        "map-typo",
+        "integration-typo",
+    ],
+)
+def test_a_wrong_value_or_an_unknown_field_exits_2_naming_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, edit: Edit, message: str
+) -> None:
+    """A list or a number where a word belongs, or a misspelt field at any depth of the
+    cohort file or the integration map, stops the run instead of reading as a default."""
+    files = {
+        n: json.loads((FIXTURES / n).read_text()) for n in ("cohorts.json", "integration_map.json")
+    }
+    edit(files[name])
+    paths = {n: _write(tmp_path, n, content) for n, content in files.items()}
+    code, report, _ = run(
+        tmp_path,
+        "parallel_batch.otlp.json",
+        cohorts=paths["cohorts.json"],
+        extra=("--integration-map", str(paths["integration_map.json"])),
+    )
+    assert code == td.EXIT_SETUP and not report
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1 and message in err
 
 
 def test_the_cohorts_flag_is_required(capsys: pytest.CaptureFixture[str]) -> None:

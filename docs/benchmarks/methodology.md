@@ -106,7 +106,10 @@ prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
 OpenTelemetry GenAI spans the agent exports, with no server and no credential. A cohort
 file assigns each question to a cohort by a span attribute, and every measure is reported
-per cohort ([guide](../guides/measure-agent-read-cost.md)).
+per cohort ([guide](../guides/measure-agent-read-cost.md)). A generation call is a span
+whose operation is `chat`, `text_completion` or `generate_content`, or one that names no
+operation and carries usage. An `embeddings` or `invoke_agent` span carries usage too,
+and counting it would add a call, or the run's whole usage, a second time.
 
 **Tokens per question.** Each generation call's input splits, in prompt order, into tool
 definitions, the system prompt, the history messages and the tool results; whatever input
@@ -114,14 +117,17 @@ they leave is the unsplit input. Output and reasoning follow. The call's usage g
 input; a region is counted by `--count-endpoint` or estimated at UTF-8 bytes / 4. Only
 region sizes are estimated, never usage. When the span carries every region's source, the
 estimates scale so the regions sum to the input. When one is absent they only shrink to
-fit, and the rest stays unsplit.
+fit, and the rest stays unsplit, in the place of the first absent region: first in the
+prompt when the definitions are absent, else after the regions the span records.
 
 **Cost.** Cache reads cover the prompt's first tokens, cache writes the next, and the rest
 is fresh. Each region is priced at the rate of its share, at the long-context tier the
 call's whole input reaches, through `token_rates_per_1k` in
 `server/observability/cost_accumulator.py`, the same rates `turn_cost_usd` books. A model
 the price table lacks leaves its cohort's cost unknown; the report gives the share of the
-cohort's calls on it and the cost of the rest.
+cohort's calls on it and the cost of the rest. A call without usage has no cost: the cost
+covers the calls with usage, the report gives the share of calls without it, and a cohort
+where no call carried usage has no cost at all, never a 0.
 
 **The uncached-share rule.** The conventions count cached tokens inside the input token
 count, and some exporters report only the uncached share. The cohort file's
@@ -147,7 +153,8 @@ without a map, or for a question the map lacks, it is `unavailable`.
 
 **Failed or retried reads.** With a query log, the failed statements by error class per
 turn. The statement after a failure within `--retry-window-s` is its re-issue, with a
-changed or the same shape; a shape ignores literals and whitespace.
+changed or the same shape; a shape ignores literals and whitespace. Only the rows of the
+named cohort's questions count, and the rows that match none of them are reported.
 
 **Dependent-chain share.** Of the steps (a generation and its tool batch) that call a
 live-query tool, the share whose generation started after an earlier live-query result

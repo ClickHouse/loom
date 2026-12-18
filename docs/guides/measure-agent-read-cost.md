@@ -31,8 +31,11 @@ compare two agents, or one agent before and after a change, on one set of rules.
 - **A cohort file**, the one required input besides the spans.
 
 A generation span is one with `gen_ai.operation.name` `chat`, `text_completion` or
-`generate_content`, or with token usage. A tool span has `execute_tool` or a
-`gen_ai.tool.name`. Message text is measured while the file is read and never kept.
+`generate_content`, or with token usage and no operation name. A tool span has
+`execute_tool` or a `gen_ai.tool.name`. A span of any other operation, such as an
+`embeddings` span or an `invoke_agent` span that carries the run's total usage, counts
+only toward its question's wall time. Message text is measured while the file is read
+and never kept.
 
 ## Write the cohort file
 
@@ -68,8 +71,9 @@ A generation span is one with `gen_ai.operation.name` `chat`, `text_completion` 
 | `live_query_tools`         | Tool name patterns that query a live system; the report counts the steps that call one and the dependent-chain share.                                                                                                                    |
 | `query_log`                | The cohort a query log belongs to and its column names ([failed reads](#failed-or-retried-reads)).                                                                                                                                       |
 
-An unknown field, a wrong type or an unknown class stops the run with exit code 2 and one
-line naming the file and the field.
+An unknown field at any level, a wrong type or an unknown class stops the run with exit
+code 2 and one line naming the file and the field. The integration map is checked the
+same way.
 
 ## Run it
 
@@ -97,7 +101,9 @@ figures. The outputs stay under `bench/out/`, which Git ignores.
   unsplit input.
 - **Cost per question** prices each component at its cache share's rate. A model the
   price table lacks shows the cohort's cost as unpriced, with the share of calls on it;
-  its tokens still count.
+  its tokens still count. A call without usage has no cost: a cohort where no call
+  carried usage shows the cost as unavailable, and one where some calls lack it gives
+  the cost of the rest with the share of calls left out.
 - **Calls and turns** and **time to answer** show how many model steps a question takes
   and where the wall time goes: model time, the slowest call of each parallel tool batch,
   and the gap between them.
@@ -154,7 +160,8 @@ reads:
 A non-empty error is a failure, classed by the first matching pattern: `unknown_column`,
 `wrong_join`, `syntax`, `unknown_relation`, the file's own `error_classes`, else `other`.
 The statement after a failure within `--retry-window-s` (default 120) is a re-issue, with
-a changed or the same shape.
+a changed or the same shape. Only rows of the named cohort's questions count; the report
+gives the number of rows that match none of them.
 
 ## Fallback rate after a cutover
 

@@ -59,7 +59,12 @@ from typing import IO, Any, Final, Literal, NamedTuple, get_args
 
 import httpx
 
-from server.observability.cost_accumulator import is_priced_for, token_rates_per_1k, turn_cost_usd
+from server.observability.cost_accumulator import (
+    TokenRates,
+    is_priced_for,
+    token_rates_per_1k,
+    turn_cost_usd,
+)
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures" / "spans"
@@ -108,6 +113,9 @@ ALIASES: Final[Mapping[str, tuple[str, ...]]] = {
     "tool_call_id": ("gen_ai.tool.call.id",),
     "tool_result": ("gen_ai.tool.call.result",),
 }
+# A generation names one of these operations, or none and carries usage. A span of any
+# other operation counts only toward its question's wall time: an `embeddings` span
+# carries usage, and so may an `invoke_agent` span, with the whole run's.
 GENERATION_OPS: Final = frozenset({"chat", "text_completion", "generate_content"})
 # The older conventions carry each input message as a span event, in prompt order.
 MESSAGE_EVENTS: Final[Mapping[str, str]] = {
@@ -127,6 +135,8 @@ ERROR_CLASSES: Final[Mapping[str, str]] = {
     ),
 }
 QUERY_LOG_COLUMNS: Final = ("ts", "question", "statement", "error")
+# The fields each object of the cohort file and the integration map may hold: an unknown
+# one is a typo, never a default.
 _COHORT_FILE_KEYS: Final = frozenset(
     {
         "version",
@@ -141,14 +151,18 @@ _COHORT_FILE_KEYS: Final = frozenset(
         "live_query_tools",
     }
 )
-_INCLUDES_CACHE: Final[Mapping[Any, Literal["auto", "true", "false"]]] = {
+_COHORT_RULE_KEYS: Final = frozenset({"name", "attribute", "equals", "prefix"})
+_QUERY_LOG_KEYS: Final = frozenset({"cohort", "columns", "error_classes"})
+_INTEGRATION_MAP_KEYS: Final = frozenset({"version", "integrations", "holdback_attribute"})
+_INTEGRATION_KEYS: Final = frozenset({"name", "cohorts", "read_tools", "lookup_tools", "cutover"})
+_INCLUDES_CACHE: Final[Mapping[str | bool, Literal["auto", "true", "false"]]] = {
     "auto": "auto",
     "true": "true",
     "false": "false",
     True: "true",
     False: "false",
 }
-_CACHE_WRITE_TTL: Final[Mapping[Any, Literal["5m", "1h"]]] = {"5m": "5m", "1h": "1h"}
+_CACHE_WRITE_TTL: Final[Mapping[str | bool, Literal["5m", "1h"]]] = {"5m": "5m", "1h": "1h"}
 _NO_CLASSES: Final[Mapping[str, int]] = MappingProxyType({})
 
 
@@ -275,6 +289,20 @@ def _text(raw: Mapping[str, Any], key: str, bad: Bad) -> str:
     return value
 
 
+def _choice[T](value: Any, choices: Mapping[str | bool, T]) -> T | None:
+    """`value` as one of `choices`, else None. Only a string or a JSON boolean can name
+    one: a list is no key, and the numbers 1 and 0 must not pass for true and false."""
+    return choices.get(value) if isinstance(value, str | bool) else None
+
+
+def _known_keys(
+    raw: Mapping[str, Any], known: frozenset[str], where: str, kind: str, bad: Bad
+) -> None:
+    """Refuses a field of the object at `where` ('' for the document) that `known` lacks."""
+    if unknown := sorted(set(raw) - known):
+        raise bad(f"{where}.{unknown[0]}" if where else unknown[0], f"is not {kind} field")
+
+
 def load_cohorts(path: Path) -> CohortFile:
     """The cohort file at `path`; a SetupError names the field at fault."""
     raw = _read_json(path, "cohort file")
@@ -284,15 +312,14 @@ def load_cohorts(path: Path) -> CohortFile:
 
     if not isinstance(raw, dict):
         raise bad("document", "is not a JSON object")
-    if unknown := sorted(set(raw) - _COHORT_FILE_KEYS):
-        raise bad(unknown[0], "is not a cohort file field")
+    _known_keys(raw, _COHORT_FILE_KEYS, "", "a cohort file", bad)
     if raw.get("version") != 1:
         raise bad("version", "must be 1")
     rules = _cohort_rules(raw.get("cohorts"), bad)
-    includes = _INCLUDES_CACHE.get(raw.get("input_includes_cache", "auto"))
+    includes = _choice(raw.get("input_includes_cache", "auto"), _INCLUDES_CACHE)
     if includes is None:
         raise bad("input_includes_cache", "must be auto, true or false")
-    ttl = _CACHE_WRITE_TTL.get(raw.get("cache_write_ttl", "5m"))
+    ttl = _choice(raw.get("cache_write_ttl", "5m"), _CACHE_WRITE_TTL)
     if ttl is None:
         raise bad("cache_write_ttl", "must be 5m or 1h")
     live = _strings(raw.get("live_query_tools", []))
@@ -320,6 +347,7 @@ def _cohort_rules(raw: Any, bad: Bad) -> tuple[CohortRule, ...]:
         where = f"cohorts[{i}]"
         if not isinstance(rule, dict):
             raise bad(where, "is not an object")
+        _known_keys(rule, _COHORT_RULE_KEYS, where, "a cohort rule", bad)
         name = rule.get("name")
         if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name == UNASSIGNED:
             raise bad(f"{where}.name", f"must match [a-z0-9_-]{{1,40}} and not be {UNASSIGNED}")
@@ -372,6 +400,7 @@ def _query_log_spec(raw: Any, cohorts: set[str], bad: Bad) -> QueryLogSpec | Non
         return None
     if not isinstance(raw, dict):
         raise bad("query_log", "is not an object")
+    _known_keys(raw, _QUERY_LOG_KEYS, "query_log", "a query_log", bad)
     if raw.get("cohort") not in cohorts:
         raise bad("query_log.cohort", f"names no cohort of this file ({raw.get('cohort')!r})")
     columns = raw.get("columns", {})
@@ -403,6 +432,7 @@ def load_integration_map(path: Path, spec: CohortFile) -> IntegrationMap:
 
     if not isinstance(raw, dict):
         raise bad("document", "is not a JSON object")
+    _known_keys(raw, _INTEGRATION_MAP_KEYS, "", "an integration map", bad)
     if raw.get("version") != 1:
         raise bad("version", "must be 1")
     items = raw.get("integrations")
@@ -414,6 +444,7 @@ def load_integration_map(path: Path, spec: CohortFile) -> IntegrationMap:
         where = f"integrations[{i}]"
         if not isinstance(item, dict):
             raise bad(where, "is not an object")
+        _known_keys(item, _INTEGRATION_KEYS, where, "an integration", bad)
         name = item.get("name")
         if not isinstance(name, str) or not NAME_RE.fullmatch(name):
             raise bad(f"{where}.name", "must match [a-z0-9_-]{1,40}")
@@ -774,16 +805,20 @@ class DefinitionCounts:
     estimate. A failed count leaves its figure estimated and adds to `failures`."""
 
     def __init__(self, endpoint: str | None = None, client: httpx.Client | None = None) -> None:
-        self.endpoint = endpoint if client is not None else None
-        self._client = client
+        self._endpoint = (client, endpoint) if client is not None and endpoint else None
         self._counted: dict[tuple[str, str, str], int | None] = {}
         self.failures = 0
 
+    @property
+    def asks(self) -> bool:
+        """Whether a count endpoint answers: without one every figure stays an estimate."""
+        return self._endpoint is not None
+
     def count(self, kind: str, digest: str, model: str, content: str) -> None:
         key = (kind, digest, model)
-        if self.endpoint is None or self._client is None or key in self._counted:
+        if self._endpoint is None or key in self._counted:
             return
-        self._counted[key] = tokens = self._ask(self._client, self.endpoint, kind, model, content)
+        self._counted[key] = tokens = self._ask(*self._endpoint, kind, model, content)
         self.failures += tokens is None
 
     def exact(self, kind: str, digest: str | None, model: str) -> int | None:
@@ -827,7 +862,8 @@ class _SpanReader:
         self._tool_cites: list[frozenset[str]] = []  # the questions whose cites a result holds
         self._seen: dict[tuple[str, str], QuestionInfo] = {}  # (trace, own question or '')
         self._trace_question: dict[str, str] = {}
-        self._messages: dict[tuple[str, str], Message] = {}  # interned by (digest, name)
+        # Interned per trace, so one conversation's call ids never name another's tools.
+        self._messages: dict[tuple[str, str, str], Message] = {}  # (trace, digest, name)
 
     def _get(self, attrs: Mapping[str, Any], key: str) -> Any:
         return next((attrs[a] for a in self.aliases[key] if attrs.get(a) is not None), None)
@@ -848,12 +884,13 @@ class _SpanReader:
         op = span.attrs.get("gen_ai.operation.name")
         if op == "execute_tool":
             self._add_tool(span, own)
-        elif op in GENERATION_OPS or any(
-            self._get(span.attrs, k) is not None for k in ("input_tokens", "output_tokens")
-        ):
+        elif op in GENERATION_OPS or (not op and self._has_usage(span.attrs)):
             self._add_call(span, own)
         elif self._get(span.attrs, "tool_name") is not None:
             self._add_tool(span, own)
+
+    def _has_usage(self, attrs: Mapping[str, Any]) -> bool:
+        return any(self._get(attrs, k) is not None for k in ("input_tokens", "output_tokens"))
 
     def _note(self, span: _Span, own: str) -> None:
         rules = self.spec.cohorts
@@ -888,7 +925,7 @@ class _SpanReader:
             definitions = tuple((_definition_name(d), _est(_canonical(d))) for d in items)
             if items and self.counts:
                 self.counts.count("definitions", definitions_hash, model, blob)
-        messages, system_texts = self._read_messages(attrs, span.events)
+        messages, system_texts = self._read_messages(span.trace_id, attrs, span.events)
         if (raw := self._get(attrs, "system")) is not None:
             system_texts = [_content_text(_json_value(raw))]
         system_tokens = system_hash = None
@@ -920,7 +957,7 @@ class _SpanReader:
         )
 
     def _read_messages(
-        self, attrs: Mapping[str, Any], events: Sequence[tuple[str, dict[str, Any]]]
+        self, trace: str, attrs: Mapping[str, Any], events: Sequence[tuple[str, dict[str, Any]]]
     ) -> tuple[tuple[Message, ...] | None, list[str]]:
         """The call's input messages, and the texts of its system messages apart."""
         bodies: list[tuple[str, Mapping[str, Any]]]
@@ -940,15 +977,15 @@ class _SpanReader:
                 if part_role == "system":
                     system.append(text)
                 else:
-                    messages.append(self._message(part_role, text, call_id, name))
+                    messages.append(self._message(trace, part_role, text, call_id, name))
         return tuple(messages), system
 
-    def _message(self, role: str, text: str, call_id: str, name: str) -> Message:
+    def _message(self, trace: str, role: str, text: str, call_id: str, name: str) -> Message:
         digest = _sha256(f"{role}\0{call_id}\0{text}")
-        message = self._messages.get((digest, name))
+        message = self._messages.get((trace, digest, name))
         if message is None:
             message = Message(role, _est(text), call_id, name, digest)
-            self._messages[(digest, name)] = message
+            self._messages[(trace, digest, name)] = message
         return message
 
     def _add_tool(self, span: _Span, own: str) -> None:
@@ -971,14 +1008,17 @@ class _SpanReader:
                 cites=False,
             )
         )
-        self._tool_cites.append(self._cited_by(own, text))
+        self._tool_cites.append(
+            self._cited_by(own or self._trace_question.get(span.trace_id, ""), text)
+        )
 
-    def _cited_by(self, own: str, text: str) -> frozenset[str]:
-        """The questions whose cited ids or links `text` holds: its own question's alone
-        when the span names it, else every question's (its trace settles which applies)."""
-        if own:
-            entry = self.cited.get(own)
-            return frozenset((own,)) if entry and entry.found_in(text) else frozenset()
+    def _cited_by(self, question: str, text: str) -> frozenset[str]:
+        """The questions whose cited ids or links `text` holds: its question's alone when
+        known so far, else every question's (its trace settles which applies, as when an
+        export written in end order brings a trace's children before its root)."""
+        if question:
+            entry = self.cited.get(question)
+            return frozenset((question,)) if entry and entry.found_in(text) else frozenset()
         return frozenset(q for q, entry in self.cited.items() if entry.found_in(text))
 
     def finish(self, files: list[Path]) -> SpanSet:
@@ -990,10 +1030,15 @@ class _SpanReader:
         for tool, cited_by in zip(self.tools, self._tool_cites, strict=True):
             tool.question = question_of(tool.trace_id, tool.question)
             tool.cites = tool.question in cited_by
-        names = {t.call_id: t.name for t in self.tools if t.call_id}
-        for message in self._messages.values():
-            if message.role == "tool" and message.tool_call_id in names:
-                message.tool_name = names[message.tool_call_id]
+        # A tool message takes the name of its question's tool span with its call id: a
+        # framework may number calls per conversation, so an id alone names no one tool.
+        names = {(t.question, t.call_id): t.name for t in self.tools if t.call_id}
+        for call in self.calls:
+            for message in call.messages or ():
+                if message.role == "tool" and (
+                    name := names.get((call.question, message.tool_call_id))
+                ):
+                    message.tool_name = name
         rules = self.spec.cohorts
         questions: dict[str, QuestionInfo] = {}
         for (trace, own), seen in self._seen.items():
@@ -1031,8 +1076,9 @@ def read_spans(
     counts: DefinitionCounts | None = None,
     holdback_attribute: str = "",
 ) -> SpanSet:
-    """Every generation and tool span under `paths`, grouped by question. Memory follows
-    the span count, not the trace bytes: no text outlives the span it came in."""
+    """Every generation and tool span under `paths`, grouped by question. No text outlives
+    the span it came in: a .jsonl file is read a line at a time, a .json export a whole
+    file at a time."""
     files = _span_files(paths)
     reader = _SpanReader(spec, cited, counts, holdback_attribute)
     for path in files:
@@ -1142,11 +1188,22 @@ def _fit(regions: list[_Region], whole: int, complete: bool) -> list[_Region]:
     return fitted
 
 
+def _leftover_at(regions: Sequence[_Region], missing: set[str]) -> int:
+    """Where in the prompt the input no region accounts for sits: in the place of the
+    first absent region (first of all when the definitions are absent, which a cache
+    read usually covers), else at the end."""
+    if "definitions" in missing:
+        return 0
+    if "system" in missing:
+        return sum(r.component == "definitions" for r in regions)
+    return len(regions)
+
+
 def decompose_call(call: Call, counts: DefinitionCounts, spec: CohortFile) -> dict[str, Part]:
     """One call's tokens and cost by component. Whatever input the regions leave is
-    `unsplit_input`. Cache reads cover the prompt's first tokens, cache writes the next
-    and the rest is fresh, each at its own rate; a span without usage gives its regions'
-    estimates and no cost."""
+    `unsplit_input`, in the place of the first absent region. Cache reads cover the
+    prompt's first tokens, cache writes the next and the rest is fresh, each at its own
+    rate; a span without usage gives its regions' estimates and no cost."""
     uncached, read, write, _ = input_shares(call, spec.input_includes_cache)
     whole = uncached + read + write
     regions, definitions_by_class, missing = _regions(call, counts, spec)
@@ -1154,14 +1211,17 @@ def decompose_call(call: Call, counts: DefinitionCounts, spec: CohortFile) -> di
     if call.usage_exact:
         regions = _fit(regions, whole, complete=not missing)
         unsplit = max(0, whole - sum(r.size for r in regions))
-    rates = None
+    rates: TokenRates | None = None
+    write_rate = 0.0
     if call.usage_exact and is_priced_for(call.model, embedding=False):
         rates = token_rates_per_1k(call.model, input_tokens=whole)
+        write_rate = rates.cache_write_1h if spec.cache_write_ttl == "1h" else rates.cache_write_5m
     tokens = dict.fromkeys(COMPONENTS, 0)
     cost = dict.fromkeys(COMPONENTS, 0.0)
     results_by_class: Counter[str] = Counter()
     read_left, write_left = read, write
-    for region in [*regions, _Region("unsplit_input", unsplit, True)]:
+    at = _leftover_at(regions, missing)
+    for region in [*regions[:at], _Region("unsplit_input", unsplit, True), *regions[at:]]:
         cached = min(region.size, read_left)
         written = min(region.size - cached, write_left)
         read_left, write_left = read_left - cached, write_left - written
@@ -1169,9 +1229,6 @@ def decompose_call(call: Call, counts: DefinitionCounts, spec: CohortFile) -> di
         if region.tool_class:
             results_by_class[region.tool_class] += region.size
         if rates is not None:
-            write_rate = (
-                rates.cache_write_1h if spec.cache_write_ttl == "1h" else rates.cache_write_5m
-            )
             fresh = region.size - cached - written
             cost[region.component] += (
                 cached * rates.cache_read + written * write_rate + fresh * rates.fresh
@@ -1344,6 +1401,7 @@ class StatementTally:
     by_class: Counter[str] = field(default_factory=Counter)
     reissued_changed_shape: int = 0
     reissued_same_shape: int = 0
+    unmatched_rows: int = 0  # a cohort's: query-log rows that name no question of it
 
     def add(self, other: StatementTally) -> None:
         self.statements += other.statements
@@ -1351,6 +1409,7 @@ class StatementTally:
         self.by_class.update(other.by_class)
         self.reissued_changed_shape += other.reissued_changed_shape
         self.reissued_same_shape += other.reissued_same_shape
+        self.unmatched_rows += other.unmatched_rows
 
 
 _LITERAL_STRING = re.compile(r"'(?:[^'\\]|\\.|'')*'")
@@ -1469,7 +1528,7 @@ def integration_counts(
 @dataclass(frozen=True, slots=True)
 class Component:
     tokens: int
-    cost_usd: float | None  # None when any call in it is unpriced
+    cost_usd: float | None  # None when any call in it is unpriced, or none carried usage
     label: Label
     missing_share: float = 0.0  # calls lacking the source attribute / calls
     by_class: Mapping[str, int] = field(default_factory=dict)  # definitions and tool_results
@@ -1519,15 +1578,16 @@ def _fold_label(labels: Iterable[Label]) -> Label:
 
 
 def _cost(calls: Sequence[Call], costs: Iterable[float | None]) -> float | None:
-    """The sum over the calls with usage; None when any of them is unpriced."""
-    total = 0.0
+    """The sum over the calls with usage; None when any of them is unpriced or none
+    carried usage, never a 0 that no call measured."""
+    total, measured = 0.0, False
     for call, cost in zip(calls, costs, strict=True):
         if not call.usage_exact:
             continue
         if cost is None:
             return None
-        total += cost
-    return total
+        total, measured = total + cost, True
+    return total if measured else None
 
 
 def question_record(
@@ -1680,6 +1740,7 @@ def _statements(tally: StatementTally, turns: int) -> dict[str, Any]:
 
     return {
         "statements": tally.statements,
+        "unmatched_rows": tally.unmatched_rows,
         "failed": tally.failed,
         "failed_by_class": by_class,
         "reissued_changed_shape": tally.reissued_changed_shape,
@@ -1710,7 +1771,9 @@ def cohort_section(
     components = _components(records, calls, parts)
     measured = [(c, p) for c, p in zip(calls, parts, strict=True) if c.usage_exact]
     unpriced = sum(not is_priced_for(c.model, embedding=False) for c, _ in measured)
-    priced_cost = sum(p[n].cost_usd or 0.0 for _, p in measured for n in COMPONENTS)
+    priced_cost = None
+    if measured:
+        priced_cost = sum(p[n].cost_usd or 0.0 for _, p in measured for n in COMPONENTS)
     turns, batches = sum(r.turns for r in records), sum(r.batches for r in records)
     tool_calls, wall = sum(r.tool_calls for r in records), sum(r.wall_ms for r in records)
     total_tokens = sum(c["tokens"] for c in components.values())
@@ -1734,14 +1797,15 @@ def cohort_section(
         "batches": batches,
         "tool_calls": tool_calls,
         "per_question": {
-            key: {"mean": statistics.fmean(v), "median": statistics.median(v)}
+            key: _spread([getattr(r, key) for r in records])
             for key in ("calls", "turns", "batches", "tool_calls")
-            for v in ([getattr(r, key) for r in records],)
         },
         "components": components,
         "cost_usd": None if unpriced else priced_cost,
         "cost_usd_priced": priced_cost,
         "unpriced_share": unpriced / len(measured) if measured else 0.0,
+        # the cost covers the calls with usage alone: this share of calls is not in it
+        "no_usage_share": 1 - len(measured) / len(calls),
         "time": {
             **{key: _spread([getattr(r, key) for r in records]) for key in TIME_KEYS},
             "parallelism": tool_calls / batches if batches else None,
@@ -1810,9 +1874,19 @@ def decompose(
         rows = load_query_log(args.query_log)
     holdback = imap.holdback_attribute if imap else ""
     spans = read_spans(args.spans, spec, cited, counts=counts, holdback_attribute=holdback)
+    infos = spans.questions
+    # The query log's statements count toward the questions of the cohort it names alone;
+    # a row of another question, or of one the spans lack, is counted as unmatched.
     tallies: dict[str, StatementTally] = {}
+    unmatched_rows = 0
     if rows is not None and spec.query_log is not None:
-        tallies = statement_failures(rows, spec.query_log, args.retry_window_s)
+        logged = statement_failures(rows, spec.query_log, args.retry_window_s)
+        for question, tally in logged.items():
+            info = infos.get(question)
+            if info is not None and info.cohort == spec.query_log.cohort:
+                tallies[question] = tally
+            else:
+                unmatched_rows += tally.statements
 
     calls_of: dict[str, list[Call]] = defaultdict(list)
     for call in sorted(spans.calls, key=lambda c: c.start_ns):
@@ -1822,7 +1896,6 @@ def decompose(
         tools_of[tool.question].append(tool)
     parts_of = {q: [decompose_call(c, counts, spec) for c in cs] for q, cs in calls_of.items()}
     order = {r.name: i for i, r in enumerate(spec.cohorts)}
-    infos = spans.questions
     questions = sorted(infos, key=lambda q: (order.get(infos[q].cohort, len(order)), q))
     records = [
         question_record(
@@ -1852,7 +1925,7 @@ def decompose(
         mine = [q for q in questions if infos[q].cohort == cohort]
         statements = None
         if rows is not None and spec.query_log is not None and cohort == spec.query_log.cohort:
-            statements = StatementTally()
+            statements = StatementTally(unmatched_rows=unmatched_rows)
             for tally in tallies.values():
                 statements.add(tally)
         sections[cohort] = cohort_section(
@@ -1876,7 +1949,7 @@ def decompose(
     report = {
         "version": 1,
         "inputs": {"files": [str(p) for p in spans.files], "sha256": _files_sha256(spans.files)},
-        "counting": "exact" if counts.endpoint else "estimated",
+        "counting": "exact" if counts.asks else "estimated",
         "input_includes_cache": spec.input_includes_cache,
         "input_read_as": {"including_cache": read_as[True], "uncached_only": read_as[False]},
         "cache_write_ttl": spec.cache_write_ttl,
@@ -1944,13 +2017,18 @@ def _per_question_cell(name: str, cls: str) -> Cell:
 
 
 def _cost_cell(component: str | None) -> Cell:
-    """A component's cost per question, or the cohort's with `component` None."""
+    """A component's cost per question, or the cohort's with `component` None, and the
+    share of calls it leaves out for carrying no usage."""
 
     def cell(section: Cohort) -> str:
         cost = section["components"][component]["cost_usd"] if component else section["cost_usd"]
+        no_usage = section["no_usage_share"]
+        if no_usage == 1:
+            return "unavailable (no call carried usage)"
         if cost is None:
             return f"unpriced ({_pct(section['unpriced_share'])} of calls)"
-        return f"{cost / section['questions']:.6f}"
+        text = f"{cost / section['questions']:.6f}"
+        return f"{text} (no usage on {_pct(no_usage)} of calls)" if no_usage else text
 
     return cell
 
@@ -2090,6 +2168,10 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                     "re-issued, same shape",
                     _at("statements", "per_turn", "reissued_same_shape", show=show),
                 ),
+                (
+                    "query-log rows matching no question (count)",
+                    _at("statements", "unmatched_rows"),
+                ),
             ],
         )
     lines += _table(
@@ -2215,6 +2297,7 @@ SELFTEST_SPANS: Final = (
     "mixed_conventions.jsonl",
     "first_evidence.otlp.json",
     "after_cutover.jsonl",
+    "non_generation_usage.jsonl",
 )
 FIXTURE_MODEL: Final = "claude-sonnet-5-5"  # the fixtures' model, priced through the table
 
@@ -2270,6 +2353,8 @@ def _selftest_checks(records: Mapping[str, Mapping[str, Any]]) -> Iterator[tuple
     found = (evidence["first_evidence"], evidence["first_evidence_ms"])
     yield found == ("found", 2000), "first evidence ends at the first citing result"
     yield batch["failed_statements"] == 5, "each failed statement is counted"
+    calls = records["q-non-generation"]["calls"]
+    yield calls == 2, "an agent or embedding span that carries usage is no model call"
 
 
 if __name__ == "__main__":

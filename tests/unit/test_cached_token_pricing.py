@@ -528,8 +528,10 @@ def test_an_unpriced_model_on_the_llm_path_is_named_once(caplog) -> None:
     assert len(hits) == 1
 
 
+# Every long-context model, two without a tier, and a provider-prefixed alias of a tiered one.
 @pytest.mark.parametrize(
-    "model", [*sorted(cost._LONG_CONTEXT), "claude-opus-4-8", "anthropic/claude-haiku-5.5"]
+    "model",
+    [*sorted(cost._LONG_CONTEXT), "claude-opus-4-8", "gpt-4.1", "anthropic/claude-haiku-5.5"],
 )
 @pytest.mark.parametrize("above", [False, True])
 def test_the_per_share_rates_add_up_to_the_turn_cost(model: str, above: bool) -> None:
