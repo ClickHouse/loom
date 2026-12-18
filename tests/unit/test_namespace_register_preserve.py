@@ -118,6 +118,23 @@ def test_a_completion_that_omits_tags_keeps_the_auto_registered_marker() -> None
     assert row["tags"] == [AUTO_REGISTER_TAG] and row["join_policy"] == "approval"
 
 
+def test_a_tag_list_the_owner_sends_keeps_the_auto_registered_marker() -> None:
+    """The marker is the row's, as a machine mark is: a form, the CLI or an older SDK that
+    sends its own list (the dashboard's, `tags=team`, `[]`) does not drop it, and a list
+    that names it does not add it to a row without it."""
+    marked = _existing(owner_email="o@x", tags=["qa", AUTO_REGISTER_TAG])
+    assert _row(marked, tags=["team"])["tags"] == ["team", AUTO_REGISTER_TAG]
+    assert _row(marked, tags=[])["tags"] == [AUTO_REGISTER_TAG]
+    assert _row(_existing(owner_email="o@x"), tags=[AUTO_REGISTER_TAG])["tags"] == []
+
+
+def test_a_changed_owner_drops_the_auto_registered_marker() -> None:
+    """A corrected owner does not inherit the edit right of the owner a first write named."""
+    marked = _existing(owner_email="first@x", tags=["qa", AUTO_REGISTER_TAG])
+    assert _row(marked)["tags"] == ["qa"]
+    assert _row(marked, tags=["team", AUTO_REGISTER_TAG])["tags"] == ["team"]
+
+
 def test_description_save_keeps_a_policy_changed_by_another_admin() -> None:
     original = _existing(
         captured_conflict_policy="resolver_update", captured_conflict_confidence=0.99

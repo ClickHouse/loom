@@ -14,7 +14,8 @@ its row in `loom.namespaces`. The identity model is in
 ## Registering a namespace
 
 `namespace.register` creates the registry row and makes the caller its admin. Any principal may call it (viewer);
-re-registering an existing namespace needs admin. A name with no row that already holds data or a live grant is
+re-registering an existing namespace needs admin, except for the owner a first write named, who completes the
+registration (below) and gains no role by it. A name with no row that already holds data or a live grant is
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
 (default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
@@ -35,8 +36,10 @@ it again, while nobody else holds a live grant on the name; a token with a role 
 writer. Completing it grants the owner no role: members, join requests and an admin grant are the business of an admin
 of the namespace or an org admin. An admin of the name completes a row with no owner.
 
-Re-registering is a partial update: an omitted field keeps its stored value, `tags` included (the `auto-registered`
-marker the owner's right rests on among them), and a `tags` list sent replaces the stored one whole. For
+Re-registering is a partial update: an omitted field keeps its stored value, `tags` included, and a `tags` list sent
+replaces the stored one whole (`[]` clears it). The `auto-registered` marker the owner's right rests on is the row's:
+it stays whatever list is sent, and goes when the call changes the owner, so a corrected owner does not inherit the
+right. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
 `proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.

@@ -199,17 +199,25 @@ def registry_row(
     # the namespace as bench, so the namespace gc worker retires it by idleness.
     # Lazy: the auto-register module imports the operation registry, which imports this one.
     from server.auth.agents import TAG_PREFIX as MACHINE_TAG
-    from server.identity.app.namespace_autoregister import classify_kind
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG, classify_kind
 
     # A workload trust's mark is the trust's to give, and an agent claim's mark the
     # claim's: dropped from the form, carried forward from the row. Only a trust's
     # mark binds the owner.
     stored = [str(t) for t in (existing or {}).get("tags") or [] if str(t).startswith(MACHINE_TAG)]
     trust_made = [t for t in stored if t != CLAIMED_TAG]
-    # Omitted tags keep the row's, the `auto-registered` marker among them: an owner who
-    # completes the registration without them keeps the right to edit it.
+    # Omitted tags keep the row's; a list sent replaces them.
     sent = input.tags if input.tags is not None else (existing or {}).get("tags") or []
     tags = [str(t) for t in sent if not str(t).startswith(MACHINE_TAG)] + stored
+    owner = existing["owner_email"] if existing and trust_made else input.owner_email
+    if existing:
+        # The `auto-registered` marker, the owner a first write named's right to edit the
+        # row (`owner_completes`), is the row's like a machine mark: never taken from the
+        # form, carried forward until the owner changes, as a corrected owner does not
+        # inherit the right of the one a first write named.
+        marked = AUTO_REGISTER_TAG in (existing.get("tags") or [])
+        kept = marked and owner == str(existing.get("owner_email") or "")
+        tags = [t for t in tags if t != AUTO_REGISTER_TAG] + ([AUTO_REGISTER_TAG] if kept else [])
     kind = input.kind
     if input.traffic_class:
         from server.observability.traffic_class import TAG_PREFIX
@@ -231,7 +239,7 @@ def registry_row(
         "org": input.org,
         "namespace": input.namespace,
         # An agent's namespace is bound to the agent (its exchange checks it).
-        "owner_email": existing["owner_email"] if existing and trust_made else input.owner_email,
+        "owner_email": owner,
         "description": _set_or_stored(input.description, existing, "description", ""),
         # A collection's title is collection.create's to set; never from this form.
         "title": str((existing or {}).get("title") or ""),

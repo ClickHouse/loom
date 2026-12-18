@@ -118,8 +118,8 @@ class NamespaceRegisterInput(BaseModel):
     # `bench` under a bench prefix, else `memory`), so a settings-only
     # re-register never demotes a code namespace to memory.
     kind: NamespaceKindStr | None = None
-    # Labels on the namespace: omitted keeps the stored ones (the `auto-registered` marker
-    # the update gate reads among them), and a list sent replaces them whole.
+    # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
+    # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
     tags: list[str] | None = Field(default=None, fail_fast=True)
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
