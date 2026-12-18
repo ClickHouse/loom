@@ -917,9 +917,13 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then
    `loom cell remove --cell <cell>`) and prepare it again under a prefix the query then no
    longer lists. A pair whose cells each serve or hold placements has no fix, since a cell's
-   prefix never changes after prepare: keep that deployment on 1.4. Two deployments without
-   a router that share a bucket pair the same way when one's prefix equals, or lies under,
-   the other's `<prefix>-scip` or `<prefix>-offloads`: keep such a pair on 1.4 too.
+   prefix never changes after prepare: keep that deployment on 1.4. Deployments in one
+   bucket that no one router compares (two without a router, cells of two routers, or a cell
+   and a deployment outside its router) pair the same way when one's prefix equals, or lies
+   under, the other's `<prefix>-scip` or `<prefix>-offloads` and that other runs under the
+   Postgres authority, as every cell does: one that runs ClickHouse-only lists and writes
+   neither root, so it pairs only once it moves to the Postgres authority. Check those by
+   hand and treat each pair the same way.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.

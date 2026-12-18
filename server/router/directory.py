@@ -896,10 +896,10 @@ def _held_refusal(reg: Registration) -> str:
             "row for it: its stores carry another cell's state"
         )
     if reg.prefix_objects and not reg.is_first:
+        roots = ", ".join(f"`{reg.bucket_prefix}{suffix}/`" for suffix in _ROOT_SUFFIXES)
         return (
-            "a later cell's bucket prefix and the roots beside it (`<prefix>-scip/`, "
-            "`<prefix>-offloads/`) must hold no object but prepare's probe, and they hold "
-            "others: another deployment's objects"
+            f"a later cell's roots ({roots}) must hold no object but prepare's probe, and "
+            "they hold others: another deployment's objects"
         )
     if reg.processes_without_cell and not reg.is_first:
         return (
@@ -944,7 +944,8 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
             if _overlaps(reg.bucket_prefix, str(other["bucket_prefix"])):
                 raise OperatorRefused(
                     f"bucket {reg.bucket!r} prefix {reg.bucket_prefix!r} shares objects "
-                    f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r})"
+                    f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r}), each "
+                    "counted with its `-scip` and `-offloads` roots"
                 )
     if not reg.is_first:
         reservations = await conn.fetch(
