@@ -11,7 +11,7 @@ import { hostEnv } from "./host-env.mjs";
 
 const client = new URL("../lib/loom-client.mjs", import.meta.url).href;
 
-async function exercise({ detached, explicit, replyAfter, read = false, exitMs } = {}) {
+async function exercise({ detached, explicit, replyAfter, read = false, readReplyAfter, exitMs } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-write-timeout-"));
   const sockets = new Set();
   const timers = new Set();
@@ -28,6 +28,15 @@ async function exercise({ detached, explicit, replyAfter, read = false, exitMs }
         }, replyAfter);
         timers.add(timer);
       }
+    }
+    // A read answered after its own bound: a read given the write's longer bound would
+    // see this answer instead of the timeout's status 0.
+    if (req.url === "/v1/read" && readReplyAfter !== undefined) {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        res.end("{}");
+      }, readReplyAfter);
+      timers.add(timer);
     }
   });
   server.on("connection", (socket) => {
@@ -89,9 +98,9 @@ async function exercise({ detached, explicit, replyAfter, read = false, exitMs }
 }
 
 test("detached writes outlive the read timeout without extending reads", async () => {
-  const result = await exercise({ detached: true, read: true, replyAfter: 1000 });
+  const result = await exercise({ detached: true, read: true, replyAfter: 1000, readReplyAfter: 1000 });
   assert.equal(result.code, 0);
-  assert.equal(result.out.trim(), "0");
+  assert.equal(result.out.trim(), "0", "the read kept its 250 ms bound and did not wait for the answer");
   assert.equal(result.err, "");
   assert.ok(result.writeClosed >= 900, JSON.stringify(result));
 });
