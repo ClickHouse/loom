@@ -30,11 +30,17 @@ that fixed reason and never blocks.
 
 The gate never applies to `policy.*` itself (an operator must always be
 able to fix a rule) or to `ops.health`.
+
+`judges` says whether any call of an op is asked for at all, by the transports' gate or
+by its handler, and `unjudged` which entries of a rule's `actions` match no such op:
+what `policy.check` and a rule's answer report.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fnmatch
+import functools
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,6 +57,30 @@ log = logging.getLogger(__name__)
 
 _SENTINEL = "-"
 _EXEMPT_PREFIXES = ("policy.", "ops.")
+# The ops whose handler asks the rules of the namespace its own check noted (`gate_row`),
+# once it holds the row.
+HANDLER_ASKS: frozenset[str] = frozenset(
+    {
+        "audit.list",
+        "blacklist.remove",
+        "blacklist.sweep",
+        "code.catch_up",
+        "code.draft_doc",
+        "code.draft_targets",
+        "code.why",
+        "decision.review",
+        "erasure.status",
+        "extraction_policy.get",
+        "memory.apply_everywhere",
+        "memory.copy_to",
+        "memory.cross_promote",
+        "memory.get_by_id",
+        "memory.redact",
+        "memory.update_by_id",
+        "memory.verify",
+        "namespace.register",
+    }
+)
 
 # The loop holds only a weak reference to a task: an unreferenced ledger
 # write can be collected before it runs. The set keeps it until it is done.
@@ -94,6 +124,35 @@ def _mode() -> str:
 
 def is_write_shaped(op: Operation) -> bool:
     return op.required_role.value >= Role.WRITER.value
+
+
+def judges(op: Operation | None) -> bool:
+    """Whether a namespace's rules judge any call of `op`: its handler asks them
+    (`HANDLER_ASKS`), or the role gate checks the namespace the call names, which the
+    transports' gate then asks under. False for a name no op has (`None`) and for the ops
+    `gate` never applies to."""
+    if op is None or op.name.startswith(_EXEMPT_PREFIXES):
+        return False
+    if op.name in HANDLER_ASKS:
+        return True
+    return not op.skip_namespace_authz and "namespace" in op.input_model.model_fields
+
+
+@functools.lru_cache(maxsize=256)
+def _judges_no_call(action: str) -> bool:
+    """Whether the `actions` entry `action` matches no op a call of which is judged, by
+    the matcher a rule applies with (`PolicyRule.applies_to`). The registry does not
+    change while the process runs, so the answer for an entry is kept."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return not any(judges(op) and fnmatch.fnmatchcase(op.name, action) for op in ALL_OPERATIONS)
+
+
+def unjudged(actions: list[str]) -> list[str]:
+    """The entries of a rule's `actions`, in their order, that match no op a call of
+    which a namespace's rules judge: the rule is stored and enforced with them, and they
+    judge no call."""
+    return [action for action in actions if _judges_no_call(action)]
 
 
 def _record(
@@ -340,13 +399,16 @@ async def gate_row(op_name: str) -> None:
 
 
 __all__ = [
+    "HANDLER_ASKS",
     "PolicyForbiddenError",
     "context_for",
     "drain",
     "gate",
     "gate_row",
     "is_write_shaped",
+    "judges",
     "keep_call",
     "keeps_calls",
     "kept_labels",
+    "unjudged",
 ]

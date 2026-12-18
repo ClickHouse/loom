@@ -30,7 +30,7 @@ import { Panel } from "../../components/ui/Panel";
 import { Skeleton, SkeletonCard } from "../../components/Skeleton";
 import { EmptyState } from "../../components/EmptyState";
 import { ScopeBadge } from "../../components/ScopeBadge";
-import { toast, toastError } from "../../components/Toast";
+import { errorToastMs, toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { sentenceCase } from "../../lib/format";
 import { humanizeError } from "../../lib/errorWords";
@@ -197,6 +197,12 @@ function Card({ title, children, action }: { title: string; children: React.Reac
       {children}
     </Panel>
   );
+}
+
+/** What the page says of a rule whose `actions` hold entries that match no operation a
+ *  call of which the rules judge: the entries, or "" when the rule has none. */
+function judgesNoCall(rule: PolicyRule): string {
+  return rule.unjudged_actions?.length ? `Judges no call: ${rule.unjudged_actions.join(", ")}` : "";
 }
 
 function parseJsonObject(text: string, what: string): Record<string, unknown> {
@@ -376,7 +382,12 @@ export function Policies() {
                         ),
                       },
                       {
-                        label: <span className="font-mono text-xs">{r.actions.join(", ")}</span>,
+                        label: (
+                          <div className="text-xs">
+                            <div className="font-mono">{r.actions.join(", ")}</div>
+                            {judgesNoCall(r) && <div className="text-text-muted">{judgesNoCall(r)}</div>}
+                          </div>
+                        ),
                         overflowMode: "wrap",
                       },
                       {
@@ -481,7 +492,11 @@ function AddRuleDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
         { org: identity.org, namespace: identity.namespace },
         { policy_id: id, effect, actions: acts, condition: cond, description: description.trim() || undefined },
       );
-      toast(`Rule "${out.rule.policy_id}" saved (${out.leaf_count} leaf${out.leaf_count === 1 ? "" : "s"})`, "ok");
+      const saved = `Rule "${out.rule.policy_id}" saved (${out.leaf_count} leaf${out.leaf_count === 1 ? "" : "s"})`;
+      const note = judgesNoCall(out.rule);
+      // The note is read, not glanced at: it stays as long as an error does.
+      if (note) toast(`${saved}. ${note}`, "info", { durationMs: errorToastMs(note) });
+      else toast(saved, "ok");
       reset();
       onSaved();
     } catch (e) {
@@ -662,9 +677,13 @@ function DryRunPanel({ onRan }: { onRan: () => void }) {
         <div className="mt-4 space-y-3">
           <div className="flex items-center gap-2 flex-wrap text-xs text-text-muted">
             <DecisionChip decision={result.decision} />
-            <span>
-              Would block <Bool v={result.would_enforce} />
-            </span>
+            {result.judged === false ? (
+              <span>No call to this operation is judged by a namespace's rules</span>
+            ) : (
+              <span>
+                Would block <Bool v={result.would_enforce} />
+              </span>
+            )}
             <span>·</span>
             <span>Mode {result.mode}</span>
             <span>·</span>
@@ -697,7 +716,8 @@ function DryRunPanel({ onRan }: { onRan: () => void }) {
               }
             />
           )}
-          {result.rules.length === 0 && (
+          {/* An unjudged operation evaluates no rule, whether or not one names it. */}
+          {result.judged !== false && result.rules.length === 0 && (
             <div className="text-xs text-text-muted">
               No rule matches <span className="font-mono">{operation.trim()}</span>.
             </div>

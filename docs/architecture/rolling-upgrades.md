@@ -11326,6 +11326,20 @@ in ClickHouse as before.
      `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version gate
      does not check this rule.
 
+481. **`policy.check` says whether any call to an operation is judged, and a rule's
+     answer names the actions that judge none** (`judged` on `policy.check`;
+     `unjudged_actions` on the rule in the answers of `policy.set` and `policy.list`; no
+     migration, no stored form): N answers `judged: false` with `decision: "allow"` and
+     `would_enforce: false` for an operation no call to which a namespace's rules judge,
+     and its rule answers carry `unjudged_actions`. Both fields are defaulted, `judged` to
+     `true` and `unjudged_actions` to an empty list: a reader takes an answer without
+     `judged` as a judged one and a rule without `unjudged_actions` as one with none, as
+     N's dashboard does, and a reader that knows neither field ignores both. No stored
+     rule changes and no call is judged differently, so a rollback leaves nothing behind.
+     `tests/unit/test_policy_check_unjudged_ops.py` and
+     `frontend/src/views/admin/Policies.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

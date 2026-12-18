@@ -18155,6 +18155,7 @@ type PolicyCheckOutput struct {
 	DidYouMean       *map[string]string           `json:"did_you_mean,omitempty"`
 	Mirrored         *bool                        `json:"mirrored,omitempty"`
 	Degraded         *[]string                    `json:"degraded,omitempty"`
+	Judged           *bool                        `json:"judged,omitempty"`
 	Decision         string                       `json:"decision"`
 	WouldEnforce     bool                         `json:"would_enforce"`
 	Mode             string                       `json:"mode"`
@@ -18248,16 +18249,17 @@ type PolicyPayload struct {
 
 // PolicyRuleOut is a model used by Loom operations.
 type PolicyRuleOut struct {
-	PolicyID    string                     `json:"policy_id"`
-	Effect      string                     `json:"effect"`
-	Actions     []string                   `json:"actions"`
-	Condition   map[string]json.RawMessage `json:"condition"`
-	Description string                     `json:"description"`
-	Enabled     bool                       `json:"enabled"`
-	Mode        *string                    `json:"mode,omitempty"`
-	CreatedBy   string                     `json:"created_by"`
-	CreatedAt   Optional[string]           `json:"created_at,omitempty"`
-	UpdatedAt   Optional[string]           `json:"updated_at,omitempty"`
+	PolicyID        string                     `json:"policy_id"`
+	Effect          string                     `json:"effect"`
+	Actions         []string                   `json:"actions"`
+	UnjudgedActions *[]string                  `json:"unjudged_actions,omitempty"`
+	Condition       map[string]json.RawMessage `json:"condition"`
+	Description     string                     `json:"description"`
+	Enabled         bool                       `json:"enabled"`
+	Mode            *string                    `json:"mode,omitempty"`
+	CreatedBy       string                     `json:"created_by"`
+	CreatedAt       Optional[string]           `json:"created_at,omitempty"`
+	UpdatedAt       Optional[string]           `json:"updated_at,omitempty"`
 }
 
 // PolicySetInput is the request to policy.set.

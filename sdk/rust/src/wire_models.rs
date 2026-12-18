@@ -88409,6 +88409,8 @@ pub enum PolicyCheckOutputDecision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct PolicyCheckOutput {
+    #[serde(default = "default_policy_check_output_judged")]
+    pub judged: bool,
     pub decision: PolicyCheckOutputDecision,
     pub would_enforce: bool,
     pub mode: String,
@@ -88706,6 +88708,8 @@ pub struct PolicyRuleOut {
     pub policy_id: String,
     pub effect: String,
     pub actions: Vec<String>,
+    #[serde(default = "default_policy_rule_out_unjudged_actions")]
+    pub unjudged_actions: Vec<String>,
     pub condition: std::collections::HashMap<String, Value>,
     pub description: String,
     pub enabled: bool,
@@ -120477,8 +120481,14 @@ fn default_org_retention_output_retention_changed_at() -> Option<String> {
 fn default_org_retention_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_policy_check_output_judged() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_policy_delete_output_widening() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_policy_rule_out_unjudged_actions() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_policy_rule_out_mode() -> String {
     serde_json::from_str("\"inherit\"").expect("schema default")

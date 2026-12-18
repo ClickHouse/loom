@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import { useStore } from "../../lib/state";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
+import { ToastViewport } from "../../components/Toast";
 import { Policies } from "./Policies";
-import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import type { MyNamespaceEntry, PolicyCheckResponse, PolicyRule, WhoAmI } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 
 // The caller's own grant on each namespace the tests use: the role its writes need.
@@ -37,6 +38,7 @@ vi.mock("../../api", async (importOriginal) => {
     listPolicyDecisions: vi.fn(async () => ({ rows: [] })),
     setPolicy: vi.fn(async (_id, body) => ({ rule: { ...body }, leaf_count: 1 })),
     deletePolicy: vi.fn(async () => ({ deleted: true })),
+    checkPolicy: vi.fn(),
   };
 });
 
@@ -330,5 +332,87 @@ describe("Policies mode before a read answers", () => {
     expect(screen.queryByText(/^mode: /)).toBeNull();
     expect(await screen.findByText("Couldn't load rules")).toBeInTheDocument();
     expect(screen.queryByText(/^mode: /)).toBeNull();
+  });
+});
+
+// Fails if the page hides that an entry of a rule's actions matches no operation whose
+// calls are judged, or draws a dry run of such an operation as a call the rules let pass.
+describe("Policies, an operation no call of which is judged", () => {
+  // A rule and a dry run as a server that reports neither field answers them.
+  const unreported: PolicyRule = {
+    policy_id: "unreported",
+    effect: "forbid",
+    actions: ["org.*", "memory.delete"],
+    condition: { op: "all", of: [] },
+    description: "",
+    enabled: true,
+    created_by: "alice",
+    created_at: null,
+    updated_at: null,
+  };
+  const rule: PolicyRule = { ...unreported, policy_id: "org-rule", unjudged_actions: ["org.*"] };
+  const unsaid: PolicyCheckResponse = {
+    decision: "allow",
+    would_enforce: false,
+    mode: "enforce",
+    write_shaped: true,
+    determining_rules: [],
+    errors: [],
+    rules: [],
+    latency_ms: 0,
+  };
+
+  it("names the actions that judge no call in the save message and in the rule's row", async () => {
+    vi.mocked(api.listPolicies)
+      .mockResolvedValueOnce({ rules: [], mode: "enforce" })
+      .mockResolvedValueOnce({ rules: [rule], mode: "enforce" });
+    vi.mocked(api.setPolicy).mockResolvedValueOnce({ rule, leaf_count: 1 });
+    const user = userEvent.setup();
+    render(
+      <>
+        <Policies />
+        <ToastViewport />
+      </>,
+    );
+    await user.click(await screen.findByRole("button", { name: /Add rule/ }));
+    await user.type(screen.getByLabelText("Policy ID"), "org-rule");
+    await user.click(screen.getByRole("button", { name: /Save rule/ }));
+    expect(await screen.findByText('Rule "org-rule" saved (1 leaf). Judges no call: org.*')).toBeInTheDocument();
+    expect(await screen.findByText(/^Judges no call:/)).toHaveTextContent("Judges no call: org.*");
+  });
+
+  it("draws no note for a rule whose every action judges a call, or from a server that reports none", async () => {
+    vi.mocked(api.listPolicies).mockResolvedValueOnce({
+      rules: [{ ...rule, unjudged_actions: [] }, unreported],
+      mode: "enforce",
+    });
+    render(<Policies />);
+    expect(await screen.findByText("unreported")).toBeInTheDocument();
+    expect(screen.queryByText(/Judges no call/)).toBeNull();
+  });
+
+  it("says no call to the operation is judged in place of the Would block line", async () => {
+    vi.mocked(api.listPolicies).mockResolvedValueOnce({ rules: [], mode: "enforce" });
+    vi.mocked(api.checkPolicy).mockResolvedValueOnce({ ...unsaid, judged: false });
+    const user = userEvent.setup();
+    render(<Policies />);
+    await user.click(await screen.findByRole("button", { name: "Check" }));
+    expect(await screen.findByText("No call to this operation is judged by a namespace's rules")).toBeInTheDocument();
+    expect(screen.queryByText(/^Would block/)).toBeNull();
+    expect(screen.queryByText(/^No rule matches/)).toBeNull();
+  });
+
+  it.each([
+    ["a judged operation", { ...unsaid, judged: true }],
+    ["an answer that does not say", unsaid],
+  ])("keeps the Would block line for %s", async (_name, answer) => {
+    vi.mocked(api.listPolicies).mockResolvedValueOnce({ rules: [], mode: "enforce" });
+    vi.mocked(api.checkPolicy).mockResolvedValueOnce(answer);
+    const user = userEvent.setup();
+    render(<Policies />);
+    await user.click(await screen.findByRole("button", { name: "Check" }));
+    expect(await screen.findByText(/^Would block/)).toHaveTextContent("Would block No");
+    expect(screen.getByText(/^No rule matches/)).toBeInTheDocument();
+    expect(screen.queryByText(/No call to this operation is judged/)).toBeNull();
   });
 });

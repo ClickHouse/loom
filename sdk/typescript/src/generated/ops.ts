@@ -18413,6 +18413,7 @@ export interface PolicyCheckInput {
 }
 
 export interface PolicyCheckOutput {
+  judged?: boolean;
   decision: "allow" | "deny";
   would_enforce: boolean;
   mode: string;
@@ -18471,6 +18472,7 @@ export interface PolicyRuleOut {
   policy_id: string;
   effect: string;
   actions: string[];
+  unjudged_actions?: string[];
   condition: Record<string, unknown>;
   description: string;
   enabled: boolean;

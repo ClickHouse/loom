@@ -33042,6 +33042,7 @@ class PolicyCheckBody(TypedDict, total=False):
 
 
 class PolicyCheckOutput(TypedDict, total=False):
+    judged: NotRequired[bool]
     decision: Required[Literal["allow", "deny"]]
     would_enforce: Required[bool]
     mode: Required[str]
@@ -33125,6 +33126,7 @@ class PolicyRuleOut(TypedDict, total=False):
     policy_id: Required[str]
     effect: Required[str]
     actions: Required[list[str]]
+    unjudged_actions: NotRequired[list[str]]
     condition: Required[dict[str, Any]]
     description: Required[str]
     enabled: Required[bool]

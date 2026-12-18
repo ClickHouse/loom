@@ -28,6 +28,7 @@ A hypothetical call: what would the rules decide right now?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `judged` | `bool` | False when no call to the operation is judged by a namespace's rules: `policy.*` and `ops.*`, an op whose namespace the role gate does not check and whose handler asks no rule, an op that takes no namespace, a name no op has. |
 | `decision` | `Literal['allow', 'deny']` | Rule denials, ordinary write errors or enforcing protected UNKNOWN deny; otherwise allow. |
 | `would_enforce` | `bool` | The same verdict as a boolean: true when an enforcing gate would block the call. |
 | `mode` | `str` | The deployment's `LOOM_POLICY_MODE`; dry runs evaluate inherited rules in enforce mode. |

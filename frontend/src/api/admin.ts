@@ -1066,6 +1066,9 @@ export interface PolicyRule {
   policy_id: string;
   effect: PolicyEffect;
   actions: string[];
+  /** The entries of `actions` that match no operation a call of which the rules judge;
+   *  absent from a server that does not report them. */
+  unjudged_actions?: string[];
   condition: PolicyCondition;
   description: string;
   enabled: boolean;
@@ -1138,6 +1141,9 @@ export interface PolicyRuleVerdict {
 }
 
 export interface PolicyCheckResponse {
+  /** False when no call to the operation is judged by a namespace's rules; an answer
+   *  without it is a judged one. */
+  judged?: boolean;
   decision: PolicyDecisionKind;
   would_enforce: boolean;
   mode: string;
