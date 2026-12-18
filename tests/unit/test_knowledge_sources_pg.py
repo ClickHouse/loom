@@ -485,9 +485,9 @@ def test_the_postgres_steps_mark_themselves_and_replay_counts_their_later_writes
 
 def test_the_in_use_check_reads_the_three_tables_in_postgres(fake_pg: FakePG) -> None:
     ch = RecordingCH(strict=False)
-    heads = ledger_reads.pg_in_use_heads()
+    pg_answered = ledger_reads.pg_answered_tables()
     tables = ["loom.knowledge_source_push", "loom.x"]
-    asyncio.run(namespace_census.in_use(ORG, NS, tables, ch=ch, heads=heads))
+    asyncio.run(namespace_census.in_use(ORG, NS, tables, ch=ch, pg_answered=pg_answered))
     (probe,) = [s.sql for s in ch.calls]
     assert "loom.x" in probe and not any(t in probe for t in TABLES)
 

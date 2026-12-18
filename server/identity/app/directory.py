@@ -132,7 +132,7 @@ class IdentityDirectory:
     ) -> bool:
         """A configured code-plane entry or tracker namespace is in use before its
         registry row or first row lands; any other name when Postgres holds a row of it (in
-        place of the ClickHouse legs `ledger_reads.pg_in_use_heads` names) or
+        place of the ClickHouse legs `ledger_reads.pg_answered_tables` names) or
         `namespace_census.in_use` finds a row (in the census tables not in `skip` nor, with
         `skip_request_traces`, in `namespace_census.REQUEST_TRACES`), read sequentially: one
         another replica wrote a moment ago counts."""
@@ -145,9 +145,11 @@ class IdentityDirectory:
         if skip_request_traces:
             skip = skip | namespace_census.REQUEST_TRACES
         tables = [t for t in ledger_reads.namespace_tables() if t not in skip]
-        heads = ledger_reads.pg_in_use_heads()
+        pg_answered = ledger_reads.pg_answered_tables()
         with sequential_reads():
-            return await namespace_census.in_use(org, namespace, tables, ch=ch, heads=heads)
+            return await namespace_census.in_use(
+                org, namespace, tables, ch=ch, pg_answered=pg_answered
+            )
 
     async def org_in_use(self, org: str) -> bool:
         """Whether `org` holds any row of a table with an `org` column but the log tables,

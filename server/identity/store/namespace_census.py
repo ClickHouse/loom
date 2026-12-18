@@ -151,7 +151,7 @@ async def in_use(
     tables: list[str],
     *,
     ch: _CHClient | None = None,
-    heads: frozenset[str] = frozenset(),
+    pg_answered: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether (org, namespace) holds a row in any of `tables` or a live row in
     `STATE_TABLES`, registered or not. A data row counts whether or not it is
@@ -163,16 +163,20 @@ async def in_use(
     never another org's. On a replicated or shared table, each table read under
     `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
 
-    A table in `heads` is left out: the caller read its rows in Postgres instead (under the
-    Postgres authority, `ledger_reads.pg_in_use_heads`)."""
+    A table in `pg_answered` is left out: the caller read its rows in Postgres instead
+    (under the Postgres authority, `ledger_reads.pg_answered_tables`)."""
     ch = ch or _default_client()
     branches = [
-        f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items() if t not in heads
+        f"(SELECT 1 FROM {t} {cond} LIMIT 1)"
+        for t, cond in STATE_TABLES.items()
+        if t not in pg_answered
     ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [
-        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables if table not in heads
+        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)"
+        for table in tables
+        if table not in pg_answered
     ]
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await ch.query_one(

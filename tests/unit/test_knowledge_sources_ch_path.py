@@ -137,7 +137,11 @@ CALLS: dict[str, Call] = {
     "connected_restore_residue": lambda ch: census.connected_restore_residue(ch=ch),
     # As the directory calls it, with the tables Postgres answers for under its authority.
     "namespace_in_use": lambda ch: namespace_census.in_use(
-        ORG, NS, ["loom.knowledge_source_push"], ch=ch, heads=ledger_reads.pg_in_use_heads()
+        ORG,
+        NS,
+        ["loom.knowledge_source_push"],
+        ch=ch,
+        pg_answered=ledger_reads.pg_answered_tables(),
     ),
     "export_left_behind": lambda ch: instance_export._left_behind(ch, [ORG], None),
     "export_left_behind_only": lambda ch: instance_export._left_behind(ch, [ORG], {ORG: [NS]}),

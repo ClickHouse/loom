@@ -327,13 +327,13 @@ def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
 
 def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> None:
     """Under Postgres the ClickHouse statement leaves out the mirror of each head
-    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_in_use_heads`)."""
+    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_answered_tables`)."""
     assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
     assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
 
 
 def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:
     """Under Postgres the ClickHouse statement leaves out each table whose ClickHouse rows
-    the first boot's copy froze, and `pg_holds_namespace` reads its Postgres rows."""
+    go stale, and `pg_holds_namespace` reads its Postgres rows."""
     assert PG_IN_USE_FROZEN <= set(PG_IN_USE_TABLES)
     assert PG_IN_USE_FROZEN <= set(STATE_TABLES) | set(namespace_tables())

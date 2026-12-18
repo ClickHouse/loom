@@ -3027,8 +3027,12 @@ def _label_actors(spellings: Sequence[str]) -> list[str]:
 PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
     "loom.code_repos": ("active", pg_code_repos.STEP),
 }
-# The tables of PG_IN_USE_TABLES whose ClickHouse rows stay as the first boot's copy left
-# them: the in-use check leaves their ClickHouse legs out.
+# The tables of PG_IN_USE_TABLES whose ClickHouse legs the in-use check leaves out, because
+# Postgres takes their writes and their ClickHouse rows go stale. A source retired in
+# Postgres stays `active` in ClickHouse and a forgotten mirror stays not `deleted`, so those
+# legs would keep a freed name in use. Every push setup ClickHouse holds is one the first
+# boot copied, so its leg would only repeat what Postgres answers. A table moved to Postgres
+# joins this set when its ClickHouse leg would do no more than that.
 PG_IN_USE_FROZEN = frozenset({_SOURCES, _PUSH, _MIRRORS})
 
 

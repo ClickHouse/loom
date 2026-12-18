@@ -35,11 +35,12 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     return await steps_pg.pg_holds_namespace(org, namespace)
 
 
-def pg_in_use_heads() -> frozenset[str]:
-    """The census and state tables whose rows `pg_holds_namespace` reads in Postgres under
-    the Postgres authority, so the ClickHouse check leaves them out: the heads of
-    `steps_pg.PG_IN_USE_LIVE`, whose mirrors' read would wait on the org's deliveries, and
-    the tables of `steps_pg.PG_IN_USE_FROZEN`. None under ClickHouse-only."""
+def pg_answered_tables() -> frozenset[str]:
+    """The census and state tables Postgres answers for in the in-use check under the
+    Postgres authority (`pg_holds_namespace` reads their rows there), so the ClickHouse
+    check leaves them out: the heads of `steps_pg.PG_IN_USE_LIVE`, whose mirrors' read would
+    wait on the org's deliveries, and the tables of `steps_pg.PG_IN_USE_FROZEN`, whose
+    ClickHouse rows are stale. None under ClickHouse-only."""
     if not pg.enabled():
         return frozenset()
     return frozenset(steps_pg.PG_IN_USE_LIVE) | steps_pg.PG_IN_USE_FROZEN
