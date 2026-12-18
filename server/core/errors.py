@@ -1261,18 +1261,19 @@ class BackendUnavailableError(LoomServerError):
     session-protection proof was not read. The router's lookup and operator API send the
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
-    30 s, or a memory deletion met a write fence left to expire, when it is the seconds
-    until that fence expires (1 to 60). A knowledge report or a correction answers it
-    when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call. A list at
-    another time answers it when each of its three readings of a page met an erasure the
-    reading before it lacked: resend once the erasures have landed. `cost.summary` answers
-    it when the cost rollup refreshed between its two reads three times running: resend
-    the call. `decision.record` answers it when the store did not answer, or did not
-    confirm a retirement, while it retired the decisions `supersedes` names, once the
-    decision itself was recorded: resend the same call, which supersedes them.
+    60 s either way), a credit retraction's mutation check, a session-protection proof or
+    the grant on a restricted namespace an `erasure.request` names that was not read asks
+    for 5 s, a brief save whose insert was not confirmed asks for 30 s, or a memory
+    deletion met a write fence left to expire, when it is the seconds until that fence
+    expires (1 to 60). A knowledge report or a correction answers it when the directory
+    that names the token's person could not be read, or when its write fence stayed
+    contended: resend the same call. A list at another time answers it when each of its
+    three readings of a page met an erasure the reading before it lacked: resend once the
+    erasures have landed. `cost.summary` answers it when the cost rollup refreshed between
+    its two reads three times running: resend the call. `decision.record` answers it when
+    the store did not answer, or did not confirm a retirement, while it retired the
+    decisions `supersedes` names, once the decision itself was recorded: resend the same
+    call, which supersedes them.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the

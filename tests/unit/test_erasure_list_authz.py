@@ -218,6 +218,52 @@ async def test_list_hides_session_sagas_of_hidden_restricted_namespaces(monkeypa
     assert listed == sorted(["u1", "mine", _session("mine", "s1"), _session("mine", "s2")])
 
 
+def _named(*namespaces: str) -> str:
+    """A namespace-list scope as the ledger holds it."""
+    return json.dumps({"namespaces": list(namespaces), "external": False})
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_list_hides_namespace_list_sagas_naming_a_hidden_namespace(monkeypatch):
+    """A namespace-list saga, a platform admin's say, that names a namespace hidden from
+    the org admin is not listed to it: its scope would name the namespace."""
+    org_admin = _auth("ops", ("*",), (Role.ORG_ADMIN,))
+    sagas = [
+        ("namespace_list", _named("mine"), "human:ops"),
+        ("namespace_list", _named("mine", "vault"), "human:root"),
+    ]
+    assert await _listed(monkeypatch, org_admin, hidden=["vault"], sagas=sagas) == [_named("mine")]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_id(monkeypatch):
+    """erasure.status serves a namespace-list saga to an org admin or a member's flat
+    token only where it names no namespace an org-wide read hides from the caller, and
+    none while that cannot be told."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.erasure.app import handlers as h
+
+    def row(*namespaces: str) -> dict[str, str]:
+        return {
+            "org": "dev",
+            "scope_type": "namespace_list",
+            "scope_value": _named(*namespaces),
+            "requester": "human:root",
+        }
+
+    hidden = AsyncMock(return_value=["vault"])
+    monkeypatch.setattr(ctx, "org_wide_read_hidden", hidden)
+    for auth in (_auth("ops", ("*",), (Role.ORG_ADMIN,)), _auth("bob", ("mine",), (Role.VIEWER,))):
+        monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
+        assert await h._authorize_status_read(row("mine"))
+        assert not await h._authorize_status_read(row("mine", "vault"))
+    hidden.return_value = ["*"]
+    assert not await h._authorize_status_read(row("mine"))
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_requester_lists_own_session_deletes(monkeypatch):

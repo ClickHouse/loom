@@ -518,28 +518,33 @@ check per repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,
-`erasure.speaker_preview` across namespaces or under `["*"]`, and the namespace, session
-and speaker sagas `erasure.status` and `erasure.list` show. Its org-wide erasure does not:
-`erasure.request` of a user reaches every namespace that holds the user's rows,
-repositories included, and a speaker erasure's own check admits a repository it names
-(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
-of them and an erasure must be complete. The request's answer says what it found, and a
-speaker saga that names such a repository then stays hidden from the org admin in
-`erasure.status` and `erasure.list`, as every read of the repository does.
+`erasure.speaker_preview` across namespaces or under `["*"]`, and the namespace, session,
+namespace-list and speaker sagas `erasure.status` and `erasure.list` show; any flat token
+of the org reads a namespace-list saga only where it names none of the namespaces this read
+hides from that token. An export that cannot tell what to leave out is refused with a
+retryable 403 `AUTH_INSUFFICIENT`. Its org-wide erasure does not: `erasure.request` of a
+user reaches every namespace that holds the user's rows, repositories included, and a
+speaker erasure's own check admits a repository it names (`speaker_authz.org_wide_view`
+with `erasing`), since deleting a person's rows reads none of them and an erasure must be
+complete. The request's answer says what it found, and a speaker saga that names such a
+repository then stays hidden from the org admin in `erasure.status` and `erasure.list`, as
+every read of the repository does.
 
-A namespace, session or namespace-list erasure by an org admin's org-wide view needs
-every namespace it names to be one an org-wide read shows the caller
+A namespace, session or namespace-list erasure by an org admin's org-wide view needs every
+namespace it names to be one an org-wide read shows the caller
 (`handlers._refuse_hidden_namespace`). One that names a restricted namespace the caller
-holds no grant and claim for, or a repository its reach does not cover, is refused whole
-at the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
-`/v1/admin/namespace.adopt` gives an unknown name. The 404 names no reason, but an
-unknown name's erasure is admitted, so it does tell a hidden name from a missing one. A
-grant that could not be read answers a retryable 503, and a restricted set or registry
-that could not be read a 403. No namespace saga is left that its requester cannot read;
-a session saga's status still asks admin of the namespace of anyone but the session's
-owner. A platform admin and the namespace's own admins erase it. A collection the org
-admin's grants do not open is erased, and its saga's status is the org admin's to
-read.
+holds no grant and claim for, or a repository its reach does not cover, is refused whole at
+the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
+`/v1/admin/namespace.adopt` gives an unknown name. The 404 names no reason, but an unknown
+name's erasure is admitted, so it does tell a hidden name from a missing one. Only the
+names sent are read, and each is answered as the gate answers it: an unread grant on a
+named restricted namespace is a 503 with a 5 s wait, an unread restricted set a retryable
+403 `AUTH_INSUFFICIENT`, and an unread repository registry a 503, which a namespace or
+session erasure outside the caller's claim already meets in its admin check. No namespace
+saga is left that its requester cannot read; a session saga's status still asks admin of
+the namespace of anyone but the session's owner. A platform admin and the namespace's own
+admins erase it. A collection the org admin's grants do not open is erased, and its saga's
+status is the org admin's to read.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
