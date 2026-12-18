@@ -10831,6 +10831,11 @@ fn ops_capabilities() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.capabilities:hidden_text_unchecked"
     );
+    assert_eq!(
+        encoded["egress"],
+        serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
+        "ops.capabilities:egress"
+    );
 }
 #[test]
 fn ops_health() {

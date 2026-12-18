@@ -10084,6 +10084,34 @@ in ClickHouse as before.
      `tests/unit/test_pg_records.py` and `tests/integration/test_pg_records.py` check the
      paths; the mixed-version gate does not check this rule.
 
+491. **Outbound host enforcement** (`274_egress_gate.sql`, no statement; the live settings
+     `outbound_hosts_allowlist` and `outbound_hosts_mode`). N checks every outbound call
+     against the [outbound host allowlist](security.md#outbound-hosts); N-1 checks none,
+     ignores the two override rows it does not know, and keeps sending to any host. N's
+     `settings.set outbound_hosts_mode=enforce` answers 409 `PRECONDITION_FAILED`, reason
+     `fleet_not_ready`, storing no override and no `setting.changed` row, until
+     `machines.fleet_at` says every live process runs the gate migration. `report` and
+     `off` save at any time: an N-1 that does not report sends nothing it would not send
+     anyway. `enforce` set in the environment is not gated: while an N-1 process is live,
+     N's `ops.capabilities` answers `egress: pending` and its Health raises
+     `egress_pending`. N-1 answers `ops.capabilities` without `egress`, which N's SDKs
+     read as `off`. A call N reports or refuses writes a `loom.agent_events` row in
+     columns N-1 has (org and namespace `''`, kind `egress`), at most one a minute per
+     host, component and mode in each N process, and none under `off`. Every per-org read
+     filters by org, every view over the table keeps to requests, tenant rows, priced
+     calls or a token's calls, and N's reads across orgs leave kind `egress` out. N-1's do
+     not: until the rollout ends, N-1's `fleet.cost` counts these rows as calls of org
+     `''`, its deploy delta as the operation `egress.refused` (failed under `enforce`),
+     and a day of the analytics export that N-1 writes holds them as `usage` rows of org
+     `''` and kind `egress`; delete that day's objects and export it again on N to drop
+     them. Rolled back to N-1 with `enforce` stored, the rolled-back processes ignore the
+     override and check nothing, and an N process still live raises `egress_pending`.
+     `tests/unit/test_setting_gates.py` and `tests/unit/test_observability_egress.py`
+     check N's side; the mixed-version gate checks that N refuses `enforce` while N-1
+     serves and still answers `egress: off` (`egress_enforce_waits_for_the_fleet`). It
+     does not save `enforce` once N-1 stops: the mode would refuse the other cases' calls
+     on the shared processes.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

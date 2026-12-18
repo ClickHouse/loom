@@ -89,6 +89,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "conversation_marks": "empty by design",
     "revoked_tokens": "empty by design",
     "oauth_state": "empty by design",
+    "revocation_seq": "empty by design",
     "knowledge_sources": "empty by design",
     "knowledge_source_push": "empty by design",
     "knowledge_mirrors": "empty by design",

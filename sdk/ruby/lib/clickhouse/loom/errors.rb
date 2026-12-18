@@ -21,6 +21,7 @@ module ClickHouse
       "ANALYSIS_UNAVAILABLE" => "configuration",
       "ASSISTANT_UNAVAILABLE" => "configuration",
       "CODED_WIDTH_MISMATCH" => "configuration",
+      "EGRESS_REFUSED" => "configuration",
       "GATEWAY_REQUIRED" => "configuration",
       "MODEL_CALL_UNATTRIBUTED" => "internal",
       "MODEL_ENDPOINT_INSECURE" => "configuration",

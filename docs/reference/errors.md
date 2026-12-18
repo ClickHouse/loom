@@ -692,6 +692,10 @@ HTTP 409, raised as `server.core.errors.DraftOutdatedError`. 409 — a person's 
 
 Raised in `server/memory/app/records.py`.
 
+#### `EGRESS_REFUSED`
+
+HTTP 503, raised as `server.core.errors.EgressRefused`. 503 — an outbound call named a host the outbound host allowlist does not list while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing was sent to it. Category `configuration`, retryable: no.
+
 #### `EMAIL_IN_USE`
 
 Raised in `server/auth/self_signup.py`.

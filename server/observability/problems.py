@@ -18,12 +18,15 @@ import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import pg
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
 from server.core.vectors import code_tables
+
+if TYPE_CHECKING:
+    from server.observability.egress import EgressRefusal
 
 Severity = Literal["info", "warn", "error"]
 
@@ -164,6 +167,15 @@ class HealthState:
     # reason it is allowed: `hosts` (a platform admin's `/v1/health`, the doctor) or
     # `none` (anyone else: the setting alone).
     endpoint_names: Literal["none", "hosts"] = "none"
+    # The last hour's calls to hosts the outbound host allowlist does not list, from every
+    # replica (`server.observability.egress.refusals_for_health`); () = none, or not read.
+    egress_refusals: tuple[EgressRefusal, ...] = ()
+    # Whether the `egress_refused` message names the hosts and components: `hosts` for a
+    # platform admin's `/v1/health` and the doctor, `none` for anyone else.
+    egress_names: Literal["none", "hosts"] = "none"
+    # outbound_hosts_mode is enforce while a live process runs a release without the
+    # outbound host check (`server.observability.egress.egress_state`).
+    egress_pending: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -524,7 +536,8 @@ def _exposure_problems(settings: Any) -> list[Problem]:
     safeguards, and forwarded-header or CORS settings that trust everyone.
     The bind ones also stop the server at boot unless LOOM_ALLOW_INSECURE=1."""
     from server.auth import keyring
-    from server.auth.public_url import cors_origin_list, is_loopback_host
+    from server.auth.public_url import cors_origin_list
+    from server.core.hosts import is_loopback_host
 
     out: list[Problem] = []
     reachable = not is_loopback_host(str(settings.bind_host))
@@ -1502,6 +1515,63 @@ def _audit_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+# Hosts the `egress_refused` message names at most; the rest are counted.
+_EGRESS_NAMED = 5
+# What a ledger row's mode says happened to the call.
+_EGRESS_DONE = {"enforce": "refused", "report": "reported"}
+
+
+def _egress_problems(st: HealthState) -> list[Problem]:
+    """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
+    call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
+    so only a platform admin's answer and the doctor name the hosts and components. Either
+    counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
+    `egress_pending` while enforce waits for a live process that runs no check: a value set
+    in the environment, which the save-time fleet gate cannot see."""
+    from server.observability.egress import REFUSALS_READ
+
+    problems = []
+    rows = st.egress_refusals
+    if rows:
+        refused = any(r.mode == "enforce" for r in rows)
+        hosts = len({r.host for r in rows})
+        at_least = "at least " if len(rows) >= REFUSALS_READ else ""
+        counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
+        if st.egress_names == "hosts":
+            named = "; ".join(
+                f"{r.host} from {r.component} ({_EGRESS_DONE.get(r.mode, r.mode)})"
+                for r in rows[:_EGRESS_NAMED]
+            )
+            message = f"{counted} in the last hour, newest first: {named}."
+        else:
+            what = "some were refused" if refused else "each was reported and sent"
+            message = f"{counted} in the last hour; {what}."
+        problems.append(
+            Problem(
+                "egress_refused",
+                "warn" if refused else "info",
+                message,
+                "Add each expected host to outbound_hosts_allowlist (`loom settings set "
+                "outbound_hosts_allowlist ...`); `loom settings history "
+                "outbound_hosts_allowlist` shows who last changed it.",
+                source="runtime",
+            )
+        )
+    if st.egress_pending:
+        problems.append(
+            Problem(
+                "egress_pending",
+                "warn",
+                "outbound_hosts_mode is enforce, but a live process runs a release without "
+                "the outbound host check, so that process still sends to unlisted hosts.",
+                "Finish the rollout: `ops.capabilities` reports egress: enforced once every "
+                "live process runs the check.",
+                source="runtime",
+            )
+        )
+    return problems
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1539,6 +1609,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _out_of_date_problems(st)
         + _audit_problems(st)
         + _model_endpoint_problems(settings, st)
+        + _egress_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

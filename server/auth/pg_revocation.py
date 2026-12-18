@@ -7,17 +7,18 @@ revoked: every key, reason and name comes back as the revocation module wrote it
 snapshot and readers are the same in both modes. `folded` holds the key lower-cased by
 Python, as the readers that fold a subject lower it, then escaped: Postgres's lower() folds
 ASCII letters alone under the column's C collation. Owed session revocations are rows of
-`loom.oauth_state` (`record_type = 'revocation_owed'`, org ''), read beside them. Every
-time is the Postgres clock."""
+`loom.oauth_state` (`record_type = 'revocation_owed'`, org ''), read beside them. Each write
+of either takes the next `seq` of `loom.revocation_seq` in its own statement, which the
+delta read follows (`delta`, `full_read`). Every time is the Postgres clock."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.pg_oauth_store import NOW_S
-from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, SCIM_PREFIX
+from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, SCIM_PREFIX, Revocation
 from server.core import pg
 
 # Each prefix and its kind, the longest first: an org admin removal is a cutoff on a key of
@@ -32,6 +33,25 @@ BARE = "subject_or_jti"
 _UNEXPIRED = "expires_at > clock_timestamp()"
 _OWED = f"org = '' AND record_type = 'revocation_owed' AND expires_at > {NOW_S}"
 _COLUMNS = "kind, key, revoked_at, expires_at, reason, revoked_by, issued_before, version"
+# The next revocation seq, taken by a write in its own statement as `(SELECT seq FROM s)`.
+# The counter row stays locked until the write commits, so the next write waits for it: seqs
+# have no gaps and commit in order. A rolled-back write's seq is handed out again.
+NEXT_SEQ = (
+    "WITH s AS (INSERT INTO loom.revocation_seq AS c (seq) VALUES (1) "
+    "ON CONFLICT (one) DO UPDATE SET seq = c.seq + 1 RETURNING c.seq) "
+)
+_COUNTER = "coalesce((SELECT seq FROM loom.revocation_seq), 0)"
+# Both tables' revocations as the snapshot applies them, each `WHERE` filled in (a table's
+# own ORDER BY and LIMIT may follow it); an owed revocation is keyed by its session family,
+# outright at version 0.
+_ROWS = (
+    "(SELECT 'revoked_tokens' AS source, kind, key, issued_before, expires_at, version, seq "
+    "FROM loom.revoked_tokens WHERE {tokens}) UNION ALL "
+    "(SELECT 'oauth_state', '', id, NULL, to_timestamp(expires_at), 0, seq "
+    "FROM loom.oauth_state WHERE org = '' AND record_type = 'revocation_owed' AND {owed})"
+)
+# not a setting: rows a full read's cursor fetches at a time
+_FETCH = 10_000
 
 
 def _kind(key: str) -> tuple[str, str]:
@@ -83,21 +103,57 @@ def _pairs(keys: Sequence[str]) -> tuple[list[str], list[str]]:
 _IN_KEYS = "(kind, key) IN (SELECT * FROM unnest($1::text[], $2::text[]))"
 
 
-async def snapshot() -> list[dict[str, Any]]:
-    """Every unexpired revocation and owed revocation, as the refresh reads them: each
-    key, its cutoff (None: outright) and version (0 for an owed one)."""
-    rows = await pg.fetch(
-        f"SELECT kind, key, issued_before, version FROM loom.revoked_tokens WHERE {_UNEXPIRED} "
-        f"UNION ALL SELECT '', id, NULL, 0 FROM loom.oauth_state WHERE {_OWED}"
+def _revocation(r: Any) -> Revocation:
+    """A row of `_ROWS` as the snapshot applies it."""
+    owed = r["source"] == "oauth_state"
+    cutoff = r["issued_before"]
+    return Revocation(
+        r["source"],
+        r["key"] if owed else joined(r["kind"], r["key"]),
+        None if cutoff is None else int(cutoff.timestamp()),
+        r["expires_at"].timestamp(),
+        int(r["version"]),
+        int(r["seq"]),
     )
-    return [
-        {
-            "jti": joined(r["kind"], r["key"]) if r["kind"] else r["key"],
-            "issued_before": r["issued_before"],
-            "version": int(r["version"]),
-        }
-        for r in rows
-    ]
+
+
+async def delta(after: int, limit: int) -> tuple[int, list[Revocation]]:
+    """The revocation counter and up to `limit` rows of both tables from seq `after` on, in
+    seq order and whether or not they lapsed, read at one snapshot: every row at or below
+    the counter had committed. With `limit` 0, the counter alone."""
+    rows = await pg.fetch(
+        f"SELECT c.counter, d.* FROM (SELECT {_COUNTER} AS counter) c "
+        "LEFT JOIN LATERAL ("
+        + _ROWS.format(tokens="seq >= $1", owed="seq >= $1")
+        + " ORDER BY seq LIMIT $2) d ON true ORDER BY d.seq",
+        after,
+        limit,
+    )
+    return int(rows[0]["counter"]), [_revocation(r) for r in rows if r["source"] is not None]
+
+
+async def full_read(
+    apply: Callable[[Revocation], None], count: int
+) -> tuple[int, list[Revocation]]:
+    """Pass every unexpired revocation and owed revocation to `apply`, then return the
+    counter and the newest `count` rows that hold a seq, in seq order, all read at one
+    snapshot. A key holds one row, so these are the last rows of the last `count` keys."""
+    async with (
+        pg.connection() as conn,
+        conn.transaction(isolation="repeatable_read", readonly=True),
+    ):
+        seq = int(await conn.fetchval(f"SELECT {_COUNTER}"))
+        top: list[Any] = []
+        if seq:  # else no row holds a seq
+            # Each table's newest rows first, read backwards on its seq index.
+            newest = "seq > 0 ORDER BY seq DESC LIMIT $1"
+            top = await conn.fetch(
+                _ROWS.format(tokens=newest, owed=newest) + " ORDER BY seq DESC LIMIT $1", count
+            )
+        live = _ROWS.format(tokens=_UNEXPIRED, owed=f"expires_at > {NOW_S}")
+        async for r in conn.cursor(live, prefetch=_FETCH):
+            apply(_revocation(r))
+    return seq, [_revocation(r) for r in reversed(top)]
 
 
 async def revoked_outright(keys: Sequence[str], owed: str) -> bool:
@@ -126,16 +182,19 @@ async def write(
     issued_before: datetime | None,
 ) -> dict[str, Any]:
     """Write the revocation of `key` in place, its version past the stored one on the
-    Postgres clock: the row as stored."""
+    Postgres clock and its seq the next one: the row as stored. An expiry already past is
+    stored as the write's time, so the sweep keeps each row `KEPT_DAYS` past its write and
+    a delta can tell it swept from lost (`swept`)."""
     kind, stored = split(key)
     row = await pg.fetchrow(
-        f"INSERT INTO loom.revoked_tokens AS r ({_COLUMNS}, folded) "
-        "VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, "
-        "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint, $7) "
+        f"{NEXT_SEQ}INSERT INTO loom.revoked_tokens AS r ({_COLUMNS}, folded, seq) "
+        "VALUES ($1, $2, clock_timestamp(), GREATEST($3::timestamptz, clock_timestamp()), "
+        "$4, $5, $6, "
+        "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint, $7, (SELECT seq FROM s)) "
         "ON CONFLICT (kind, key) DO UPDATE SET revoked_at = EXCLUDED.revoked_at, "
         "expires_at = EXCLUDED.expires_at, reason = EXCLUDED.reason, "
         "revoked_by = EXCLUDED.revoked_by, issued_before = EXCLUDED.issued_before, "
-        "version = GREATEST(EXCLUDED.version, r.version + 1) "
+        "version = GREATEST(EXCLUDED.version, r.version + 1), seq = EXCLUDED.seq "
         f"RETURNING {_COLUMNS}",
         kind,
         stored,
@@ -257,17 +316,26 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
 
 # -- the retention sweep (`server.auth.pg_retention_sweep`) --------------------------------
 
-# Kept 10 days past its expiry, as ClickHouse's TTL keeps the row; one that never lapses
-# holds the latest expiry and is never due.
+# Days the sweep keeps a revocation past its expiry; `swept` relies on the same value.
+# not a setting: ClickHouse's TTL on loom.revoked_tokens keeps its rows as long
+KEPT_DAYS = 10
 _DUE = (
-    "expires_at < now() - interval '10 days' "
+    f"expires_at < now() - interval '{KEPT_DAYS} days' "
     "AND expires_at >= coalesce($1::timestamptz, '-infinity')"
 )
 
 
+def swept(row: Revocation, now: float) -> bool:
+    """Whether a retention sweep can have deleted `row` by `now` (unix seconds): a
+    revocation `KEPT_DAYS` past its expiry, an owed revocation once past it
+    (`pg_oauth_store.expire`)."""
+    retention = KEPT_DAYS * 86_400 if row.table == "revoked_tokens" else 0
+    return row.expires + retention < now
+
+
 async def expire(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
-    """Delete up to `limit` revocations 10 days past their expiry, the earliest first from
-    `after`: how many, and the latest expiry deleted."""
+    """Delete up to `limit` revocations `KEPT_DAYS` past their expiry, the earliest first
+    from `after`: how many, and the latest expiry deleted."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.revoked_tokens WHERE (kind, key) IN ("
         "SELECT kind, key FROM loom.revoked_tokens WHERE "
@@ -284,7 +352,7 @@ async def expired_age(after: datetime | None) -> float:
     """Seconds since the first revocation `expire` would delete from `after` became due;
     0 for none."""
     age = await pg.fetchval(
-        "SELECT extract(epoch FROM now() - interval '10 days' - expires_at) "
+        f"SELECT extract(epoch FROM now() - interval '{KEPT_DAYS} days' - expires_at) "
         f"FROM loom.revoked_tokens WHERE {_DUE} ORDER BY expires_at LIMIT 1",
         after,
     )

@@ -16687,6 +16687,7 @@ type OpsCapabilitiesOutput struct {
 	ConsumerField       *string            `json:"consumer_field,omitempty"`
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
+	Egress              *string            `json:"egress,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.

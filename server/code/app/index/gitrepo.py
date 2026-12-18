@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.core.errors import EgressRefused
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.git")
@@ -365,6 +366,8 @@ async def _network_git(
     except GitProxyRefused as e:
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
+    except EgressRefused as e:
+        raise GitError(e.message) from None  # fixed too: Health names the host
     return done.returncode, done.stdout, done.stderr
 
 

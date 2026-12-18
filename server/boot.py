@@ -115,7 +115,7 @@ def require_safe_bind(
     of RFC 7518, an HMAC secret under 32 bytes or an RSA key under 2048 bits).
     A loopback bind is not checked."""
     from server.auth import keyring
-    from server.auth.public_url import is_loopback_host
+    from server.core.hosts import is_loopback_host
 
     if is_loopback_host(bind_host):
         return

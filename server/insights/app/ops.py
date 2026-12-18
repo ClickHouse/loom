@@ -823,6 +823,7 @@ async def handle_projection_failures_retry(
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
     from server.knowledge.app import extractors
+    from server.observability import egress
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
@@ -856,4 +857,5 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         hidden_text_unchecked=sorted(
             {f for r in routes if r.hidden_text is False for f in r.formats}
         ),
+        egress=await egress.egress_state(),
     )
