@@ -9178,30 +9178,54 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      gate does not check this rule.
 
 452. **An MCP call that names no agent is recorded under its connection's agent on N**
-     (`POST /mcp`; no migration, no stored form): N records a tool call that names no
-     agent, or names its connection's, under the connection's agent for every operation.
-     Its row in the trace, its budget and audit rows, its `policy.decisions` rows, the
-     agent on its spans and the read receipt of an op whose input has no agent field carry
-     that agent, and a history rule judges the call under it. N-1 records such a call
-     under the label its operation gives: the connection's agent for an operation whose
-     input declares `agent`, `*` for a read across agents, `-` for an operation whose
-     input declares none and for a `code.*` call, and an empty agent for `memory.update`.
-     A call is recorded and judged by the build of the replica it reaches, and a row
-     keeps the label it was filed under. So while two builds serve, and for one leaf
-     window (at most `LOOM_POLICY_MAX_WINDOW_SECONDS`) after the last N-1 replica stops, a
-     history rule keyed by agent can relate fewer of the MCP calls recorded under one
-     agent than it does once every replica runs N. A `formerly`, `count_within` or
-     `not_since` leaf on N reads the connection's agent alone, so it reads no row N-1
-     filed under `*`, `-` or an empty agent, two calls of one operation family included,
-     which N-1 related. A `breadth_within` leaf on N reads the marked calls under the
-     connection's agent and under the label the exposure rows carry, which is the label
-     N-1 filed the calls of that operation family under, except the empty one of
-     `memory.update`. A reader of the trace, of `policy.decisions` or of the read
-     receipts that selects an MCP caller's rows by `*`, `-` or an empty agent selects the
-     rows N files by the connection's agent. A rollback needs no step: the rows N filed
-     keep the connection's agent. `tests/unit/test_transport_ledger_identity.py` and
-     `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate does
-     not check this rule.
+     (`POST /mcp`; no migration, no stored form): on a connection that has identity
+     defaults, N records a tool call that names no agent, or names its connection's, under
+     the connection's agent for every operation. Its row in the trace, its budget row and
+     its `policy.decisions` rows carry that agent, and a history rule judges the call
+     under it. The span and the read receipt of an op whose input has no agent field carry
+     it too; for an op whose input declares `agent` they keep the agent its handler
+     receives (`*` for a read across agents, `-` for a `code.*` call and for
+     `memory.update`), and so does the `loom.code_search_trace` row of a served `code.*`
+     call. N-1 records a call that names no agent under the label its operation gives: the
+     connection's agent for an operation whose input declares `agent` (on the assistant
+     toolset the op's own default: `*` for `memory.ask`, an empty agent for
+     `mentor.brief`), `*` for a read across agents, `-` for an operation whose input
+     declares none and for a `code.*` call, and an empty agent for `memory.update`.
+
+     The connection's agent is the name the client declares (`clientInfo.name`), so on N
+     the calls of two client names are two histories for a rule keyed by agent, where N-1
+     files a read across agents under `*` and `memory.update` under an empty agent
+     whatever that name. A `formerly`, `count_within` or `not_since` leaf pins the agent
+     whatever its `key`, so each of its keys follows the name the client declares: a rule
+     that must hold whatever agent a caller declares is a `breadth_within` leaf keyed by
+     `actor`, or by `user` on a token pinned to a user.
+
+     A call is recorded and judged by the build of the replica it reaches, and a row keeps
+     the label it was filed under. So while two builds serve, and for one leaf window (at
+     most `LOOM_POLICY_MAX_WINDOW_SECONDS`) after the last N-1 replica stops, a history
+     rule keyed by agent can relate fewer of the MCP calls recorded under one agent than
+     it does once every replica runs N. A `formerly`, `count_within` or `not_since` leaf
+     on N reads the connection's agent alone, so it reads no row N-1 filed under `*`, `-`
+     or an empty agent, two calls of one operation family included, which N-1 related. A
+     `breadth_within` leaf on N, for a call judged before its handler, reads the marked
+     calls under the connection's agent and under the label the exposure rows carry, which
+     is the label N-1 filed the calls of that operation family under, except the empty one
+     of `memory.update`. For a call judged in its handler (`memory.get_by_id` and the
+     other ops whose handler asks the rules) it counts and reads the marked calls under
+     the connection's agent alone, so it reads none N-1 filed under `-`.
+
+     A reader of the trace or of `policy.decisions` that selects an MCP caller's rows by
+     `*`, `-` or an empty agent selects the rows N files by the connection's agent, and so
+     does a reader of the read receipts of an op whose input has no agent field. The usage
+     ladder of `mentor.brief` counts for an agent the rows N files under it and none N-1
+     filed under another label. A rollback needs no step: the rows N filed keep the
+     connection's agent, so for one leaf window after it a leaf keyed by agent on N-1,
+     which pins the label its operation gives (`*`, `-` or an empty agent), reads no row N
+     filed under the connection's agent. `tests/unit/test_transport_ledger_identity.py`,
+     `tests/unit/test_policy_row_namespace.py`,
+     `tests/unit/test_ledger_row_admitted_tenant.py` and
+     `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

@@ -1910,6 +1910,10 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   session, by its `key`) as the call, so the calls a rule relates carry the same labels: over HTTP a call that sends
   an `agent` and one that sends none are two histories, and so are, over MCP, a call that names another agent than its
   connection's and one that names none.
+- Over MCP the connection's agent is the name the client declares (`clientInfo.name`, as a slug), so the calls of two
+  client names are two histories for a rule keyed by agent. A `formerly`, `count_within` or `not_since` leaf pins the
+  agent whatever its `key`, so each of its keys follows that name: a rule that must hold whatever agent a caller
+  declares is a `breadth_within` leaf keyed by `actor`, or by `user` on a token pinned to a user.
 - A sweep is recorded under the namespace it names, so a leaf of the pattern's namespace that names `blacklist.sweep`
   reads only the sweeps that named that namespace.
 - A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the

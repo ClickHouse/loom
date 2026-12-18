@@ -573,11 +573,11 @@ async def _for_caller(read: MentorProfile, auth: AuthInfo | None) -> tuple[Mento
     the subjects the agent called under (such a call is filed in its code namespace, so
     the agent's rows hold it only where that namespace is the agent's own; a plugin hook's
     calls are not the model's and stay out), and the rules run on both. A token that reads
-    no code namespace issues no calls statement,
-    and a calls statement that failed tells no `CODE_UNUSED`, which quotes its count.
-    Of the hints the token is told, `muted_codes` names the muted ones; a failed read of
-    them mutes none and is named in `skipped`. The agent's read is shared by every
-    token's copy and is never written into."""
+    no code namespace issues no calls statement, and a calls statement that failed tells
+    no `CODE_UNUSED`, which quotes its count. Of the hints the token is told,
+    `muted_codes` names the muted ones; a failed read of them mutes none and is named in
+    `skipped`. The agent's read is shared by every token's copy and is never written
+    into."""
     usage, facts, skipped = {**read.usage}, {**read.facts}, list(read.skipped)
     readable: list[str] = []
     calls_read = True

@@ -467,7 +467,7 @@ _MCP_PROTOCOL = "2025-06-18"
 
 def _mcp_session(client: httpx.Client, client_name: str) -> dict[str, str]:
     """The header of an MCP session opened under `client_name`. The id the server assigns
-    names the session's agent, so every server process reads it."""
+    names the connection's agent, so every server process reads it."""
     hello = {
         "protocolVersion": _MCP_PROTOCOL,
         "capabilities": {},
@@ -510,11 +510,11 @@ def _traced_agents(ch_client: Any, ns: str, operations: list[str]) -> dict[str, 
         time.sleep(0.5)
 
 
-def test_an_mcp_call_that_names_no_agent_is_recorded_and_judged_under_its_sessions_agent(
+def test_an_mcp_call_that_names_no_agent_is_recorded_and_judged_under_its_connections_agent(
     client: httpx.Client, ns: str, ch_client: Any
 ) -> None:
     """Over an MCP session with a client name, a call that names no agent is recorded
-    under the session's agent whatever the op: `memory.get`, whose input takes an agent,
+    under the connection's agent whatever the op: `memory.get`, whose input takes an agent,
     `memory.list`, which reads across agents, and `knowledge.search`, whose input takes
     none, each leave their trace row under it. A `breadth_within` leaf keyed by agent is
     then unknown for `memory.list` while a marked call sits in its window under that

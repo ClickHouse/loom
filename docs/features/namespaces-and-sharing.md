@@ -2058,7 +2058,7 @@ command conventions row (key `repo:<id>/command-flags/shell`) and command cost r
 the ladder below counts them, as rows the ledger records under the agent.
 A search, get or pack sent across agents over HTTP is filed under `*`, or `-` when it names no agent
 (the SDKs' `Agent` searches every agent's rows), so the agent's calls do not hold it. An MCP call
-that names no agent is filed under the agent of its session, a read across agents included
+that names no agent is filed under the agent of its connection, a read across agents included
 ([sessions and identity](../reference/mcp.md#sessions-and-identity)), so the agent's calls hold
 it. `writes_never_read` alone adds to the agent's reads the ones made in
 the namespace by the subjects the agent called under: at most eight of them, the first by name, and
@@ -2164,8 +2164,8 @@ rungs are read at each brief, not from the cached profile, over the window the b
 reports. Those read from the call ledger
 (`attempt`, `success`, `committed_write`, `returned_hit` and the `memory.outcome` labels)
 count the rows it records under the agent, which is the agent a call's body names (for a
-call by key, the row's writer, whoever calls) and, over MCP, the agent of the session for
-a call that names none: an HTTP call whose body names no agent (a read by id, the Python
+call by key, the row's writer, whoever calls) and, over MCP, the agent of the connection
+for a call that names none: an HTTP call whose body names no agent (a read by id, the Python
 SDK's `memory.update` by default) or that reads across agents and is recorded under `*`
 (`memory.search` and `memory.ask` from the SDKs, a `memory.outcome` that names no agent)
 is not counted. The

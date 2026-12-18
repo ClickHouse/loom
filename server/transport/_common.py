@@ -230,12 +230,12 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     connection's for every op (`request_work.connection_agent`): the row of a read across
     agents, of an update, of a code op and of an op whose input declares no agent names
     the agent its connection resolved, not what the handler receives. On the row of a
-    call that `failed` (it
-    did not succeed: it was refused, it ran and failed, or it was interrupted), every
-    field the call sent is absent unless `row_takes` it: the row holds no text of a list,
-    an object or a number the call sent in its place, and no string past the field's
-    bound. A row whose org stays absent takes none of the three: no org's erasure of a
-    user selects it. `ledger_arguments` gives what else the row holds of the call.
+    call that `failed` (it did not succeed: it was refused, it ran and failed, or it was
+    interrupted), every field the call sent is absent unless `row_takes` it: the row
+    holds no text of a list, an object or a number the call sent in its place, and no
+    string past the field's bound. A row whose org stays absent takes none of the three:
+    no org's erasure of a user selects it. `ledger_arguments` gives what else the row
+    holds of the call.
 
     Then the identity a narrowed token acts as: the user (and session) its read scope
     pins, and always its `read_user_id` pin, so a refused call naming another user is

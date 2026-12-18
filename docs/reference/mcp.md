@@ -353,16 +353,23 @@ What a client gets with and without a plugin is in
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
-  workspace; explicit arguments win. A call that names no `agent`, or names the
-  session's own, is recorded under the session's agent whatever the operation: its row
-  in the trace, its budget and audit rows and its `policy.decisions` rows carry that
-  agent, and a [history policy](../features/tasks-and-decisions.md#history-policies)
-  rule keyed by agent judges it under that agent. That holds for an operation whose
-  input takes no `agent`, for a `code.*` call, for `memory.update`, which still resolves
-  its key across agents, and for the reads across agents (`memory.search`,
-  `memory.list`, `memory.search_trace`, `memory.history`, `memory.related`), which still
-  read every agent's rows. A call that names another agent, `*` included, is recorded
-  under the one it names. The pre-dispatch namespace check reads a call's
+  workspace; explicit arguments win. On a connection that has identity defaults, a call
+  that names no `agent`, or names the connection's own, is recorded under the agent of
+  its connection, which is the agent the session's client name gave it (the Session id
+  item above), whatever the operation: its row in the trace, its budget row and its
+  `policy.decisions` rows carry that agent, and a
+  [history policy](../features/tasks-and-decisions.md#history-policies) rule keyed by
+  agent judges it under that agent. That holds for an operation whose input takes no
+  `agent`, for a `code.*` call, for `memory.update`, which still resolves its key across
+  agents, and for the reads across agents (`memory.search`, `memory.list`,
+  `memory.search_trace`, `memory.history`, `memory.related`), which still read every
+  agent's rows. The span and the read receipt of an operation whose input has no `agent`
+  field carry that agent too; for an operation whose input declares `agent` they keep
+  the agent its handler receives (`*` for a read across agents, `-` for a `code.*` call
+  and for `memory.update`), and so does the `loom.code_search_trace` row of a served
+  `code.*` call. A call that names another agent, `*` included, is recorded under the
+  one it names. A row filed under no org and a refusal answered before the caller is
+  bound name no agent. The pre-dispatch namespace check reads a call's
   `namespace` in the org the call acts in. The default workspace is a namespace of the
   caller's own org, so a call that names another org and no `namespace` (a blank or `-`
   one names none) gets none: an op whose `namespace` is required fails validation naming

@@ -937,16 +937,18 @@ def test_the_kept_call_ends_with_the_call(
         assert _TEXT not in call_printed and _MID not in call_printed
 
 
-def test_each_entry_of_an_mcp_batch_ends_its_own_kept_call(
-    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when an entry of an MCP batch leaves the call the gate kept for it on its
-    bag once the entry is answered, or when two entries share one bag."""
-    kept = _kept_calls(monkeypatch)
-    rules.stored[("o", "n")] = [_rule(_NEVER)]
-    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
-    params = {"name": tool(OPERATIONS_BY_NAME[op]), "arguments": body}
-    batch = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": params} for n in (1, 2)]
+def _batch(served: _Served, op: str, bodies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The answers of one MCP batch that calls `op` once with each of `bodies`."""
+    name = tool(OPERATIONS_BY_NAME[op])
+    batch = [
+        {
+            "jsonrpc": "2.0",
+            "id": n,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": body},
+        }
+        for n, body in enumerate(bodies, start=1)
+    ]
 
     async def _post() -> httpx.Response:
         transport = httpx.ASGITransport(app=served.wired.app)
@@ -957,12 +959,38 @@ def test_each_entry_of_an_mcp_batch_ends_its_own_kept_call(
                 headers={"Content-Type": "application/json"},
             )
 
-    answered = asyncio.run(_post()).json()
+    answered: list[dict[str, Any]] = asyncio.run(_post()).json()
+    return answered
+
+
+def test_each_entry_of_an_mcp_batch_ends_its_own_kept_call(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry of an MCP batch leaves the call the gate kept for it on its
+    bag once the entry is answered, or when two entries share one bag."""
+    kept = _kept_calls(monkeypatch)
+    rules.stored[("o", "n")] = [_rule(_NEVER)]
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+    answered = _batch(served, op, [body, body])
     assert [entry["result"]["isError"] for entry in answered] == [False, False]
     assert served.reached == ["write", "write"]
     first, second = kept.bags
     assert first is not second
     assert (first.policy_call, second.policy_call) == (None, None)
+
+
+def test_each_entry_of_an_mcp_batch_is_recorded_under_its_own_agent(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the agent of the connection, noted for an entry of an MCP batch that
+    names no agent, labels the row of a later entry that names another: on a connection
+    that has defaults the first row carries the connection's agent and the second the
+    agent its call names."""
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
+    rules.stored[("o", "n")] = [_rule(_NEVER)]
+    answered = _batch(served, "blacklist.add", [_ADD, {**_ADD, "agent": "planner"}])
+    assert [entry["result"]["isError"] for entry in answered] == [False, False]
+    assert [row.agent for row in served.rows] == ["client", "planner"]
 
 
 def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
@@ -1347,6 +1375,29 @@ def test_an_mcp_call_that_names_no_agent_is_judged_under_the_agent_of_its_connec
     assert _event_agents(rules) == ["client"]
     (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
     assert (breadth["p_agent"], breadth["p_recorded"]) == (exposed, sorted({exposed, "client"}))
+
+
+def test_an_mcp_call_judged_in_its_handler_counts_and_reads_under_the_agent_of_its_connection(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.get_by_id`, whose input declares no agent and whose handler
+    asks the rules of the row's namespace (`gate_row`), sent over MCP naming no agent on
+    a connection that has defaults, is recorded or judged under another agent than the
+    connection's. A handler's ask carries the labels of the call's ledger row and none of
+    a validated input, so the `breadth_within` leaf keyed by agent counts the exposure
+    rows and reads the marked calls under that one label."""
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
+    rules.stored[("o", "n")] = [_rule(_BY_AGENT)]
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    _is_refusal(served.send("mcp", op, body), op, "mcp")
+    assert served.reached == []
+    (decision,) = rules.decisions
+    row = served.row()
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed == ("client", "-", "-")
+    assert _event_agents(rules) == ["client"]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert (breadth["p_agent"], breadth["p_recorded"]) == ("client", ["client"])
 
 
 @pytest.mark.parametrize("name", sorted(_FAMILIES))

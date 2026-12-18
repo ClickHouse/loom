@@ -289,8 +289,12 @@ agent field: `knowledge.search`, `knowledge.get`, `search.query`, `memory.get_by
 `memory.for_file` and `skill.get`. A read through one of them is filed under the agent, user and session
 the request names: in its body over HTTP, and in the op's arguments over MCP (under
 `loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`).
-An MCP request that names no agent is filed under the agent of its connection, the one
-its op ledger row carries ([sessions and identity](../reference/mcp.md#sessions-and-identity)).
+An MCP request to one of the five with no agent field that names no agent is filed under
+the agent of its connection, the one its op ledger row carries
+([sessions and identity](../reference/mcp.md#sessions-and-identity)). A read through an op
+whose input declares `agent` is filed under the agent its handler receives: over MCP that
+is `*` for a read across agents that names none, while its op ledger row carries the
+connection's agent.
 A token pinned to a user is filed as that user, whatever the request names, where its
 read scope resolves ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)
 says how a read is filed where it does not). A request with a named consumer
