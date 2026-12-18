@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -42,6 +42,7 @@ import {
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { countSuggestions } from "../../api/suggestionCount";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -113,6 +114,13 @@ function sharedReviewCount(id: { org: string; namespace: string }, fresh = false
   return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
 }
 
+/** The namespace's pending suggestions (`countSuggestions`), which the worklist does not
+ *  count, once per 25 s for every asker. Its key starts as the worklist's does, so the
+ *  decision that forgets those counts (`invalidateReviewWork`) forgets it too. */
+function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number> {
+  return shared(`review_work:suggestions:${id.org}/${id.namespace}`, 25_000, () => countSuggestions(id));
+}
+
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
@@ -134,6 +142,8 @@ const UpstreamChangesPanel = lazy(() =>
   import("./UpstreamChangesTab").then((m) => ({ default: m.UpstreamChangesPanel })),
 );
 
+// The Suggestions tab's code loads the same way, with its client.
+const SuggestionsPanel = lazy(() => import("./SuggestionsTab").then((m) => ({ default: m.SuggestionsPanel })));
 // The Other tab's code loads the same way, with the worklist card's sections it shows.
 const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({ default: m.OtherDecisionsPanel })));
 
@@ -142,10 +152,14 @@ const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({
  *
  * To decide: a tab per queue, with its count, shown while something waits in it, while it is
  * open, or when the address asks for it. The counts are one namespace.worklist answer
- * (`sharedReviewWork`), the one the sidebar's badge sums. A queue whose kinds the caller's
- * role is not shown is left out, and one the role reads but does not settle says who does.
+ * (`sharedReviewWork`), the one the sidebar's badge sums, and the pending suggestions,
+ * which the worklist does not count (`sharedSuggestionCount`) and the badge leaves out. A
+ * queue whose kinds the caller's role is not shown is left out, and one the role reads but
+ * does not settle says who does.
  *   - Conflicts:   pairs of memories that disagree on a value
  *   - Proposals:   facts on trial, accepted or rejected by hand
+ *   - Suggestions: the kinds and links Loom suggested from coding sessions, accepted or
+ *                  rejected by a writer
  *   - Skills:      the skill drafts that wait, each opened on its skill's page, where it is
  *                  decided
  *   - Document drafts: agents' edits of the namespace's documents held under Agent drafts,
@@ -184,6 +198,7 @@ type QueueTab =
   | "auto"
   | "exceptions"
   | "proposals"
+  | "suggestions"
   | "skills"
   | "document_drafts"
   | "duplicates"
@@ -203,6 +218,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   auto: "Auto-resolved",
   exceptions: "Exceptions",
   proposals: "Proposals",
+  suggestions: "Suggestions",
   skills: "Skills",
   document_drafts: docsText("ui.review.tab"),
   duplicates: "Duplicates",
@@ -227,12 +243,27 @@ export const OTHER_KINDS = [
   "question",
 ];
 
+/** The Suggestions tab's count, which `withSuggestions` adds under this name. */
+const SUGGESTIONS = "link_suggestion";
+
+/** The worklist's counts with the pending suggestions', which it does not count; a writer
+ *  decides those. Null until both are read; a suggestions count that could not be read is
+ *  not known. */
+function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | null | undefined): Work {
+  if (work === undefined) return null;
+  if (work === "failed" || n === null) return work;
+  return n === undefined
+    ? null
+    : { ...work, counts: { ...work.counts, [SUGGESTIONS]: { n, capped: false, settleRole: "writer" } } };
+}
+
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant a meeting's decisions). */
 const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: GatedNamespaceOp }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
+  { tab: "suggestions", kinds: [SUGGESTIONS], icon: "share-network" },
   { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
@@ -325,9 +356,28 @@ export function ReviewQueue() {
   const decisions = useStore((s) => s.reviewDecisions);
   const held = useStore((s) => s.reviewWork[scopeKey]);
   // A token narrowed below the namespace is refused the worklist, as the sidebar's badge
-  // knows: it is not asked, and every tab shows with no count.
+  // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
+  // count. The suggestions' panel reads within the token's scope.
   const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
-  const work: Work = !wholeNamespace ? "failed" : (held ?? null);
+  // The pending suggestions, read with the worklist's counts and after each decision: the
+  // namespace counted, and its count, null when it could not be read.
+  const [suggested, setSuggested] = useState<{ scope: string; n: number | null } | null>(null);
+  useAbortableEffect(
+    (_signal, live) => {
+      if (!wholeNamespace) return;
+      const scope = `${identity.org}/${identity.namespace}`;
+      sharedSuggestionCount(identity).then(
+        (n) => live() && setSuggested({ scope, n }),
+        () => live() && setSuggested({ scope, n: null }),
+      );
+    },
+    [identity.org, identity.namespace, decisions, wholeNamespace],
+  );
+  const suggestedHere = suggested?.scope === scopeKey ? suggested.n : undefined;
+  const work: Work = useMemo(
+    () => (wholeNamespace ? withSuggestions(held, suggestedHere) : "failed"),
+    [wholeNamespace, held, suggestedHere],
+  );
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
   const [readFor, setReadFor] = useState<string | null>(null);
@@ -361,6 +411,7 @@ export function ReviewQueue() {
   // than what waits is under Browse for a role that reads it.
   const reads: Partial<Record<QueueTab, boolean>> = {
     proposals: proposalsReason === null,
+    suggestions: callReason("memory.suggestions", queueRole, whoami, identity.namespace) === null,
     duplicates: duplicatesReason === null,
     definitions:
       definitionsReason === null ||
@@ -644,6 +695,13 @@ export function ReviewQueue() {
             ) : (
               <ProposalsPanel key={scopeKey} />
             )}
+          </Tabs.Content>
+          <Tabs.Content value="suggestions" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's suggestions are a new panel. It reads
+                each time the tab opens. */}
+            <Suspense fallback={<TableSkeleton label="Loading suggestions" />}>
+              <SuggestionsPanel key={scopeKey} />
+            </Suspense>
           </Tabs.Content>
           <Tabs.Content value="skills" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel lists

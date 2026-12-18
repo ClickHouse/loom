@@ -82,6 +82,14 @@ vi.mock("../../api/reviewWork", async (importOriginal) => ({
     throw new Error("not counted");
   }),
 }));
+// The pending suggestions, which the worklist does not count: none wait unless a test says so.
+vi.mock("../../api/suggestionCount", () => ({ countSuggestions: vi.fn(async () => 0) }));
+// The Suggestions tab's list, which no other tab reads: none listed.
+vi.mock("../../api/suggestions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/suggestions")>()),
+  listSuggestions: vi.fn(async () => ({ suggestions: [], next_cursor: "", hidden: 0, paused_reason: "" })),
+  decideSuggestions: vi.fn(),
+}));
 // The Upstream changes tab's list, which no other tab reads.
 vi.mock("../../api/upstream", () => ({
   listUpstreamChanges: vi.fn(async () => ({
@@ -152,6 +160,8 @@ vi.mock("./restates", async (importOriginal) => {
 import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restates";
 import { readReviewWork, REVIEW_KINDS, type ReviewWork } from "../../api/reviewWork";
 import { listUpstreamChanges } from "../../api/upstream";
+import { countSuggestions } from "../../api/suggestionCount";
+import { listSuggestions } from "../../api/suggestions";
 import { listStewardship } from "../../api/stewardship";
 import { listSchemaChecks } from "../../api/schemaChecks";
 import { getReport, listReports, updateReport, type ReportDetail } from "../../api/reports";
@@ -348,6 +358,9 @@ describe("ReviewQueue", () => {
     });
     vi.mocked(readReviewWork).mockReset();
     vi.mocked(readReviewWork).mockRejectedValue(new Error("not counted"));
+    vi.mocked(countSuggestions).mockReset();
+    vi.mocked(countSuggestions).mockResolvedValue(0);
+    vi.mocked(listSuggestions).mockClear();
   });
 
   it("loads older resolver audits when the first page has no eligible suggestions", async () => {
@@ -916,9 +929,11 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
     render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(12), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(13), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     expect(readReviewWork).not.toHaveBeenCalled();
+    expect(countSuggestions).not.toHaveBeenCalled();
+    expect(tabNames()).toContain("Suggestions");
   });
 
   // Fails if a writer, whose Definitions panel lists the names whose definitions differ,
@@ -1092,7 +1107,7 @@ describe("ReviewQueue", () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     seed("ns-a", "admin");
     const first = render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(12), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(13), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     first.unmount();
     invalidateShared();
@@ -1128,6 +1143,75 @@ describe("ReviewQueue", () => {
       await screen.findByText("The read was cut short before it found any changed upstream.", {}, WAIT),
     ).toBeVisible();
     expect(screen.queryByText("Nothing here rests on a change any more")).toBeNull();
+  });
+
+  // Fails if the Suggestions tab shows while none wait, hides while some do, or does not
+  // count them; the worklist does not count them, so the page reads their count itself.
+  it("shows Suggestions with their count while some wait, after Proposals", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    seed("ns-a", "admin");
+    const first = render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
+    expect(countSuggestions).toHaveBeenCalledWith(expect.objectContaining({ org: ORG, namespace: "ns-a" }));
+    first.unmount();
+    invalidateShared();
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1, proposal: 2 }));
+    vi.mocked(countSuggestions).mockResolvedValue(3);
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Proposals2", "Suggestions3"]), WAIT);
+  });
+
+  // Fails if a suggestions count that could not be read hides the tab, or draws a number.
+  it("offers Suggestions with no count when their count could not be read", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    vi.mocked(countSuggestions).mockRejectedValue(new Error("boom"));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions"]), WAIT);
+  });
+
+  // Fails if Suggestions alone, where nothing else waits, does not open, or the page says
+  // nothing waits.
+  it("opens on Suggestions when only suggestions wait", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    vi.mocked(countSuggestions).mockResolvedValue(2);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Suggestions/), WAIT);
+    expect(tabNames()).toEqual(["Suggestions2"]);
+    expect(screen.queryByText(/Nothing waits for a decision/)).toBeNull();
+    await waitFor(() => expect(listSuggestions).toHaveBeenCalled(), WAIT);
+  });
+
+  // Fails if a link to Suggestions lands elsewhere while none wait, or the tab leaves after
+  // the last decision in it while it is open.
+  it("opens Suggestions from a link though none wait, and keeps it open after the last decision", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(countSuggestions).mockResolvedValue(1);
+    window.history.replaceState(null, "", `${QUEUE}?tab=suggestions`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions1"]), WAIT);
+    selected(/Suggestions/);
+    vi.mocked(countSuggestions).mockResolvedValue(0);
+    act(() => reviewDecided());
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions"]), WAIT);
+    selected(/Suggestions/);
+    expect(countSuggestions).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails if a viewer, who decides no suggestion, is not told who does.
+  it("tells a viewer a writer decides the suggestions", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    vi.mocked(countSuggestions).mockResolvedValue(2);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Suggestions2"]), WAIT);
+    expect(screen.getByText("A writer of ns-a decides these.")).toBeVisible();
   });
 
   // Fails when a count cut short before it found any opens a panel that says nothing waits:
