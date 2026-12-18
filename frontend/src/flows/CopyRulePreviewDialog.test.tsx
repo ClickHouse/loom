@@ -383,6 +383,24 @@ describe("CopyRulePreviewDialog", () => {
     expect(useStore.getState().view).toBe("admin:review_queue");
   });
 
+  // Fails when a delegated token's admin claim, which the gate caps at its creator's grant,
+  // is read as an administrator of every namespace.
+  it("a delegated admin token that acts as a writer here gets no way to the review queue", async () => {
+    seed(OLGA, "admin");
+    act(() => {
+      useStore.setState({
+        whoami: { authenticated: true, subject: OLGA, org: "acme", roles: ["ADMIN"], delegated: true },
+        myNamespaces: [{ ...member("admin"), token_role: "writer" }],
+      });
+    });
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Propose 2 memories" }));
+    const box = await dialog();
+    expect(await within(box).findByText(/accepts or rejects each one in the review queue/)).toBeInTheDocument();
+    expect(within(box).queryByRole("link", { name: "Open the review queue" })).toBeNull();
+  });
+
   // Fails when a 409 is shown as a failure with no way on, when Run stays on the stale
   // preview, or when the new preview keeps the rule's old state.
   it("a changed rule asks for a new preview", async () => {
