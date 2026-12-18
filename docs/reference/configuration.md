@@ -1119,8 +1119,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_CHUNK_SIZE` | `int` | `1500` | live | Sliding-window chunking on knowledge.add/upsert, in characters. chunk_size 0 = one chunk per doc (hurts long-form retrieval). Smaller chunks mean more embed calls; 1500/1230 stays well under the text-embedding-3 context. |
-| `LOOM_KNOWLEDGE_CHUNK_STRIDE` | `int` | `1230` | live | Characters between chunk starts: below chunk_size the chunks overlap; above it the step is chunk_size, so no text falls between chunks. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE` | `int` | `400` | live | Tokens of the serving embedder in one window of a prose document, its context lines (title, description, section path) included (docs/architecture/chunking.md). A change past the embedder's limit less 10% is refused (422); a value above it after the embedder changed is used at that bound, with a warning at startup. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_CODE` | `int` | `400` | live | Tokens in one window of source code, SQL or a configuration file, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_TABLES` | `int` | `400` | live | Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table rows), context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_CHAT` | `int` | `400` | live | Tokens in one window of a chat thread, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_TRANSCRIPT` | `int` | `400` | live | Tokens in one window of a meeting transcript, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_CJK` | `int` | `400` | live | Tokens in one window of text whose letters are 30% or more Chinese, Japanese or Korean, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE` | `float` | `0.82` | live | Share of a window's length from its start to the next window's start: 1.0 leaves no overlap, 0.82 overlaps by 18%. |
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
 
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)

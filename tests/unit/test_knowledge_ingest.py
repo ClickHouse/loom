@@ -126,6 +126,9 @@ class _Embedder:
     def __init__(self, world: World) -> None:
         self.world = world
 
+    def count_tokens(self, text: str) -> int:
+        return len(text) // 4 + 1
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         if self.world.fail_embed is not None:
             raise self.world.fail_embed

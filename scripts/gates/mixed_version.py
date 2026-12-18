@@ -93,6 +93,9 @@ Then it writes from each build and reads from the other, and checks:
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
+- a long document each build adds is cut into that build's windows (N-1's by its own
+  settings, N's in the embedder's tokens), and a lexical `knowledge.search` on either
+  build finds the passage near the end of both;
 - a namespace whose `method` row says `ivf`, and that holds an `ivf` row of another
   class's slot, as a later build that serves `ivf` writes them, is searched by each
   build as a search that asks for brute force is; each build answers its status, N
@@ -603,6 +606,7 @@ class Scenario:
         self.guarded_writes_across()
         self.publication_across()
         self.stored_length_across()
+        self.windows_across()
         self.vector_methods_across()
         self.decision_schema_across()
         self.withheld_copy_across()
@@ -1762,6 +1766,40 @@ class Scenario:
             out = {}
         served = [hit.get("source_uri") for hit in out.get("results") or []]
         self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
+
+    def windows_across(self) -> None:
+        """A long document N-1 adds and one N adds, each cut into its own build's windows,
+        in a namespace of their own: a lexical search on either build finds the passage at
+        the end of both, so neither build's windows hide text from the other's reads."""
+        scope = {"org": self.org, "namespace": "mixed-windows"}
+        token = mint(self.org, scope["namespace"])
+        filler = "The ferry timetable lists a departure for every pier on the harbour. " * 60
+        docs = {
+            "gate://windows-base": ("N-1", "The lantern room logs the fog signal."),
+            "gate://windows-head": ("N", "The beacon room logs the fog signal."),
+        }
+        search = {
+            **scope,
+            "query": "logs fog signal",
+            "search_mode": "lexical",
+            "namespace_scope": "this",
+            "top_k": 10,
+        }
+        found: dict[str, set[Any]] = {}
+        try:
+            for uri, (label, tail) in docs.items():
+                body = {**scope, "source_uri": uri, "content": filler + tail}
+                self.call(label, "knowledge.add", body, token)
+            for label in ("N-1", "N"):
+                out = self.call(label, "knowledge.search", search, token)
+                found[label] = {hit.get("source_uri") for hit in out.get("results") or []}
+        except AssertionError as e:
+            print(f"  {e}")
+        for label in ("N-1", "N"):
+            self.check(
+                found.get(label) == set(docs),
+                f"{label} finds the end of a long document each build windowed",
+            )
 
     def vector_methods_across(self) -> None:
         """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it, as

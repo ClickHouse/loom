@@ -8,13 +8,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from datetime import datetime
-from types import SimpleNamespace
 
 import pytest
 
 from server.knowledge.api.models_knowledge import KnowledgeAddInput
 from server.knowledge.app import writes as kh
 from server.knowledge.store import documents as documents_repo
+from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
@@ -30,6 +30,14 @@ class _Store:
 
     async def delete(self, *a: object, **kw: object) -> int:
         raise AssertionError("a knowledge write deleted an original inline")
+
+
+class _Embedder(CountsTokens):
+    model_name = "f"
+    dim = 4
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [[0.0] * self.dim for _ in texts]
 
 
 class _NoCH:
@@ -117,16 +125,11 @@ def test_a_re_upload_that_fails_after_its_put_keeps_the_live_download(monkeypatc
     monkeypatch.setattr(chunks_repo, "mark_doc_superseded", _none)
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
 
-    async def _embed_many(texts):
-        return [[0.0] * 4 for _ in texts]
-
     monkeypatch.setattr(chunks_repo, "insert_chunks", _none)  # chunks go in before the row
     # The refused write retires its own chunk version: no original is touched.
     monkeypatch.setattr(chunks_repo, "retire_versions", _none)
     monkeypatch.setattr(documents_repo, "insert_one", _refused)
-    monkeypatch.setattr(
-        kh, "get_embedder", lambda: SimpleNamespace(model_name="f", dim=4, embed_many=_embed_many)
-    )
+    monkeypatch.setattr(kh, "get_embedder", _Embedder)
     with pytest.raises(RuntimeError, match="insert refused"):
         asyncio.run(kh.handle_knowledge_upsert(_add()))
     assert store.put_calls == 1  # stored, then the write failed: no release ran
@@ -163,7 +166,7 @@ def test_an_upload_the_store_refuses_leaves_the_current_version_searchable(
     monkeypatch.setattr(chunks_repo, "mark_doc_superseded", _retire)
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
     monkeypatch.setattr(blobs, "put", _busy)
-    monkeypatch.setattr(kh, "get_embedder", lambda: SimpleNamespace(model_name="f", dim=4))
+    monkeypatch.setattr(kh, "get_embedder", _Embedder)
     with pytest.raises(ObjectStoreError):
         asyncio.run(kh.handle_knowledge_upsert(_add()))
     assert retired == []

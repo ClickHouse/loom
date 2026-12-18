@@ -120,6 +120,7 @@ _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
 _listing_tokens: Any = None
+_knowledge_windows: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -679,7 +680,7 @@ def _init_embed_input_instruments(meter: Any) -> None:
     """The embedding input-limit instruments: every input past its embedder's limit is
     either cut with the truncation mark (by who sent it) or refused (by model), never cut
     silently."""
-    global _embed_inputs_cut, _embed_inputs_refused
+    global _embed_inputs_cut, _embed_inputs_refused, _knowledge_windows
     _embed_inputs_cut = meter.create_counter(
         name="loom.embed.inputs_cut",
         description="Embedding inputs cut to the embedder's limit with a mark, by path",
@@ -688,6 +689,11 @@ def _init_embed_input_instruments(meter: Any) -> None:
     _embed_inputs_refused = meter.create_counter(
         name="loom.embed.inputs_refused",
         description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
+    _knowledge_windows = meter.create_counter(
+        name="loom.knowledge.windows",
+        description="Document windows embedded, by content class",
         unit="1",
     )
 
@@ -1991,6 +1997,18 @@ def record_embed_input_cut(path: str) -> None:
         return
     try:
         _embed_inputs_cut.add(1, attributes={"path": path})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_knowledge_windows(content_class: str, n: int) -> None:
+    """`n` windows of one document written or published, by its content class (one of
+    `content_class.CONTENT_CLASSES`)."""
+    if _knowledge_windows is None:
+        return
+    try:
+        _knowledge_windows.add(n, attributes={"content_class": content_class})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

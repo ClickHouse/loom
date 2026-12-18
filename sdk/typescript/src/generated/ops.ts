@@ -16801,8 +16801,9 @@ export interface ChunkingPreview {
 }
 
 export interface ChunkStats {
-  size: number;
-  stride: number;
+  content_class: string;
+  window_tokens: number;
+  stride_share: number;
   chunks: number;
   min_chars: number;
   median_chars: number;
@@ -16811,7 +16812,6 @@ export interface ChunkStats {
   sections: number;
   sections_cut: number;
   max_input_tokens: number;
-  over_input_limit?: number | null;
 }
 
 export interface ChunkingSample {
@@ -16822,6 +16822,7 @@ export interface ChunkingSample {
   load_cap: number;
   embedder_model: string;
   input_token_limit?: number | null;
+  classes?: Record<string, number>;
   current: ChunkStats;
 }
 

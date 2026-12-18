@@ -24,6 +24,7 @@ from server.knowledge.domain.document_gate import NO_NEW_TEXT
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
 from tests.unit.document_admission import admitting
+from tests.unit.embedder_tokens import set_windows
 from tests.unit.test_bulk_add_replace import _entry, _load, _Store
 from tests.unit.test_knowledge_source_sync import DOCS, _file, _source
 
@@ -103,8 +104,7 @@ def test_clickhouse_only_admits_a_load_past_any_limit_and_reads_none(
 def test_one_entry_past_the_chunk_cap_refuses_the_load_before_any_is_embedded(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_chunk_size", 100)
-    monkeypatch.setattr(settings, "knowledge_chunk_stride", 100)
+    set_windows(monkeypatch, 32, 1.0)
     monkeypatch.setattr(settings, "knowledge_ingest_max_chunks", 2)
     with pytest.raises(ValidationError) as e:
         _load(_entry("doc-a"), _entry("doc-b", content="word " * 200), replace=False)

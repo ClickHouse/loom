@@ -15,7 +15,7 @@ const TARGET_LABEL: Record<TuneTarget, string> = {
   "namespace.category": "Category",
   "namespace.guide": "Namespace guide",
   "namespace.ontology": "Ontology (entity type or relation verb)",
-  "settings.knowledge_chunking": "Chunk size and stride (deployment setting)",
+  "settings.knowledge_chunking": "Document window (deployment setting)",
   "settings.document_extractors_json": "Extractor routes (deployment setting)",
 };
 
@@ -120,13 +120,16 @@ function ApplyBlock({ apply: a, testId }: { apply: TuneApply; testId: string }) 
 /** The document sample a chunking draft is judged on: the namespace's documents re-chunked
  *  in process at the current values, capped; no model runs and no text is returned. */
 function SampleNote({ sample: s }: { sample: ChunkingSample }) {
+  const classes = Object.entries(s.classes ?? {})
+    .map(([name, n]) => `${name} ${fmtInt(n)}`)
+    .join(", ");
   return (
     <p className="text-xs text-text-muted" data-testid="tune-sample">
       Document sample: {fmtInt(s.documents)} of{" "}
       {s.population === null ? "an uncounted number of" : fmtInt(s.population)} live documents re-chunked at the current
       values (cap {fmtInt(s.cap)}, at most {fmtInt(s.load_cap)} characters and bytes loaded
-      {s.unread ? `; ${fmtInt(s.unread)} picked and not read` : ""}) · embedder{" "}
-      <span className="font-mono break-all">{s.embedder_model}</span>, input limit{" "}
+      {s.unread ? `; ${fmtInt(s.unread)} picked and not read` : ""}){classes ? `, by content class: ${classes}` : ""} ·
+      embedder <span className="font-mono break-all">{s.embedder_model}</span>, input limit{" "}
       {s.input_token_limit == null ? "not known" : `${fmtInt(s.input_token_limit)} tokens`}. No model runs and nothing
       is written.
     </p>
@@ -134,18 +137,15 @@ function SampleNote({ sample: s }: { sample: ChunkingSample }) {
 }
 
 const PREVIEW_ROWS: Array<[string, (s: ChunkStats) => string]> = [
-  ["Size / stride", (s) => `${fmtInt(s.size)} / ${fmtInt(s.stride)}`],
+  ["Content class", (s) => s.content_class],
+  ["Window (tokens) / stride share", (s) => `${fmtInt(s.window_tokens)} / ${s.stride_share}`],
   ["Chunks", (s) => fmtInt(s.chunks)],
   [
     "Characters per chunk (min / median / p90 / max)",
     (s) => `${fmtInt(s.min_chars)} / ${fmtInt(s.median_chars)} / ${fmtInt(s.p90_chars)} / ${fmtInt(s.max_chars)}`,
   ],
-  ["Sections cut by size", (s) => `${fmtInt(s.sections_cut)} of ${fmtInt(s.sections)}`],
-  ["Largest embedding input (tokens)", (s) => fmtInt(s.max_input_tokens)],
-  [
-    "Over the embedder's input limit",
-    (s) => (s.over_input_limit == null ? "limit not known" : fmtInt(s.over_input_limit)),
-  ],
+  ["Sections cut by the window", (s) => `${fmtInt(s.sections_cut)} of ${fmtInt(s.sections)}`],
+  ["Largest window (tokens)", (s) => fmtInt(s.max_input_tokens)],
 ];
 
 function SampleStats({ stats }: { stats: ChunkStats }) {

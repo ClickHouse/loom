@@ -81718,8 +81718,9 @@ pub enum TuneProposalEffect {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChunkStats {
-    pub size: Integer,
-    pub stride: Integer,
+    pub content_class: String,
+    pub window_tokens: Integer,
+    pub stride_share: f64,
     pub chunks: Integer,
     pub min_chars: Integer,
     pub median_chars: Integer,
@@ -81728,8 +81729,6 @@ pub struct ChunkStats {
     pub sections: Integer,
     pub sections_cut: Integer,
     pub max_input_tokens: Integer,
-    #[serde(default = "default_chunk_stats_over_input_limit")]
-    pub over_input_limit: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81784,6 +81783,8 @@ pub struct ChunkingSample {
     pub embedder_model: String,
     #[serde(default = "default_chunking_sample_input_token_limit")]
     pub input_token_limit: Option<Integer>,
+    #[serde(default = "default_chunking_sample_classes")]
+    pub classes: std::collections::HashMap<String, Integer>,
     pub current: ChunkStats,
 }
 
@@ -115244,9 +115245,6 @@ fn default_tune_proposal_apply_also() -> Vec<TuneApply> {
 fn default_tune_proposal_reject() -> Option<TuneApply> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_chunk_stats_over_input_limit() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_tune_proposal_preview() -> Option<ChunkingPreview> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -115276,6 +115274,9 @@ fn default_chunking_sample_population() -> Option<Integer> {
 }
 fn default_chunking_sample_input_token_limit() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_chunking_sample_classes() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_namespace_tune_output_chunking() -> Option<ChunkingSample> {
     serde_json::from_str("null").expect("schema default")

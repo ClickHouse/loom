@@ -36,9 +36,9 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
+from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.embedding.documents import fit_inputs
 from server.knowledge.api.models_anchors import ConfirmResultOut, DecisionWarningOut, MarkRef
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
@@ -79,6 +79,7 @@ from server.knowledge.app import (
     marks_confirm,
     protection,
     source_claims,
+    window_settings,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
@@ -91,7 +92,8 @@ from server.knowledge.domain import (
     source_fields,
     write_outcome,
 )
-from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
+from server.knowledge.domain.chunking import Chunk, TextShape, chunk_document, embedding_text
+from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.frontmatter import Refused, merge_decisions
 from server.knowledge.domain.sources import (
@@ -107,7 +109,7 @@ from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app.provenance import acting_actor, writer_actor
-from server.observability import audit
+from server.observability import audit, metrics
 from server.observability.otel import traced
 from server.settings import settings
 
@@ -419,36 +421,76 @@ async def _resolve_blob(
 
 
 async def _embed_inline_batch(embedder: Embedder, contents: list[str]) -> list[list[float]]:
-    """One upstream call for all of a document's chunks, each cut to the embedder's limit
-    (counted): a chunk is sized in characters, not in the embedder's tokens."""
+    """One upstream call for all of a document's chunks. Each window fits the embedder's
+    limit by its own count, so none is cut; one past it is refused (422)."""
     if not contents:
         return []
-    return await embedder.embed_many(await fit_inputs(embedder, contents, path="knowledge"))
+    return await embedder.embed_many(contents)
 
 
-def chunk_contexts(chunks: list[Chunk], title: str, description: str) -> list[str]:
-    """Each chunk's context (`chunk_context`): stored on its row and embedded before its
-    text, which stays unchanged so search snippets read naturally."""
-    return [chunk_context(title, description, c.breadcrumb) for c in chunks]
+def embedding_texts(chunks: Sequence[Chunk]) -> list[str]:
+    """Each chunk's embedding input: its context (stored on its row, the one its window was
+    counted with), then its text, which stays unchanged so search snippets read
+    naturally."""
+    return [embedding_text(c.context, c.text) for c in chunks]
 
 
-def embedding_texts(chunks: list[Chunk], contexts: list[str]) -> list[str]:
-    return [embedding_text(ctx, c.text) for c, ctx in zip(chunks, contexts, strict=True)]
+_NO_SHAPE: TextShape = TextShape()
+
+
+def shape_of(body: KnowledgeAddInput | _KnowledgeBulkEntry, prior: DocumentRow | None) -> TextShape:
+    """The shape a write of `body` over `prior` windows by: its title and description; its
+    media type and file name, else the prior's when it carries the prior's original, else
+    its source_uri for a name; the discussion kind of its metadata."""
+    sent = (
+        (body.blob_content_type, body.original_filename)
+        if isinstance(body, KnowledgeAddInput)
+        else ("", "")
+    )
+    carried = (
+        (prior.blob_content_type or "", prior.original_filename or "")
+        if prior is not None and documents_repo.serves_original(prior)
+        else ("", "")
+    )
+    return TextShape(
+        title=body.title,
+        description=body.description,
+        mime_type=sent[0] or carried[0],
+        name=sent[1] or carried[1] or body.source_uri,
+        kind=discussion_kind(body.metadata),
+    )
+
+
+def row_shape(row: DocumentRow) -> TextShape:
+    """The shape a stored document's text windows by, as `shape_of` reads a write."""
+    return TextShape(
+        title=row.title,
+        description=row.description,
+        mime_type=row.blob_content_type or "",
+        name=row.original_filename or row.source_uri,
+        kind=discussion_kind(json_object(row.metadata)),
+    )
 
 
 def chunk_text(
-    content: str, *, what: str = "the content", marks: hidden_text.HiddenMarks | None = None
+    content: str,
+    *,
+    what: str = "the content",
+    marks: hidden_text.HiddenMarks | None = None,
+    shape: TextShape = _NO_SHAPE,
+    counter: TokenCounter | None = None,
 ) -> list[Chunk]:
-    """Chunk a document at the configured size and stride, each passage of `marks` (the
-    text's hidden passages) apart. Empty content is one empty chunk.
+    """Chunk a document into the windows of its content class (`content_class`) in the
+    tokens of `counter`, the serving embedder by default, with `shape`'s title and
+    description in each chunk's context and each passage of `marks` (the text's hidden
+    passages) apart. Empty content is one empty chunk. Counting is CPU work: an async
+    caller uses `plan_text`.
     More chunks than `knowledge_ingest_max_chunks` refuse the write (422, reason
     `too_large`, the message naming `what`) before anything is embedded or stored, as the
     ingest job refuses them."""
-    size = settings.knowledge_chunk_size
-    # The two are set one at a time: a step past the window would skip text unindexed.
-    stride = min(settings.knowledge_chunk_stride, size)
+    spec = window_settings.window_spec(content, shape, counter or get_embedder())
     apart = marks.ranges() if marks is not None else ()
-    chunks = chunk_document(content, size=size, stride=stride, apart=apart)
+    chunks = chunk_document(content, spec=spec, apart=apart, turns=shape.turns)
     cap = settings.knowledge_ingest_max_chunks
     if len(chunks) > cap:
         raise ValidationError(
@@ -459,6 +501,18 @@ def chunk_text(
             limit=cap,
         )
     return chunks
+
+
+async def plan_text(
+    content: str,
+    *,
+    what: str = "the content",
+    marks: hidden_text.HiddenMarks | None = None,
+    shape: TextShape = _NO_SHAPE,
+) -> list[Chunk]:
+    """`chunk_text` in a worker thread: counting a large text's tokens must not hold the
+    event loop."""
+    return await asyncio.to_thread(chunk_text, content, what=what, marks=marks, shape=shape)
 
 
 async def _storable_and_admitted(
@@ -610,20 +664,18 @@ async def _settled_after_head_moved(
 
 @dataclass(frozen=True)
 class _Embedded:
-    """A text's chunks, each one's context and their vectors."""
+    """A text's chunks and their vectors."""
 
     chunks: list[Chunk]
-    contexts: list[str]
     vectors: list[list[float]]
 
 
-async def _embedded(
-    embedder: Embedder, chunks: list[Chunk], title: str, description: str
-) -> _Embedded:
-    contexts = chunk_contexts(chunks, title, description)
+async def _embedded(embedder: Embedder, chunks: list[Chunk]) -> _Embedded:
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(chunks)):
-        vectors = await _embed_inline_batch(embedder, embedding_texts(chunks, contexts))
-    return _Embedded(chunks, contexts, vectors)
+        vectors = await _embed_inline_batch(embedder, embedding_texts(chunks))
+    if chunks:  # one document, one content class
+        metrics.record_knowledge_windows(chunks[0].content_class, len(chunks))
+    return _Embedded(chunks, vectors)
 
 
 def _version_rows(
@@ -684,7 +736,7 @@ def _version_rows(
         source_uri=body.source_uri,
         title=body.title,
         chunks=text.chunks,
-        contexts=text.contexts,
+        contexts=[c.context for c in text.chunks],
         embeddings=text.vectors,
         tags=body.tags,
         metadata=metadata,
@@ -815,7 +867,9 @@ async def prepare_text(
     admission = await _storable_and_admitted(body, plan.author)
     await org_quota.refuse(body.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
     with traced("chunk.text", content_len=len(body.content)):
-        chunks = chunk_text(body.content, marks=_marks(hidden, prior, body.content))
+        chunks = await plan_text(
+            body.content, marks=_marks(hidden, prior, body.content), shape=shape_of(body, prior)
+        )
     # New bytes are stored now, content-addressed; without them the prior's original
     # carries forward, so a metadata-only edit keeps the user's download.
     async with commit_guard() if commit_guard is not None else nullcontext():
@@ -824,7 +878,7 @@ async def prepare_text(
             _original_of(prior, plan.author) if carry_original else None,
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
         )
-    text = await _embedded(embedder, chunks, body.title, body.description)
+    text = await _embedded(embedder, chunks)
     return PreparedText(
         route=route,
         review_route=review_route,
@@ -2756,16 +2810,19 @@ async def _embed_entries(
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
     batch, then embedded, before any version is stamped. An entry that sends its head's
     text keeps its hidden passages apart (`_marks`)."""
-    cut = [
-        chunk_text(
-            entry.content,
-            what=f"entries[{i}] ({entry.source_uri})",
-            marks=_marks(None, priors.get(entry.source_uri), entry.content),
+    cut: list[list[Chunk]] = []
+    for i, entry in enumerate(entries):
+        prior = priors.get(entry.source_uri)
+        cut.append(
+            await plan_text(
+                entry.content,
+                what=f"entries[{i}] ({entry.source_uri})",
+                marks=_marks(None, prior, entry.content),
+                shape=shape_of(entry, prior),
+            )
         )
-        for i, entry in enumerate(entries)
-    ]
     return [
-        (entry, await _embedded(embedder, chunks, entry.title, entry.description))
+        (entry, await _embedded(embedder, chunks))
         for entry, chunks in zip(entries, cut, strict=True)
     ]
 

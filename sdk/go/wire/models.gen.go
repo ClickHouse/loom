@@ -1104,17 +1104,17 @@ type ChunkModelCount struct {
 
 // ChunkStats is a model used by Loom operations.
 type ChunkStats struct {
-	Size           int64           `json:"size"`
-	Stride         int64           `json:"stride"`
-	Chunks         int64           `json:"chunks"`
-	MinChars       int64           `json:"min_chars"`
-	MedianChars    int64           `json:"median_chars"`
-	P90Chars       int64           `json:"p90_chars"`
-	MaxChars       int64           `json:"max_chars"`
-	Sections       int64           `json:"sections"`
-	SectionsCut    int64           `json:"sections_cut"`
-	MaxInputTokens int64           `json:"max_input_tokens"`
-	OverInputLimit Optional[int64] `json:"over_input_limit,omitempty"`
+	ContentClass   string  `json:"content_class"`
+	WindowTokens   int64   `json:"window_tokens"`
+	StrideShare    float64 `json:"stride_share"`
+	Chunks         int64   `json:"chunks"`
+	MinChars       int64   `json:"min_chars"`
+	MedianChars    int64   `json:"median_chars"`
+	P90Chars       int64   `json:"p90_chars"`
+	MaxChars       int64   `json:"max_chars"`
+	Sections       int64   `json:"sections"`
+	SectionsCut    int64   `json:"sections_cut"`
+	MaxInputTokens int64   `json:"max_input_tokens"`
 }
 
 // ChunkTotals is a model used by Loom operations.
@@ -1134,14 +1134,15 @@ type ChunkingPreview struct {
 
 // ChunkingSample is a model used by Loom operations.
 type ChunkingSample struct {
-	Cap             int64           `json:"cap"`
-	Population      Optional[int64] `json:"population,omitempty"`
-	Documents       int64           `json:"documents"`
-	Unread          int64           `json:"unread"`
-	LoadCap         int64           `json:"load_cap"`
-	EmbedderModel   string          `json:"embedder_model"`
-	InputTokenLimit Optional[int64] `json:"input_token_limit,omitempty"`
-	Current         ChunkStats      `json:"current"`
+	Cap             int64             `json:"cap"`
+	Population      Optional[int64]   `json:"population,omitempty"`
+	Documents       int64             `json:"documents"`
+	Unread          int64             `json:"unread"`
+	LoadCap         int64             `json:"load_cap"`
+	EmbedderModel   string            `json:"embedder_model"`
+	InputTokenLimit Optional[int64]   `json:"input_token_limit,omitempty"`
+	Classes         *map[string]int64 `json:"classes,omitempty"`
+	Current         ChunkStats        `json:"current"`
 }
 
 // Citation is a model used by Loom operations.

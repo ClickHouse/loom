@@ -1,0 +1,143 @@
+# Document chunking
+
+A knowledge document is cut into windows sized in the serving embedder's tokens, by the
+document's content class, with each window's context counted in, so no window passes the
+embedder's input limit and none is cut or refused when it is embedded. This page covers
+how a document is classed, how a window is planned, the settings that size it and what
+happens when the embedder changes.
+
+## Content classes
+
+A document's class is judged once per write from its discussion kind, its format, its
+file name, its media type and the first 20,000 characters of its text
+(`server/knowledge/domain/content_class.py`):
+
+| Class        | A document is in it when                                                                                             |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `chat`       | its metadata names a chat thread                                                                                     |
+| `transcript` | its metadata names a meeting transcript                                                                              |
+| `tables`     | its format is CSV, XLSX or Parquet, its text is JSON, or at least 60% of two or more lines are table rows            |
+| `code`       | its format is SQL or TOML, its file name has a code extension (`.py`, `.ts`, `.go`, `.yaml`, …) or a code media type |
+| `prose`      | none of the above                                                                                                    |
+| `cjk`        | at least 30% of the letters of its head are Chinese, Japanese or Korean                                              |
+
+A table row is a line that starts with `|`, holds two or more tabs, or holds two or more
+commas, as many as the first line. A discussion is classed from its kind alone, without
+reading its turns.
+
+**Mixed script.** CJK text in a structural class (a table of CJK cells, a CJK chat)
+takes whichever of `cjk` and that class has the smaller window, the structural class on a
+tie: a window that fits the denser text fits the other. CJK prose is `cjk`.
+
+## Windows in the embedder's tokens
+
+`window_plan` (`server/knowledge/domain/chunking.py`) cuts a text into windows that cover
+it with no gap:
+
+- **Budget.** A window holds at most its class's setting, and at most the embedder's
+  input limit less 10% (`WINDOW_MARGIN`), as Loom's count and the provider's can differ by
+  a few tokens. The budget is never under 32 tokens. An embedder that states no limit
+  bounds nothing but the setting.
+- **Context included.** A window is counted as it is embedded: its context (the
+  document's title, its description and the section's heading path) then a blank line,
+  then its text. A context longer than half the budget is cut, with the truncation mark,
+  to half, so every window has room for text; the cut context is the one stored and
+  embedded.
+- **The end.** The longest end that fits is found with a probe at the window's expected
+  length (from the characters per token of the window before), a gallop away from it and
+  a bisection. A count can drop as text grows (subword merges), so only an end a count
+  proved to fit is taken. The end then steps back, within 15% of the window's length, to
+  just past the last blank line there, else the last line end, sentence end, space or CJK
+  comma, in that order.
+- **The next start.** The next window starts `knowledge_window_stride_share` of this
+  window's length later (0.82 by default; 1.0 leaves no overlap), moved past the word it
+  would split when a space is within reach.
+
+The windows of each section are planned on their own, so no window mixes two sections;
+a document with no headings is windowed over its whole text, and an empty document is one
+empty chunk that carries its context. A passage the original file hid is windowed on its
+own, so a chunk is wholly hidden or wholly visible
+([hidden text](document-extraction.md#hidden-text)).
+
+**Extracted files.** An ingested file's blocks are packed by the same budget
+(`chunk_artifact`, [structural chunks](document-extraction.md#structural-chunks)):
+consecutive blocks under one parent pack while their text and context fit, a block of
+its own (a SQL statement, a heading with no text) stays alone, and a block longer than a
+window is planned with `window_plan`.
+
+**What a chunk records.** Each chunk stores its context and text apart, and its
+`chunk_metadata` carries its `content_class` and its `tokens` (the count of its context
+and text), beside its section path, depth and ordinal. `loom.knowledge.windows` counts
+the windows written or published, by `content_class`
+([telemetry](../features/observability/telemetry.md)).
+
+## Settings
+
+| Setting                              | Sizes                                                           |
+| ------------------------------------ | --------------------------------------------------------------- |
+| `knowledge_window_tokens_prose`      | a window of prose                                               |
+| `knowledge_window_tokens_code`       | a window of code, SQL or a configuration file                   |
+| `knowledge_window_tokens_tables`     | a window of a table, JSON or table rows                         |
+| `knowledge_window_tokens_chat`       | a window of a chat thread                                       |
+| `knowledge_window_tokens_transcript` | a window of a meeting transcript                                |
+| `knowledge_window_tokens_cjk`        | a window of CJK text                                            |
+| `knowledge_window_stride_share`      | the share of a window from its start to the next window's start |
+
+Each is live: `settings.set` changes it for every replica and the next write uses it
+([configuration](../reference/configuration.md#chunking)). A window setting is at least
+32; `settings.set` refuses a value past the serving embedder's limit less 10% (422,
+reason `past_embedder_limit`, with `setting`, `limit` and `embedder`), and any value when
+the embedder cannot be built to read its limit (`embedder_unavailable`). `namespace.tune`
+drafts a larger window for the class with the most documents when the window cuts too
+many of their sections ([document drafts](../features/namespaces-and-sharing.md#document-drafts)).
+
+## Changing the embedder
+
+A value stored under one embedder can be past a later one's bound. Such a value is used
+at the bound, and the server logs one warning per setting at startup naming the setting,
+the embedder and the bound in force. Stored documents keep the windows they were cut
+with: `loom rechunk --org <org> --namespace <namespace> --apply` cuts a namespace's text
+documents again from their stored content, through the current settings and embedder. A
+search narrows a hit to a sentence window of a stored chunk, which a chunk cut under
+another embedder can pass; that window is cut to the limit, counted as
+`loom.embed.inputs_cut{path="span"}` ([input limits](llm-architecture.md#input-limits)).
+
+During a rolling upgrade a build a release behind keeps cutting windows its own way, and
+a chunk it writes carries no `content_class` or `tokens` in its metadata; both builds read
+either kind of row, and each document version is cut one way. That build knows none of
+the window settings and refuses `settings.set` of one ("no setting is named"), so set them
+once the rollout is done.
+
+## Limits
+
+- CJK text holds more tokens per character, so a CJK document makes more windows than
+  prose of the same length and reaches `knowledge_ingest_max_chunks` sooner.
+- A window fits by Loom's count with the embedder's tokenizer, or by the count a hosted
+  embedder is sized with ([input limits](llm-architecture.md#input-limits)); the 10%
+  margin and that embedder's own margin cover the difference. Without the tokenizer
+  library a hosted embedder's count falls back to four characters a token, which counts
+  CJK text at about a quarter of its tokens, so a CJK window set near the bound can pass
+  the provider's limit and be refused.
+- A word longer than the reach of a window's step, or text with no space or punctuation,
+  can be split at a window's edge.
+
+## Invariants
+
+- No window's embedded text, its context included, passes the serving embedder's limit
+  by the embedder's own count when it is written.
+- The windows of a text cover it with no gap, and no window crosses a section or a
+  hidden passage's edge.
+- A document's windows are sized by one class, judged from the document itself.
+
+## Source entry points
+
+| What                        | Where                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| Content classes             | `server/knowledge/domain/content_class.py` (`content_class`, `structural_class`)      |
+| Window planning             | `server/knowledge/domain/chunking.py` (`window_plan`, `chunk_document`, `fit_header`) |
+| Extracted files             | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                    |
+| Settings and their bound    | `server/knowledge/app/window_settings.py` (`window_spec`, `refuse_past_limit`)        |
+| Text writes                 | `server/knowledge/app/writes.py` (`chunk_text`, `plan_text`)                          |
+| Ingest                      | `server/knowledge/app/ingest_run.py`                                                  |
+| The refusal at settings.set | `server/insights/app/settings_changes.py` (`change`)                                  |
+| The window draft            | `server/knowledge/app/tune.py`                                                        |

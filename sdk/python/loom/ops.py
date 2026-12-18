@@ -30848,17 +30848,18 @@ class TuneEvidence(TypedDict, total=False):
 
 
 class ChunkingPreview(TypedDict, total=False):
-    "The same document sample cut at the current values and at the proposed ones."
+    "The same documents cut at the current window and at the proposed one."
 
     before: Required["ChunkStats"]
     after: Required["ChunkStats"]
 
 
 class ChunkStats(TypedDict, total=False):
-    "What a document sample is cut into at one chunk size and stride, by the chunker each"
+    "What a document sample's documents of one content class are cut into at one window,"
 
-    size: Required[int]
-    stride: Required[int]
+    content_class: Required[str]
+    window_tokens: Required[int]
+    stride_share: Required[float]
     chunks: Required[int]
     min_chars: Required[int]
     median_chars: Required[int]
@@ -30867,7 +30868,6 @@ class ChunkStats(TypedDict, total=False):
     sections: Required[int]
     sections_cut: Required[int]
     max_input_tokens: Required[int]
-    over_input_limit: NotRequired[Optional[int]]
 
 
 class ChunkingSample(TypedDict, total=False):
@@ -30880,6 +30880,7 @@ class ChunkingSample(TypedDict, total=False):
     load_cap: Required[int]
     embedder_model: Required[str]
     input_token_limit: NotRequired[Optional[int]]
+    classes: NotRequired[dict[str, int]]
     current: Required["ChunkStats"]
 
 

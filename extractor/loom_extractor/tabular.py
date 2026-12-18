@@ -49,7 +49,7 @@ MAX_HELD_BYTES = 256 * 1024 * 1024  # not a setting: the held cells' text, four 
 # The text the table blocks index, each block charged CHUNK_FLOOR more, so they
 # stay under the server's default chunk cap (docs/architecture/document-extraction.md).
 MAX_TEXT_CHARS = 12_000_000  # not a setting: what a source indexes
-CHUNK_FLOOR = 760  # not a setting: at most the server's default chunk stride
+CHUNK_FLOOR = 760  # not a setting: at most the stride of the server's default table window
 # What of a header cell its name is read from: more than a name holds, so text cut
 # off is still seen, and never all of a cell that may hold a megabyte.
 NAME_READ_CHARS = 2 * MAX_COLUMN_CHARS + 1  # not a setting: a bound on hostile input

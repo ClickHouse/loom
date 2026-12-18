@@ -1,8 +1,8 @@
 """Knowledge plane operations.
 
-Chunking is configurable via `knowledge_chunk_size` /
-`knowledge_chunk_stride` settings; short payloads are one chunk per doc,
-sliding-window kicks in past the configured size threshold.
+A document is cut into windows sized in the serving embedder's tokens per content class
+(`knowledge_window_tokens_<class>`, `knowledge_window_stride_share`); a short one is one
+window.
 """
 
 from __future__ import annotations

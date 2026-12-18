@@ -19,6 +19,7 @@ import pytest
 from server.core import pg
 from server.core.pg import PostgresUnavailableError
 from server.knowledge.domain.document_gate import DocumentAdmission
+from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
@@ -29,7 +30,7 @@ def _content_sha256(text: str, title: str = "") -> str:
     return h(f"{title}\n{text}")
 
 
-class _FakeEmbedder:
+class _FakeEmbedder(CountsTokens):
     model_name = "fake-ngram-1024"
     dim = 1024
 

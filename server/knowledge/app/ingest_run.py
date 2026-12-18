@@ -87,6 +87,7 @@ from server.knowledge.app import (
     legal_holds,
     source_claims,
     suppression,
+    window_settings,
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.extractors import (
@@ -96,8 +97,20 @@ from server.knowledge.app.extractors import (
     extract,
 )
 from server.knowledge.domain import hidden_text, source_fields, transcript_upload
-from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
-from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
+from server.knowledge.domain.chunking import (
+    Chunk,
+    TextShape,
+    WindowSpec,
+    chunk_document,
+    embedding_text,
+)
+from server.knowledge.domain.discussion import (
+    DiscussionItem,
+    ItemMeta,
+    TurnMap,
+    discussion_kind,
+    section_map,
+)
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
 from server.knowledge.domain.extract.artifact import Artifact
@@ -552,10 +565,21 @@ def _transcript_metadata(job: dict[str, Any], turn_map: TurnMap) -> str:
     return json.dumps(metadata, sort_keys=True)
 
 
+def _spec(job: dict[str, Any], text: str, title: str, kind: str) -> WindowSpec:
+    """How the job's `text` is windowed: by its content class, read from the text, the
+    job's file name and media type and discussion `kind`, in the serving embedder's
+    tokens, with `title` and the job's description in each window's context."""
+    from server.embedding import get_embedder
+
+    shape = TextShape(title, job["description"], job["content_type"], job["filename"], kind)
+    return window_settings.window_spec(text, shape, get_embedder())
+
+
 async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     """A transcript upload converted by the server, never sent to an extractor: its text
     laid out as a Zoom recording's, chunked as one (`chunk_document`, whose chunks record
-    where they start in the text), with its turn map."""
+    where they start in the text), with its turn map. Its windows are planned in a worker
+    thread: counting tokens must not hold the event loop."""
     data = await _original(job)
     c, title = await asyncio.to_thread(_converted, job, data)
     kept = await _suppressed(job, c, title)
@@ -569,8 +593,8 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     rendered = render_text(artifact)
     assert rendered.content == c.text, "a converted transcript's artifact renders its text"
     admission = await _admitted({**job, "title": title}, c.text)
-    size = settings.knowledge_chunk_size
-    chunks = chunk_document(c.text, size=size, stride=min(settings.knowledge_chunk_stride, size))
+    spec = _spec(job, c.text, title, c.turn_map.kind)
+    chunks = await asyncio.to_thread(chunk_document, c.text, spec=spec)
     parsed = Parsed(
         artifact=artifact,
         rendered=rendered,
@@ -672,8 +696,9 @@ async def _parse(job: dict[str, Any]) -> Parsed:
         )
     rendered = render_text(artifact)
     admission = await _admitted(job, rendered.content)
-    size = settings.knowledge_chunk_size
-    chunks = chunk_artifact(artifact, size=size, stride=min(settings.knowledge_chunk_stride, size))
+    kind = discussion_kind(json_object(job["metadata"]))
+    spec = _spec(job, rendered.content, job["title"], kind)
+    chunks = await asyncio.to_thread(chunk_artifact, artifact, spec=spec)
     parsed = Parsed(
         artifact=artifact,
         rendered=rendered,
@@ -707,7 +732,6 @@ async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[fl
     namespace already embedded under the live model keeps its stored vector."""
     from server.core.vectors import codes_state
     from server.embedding import get_embedder
-    from server.embedding.documents import fit_inputs
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = get_embedder()
@@ -717,19 +741,10 @@ async def _vectors(job: dict[str, Any], inputs: list[str]) -> tuple[list[list[fl
         job["org"], job["namespace"], embedder.model_name, embedder.dim, sorted(set(shas))
     )
     missing = sorted({i for i, sha in zip(inputs, shas, strict=True) if sha not in stored})
-    # Each cut to the embedder's limit (counted): a chunk is sized in characters, not in
-    # the embedder's tokens. The reuse key stays the whole input.
-    sent = await fit_inputs(embedder, missing, path="knowledge")
-    fresh = dict(zip(missing, await embedder.embed_many(sent), strict=True)) if missing else {}
+    # Each window fits the embedder's limit by its own count, so none is cut.
+    fresh = dict(zip(missing, await embedder.embed_many(missing), strict=True)) if missing else {}
     out = [stored[sha] if sha in stored else fresh[i] for i, sha in zip(inputs, shas, strict=True)]
     return out, len(inputs) - sum(1 for sha in shas if sha not in stored)
-
-
-def _context(job: dict[str, Any], chunk: Chunk | StructuralChunk) -> str:
-    """A chunk's context, as `knowledge.add` gives its chunks: the document's
-    title and description and the chunk's section breadcrumb, which both search
-    legs read."""
-    return chunk_context(job["title"], job["description"], chunk.breadcrumb)
 
 
 def _revision_for(job: dict[str, Any], prior: DocumentRow | None) -> int:
@@ -873,7 +888,7 @@ def _chunk_rows(
             else hidden_text.VISIBLE  # a converted transcript hides nothing
             for c in parsed.chunks
         ],
-        contexts=[_context(job, c) for c in parsed.chunks],
+        contexts=[c.context for c in parsed.chunks],
         embeddings=vectors,
         tags=list(job["tags"]),
         metadata=job["metadata"],
@@ -1184,9 +1199,10 @@ async def run(job: dict[str, Any], lease: Any) -> str:
             coverage=json.dumps(parsed.artifact.coverage.to_dict(), sort_keys=True),
             warnings=list(parsed.artifact.warnings),
         )
-        inputs = [embedding_text(_context(job, c), c.text) for c in parsed.chunks]
+        inputs = [embedding_text(c.context, c.text) for c in parsed.chunks]
         vectors, reused = await _vectors(job, inputs)
         job, revision = await _publish(job, parsed, vectors, lease)
+        metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
     except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
         return await _after_failure(job, e)
     state = "ready" if parsed.artifact.coverage.complete else "partial"
@@ -1322,17 +1338,18 @@ async def _recut_rows(job: dict[str, Any], r: _Recheck, *, version: int) -> list
     context or section path names a heading the original hid: each one's stored vector
     reused when its embedding input is unchanged, the rest embedded."""
     from server.embedding import get_embedder
-    from server.knowledge.app.writes import chunk_contexts, chunk_text, embedding_texts
+    from server.knowledge.app.writes import embedding_texts, plan_text, row_shape
     from server.knowledge.store import chunks as chunks_repo
 
     live = r.live
-    chunks = chunk_text(
+    chunks = await plan_text(
         live.content,
         what="the document",
         marks=hidden_text.HiddenMarks(r.rendered.spans, r.checked),
+        shape=row_shape(live),
     )
-    contexts = chunk_contexts(chunks, live.title, live.description)
-    vectors, _ = await _vectors(job, embedding_texts(chunks, contexts))
+    vectors, _ = await _vectors(job, embedding_texts(chunks))
+    metrics.record_knowledge_windows(chunks[0].content_class, len(chunks))
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
     embedder = get_embedder()
     return chunks_repo.build_chunk_rows(
@@ -1342,7 +1359,7 @@ async def _recut_rows(job: dict[str, Any], r: _Recheck, *, version: int) -> list
         title=live.title,
         chunks=chunks,
         hidden=hidden_text.chunk_marks(ranges, r.rendered.spans, live.hidden_visible),
-        contexts=contexts,
+        contexts=[c.context for c in chunks],
         embeddings=vectors,
         tags=list(live.tags),
         metadata=live.metadata,
