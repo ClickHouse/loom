@@ -981,11 +981,10 @@ tombstone heads; save and unsave write saved heads and version rows of the
     key's latest saved row, its first `saved_at` and the newest `ts` of its live rows. Every
     booting process walks to the end before it serves; past 1,000,000 saved rows a boot
     refuses and names `loom migrate`, which has no bound. A key Postgres cannot store
-    (`pg_conversation_states.headless`: a NUL in its key or its saver, or a key past the
-    bytes the indexes take) gets its projection row alone, which its saver's unsave
-    supersedes. The messages in the scope of an erasure not completed are left out, and the
-    CLI refuses a saga until the copy has ended (`check_mode_steps`). The rows are not
-    cleared.
+    (`pg.unstorable_key`: a NUL in its key or its saver, or a key past the bytes the indexes
+    take) gets its projection row alone, which its saver's unsave supersedes. The messages
+    in the scope of an erasure not completed are left out, and the CLI refuses a saga until
+    the copy has ended (`check_mode_steps`). The rows are not cleared.
 - **Readers.** Every statement that reads a moved column (`tombstoned_at`, `is_saved`,
   `saved_at`, or `user_id` as the message's user: a filter, a selected or grouping column
   as in `sql_v1_conversations`, or an export) on `conversations` is rewritten onto the

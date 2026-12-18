@@ -20,7 +20,7 @@ from server.knowledge.app import conversations as app
 from server.knowledge.app import saved_boot, state_publish, state_saves
 from server.knowledge.store import conversations as repo
 from server.knowledge.store import pg_conversation_states
-from server.knowledge.store.pg_conversation_states import Head, headless
+from server.knowledge.store.pg_conversation_states import Head
 from server.workers import pg_publish_jobs
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.session_reach_fakes import everyone
@@ -422,10 +422,10 @@ async def test_the_saved_version_of_a_key_with_no_head_is_its_latest_saved_one(
 
 
 def test_a_key_or_saver_postgres_cannot_store_has_no_head() -> None:
-    assert not headless("o", "n", KEY, "u-1")
-    assert headless("o", "n", KEY, "u\x00")
-    assert headless("o", "n", ("c-1", "client", "m\x00"), "u-1")
-    assert headless("o", "n", ("c-1", "client", "m" * 2600), "u-1")
+    assert not pg.unstorable_key(("o", "n", *KEY, "u-1"))
+    assert pg.unstorable_key(("o", "n", *KEY, "u\x00"))
+    assert pg.unstorable_key(("o", "n", "c-1", "client", "m\x00", "u-1"))
+    assert pg.unstorable_key(("o", "n", "c-1", "client", "m" * 2600, "u-1"))
 
 
 # --- the boot copy ------------------------------------------------------------------------

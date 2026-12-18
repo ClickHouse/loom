@@ -13,12 +13,12 @@ their key holds, sends those heads' projection rows and marks their namespaces, 
 the page's last thread. The release that brings the heads is a full stop, so nothing else
 writes while the copy runs, and a stop before the commit leaves no head: the page is read
 again and sent again, which the projection keeps at a later version. A message whose head
-Postgres cannot store (`pg_conversation_states.headless`: a NUL in its key or its saver, or
-a key too long for the indexes) gets its projection row and no head, and its saver's unsave
-writes the next version there (`state_saves.unsave_headless`). The messages in the scope of
-an erasure not completed are left out, so the saga, when it resumes, meets none the copy
-brought back, and the CLI refuses an erasure saga until the copy has ended
-(`check_mode_steps`). The rows are not cleared: they are the messages.
+Postgres cannot store (`pg.unstorable_key`: a NUL in its key or its saver, or a key too long
+for the indexes) gets its projection row and no head, and its saver's unsave writes the next
+version there (`state_saves.unsave_headless`). The messages in the scope of an erasure not
+completed are left out, so the saga, when it resumes, meets none the copy brought back, and
+the CLI refuses an erasure saga until the copy has ended (`check_mode_steps`). The rows are
+not cleared: they are the messages.
 
 `loom migrate` walks to the end with no row bound. A boot copies only as many saved rows
 as fit its share of the startup budget (`SAVED_BOOT_COPY_MAX_ROWS`), and refuses more,
@@ -121,7 +121,7 @@ async def walk(ch: Any, *, say: Callable[[Copied], None] | None = None) -> Copie
                 headless: list[states.Head] = []
                 stored: list[states.Head] = []
                 for head in (_head(r, version) for r in kept):
-                    if states.headless(head.org, head.namespace, head.key, head.user_id):
+                    if pg.unstorable_key((head.org, head.namespace, *head.key, head.user_id)):
                         headless.append(head)
                     else:
                         stored.append(head)

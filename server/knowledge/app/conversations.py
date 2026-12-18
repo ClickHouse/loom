@@ -1035,12 +1035,11 @@ async def handle_conversation_unsave_message(
 
 async def _unsave_message(input: ConversationUnsaveMessageInput) -> ConversationUnsaveMessageOutput:
     from server.knowledge.store import conversations as conversation_repo
-    from server.knowledge.store import pg_conversation_states as states
 
     key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
     turn = (key.thread_id, key.agent, key.msg_id)
     now = naive_utc_now()
-    headless = pg.enabled() and states.headless(key.org, key.namespace, turn, input.user_id)
+    headless = pg.enabled() and pg.unstorable_key((key.org, key.namespace, *turn, input.user_id))
     saved = None
     if headless:
         # No head: the boot copy put the save in the projection alone.

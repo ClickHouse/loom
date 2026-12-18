@@ -4,7 +4,7 @@ of the same name. The rules: docs/architecture/storage-layout.md, "Conversation 
 
 Each write enqueues its publication in its own transaction (`publish`), one job per thread
 and saver, so a user's erasure cancels exactly the jobs of that user's heads. A caller
-never passes a Postgres statement a key Postgres cannot store (`pg.unstorable`);
+never passes a Postgres statement a key Postgres cannot store (`pg.unstorable_key`);
 `latest_version` reads such a key's state from ClickHouse.
 """
 
@@ -27,13 +27,6 @@ Key = tuple[str, str, str]
 # A head at the version a publication sent: (org, namespace, thread_id, agent, msg_id,
 # version).
 Sent = tuple[str, str, str, str, str, int]
-
-# A saved head's widest index entry is its saver's (`conversation_states_by_user`, and
-# `conversation_states_released` for its releaser): the org, the user and the key.
-# Postgres refuses an entry over 2,704 bytes, so their text stays within this bound, which
-# leaves room for the entry's and its columns' headers.
-# not a setting: Postgres's btree entry limit fixes it
-_KEY_MAX_BYTES = 2560
 
 # The commit's clock in microseconds, from the epoch, so the session's time zone does not
 # enter it.
@@ -184,16 +177,11 @@ def _user(user_id: str) -> str:
 
 def key_too_long(org: str, namespace: str, key: Key, user_id: str) -> bool:
     """Whether a head of `key` saved by `user_id` would make an index entry Postgres
-    refuses. The text must be storable (`pg.unstorable`)."""
-    return sum(len(part.encode()) for part in (org, namespace, *key, user_id)) > _KEY_MAX_BYTES
-
-
-def headless(org: str, namespace: str, key: Key, user_id: str) -> bool:
-    """Whether Postgres cannot store a head of `key` saved by `user_id`: text it cannot
-    store, or a key too long for its indexes."""
-    return pg.unstorable((org, namespace, *key, user_id)) or key_too_long(
-        org, namespace, key, user_id
-    )
+    refuses. Its widest entry, its saver's (`conversation_states_by_user`, and
+    `conversation_states_released` for its releaser), holds all these parts. The text must
+    be storable (`pg.unstorable`)."""
+    parts = (org, namespace, *key, user_id)
+    return sum(len(part.encode()) for part in parts) > pg.KEY_MAX_BYTES
 
 
 def _head(row: Any) -> Head:
