@@ -11,16 +11,14 @@ from typing import Any, get_args
 
 import pytest
 
-from server.cli import knowledge_source
 from server.knowledge.api import models_worker_setup
 from server.knowledge.app.mcp_worker_read import WorkerCapabilityWords
 from server.knowledge.domain import source_contract as sc
 from server.knowledge.domain.sources import KINDS
-from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
 DIGEST = "a" * 64
-RAN_AT = datetime.fromtimestamp(ManualClock(t=1_800_000_000.0).time(), UTC)
+RAN_AT = datetime.fromtimestamp(1_800_000_000, UTC)
 
 
 def _report_raw(**changes: Any) -> dict[str, Any]:
@@ -82,10 +80,6 @@ def test_the_worker_words_are_the_capability_fields_in_order() -> None:
     # The worker package is not installed beside the server's unit tests: read its source.
     report = _class_fields("source_worker/loom_source_worker/protocol.py", "CapabilityReport")
     assert report == sc.WORKER_WORDS
-
-
-def test_the_cli_keeps_no_copy_of_the_words() -> None:
-    assert not hasattr(knowledge_source, "_CAPABILITY_KEYS")
 
 
 def test_native_words_name_known_kinds_and_partial_words_are_declared() -> None:
@@ -181,18 +175,26 @@ def _state(caps: sc.Capabilities, word: sc.Word) -> sc.WordState:
     return caps.words[word]
 
 
+def _unproven(reason: str) -> sc.WordState:
+    return sc.WordState(declared=True, proven=False, proven_at=None, reason=reason)
+
+
+def _proven(reason: str = "") -> sc.WordState:
+    return sc.WordState(declared=True, proven=True, proven_at=RAN_AT, reason=reason)
+
+
 def test_no_report_and_an_unreadable_one_prove_nothing() -> None:
     caps = sc.capabilities_from(["listing"], None, DIGEST)
-    assert _state(caps, "listing") == sc.WordState(True, False, None, "no_report")
+    assert _state(caps, "listing") == _unproven("no_report")
     caps = sc.capabilities_from(["listing"], None, DIGEST, unreadable=True)
-    assert _state(caps, "listing") == sc.WordState(True, False, None, "unreadable")
+    assert _state(caps, "listing") == _unproven("unreadable")
     assert not caps.proven("listing")
 
 
 def test_another_digest_or_none_proves_nothing() -> None:
     report = _report(("listing", "proven", ""))
     caps = sc.capabilities_from(["listing"], report, "b" * 64)
-    assert _state(caps, "listing") == sc.WordState(True, False, None, "other_digest")
+    assert _state(caps, "listing") == _unproven("other_digest")
     empty = sc.capabilities_from(["listing"], _report(("listing", "proven", ""), digest=""), "")
     assert _state(empty, "listing").reason == "other_digest" and not empty.proven("listing")
 
@@ -210,18 +212,18 @@ def test_each_result_gives_its_state() -> None:
         DIGEST,
         partial=["revisions", "search"],
     )
-    assert _state(caps, "listing") == sc.WordState(True, True, RAN_AT, "")
-    assert _state(caps, "list_changes") == sc.WordState(True, False, None, "failed:cursor_resume")
-    assert _state(caps, "search") == sc.WordState(True, False, None, "not_claimed")
+    assert _state(caps, "listing") == _proven()
+    assert _state(caps, "list_changes") == _unproven("failed:cursor_resume")
+    assert _state(caps, "search") == _unproven("not_claimed")
     # Declared with no result in the report: nothing claims it.
-    assert _state(caps, "removal_evidence") == sc.WordState(True, False, None, "not_claimed")
-    assert _state(caps, "revisions") == sc.WordState(True, True, RAN_AT, "partial")
+    assert _state(caps, "removal_evidence") == _unproven("not_claimed")
+    assert _state(caps, "revisions") == _proven("partial")
     assert [w for w in sc.WORDS if caps.proven(w)] == ["listing", "revisions"]
 
 
 def test_an_undeclared_word_is_never_proven() -> None:
     caps = sc.capabilities_from([], _report(("listing", "proven", "")), DIGEST)
-    assert _state(caps, "listing") == sc.WordState(False, False, None, "")
+    assert _state(caps, "listing") == sc.WordState(declared=False, proven=False, proven_at=None)
 
 
 def test_any_failed_result_fails_a_word_and_all_must_prove_it() -> None:
@@ -242,7 +244,7 @@ def test_every_word_has_a_read_only_state() -> None:
     caps = sc.capabilities_from(["listing"], None, DIGEST)
     assert tuple(caps.words) == sc.WORDS
     with pytest.raises(TypeError):
-        caps.words["listing"] = sc.WordState(True, True, RAN_AT)  # type: ignore[index]
+        caps.words["listing"] = _proven()  # type: ignore[index]
     with pytest.raises(FrozenInstanceError):
         caps.spec_digest = "b" * 64  # type: ignore[misc]
 

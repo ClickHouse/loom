@@ -22,10 +22,9 @@ from server.knowledge.domain.source_contract import (
     WordResult,
     capabilities_from,
 )
-from tests.unit.clock_fake import ManualClock
 
 DIGEST = "c" * 64
-NOW = datetime.fromtimestamp(ManualClock(t=1_800_000_000.0).time(), UTC)
+NOW = datetime.fromtimestamp(1_800_000_000, UTC)
 # The words a rung can rely on.
 SEVEN: tuple[Word, ...] = (
     "listing",
@@ -163,13 +162,59 @@ def test_bounded_terms_over_a_proven_index_keep_a_rolling_window() -> None:
 
 
 def test_of_equal_rungs_the_tighter_window_or_ttl_is_lower() -> None:
-    index, rolling_30 = Rung("index"), Rung("rolling", days=30)
-    assert modes.mode_for(index, rolling_30, Rung("rolling")) == rolling_30
-    assert modes.mode_for(index, rolling_30, Rung("rolling", days=90)) == rolling_30
-    assert modes.mode_for(Rung("cache", ttl_s=60), index, Rung("cache", ttl_s=600)) == Rung(
-        "cache", ttl_s=60
+    index, rolling_30, cache_60 = Rung("index"), Rung("rolling", days=30), Rung("cache", ttl_s=60)
+    every = frozenset(modes.ORDER)
+    assert modes.mode_for(index, rolling_30, Rung("rolling"), provable_rungs=every) == rolling_30
+    assert (
+        modes.mode_for(index, rolling_30, Rung("rolling", days=90), provable_rungs=every)
+        == rolling_30
     )
-    assert modes.mode_for(index, Rung("index"), None) == index
+    assert (
+        modes.mode_for(cache_60, index, Rung("cache", ttl_s=600), provable_rungs=every) == cache_60
+    )
+    assert modes.mode_for(index, Rung("index"), None, provable_rungs=every) == index
+
+
+def test_mode_for_steps_down_to_the_rungs_it_is_given() -> None:
+    index = Rung("index")
+    copies = frozenset({"none", "rolling", "index"})
+    assert modes.mode_for(index, Rung("live"), None, provable_rungs=copies) == Rung("none")
+    reads = frozenset({"none", "live"})
+    assert modes.mode_for(index, index, Rung("cache", ttl_s=60), provable_rungs=reads) == Rung(
+        "live"
+    )
+
+
+def test_an_admin_choice_off_the_ladder_serves_nothing() -> None:
+    """A rung a later build may store, such as `delegated`, cannot be ranked here, so it
+    bounds the mode at `none` rather than being dropped."""
+    index, delegated = Rung("index"), Rung("delegated")
+    got = modes.mode(
+        _caps(SEVEN),
+        DATA_SET,
+        Terms("allowed"),
+        delegated,
+        team_namespace=False,
+        permissioned=False,
+    )
+    assert got.capability_ceiling == index
+    assert got.computed == Rung("none")
+    assert got.admin_choice == delegated
+    every = frozenset(modes.ORDER)
+    assert modes.mode_for(index, index, delegated, provable_rungs=every) == Rung("none")
+
+
+@pytest.mark.parametrize(
+    ("rung", "text"),
+    [
+        (Rung("index"), "index"),
+        (Rung("rolling", days=30), "rolling(30)"),
+        (Rung("cache", ttl_s=600), "cache(600s)"),
+        (Rung("delegated"), "delegated"),
+    ],
+)
+def test_a_rung_prints_its_window_or_ttl(rung: Rung, text: str) -> None:
+    assert str(rung) == text
 
 
 def test_terms_with_zero_bounded_days_keep_one_day() -> None:
@@ -267,6 +312,16 @@ def test_a_rung_above_the_ceiling_is_refused() -> None:
     with pytest.raises(modes.RungAboveCeiling) as refused:
         _check(Rung("index"), ceiling, proven)
     assert refused.value.rung == Rung("index") and refused.value.ceiling == Rung("live")
+    assert str(refused.value) == "index is above the source's ceiling, live"
+
+
+@pytest.mark.parametrize("choice", [Rung("rolling", days=60), Rung("rolling")])
+def test_a_longer_window_than_the_ceilings_is_refused(choice: Rung) -> None:
+    """On the ceiling's rung a longer window is above it, and a window with no bound is
+    the longest."""
+    with pytest.raises(modes.RungAboveCeiling) as refused:
+        _check(choice, Rung("rolling", days=30), {"listing"})
+    assert str(refused.value) == f"{choice} is above the source's ceiling, rolling(30)"
 
 
 def test_a_provable_choice_within_the_ceiling_passes() -> None:
@@ -274,6 +329,9 @@ def test_a_provable_choice_within_the_ceiling_passes() -> None:
     _check(Rung("rolling", days=7), Rung("index"), proven)
     _check(Rung("index"), Rung("index"), proven)
     _check(Rung("none"), Rung("none"), ())
+    _check(Rung("rolling", days=30), Rung("rolling", days=30), proven)
+    _check(Rung("rolling", days=7), Rung("rolling", days=30), proven)
+    _check(Rung("rolling", days=7), Rung("rolling"), proven)
 
 
 # Quality tiers

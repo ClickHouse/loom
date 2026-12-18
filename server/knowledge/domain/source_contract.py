@@ -137,16 +137,22 @@ class Capabilities:
         return state is not None and state.proven
 
 
+def _unproven(reason: str) -> WordState:
+    """A declared word that is not proven, and why."""
+    return WordState(declared=True, proven=False, proven_at=None, reason=reason)
+
+
 def _word_state(word: Word, report: QualificationReport, partial: frozenset[Word]) -> WordState:
     """A declared word's state under a report for the current digest: any failed result
     fails it, and it is proven only when it has results and every one is `proven`."""
     results = [r for r in report.results if r.word == word]
     failed = next((r for r in results if r.outcome == "failed"), None)
     if failed is not None:
-        return WordState(True, False, None, f"failed:{failed.reason}"[:REASON_MAX])
+        return _unproven(f"failed:{failed.reason}"[:REASON_MAX])
     if not results or any(r.outcome != "proven" for r in results):
-        return WordState(True, False, None, "not_claimed")
-    return WordState(True, True, report.ran_at, "partial" if word in partial else "")
+        return _unproven("not_claimed")
+    reason = "partial" if word in partial else ""
+    return WordState(declared=True, proven=True, proven_at=report.ran_at, reason=reason)
 
 
 def capabilities_from(
@@ -166,11 +172,11 @@ def capabilities_from(
     states: dict[Word, WordState] = {}
     for word in WORDS:
         if word not in claimed:
-            states[word] = WordState(False, False, None)
+            states[word] = WordState(declared=False, proven=False, proven_at=None)
         elif report is None:
-            states[word] = WordState(True, False, None, "unreadable" if unreadable else "no_report")
+            states[word] = _unproven("unreadable" if unreadable else "no_report")
         elif not spec_digest or report.spec_digest != spec_digest:
-            states[word] = WordState(True, False, None, "other_digest")
+            states[word] = _unproven("other_digest")
         else:
             states[word] = _word_state(word, report, limited)
     return Capabilities(MappingProxyType(states), spec_digest)

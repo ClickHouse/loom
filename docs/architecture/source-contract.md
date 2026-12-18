@@ -8,8 +8,9 @@ rule, the quality tiers, the four clocks and the words each native kind declares
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
-contract order. No path stores a qualification report or serves by mode, so a source
-reads as its kind and its settings decide.
+contract order. No path stores a qualification report, serves by mode, computes a
+clock's state or opens a deletion incident, so a source reads as its kind and its
+settings decide.
 
 ## Capability words
 
@@ -35,7 +36,7 @@ report proves it ([proof](#proof)).
 
 The first eight are the words the worker's capability read answers, in the same order
 (`WORKER_WORDS`); the [worker boundary](mcp-source-worker-boundary.md#what-a-server-supports)
-has the rule for each of them there.
+has the rule for each of them.
 
 ### Proof
 
@@ -109,14 +110,17 @@ window or cache TTL is lower. When the lowest is not provable, the mode steps do
 highest provable rung below it, ending at `none`. Terms that forbid copies with
 `live_ops` unproven therefore give `none`, never a copy. Terms bounded to 30 days over a
 data set that proves `index` give `rolling(30)`, and an admin's `rolling(7)` under them
-gives `rolling(7)`. `Mode.missing` names the unproven words of the cheapest way one rung
-above the capability ceiling.
+gives `rolling(7)`. An admin's choice off the ladder, such as `delegated`, cannot be
+ranked against the other two, so it bounds the mode at `none`. `Mode.missing` names the
+unproven words of the cheapest way one rung above the capability ceiling.
 
 An admin's choice is checked before it is kept (`check_choice`): `delegated` is reserved
 and refused (`ModeNotBuilt`); a rung none of whose sets holds is refused naming the
-missing words of its cheapest set (`RungUnproven`); and a rung above the lower of the
-capability and terms ceilings is refused (`RungAboveCeiling`). A kept choice is therefore
-always provable.
+missing words of its cheapest set (`RungUnproven`); and a choice above the lower of the
+capability and terms ceilings is refused (`RungAboveCeiling`), by the same order as the
+computed mode: `rolling(60)` under a `rolling(30)` ceiling is refused, and so is a
+`rolling` choice with no window. A kept choice is therefore always provable and computes
+as itself.
 
 ### Quality tiers
 
@@ -130,26 +134,27 @@ always provable.
 
 ## The four clocks
 
-Each clock compares the time of its evidence with its bound, in seconds:
+Each clock compares the time of its evidence with its bound, in seconds. `default_bounds`
+gives each clock's default from the values its caller passes, and `clock_state` gives
+its state:
 
-| Clock             | Evidence                                                 | Default bound                                                                                    | Past the bound                                                                 |
-| ----------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `content`         | the last sync                                            | three times `knowledge_source_sync_interval_seconds`                                             | `behind`                                                                       |
-| `permissions`     | the last complete access listing                         | `knowledge_source_acl_stale_seconds`                                                             | `withheld`                                                                     |
-| `discoverability` | the last observation of the groups the access lists name | `knowledge_source_acl_stale_seconds`                                                             | `withheld`                                                                     |
-| `deletion`        | the last complete listing, which shows what is gone      | the deployment's maximum, or `knowledge_source_worker_copy_withhold_seconds` for a worker source | `withheld` for copies that always withhold, or under `withhold`; else `behind` |
+| Clock             | Evidence                                                 | Default bound                                                                 | Past the bound                                                                              |
+| ----------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `content`         | the last sync                                            | three times the caller's `sync_interval_s`                                    | `behind`                                                                                    |
+| `permissions`     | the last complete access listing                         | the caller's `acl_stale_s`                                                    | `withheld`                                                                                  |
+| `discoverability` | the last observation of the groups the access lists name | the caller's `acl_stale_s`                                                    | `withheld`                                                                                  |
+| `deletion`        | the last complete listing, which shows what is gone      | the caller's `deletion_max_s`, or its `worker_withhold_s` for a worker source | `withheld` when the caller passes `always_withhold` or the `withhold` action; else `behind` |
 
-A clock within its bound is `current`. A clock that does not apply is `not_applicable`:
-discoverability for a source with no group grants, for example. Evidence that cannot be
-read, a bound of zero or less, or a time more than 300 seconds ahead counts as past the
-bound, so an unknown clock never reads `current`. A mirror's copies and a worker
-source's copies always withhold past their deletion bound; another source flags it as
-`behind` unless set to `withhold`. Past twice its deletion bound, or with its deletion
-evidence unreadable, a namespace-wide source has a deletion incident.
+A clock within its bound is `current`. A clock the caller marks as not applying is
+`not_applicable`: discoverability for a source with no group grants, for example.
+Evidence that cannot be read, a bound of zero or less, or a time more than 300 seconds
+ahead counts as past the bound, so an unknown clock never reads `current`.
+`deletion_incident` is true past twice the deletion bound, or when the deletion evidence
+cannot be read.
 
-An admin may tighten a bound and never loosen it: `tighter_bounds` keeps, per clock,
-the smaller of the spec's bound and a positive admin value. A declared deletion bound
-above the deployment's maximum is clamped to it (`clamp_deletion`).
+`tighter_bounds` keeps, per clock, the smaller of the spec's bound and a positive admin
+value, so an admin may tighten a bound and never loosen it. `clamp_deletion` caps a
+declared deletion bound at the caller's `deletion_max_s`.
 
 ## Native kinds
 

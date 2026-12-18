@@ -5,7 +5,7 @@ clocks. Pure: no I/O and no settings."""
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -32,6 +32,14 @@ class Rung:
     name: RungName
     days: int | None = None  # rolling(N); None: no bound from this ceiling
     ttl_s: int | None = None  # cache(ttl); None: no bound from this ceiling
+
+    def __str__(self) -> str:
+        """`rolling(30)`, `cache(600s)` or the bare name."""
+        if self.days is not None:
+            return f"{self.name}({self.days})"
+        if self.ttl_s is not None:
+            return f"{self.name}({self.ttl_s}s)"
+        return self.name
 
 
 def _key(rung: Rung) -> tuple[int, float, float]:
@@ -72,19 +80,6 @@ def _held(caps: Capabilities, data_set: DataSet) -> frozenset[Word]:
     return frozenset(word for word in data_set.declared if caps.proven(word))
 
 
-def _provable(
-    held: frozenset[Word], *, team_namespace: bool, permissioned: bool
-) -> frozenset[RungName]:
-    return frozenset(
-        rung
-        for rung in ORDER
-        if any(
-            alt <= held
-            for alt in required(rung, team_namespace=team_namespace, permissioned=permissioned)
-        )
-    )
-
-
 def _missing(
     rung: RungName, held: frozenset[Word], *, team_namespace: bool, permissioned: bool
 ) -> tuple[Word, ...]:
@@ -100,9 +95,20 @@ def provable(
 ) -> frozenset[RungName]:
     """The rungs whose words, in one alternative, are all declared by the data set and
     proven. `none` is always provable."""
-    return _provable(
-        _held(caps, data_set), team_namespace=team_namespace, permissioned=permissioned
+    held = _held(caps, data_set)
+    return frozenset(
+        rung
+        for rung in ORDER
+        if any(
+            alt <= held
+            for alt in required(rung, team_namespace=team_namespace, permissioned=permissioned)
+        )
     )
+
+
+def _ceiling(rungs: Iterable[RungName]) -> Rung:
+    """The highest of the rungs."""
+    return Rung(max(rungs, key=_RANK.__getitem__))
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,15 +134,16 @@ class RungUnproven(ValueError):
 
 class RungAboveCeiling(ValueError):
     def __init__(self, rung: Rung, ceiling: Rung) -> None:
-        super().__init__(f"{rung.name} is above the source's ceiling, {ceiling.name}")
+        super().__init__(f"{rung} is above the source's ceiling, {ceiling}")
         self.rung, self.ceiling = rung, ceiling
 
 
 def capability_ceiling(
     caps: Capabilities, data_set: DataSet, *, team_namespace: bool, permissioned: bool
 ) -> Rung:
-    rungs = provable(caps, data_set, team_namespace=team_namespace, permissioned=permissioned)
-    return Rung(max(rungs, key=_RANK.__getitem__))
+    return _ceiling(
+        provable(caps, data_set, team_namespace=team_namespace, permissioned=permissioned)
+    )
 
 
 def terms_ceiling(terms: Terms) -> Rung:
@@ -152,11 +159,15 @@ def mode_for(
     terms: Rung,
     admin: Rung | None,
     *,
-    provable_rungs: frozenset[RungName] = frozenset(ORDER),
+    provable_rungs: frozenset[RungName],
 ) -> Rung:
     """The lowest of the three; when it is not provable, the highest provable rung below
     it, ending at `none`. Terms that forbid copies give `live`, which needs `live_ops`:
-    without it the data set serves nothing rather than a copy the terms forbid."""
+    without it the data set serves nothing rather than a copy the terms forbid. An admin's
+    choice off the ladder, such as a stored `delegated`, cannot be ranked against the
+    other two and reads as `none`, so it never serves more than the admin chose."""
+    if admin is not None and admin.name not in _RANK:
+        admin = Rung("none")
     lowest = min((r for r in (capability, terms, admin) if r is not None), key=_key)
     if lowest.name in provable_rungs:
         return lowest
@@ -174,11 +185,11 @@ def mode(
     permissioned: bool,
 ) -> Mode:
     """Every ceiling and the computed rung of one data set."""
-    held = _held(caps, data_set)
-    rungs = _provable(held, team_namespace=team_namespace, permissioned=permissioned)
-    capability = Rung(max(rungs, key=_RANK.__getitem__))
+    rungs = provable(caps, data_set, team_namespace=team_namespace, permissioned=permissioned)
+    capability = _ceiling(rungs)
     by_terms = terms_ceiling(terms)
     above = _RANK[capability.name] + 1
+    held = _held(caps, data_set)
     missing = (
         _missing(ORDER[above], held, team_namespace=team_namespace, permissioned=permissioned)
         if above < len(ORDER)
@@ -203,15 +214,17 @@ def check_choice(
     permissioned: bool,
 ) -> None:
     """ModeNotBuilt for `delegated`; RungUnproven naming the cheapest alternative's
-    unproven words; RungAboveCeiling when the choice ranks above `ceiling` (the lower of
-    the capability and terms ceilings). A kept choice is therefore always provable."""
+    unproven words; RungAboveCeiling when the choice is above `ceiling` (the lower of the
+    capability and terms ceilings) in the order `mode_for` uses: on the ceiling's rung, a
+    longer rolling window or cache TTL than the ceiling's, or none, is above it. A kept
+    choice is therefore always provable and computes as itself."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
     held = _held(caps, data_set)
     missing = _missing(choice.name, held, team_namespace=team_namespace, permissioned=permissioned)
     if missing:
         raise RungUnproven(choice.name, missing)
-    if _RANK[choice.name] > _RANK[ceiling.name]:
+    if _key(choice) > _key(ceiling):
         raise RungAboveCeiling(choice, ceiling)
 
 
