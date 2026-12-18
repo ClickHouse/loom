@@ -15,9 +15,11 @@ async function exercise({ detached, explicit, replyAfter, read = false, readRepl
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-write-timeout-"));
   const sockets = new Set();
   const timers = new Set();
+  let writeArrived;
   let writeClosed;
   const server = http.createServer((req, res) => {
     if (req.url === "/v1/write") {
+      writeArrived = Date.now();
       res.on("close", () => {
         writeClosed = Date.now();
       });
@@ -88,7 +90,9 @@ async function exercise({ detached, explicit, replyAfter, read = false, readRepl
     // The server can observe the socket closing after the child has exited.
     const closeDeadline = Date.now() + 1000;
     while (!writeClosed && Date.now() < closeDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
-    return { code, out, err, elapsed, writeClosed: writeClosed && writeClosed - started };
+    // How long the write was held open, from its arrival: process start does not count.
+    const writeHeld = writeArrived && writeClosed ? writeClosed - writeArrived : undefined;
+    return { code, out, err, elapsed, writeHeld };
   } finally {
     for (const timer of timers) clearTimeout(timer);
     for (const socket of sockets) socket.destroy();
@@ -102,28 +106,27 @@ test("detached writes outlive the read timeout without extending reads", async (
   assert.equal(result.code, 0);
   assert.equal(result.out.trim(), "0", "the read kept its 250 ms bound and did not wait for the answer");
   assert.equal(result.err, "");
-  assert.ok(result.writeClosed >= 900, JSON.stringify(result));
+  assert.ok(result.writeHeld >= 900, JSON.stringify(result));
 });
 
-test("foreground writes and explicit per-call bounds stay short", async () => {
-  for (const options of [
-    { detached: false },
-    { detached: false, explicit: 2000 },
-    { detached: true, explicit: 250 },
-    { detached: true, exitMs: 250 },
-  ]) {
+test("foreground writes and a positive exit grace stay short", async () => {
+  for (const options of [{ detached: false }, { detached: false, explicit: 2000 }, { detached: true, exitMs: 250 }]) {
     const result = await exercise(options);
     assert.equal(result.code, 0);
     assert.ok(result.elapsed < 2000, JSON.stringify(result));
-    // The write cannot end before the 250 ms bound or exit grace that cuts it.
-    assert.ok(result.writeClosed >= 250, JSON.stringify(result));
+    // Cut by the 250 ms request bound or exit grace, long before the 15 s allowance.
+    assert.ok(result.writeHeld !== undefined && result.writeHeld < 1500, JSON.stringify(result));
   }
 });
 
-test("an explicit write bound above the read timeout holds in a detached recorder", async () => {
-  const result = await exercise({ detached: true, explicit: 2000, replyAfter: 1500 });
-  assert.equal(result.code, 0);
-  assert.ok(result.writeClosed >= 1400, JSON.stringify(result));
+test("a caller's tighter bound does not cut a detached write", async () => {
+  // The usage and working-memory scripts cap a write at 1500 ms for a host's sake; the
+  // detached recorder they run in at Stop has no host waiting.
+  for (const explicit of [250, 1500]) {
+    const result = await exercise({ detached: true, explicit, replyAfter: 2000 });
+    assert.equal(result.code, 0);
+    assert.ok(result.writeHeld >= 1900, `${explicit}: ${JSON.stringify(result)}`);
+  }
 });
 
 test("a LOOM_HOOK_EXIT_MS that is not a positive number leaves detached writes their allowance", async () => {
@@ -131,7 +134,7 @@ test("a LOOM_HOOK_EXIT_MS that is not a positive number leaves detached writes t
   for (const exitMs of ["abc", "0"]) {
     const result = await exercise({ detached: true, exitMs, replyAfter: 3500 });
     assert.equal(result.code, 0);
-    assert.ok(result.writeClosed >= 3400, `${exitMs}: ${JSON.stringify(result)}`);
+    assert.ok(result.writeHeld >= 3400, `${exitMs}: ${JSON.stringify(result)}`);
   }
 });
 

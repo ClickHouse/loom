@@ -1331,16 +1331,18 @@ function opUrl(opName, serverUrl) {
 
 /**
  * POST a wire op and RETURN IMMEDIATELY: the request is detached, bounded by
- * requestTimeoutMs(), or by detachedWriteMs() in a detached recorder, and by
- * a tighter `timeoutMs` where one is given; its outcome is ignored. A capture
+ * requestTimeoutMs() and a tighter `timeoutMs` where one is given, or by
+ * detachedWriteMs() in a detached recorder; its outcome is ignored. A capture
  * hook never awaits it; its unref'd exit timer (scheduleExit) keeps a slow
  * socket from holding the host.
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();
   if (!bearer) return; // no credential: do nothing
-  const limit = detachedWrites ? detachedWriteMs() : requestTimeoutMs();
-  const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : limit, limit);
+  // A caller's tighter bound keeps a host's wait short; a detached recorder has no
+  // host waiting, so every write it sends gets the detached allowance.
+  const limit = requestTimeoutMs();
+  const bound = detachedWrites ? detachedWriteMs() : Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : limit, limit);
   void requestJson(opUrl(opName, serverUrl), {
     body,
     token: bearer,

@@ -1611,7 +1611,7 @@ that arrives later replaces that close
   The background copy that records a tool call, a turn or a note (the detached recorder)
   waits at least 15 seconds for each write, or the request override if longer. A
   positive `LOOM_HOOK_EXIT_MS` sets its grace instead, shorter or longer; a value the
-  hooks ignore leaves the 15 seconds.
+  hooks ignore leaves that allowance.
 - Errors are swallowed. Only the primer waits for a body; if it fails, the session starts
   without it. With no token or no server, every hook exits 0.
 
