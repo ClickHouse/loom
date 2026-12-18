@@ -1485,10 +1485,12 @@ _ORG_OPTIONAL = {
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
-# The routes that serve or set what names no org and holds for every org (the text of a
+# The routes that serve, set or register what holds for every org (the text of a
 # worker's pass, a namespace's rate limit, a subject's revocation, the cutoff of the
-# owners an adopt links): only where every org admits the caller.
+# owners an adopt links, a bot whose tokens carry platform_admin): only where every org
+# admits the caller.
 _WHERE_EVERY_ORG_ADMITS = {
+    "/v1/admin/bots.create POST",
     "/v1/admin/ratelimit.set POST",
     "/v1/admin/revoke_subject POST",
     "/v1/admin/sso.adopt POST",
