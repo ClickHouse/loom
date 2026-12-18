@@ -507,7 +507,10 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": (
         "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
-    "server/auth/sharing.py::_load_groups": ("server/auth/sharing.py::groups_of",),
+    "server/auth/sharing.py::_load_groups": (
+        "server/auth/sharing.py::groups_of",
+        "server/auth/sharing.py::groups_with_members",
+    ),
     "server/identity/app/scim_groups.py::_stored_version": (
         "server/identity/app/scim_groups.py::create_group",
     ),
