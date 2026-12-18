@@ -1886,6 +1886,8 @@ async def _delete_found(
             )
             raise
         except HeadMoved:
+            # The tombstone's commit was refused before it wrote anything: no record.
+            governance_journal.removed_nothing()
             if input.expected_revision is None:
                 raise
             moved = await _settled_after_head_moved(input.org, input.namespace, input.source_uri)
@@ -3233,22 +3235,17 @@ async def handle_knowledge_bulk_delete(
     `knowledge.delete`'s. A document under legal hold refuses the whole call first, and
     an agent's call naming a protected document is refused whole before anything goes
     (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s."""
-    uris = list(dict.fromkeys(input.source_uris))
+    uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     await legal_holds.assert_not_held(input.org, input.namespace, uris, verb="delete")
     with own_write_reads():
-        async with (
-            source_claims.holding_sources(input.org, input.namespace, uris),
-            _removal("knowledge.bulk_delete", input.org, input.namespace, uris),
-        ):
-            return await _bulk_delete(input, review_route)
+        async with source_claims.holding_sources(input.org, input.namespace, uris):
+            return await _bulk_delete(input, uris, review_route)
 
 
 async def _bulk_delete(
-    input: KnowledgeBulkDeleteInput, review_route: str
+    input: KnowledgeBulkDeleteInput, uris: list[str], review_route: str
 ) -> KnowledgeBulkDeleteOutput:
     # not served: a write's prior row; the write serves no text
-    now = datetime.now(UTC).replace(tzinfo=None)
-    uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     # Each source's latest row before this delete, superseded or not: the datasets
     # of the versions up to it go, so a source deleted before (by this build or an
     # older one, or as an approval landed) loses what is left. An ingest running
@@ -3256,7 +3253,6 @@ async def _bulk_delete(
     latest = await documents_repo.get_many_by_uris(
         input.org, input.namespace, uris, include_superseded=True
     )
-    retired = {d.source_uri: d.version for d in latest}
     existing_docs = [d for d in latest if d.superseded_at is None]
     await document_rules.judge_all(
         review_route,
@@ -3265,7 +3261,23 @@ async def _bulk_delete(
         targets=[(d.source_uri, d) for d in existing_docs],
         actor=document_rules.review_actor(),
     )
+    # Recorded once the call is allowed, every named source found or not: a refused
+    # call writes no record.
+    async with _removal("knowledge.bulk_delete", input.org, input.namespace, uris):
+        return await _bulk_delete_judged(input, uris, latest, existing_docs)
 
+
+async def _bulk_delete_judged(
+    input: KnowledgeBulkDeleteInput,
+    uris: list[str],
+    latest: list[DocumentRow],
+    existing_docs: list[DocumentRow],
+) -> KnowledgeBulkDeleteOutput:
+    """`_bulk_delete` of the sources `uris`, whose latest rows are `latest` (the live
+    ones `existing_docs`), once judged, inside its removal."""
+    # not served: a write's prior row; the write serves no text
+    now = datetime.now(UTC).replace(tzinfo=None)
+    retired = {d.source_uri: d.version for d in latest}
     counts = await knowledge_repo.count_active_by_uri(
         input.org,
         input.namespace,

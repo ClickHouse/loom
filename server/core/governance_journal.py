@@ -53,8 +53,9 @@ Via = Literal["op", "route", "worker", "cli"]
 
 # A PathRule's tables: every content table.
 ALL: Final = "*"
-# The migration that created the outbox; `machines.fleet_at` reads it from
-# `instances.schema_version`, which counts ClickHouse migrations.
+# The migration that created the outbox, from which a build writes records:
+# `machines.fleet_at(ch, OUTBOX_MIGRATION)` holds once every live replica runs it
+# (`instances.schema_version` counts ClickHouse migrations).
 OUTBOX_MIGRATION: Final = 278
 # not a setting: a record is ids, hashes and offsets, so a larger body is a caller's bug
 BODY_MAX_BYTES: Final = 16_384
@@ -102,11 +103,10 @@ class PathRule:
 
     cls: DeleteClass
     tables: frozenset[str]  # census names ("loom.memory", "pg:loom.memory_current") or {ALL}
-    via: Via
+    via: Via  # what runs it, named in the reference page's table
     kind: str = ""
     through: str = ""
     reason: str = ""
-    since: int = OUTBOX_MIGRATION
 
 
 _MEMORY = frozenset(
@@ -668,8 +668,8 @@ async def removal(
     The records are written before the block runs, unless `in_pg_commit` and the outbox
     is Postgres's: then the head transaction the block commits writes them
     (`commit_pending`), and when the block ends with no such commit they are written on
-    the way out. A failed write there never hides the block's own error, which is raised
-    as it was."""
+    the way out, unless the block found it removed nothing (`removed_nothing`). A failed
+    write there never hides the block's own error, which is raised as it was."""
     bodies = [body] if isinstance(body, Mapping) else list(body)
     changes = [
         removal_change(
@@ -726,6 +726,15 @@ async def commit_pending(conn: Any) -> None:
     if pending is not None:
         await record(pending.changes, pg_conn=conn)
         pending.written = True
+
+
+def removed_nothing() -> None:
+    """Inside a Postgres-held removal whose block removed nothing after all (its head
+    commit was refused, the head having moved): the records no commit wrote are dropped,
+    so none is written on the way out. No-op in a removal that recorded before its block."""
+    pending = _pending.get()
+    if pending is not None:
+        pending.changes.clear()
 
 
 @contextmanager

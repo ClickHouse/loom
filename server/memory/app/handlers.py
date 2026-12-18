@@ -1832,20 +1832,20 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
 
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
-    # The record names the filter, not the rows: the clear tombstones what it finds.
-    filter_ = {
-        "agent": input.agent,
-        "user_id": input.user_id,
-        "before": naive_utc_now().isoformat(),
-    }
+    # The record names the filter, not the rows: the clear tombstones what it finds. An
+    # open axis is "*" in the body and the identity columns alike, never "-", which is
+    # the value of a row with no agent or user.
+    scope_agent = "*" if agent is None else agent
+    scope_user = "*" if user_id is None else user_id
+    filter_ = {"agent": scope_agent, "user_id": scope_user, "before": naive_utc_now().isoformat()}
     async with governance_journal.removal(
         "memory.clear",
         org=input.org,
         namespace=input.namespace,
         body=filter_,
         actor=writer_actor(),
-        agent=agent or "-",
-        user_id=user_id or "-",
+        agent=scope_agent,
+        user_id=scope_user,
         in_pg_commit=pg.enabled(),
     ):
         counts = await memory_repo.bulk_tombstone_scope(

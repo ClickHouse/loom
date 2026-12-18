@@ -10442,11 +10442,17 @@ in ClickHouse as before.
      `278_governance_outbox.sql` and Postgres migration `117_governance_outbox.sql`): N
      writes one row per removal before the removal's first write when a journal store is
      configured, and runs a removal's ClickHouse writes as quorum writes. N-1 neither
-     reads nor writes either table, so a removal N-1 serves writes no row; a reader that
-     needs every removal's row waits for `machines.fleet_at(ch, OUTBOX_MIGRATION)`
-     ([governance journal](governance-journal.md#rolling-upgrades)). A quorum insert
-     lands as any insert for N-1's reads. A rollback needs no step: N-1 ignores both
-     tables. `tests/unit/test_governance_journal_record.py` and
+     reads nor inserts into either table, so a removal N-1 serves writes no row; a reader
+     that needs every removal's row waits for `machines.fleet_at(ch, OUTBOX_MIGRATION)`
+     ([governance journal](governance-journal.md#rolling-upgrades)). N-1's org deletion
+     deletes from every ClickHouse table with an `org` column that its own lists do not
+     keep, so an org deletion N-1 runs in the window deletes that org's ClickHouse outbox
+     rows with a mutation, the `org.delete` record N wrote among them. That is harmless
+     while nothing reads the outbox, and a reader counts on its rows only from the fleet
+     check on, when no N-1 runs. N-1's Postgres org deletion walks a fixed list without
+     the table. A quorum insert lands as any insert for N-1's reads. A rollback needs no
+     step: N-1 ignores both tables, and its org deletions then delete the outbox rows of
+     the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
 

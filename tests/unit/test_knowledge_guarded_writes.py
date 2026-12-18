@@ -2,7 +2,8 @@
 revision it names, answers `conflict` with the live document otherwise and `unchanged`
 when the document already holds what it sends, decides on a sequentially consistent read
 before it embeds and again under its source's claim, and under the Postgres authority
-answers a head an unclaimed writer moved as a `conflict`."""
+answers a head an unclaimed writer moved as a `conflict`, a delete's with no governance
+record."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pytest
 from server.core import pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
+from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
@@ -389,10 +391,22 @@ def _postgres_at_the_row(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> No
 def test_guarded_delete_postgres_head_moved(
     monkeypatch: pytest.MonkeyPatch, store: _Claimed
 ) -> None:
+    """Fails when a delete whose tombstone commit the moved head refused deletes the
+    document or writes a governance record: replaying the record would delete a document
+    the call kept."""
     _postgres_at_the_row(store, monkeypatch)
+    recorded: list[dict[str, Any]] = []
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        recorded.extend(rows)
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
     out = _delete(expected=1)
     assert (out.outcome, out.revision, out.deleted) == ("conflict", 2, False)
+    with pytest.raises(HeadMoved):
+        _delete()
     assert store.documents[URI].superseded_at is None
+    assert recorded == []
 
 
 def _metadata(**edit: Any) -> Any:

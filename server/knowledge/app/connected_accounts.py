@@ -14,7 +14,7 @@ import math
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, SupportsIndex, TypeVar, cast
 
@@ -371,43 +371,64 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
         ended = dataclasses.replace(ended, connection_id=previous)
     elif strict and previous != account.connection_id:
         raise unavailable()
-    landed = await claims.swap(get_client(), key, previous, ended.connection_id, _FENCE_EXPIRY)
-    if landed != ended.connection_id:
-        raise unavailable()
-    await store.put(ended)
-    for source in await source_store.connected_sources(account.org, account.subject):
-        if source.kind != account.kind:
-            continue
-        async with source_ops.sources_lease(source.org, source.namespace):
-            current = await source_store.latest_source(source.org, source.namespace, source.name)
-            if (
-                current is None
-                or current.source_id != source.source_id
-                or current.credential_mode != "connected"
-                or is_worker_source(current)
-                or current.owner_subject != account.subject
-                or current.kind != account.kind
-            ):
+    # Recorded once the stop is allowed, before the fence moves and the account row and its
+    # sources stop: a refused record leaves the account as it was.
+    async with _account_removal(ended):
+        landed = await claims.swap(get_client(), key, previous, ended.connection_id, _FENCE_EXPIRY)
+        if landed != ended.connection_id:
+            raise unavailable()
+        await store.put(ended)
+        for source in await source_store.connected_sources(account.org, account.subject):
+            if source.kind != account.kind:
                 continue
-            pending = await source_ops._queue_retirement(current)
-            await source_push.retire(current)
-            await source_store.insert_source(
-                dataclasses.replace(
-                    current,
-                    active=False,
-                    credential_enc="",
-                    secret_enc="",
-                    pending_delete=pending or current.pending_delete,
+            async with source_ops.sources_lease(source.org, source.namespace):
+                current = await source_store.latest_source(
+                    source.org, source.namespace, source.name
                 )
-            )
-    # Disconnect retains only a canonical-owner marker. Historical provider identity
-    # and secrets are physically removed, with a census independent of user_id scopes.
-    ended = dataclasses.replace(ended, connected_at=None)
-    await _erase_locked(ended, keep_marker=True)
+                if (
+                    current is None
+                    or current.source_id != source.source_id
+                    or current.credential_mode != "connected"
+                    or is_worker_source(current)
+                    or current.owner_subject != account.subject
+                    or current.kind != account.kind
+                ):
+                    continue
+                pending = await source_ops._queue_retirement(current)
+                await source_push.retire(current)
+                await source_store.insert_source(
+                    dataclasses.replace(
+                        current,
+                        active=False,
+                        credential_enc="",
+                        secret_enc="",
+                        pending_delete=pending or current.pending_delete,
+                    )
+                )
+        # Disconnect retains only a canonical-owner marker. Historical provider identity
+        # and secrets are physically removed, with a census independent of user_id scopes.
+        ended = dataclasses.replace(ended, connected_at=None)
+        await _erase_locked(ended, keep_marker=True)
     return ended
 
 
+def _account_removal(account: ConnectedAccount) -> AbstractAsyncContextManager[list[str]]:
+    """The removal of the account's secrets and provider identity: a restore past its
+    record takes them out again."""
+    return governance_journal.removal(
+        "connected_account.remove",
+        org=account.org,
+        namespace="",
+        body={"kind": account.kind, "connection_id": account.connection_id},
+        actor=writer_actor(),
+        filed_on="org",
+    )
+
+
 async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None:
+    """Erase a stopped account's rows. A stop keeps its marker row (`keep_marker`) and
+    erases inside its own removal; an owner's erasure records one once the account is
+    found stopped."""
     from server.erasure.app.connected_accounts import require_erased, require_sources_erased
     from server.knowledge.app import sources as source_ops
 
@@ -419,16 +440,7 @@ async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None
         != account.connection_id
     ):
         raise unavailable()
-    # The account's secrets and provider identity: a restore past this point takes them
-    # out again.
-    async with governance_journal.removal(
-        "connected_account.remove",
-        org=account.org,
-        namespace="",
-        body={"kind": account.kind, "connection_id": account.connection_id},
-        actor=writer_actor(),
-        filed_on="org",
-    ):
+    async with contextlib.nullcontext() if keep_marker else _account_removal(account):
         if not keep_marker:
             # Native rows only: the owner's worker rows are erased by `_erase_worker_owners`.
             for namespace in await source_store.connected_owner_namespaces(

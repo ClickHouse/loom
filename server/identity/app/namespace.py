@@ -13,7 +13,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -1503,31 +1503,42 @@ async def handle_namespace_delete(
         raise ValidationError("a personal collection goes only with its user's erasure")
     if is_collection(input.namespace):
         raise ValidationError("a collection is deleted with collection.delete, with what it holds")
-    # namespace_gc deletes what the namespace holds once it is idle: this record covers it.
-    async with governance_journal.removal(
-        "namespace.delete",
-        org=input.org,
-        namespace=input.namespace,
-        body={"namespace": input.namespace},
-        actor=writer_actor(),
-    ):
-        return await delete_namespace(input.org, input.namespace)
+    return await delete_namespace(input.org, input.namespace, record=True)
 
 
 @pg_registry.landing()
-async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
-    """`namespace.delete`'s write, and `collection.delete`'s once its purge ran."""
+async def delete_namespace(
+    org: str, namespace: str, *, record: bool = False
+) -> NamespaceDeleteOutput:
+    """`namespace.delete`'s write, which `record`s its removal, and `collection.delete`'s
+    once its purge ran, inside that op's removal."""
     from server.auth.authz import identity_write
 
     ch = get_client()
     # The sources lease first, as code.repo.remove takes it, so an add sees the delete.
-    async with sources_lease(org, namespace), account_change(org, namespace):
+    async with (
+        sources_lease(org, namespace),
+        account_change(org, namespace),
+        AsyncExitStack() as recorded,
+    ):
         # Read under the lock a placement writes under: a hold placed first refuses the
         # delete, and one placed after finds the namespace removed (`namespace_gc` then
         # skips it while the hold is active).
         from server.knowledge.app.legal_holds import assert_namespace_not_held
 
         await assert_namespace_not_held(org, namespace, removal="delete")
+        if record:
+            # Once no hold refuses the delete, before its first write. namespace_gc deletes
+            # what the namespace holds once it is idle: this record covers it.
+            await recorded.enter_async_context(
+                governance_journal.removal(
+                    "namespace.delete",
+                    org=org,
+                    namespace=namespace,
+                    body={"namespace": namespace},
+                    actor=writer_actor(),
+                )
+            )
         # SELECT * so the soft-delete row mirrors EVERY column forward; a
         # partial RMT insert would reset omitted columns to schema defaults.
         existing = await namespaces_repo.fetch_row(org, namespace, ch=ch)

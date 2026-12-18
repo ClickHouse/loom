@@ -24,19 +24,30 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    writes its record in the head's own transaction (`commit_pending`, called by
    `pg_memory.commit_versions`, `pg_shared.commit` and `pg_documents.commit`), so the
    removal and its record commit together. When the block ends with no such commit, or
-   raises after it, the record is written on the way out. A row per record id is kept, so
-   a record written twice is stored once. A failed write on the way out never hides the
-   block's own error.
+   raises, the record is written on the way out: a commit may have landed although its
+   caller saw an error, and replaying a restrictive record only restricts. A block that
+   knows it removed nothing drops the record instead (`removed_nothing`): a
+   `knowledge.delete` whose tombstone commit was refused because the head moved. A row per
+   record id is kept, so a record written twice is stored once. A failed write on the way
+   out never hides the block's own error.
 
 A handler that reads before it writes enters its removal once the read found something to
-remove and its preconditions held: a `knowledge.delete` of a missing source, a conflict
-on its revision or a refused delete writes no record, nor does a ClickHouse
-`memory.demote` of a key with no live shared row or a ClickHouse blacklist sweep that
-matched nothing. A removal whose read runs inside its own write records even when it finds
+remove and its preconditions held, so a refused removal writes no record:
+`knowledge.delete` of a missing source, with a conflict on its revision, refused by the
+document rules or under a legal hold; `knowledge.bulk_delete` refused by the rules or a
+hold; `namespace.delete` of a held namespace, whose hold check and record both run under
+the lock a hold's placement takes; a ClickHouse `memory.demote` of a key with no live
+shared row and a ClickHouse blacklist sweep that matched nothing. A connected account's
+stop records once the stop is allowed, before its fence moves and before its row and its
+sources stop. A removal whose read runs inside its own write records even when it finds
 nothing: a working-memory block delete, a `memory.demote` under the Postgres authority
 (which reads the head in the transaction that writes the record) and a blacklist sweep's
-Postgres pages. A `knowledge.bulk_delete` records every source it names, found or not.
-Replaying such a record removes nothing.
+Postgres pages. An allowed `knowledge.bulk_delete` records every source it names, found or
+not. Replaying such a record removes nothing.
+
+The identity columns of a record name the scope the removal was asked for. A
+`memory.clear` across every agent or every user stores `*` on that axis, in its body and
+its `agent` or `user_id` column alike: `-` is the value of a row with no agent or user.
 
 A record body holds ids, offsets, filters and org-salted person hashes, never memory or
 document text: `canonical` refuses a `content`, `text`, `title`, `summary`, `query` or
@@ -60,7 +71,8 @@ The outbox follows the memory authority, whatever table a removal touches:
 | Postgres         | Postgres `loom.governance_outbox`, keyed by `(org, record_id)`         |
 
 The ClickHouse table is partitioned by day and takes no TTL, mutation or lightweight
-delete, so rows leave only as whole day partitions; an org's deletion keeps its rows.
+delete, so rows leave only as whole day partitions; an org's deletion keeps its rows
+(build N-1's excepted, see [rolling upgrades](#rolling-upgrades)).
 Nothing reads or drops outbox rows yet. The default store (`''`) is on wherever originals
 go to the document bucket or Postgres holds live memory, so those deployments write rows
 from the upgrade on, with nothing set: one row per removal (one per page of 200 ids), of
@@ -137,7 +149,11 @@ record goes to the outbox before the saga's first write.
 The migrations add a table to each store; build N-1 never reads either
 ([rolling upgrades](rolling-upgrades.md)). A removal served by N-1 writes no record, so a
 reader of the outbox counts on full coverage only once every server runs a build that
-writes them (`machines.fleet_at` of `OUTBOX_MIGRATION`).
+writes them (`machines.fleet_at` of `OUTBOX_MIGRATION`). N-1's org deletion lists the
+ClickHouse tables with an `org` column and does not keep this one, so an org deletion N-1
+runs deletes that org's outbox rows, the `org.delete` record N wrote among them. Nothing
+reads the outbox yet, and a reader counts on its records only from that fleet check on,
+when no N-1 runs: a record lost in the window is one more of the records N-1 never writes.
 
 ## Related
 

@@ -739,7 +739,8 @@ def render_schema() -> str:
 
 def render_journalled_removals() -> str:
     """Every delete path on a content table, from `governance_journal.REMOVAL_PATHS`: its
-    class, the kind its record carries, and why a path that records nothing needs none."""
+    class, what runs it, the kind its record carries, and why a path that records nothing
+    needs none."""
     from server.core.governance_journal import ALL, REMOVAL_PATHS, PathRule
 
     def tables(rule: PathRule) -> str:
@@ -751,13 +752,14 @@ def render_journalled_removals() -> str:
     for path, rule in sorted(REMOVAL_PATHS.items(), key=lambda kv: (kv[1].cls, kv[0])):
         kind = _code(rule.kind) or (f"through `{rule.through}`" if rule.through else "")
         rows.append(
-            f"| `{path}` | {rule.cls} | {kind} | {_cell(tables(rule))} | {_cell(rule.reason)} |"
+            f"| `{path}` | {rule.cls} | {rule.via} | {kind} | {_cell(tables(rule))} "
+            f"| {_cell(rule.reason)} |"
         )
     return "\n".join(
         [
             f"{len(REMOVAL_PATHS)} delete paths.\n",
-            "| Path | Class | Record kind | Tables | Why no record |",
-            "| --- | --- | --- | --- | --- |",
+            "| Path | Class | Run by | Record kind | Tables | Why no record |",
+            "| --- | --- | --- | --- | --- | --- |",
             *rows,
         ]
     )

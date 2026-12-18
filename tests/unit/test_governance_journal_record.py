@@ -140,7 +140,7 @@ async def test_record_ids(monkeypatch, outbox):
 
 
 def test_the_outbox_migration_constant_names_its_file():
-    """The fleet gate and the default `since` read OUTBOX_MIGRATION: a renumbered file
+    """OUTBOX_MIGRATION names the migration that creates the outbox: a renumbered file
     fails here until the constant follows it."""
     made = [
         path.name
