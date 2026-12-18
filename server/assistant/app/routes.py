@@ -92,7 +92,11 @@ class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
     def __init__(self, auth: AuthInfo, org: str, namespace: str) -> None:
-        self.auth, self.org, self.namespace = auth, org, namespace
+        self.auth, self.org = auth, org
+        # `sent` is the header as it arrived. The row is filed under it only within the
+        # bound a call may send, so the row of no refusal holds a name past it.
+        self.sent = namespace
+        self.namespace = "" if sent_name_refusal("namespace", namespace) else namespace
         self.request_id = uuid.uuid4().hex
         self.started = request_work.request_began()
         self.written = False
@@ -276,12 +280,11 @@ def _charge(
 
 def _sent_namespace(row: _Row) -> str:
     """The namespace the header names, refused past the bound a call may send
-    (`naming.sent_name_refusal`) once the call is charged and before the name is read or
-    bound. The refusal's row is filed under no namespace: it holds no name past the bound."""
-    if reason := sent_name_refusal("namespace", row.namespace):
-        row.namespace = ""
+    (`naming.sent_name_refusal`) once the call is charged and before the name is
+    authorized or bound. The row is filed under no such name (`_Row.sent`)."""
+    if reason := sent_name_refusal("namespace", row.sent):
         raise AuthInsufficientError(reason)
-    return row.namespace
+    return row.sent
 
 
 @router.post("/v1/assistant/chat/completions")
@@ -306,7 +309,7 @@ async def chat_completions(request: Request) -> Any:
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         org = auth.org
-        charge = _charge(auth, row.namespace, payload, slots)
+        charge = _charge(auth, row.sent, payload, slots)
         namespace = _sent_namespace(row) or await default_namespace(auth, org)
         if not namespace:
             raise ValidationError("name a namespace (X-Loom-Namespace)")

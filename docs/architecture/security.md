@@ -3188,8 +3188,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   authorizes the pair there (`/v1/knowledge.upload`, `/v1/knowledge.download`) answers
   its 403, and a read by id of a row stored under such a name answers as for a missing
   row. `POST /v1/assistant/chat/completions` answers 403 for a namespace in
-  `X-Loom-Namespace` past the bound before it is authorized, and the ledger row of that
-  refusal names no namespace. The provisioning check refuses the org bound before its
+  `X-Loom-Namespace` past the bound before it is authorized, and no ledger row of the
+  route holds such a name. The provisioning check refuses the org bound before its
   first read. The routes under `/v1/admin/` that take an org answer 422 for it, and so do
   `audit.summary` and `events.tail` for their namespace filter, `namespace.adopt` and
   `sso.link` for their namespace, `ratelimit.set` for the namespace of an override it

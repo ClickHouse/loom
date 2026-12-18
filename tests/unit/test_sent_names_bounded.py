@@ -569,7 +569,7 @@ def test_an_upload_naming_an_org_past_the_bound_reads_nothing_by_it(env: _Env, r
 # ------------------------------------------------------------------ routes with their own admission
 
 
-@pytest.mark.parametrize("caller", ["star", "off"])
+@pytest.mark.parametrize("caller", ["star", "off", "every-org"])
 @pytest.mark.parametrize("name", [_PAST, "n" * 2_000], ids=["129", "2000"])
 def test_an_ask_naming_a_namespace_past_the_bound_is_filed_under_no_namespace(
     env: _Env, caplog: pytest.LogCaptureFixture, caller: str, name: str
@@ -577,7 +577,8 @@ def test_an_ask_naming_a_namespace_past_the_bound_is_filed_under_no_namespace(
     """Fails when `POST /v1/assistant/chat/completions`, which takes its namespace from the
     `X-Loom-Namespace` header, authorizes an ask in one of more than 128 characters, files
     the refusal's row under it, repeats it in the refusal, or keeps it in a limiter map,
-    the traffic class cache, a statement or a log line."""
+    the traffic class cache, a statement or a log line. A token of every org is refused
+    before the bound is asked, and its row is filed under no namespace as well."""
     from server.assistant.app import routes as assistant_routes
 
     env.carry(caller)
@@ -592,6 +593,8 @@ def test_an_ask_naming_a_namespace_past_the_bound_is_filed_under_no_namespace(
     assert refused.status_code == 403, refused.text[:300]
     detail = refused.json()["detail"]
     told = f"namespace name is {len(name)} characters; the maximum is 128"
+    if caller == "every-org":
+        told = "an org-wide token cannot ask the assistant: an answer reads one org"
     assert (detail["code"], detail["message"]) == ("AUTH_INSUFFICIENT", told)
     assert _holds_no_run_of(refused.text, name)
     org = _row_org(caller, "http")
