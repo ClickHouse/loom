@@ -9252,7 +9252,7 @@ export interface KnowledgeSearchInput {
   cursor?: string | null;
   match?: "any" | "all";
   contains?: string | null;
-  /** With contains: match the literal only where it does not continue into a letter, digit, '_', '-', or a '.' or ':' before a letter or digit, on either side. Defau */
+  /** With contains: match the literal only where no letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
   contains_whole?: boolean;
   lexical_weight?: number;
   narrow_spans?: boolean;

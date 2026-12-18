@@ -61,9 +61,13 @@ def _alnum(ch: str) -> bool:
 
 def whole_identifier_bounds(needle: str) -> tuple[str, str]:
     """The RE2 patterns that must hold before and after `needle` for it to match as a
-    whole identifier in lower-case text. An edge that is no identifier character (a
-    parenthesis, a space, a non-ASCII letter, a '.' not before a letter or digit) has
-    nothing to continue, and its bound is ''."""
+    whole identifier in lower-case text.
+
+    A first character that is no identifier character (a parenthesis, a space, a
+    non-ASCII letter, a '.' or ':' the needle does not follow with a letter or digit)
+    has nothing to continue, and its left bound is ''. A last '.' or ':' is one when the
+    text puts a letter or digit after it, so its right bound always refuses one; any
+    other last character that is no identifier character gets ''."""
     first, last = needle[0], needle[-1]
     if _alnum(first):
         left = _LEFT_AFTER_ALNUM

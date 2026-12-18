@@ -580,8 +580,6 @@ class KnowledgeSearchInput(BaseModel):
     # would split. Every mode filters by it; with `order: "recent"` the query needs no
     # word. Unset = no such filter.
     contains: LiteralText = None
-    # With `contains`: match it only as a whole identifier (`x-ab-12`, not inside
-    # `x-ab-123`). Default false: anywhere in the text.
     contains_whole: WholeIdentifier = False
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous

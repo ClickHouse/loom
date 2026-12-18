@@ -2831,8 +2831,9 @@ and a search at a record time, and they only narrow the namespaces the request r
   or digit follows. With it, `x-ab-12` is found in `ref x-ab-12 here`,
   `REF X-AB-12 HERE`, `see (x-ab-12) now` and `ends x-ab-12.`, and not in `x-ab-123`,
   `xx-ab-12` or `x-ab-12.5`. An end of the string that is no identifier character (a
-  parenthesis, a space, a letter outside ASCII) has nothing to continue. Without
-  `contains` the flag has no effect.
+  parenthesis, a space, a letter outside ASCII) has nothing to continue. A string that
+  ends in `.` or `:` is not found where a letter or digit follows it, which makes that
+  `.` or `:` an identifier character. Without `contains` the flag has no effect.
 
 ```bash
 loom call knowledge.search query="quota error" contains=ERR_QUOTA_EXCEEDED

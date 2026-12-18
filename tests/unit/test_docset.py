@@ -31,9 +31,7 @@ CASES = [
     *((WHOLE_ID_NEEDLE, text, True) for text in WHOLE_ID_MATCH),
     *((WHOLE_ID_NEEDLE, text, False) for text in WHOLE_ID_DECOY),
     (WHOLE_ID_NEEDLE, "foo.x-ab-12", False),
-    (WHOLE_ID_NEEDLE, "x-ab-12: next", True),
     (WHOLE_ID_NEEDLE, "x-ab-12:b", False),
-    (WHOLE_ID_NEEDLE, "x-ab-12é", True),
     (WHOLE_ID_NEEDLE, "éx-ab-12", True),
     (WHOLE_ID_NEEDLE, "_x-ab-12", False),
     (WHOLE_ID_NEEDLE, "x-ab-12_", False),
@@ -63,8 +61,9 @@ def _whole(needle: str, text: str) -> bool:
 
 
 def test_the_fixture_needle_is_whole_in_its_matches_and_not_in_its_decoys() -> None:
-    """Fails when a case, a parenthesis or a closing full stop stops a match, or when a
-    longer identifier around the needle lets one through."""
+    """Fails when a case, a parenthesis, a closing full stop, a ':' and a space or a
+    letter outside ASCII stops a match, or when a longer identifier around the needle
+    lets one through."""
     assert all(_whole(WHOLE_ID_NEEDLE, text) for text in WHOLE_ID_MATCH)
     assert not any(_whole(WHOLE_ID_NEEDLE, text) for text in WHOLE_ID_DECOY)
 

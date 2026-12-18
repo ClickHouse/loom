@@ -3,7 +3,10 @@ every mode and ordered by date, a literal matched as a whole identifier keeps th
 documents where it does not continue into an identifier character, the same literal
 without the flag keeps every document that holds it, another organization's documents
 are never returned, and a cursor of a whole-identifier page does not page a substring
-search."""
+search.
+
+Each test writes its documents fresh, so they sit in a part that still has its text
+index, and the index prunes that part by what the statement asks of it."""
 
 from __future__ import annotations
 
@@ -70,8 +73,10 @@ async def _corpus(c: httpx.AsyncClient, org: str) -> None:
 async def test_a_whole_literal_keeps_only_whole_identifiers(control_plane_url: str) -> None:
     """Fails when a mode or the order by date returns a document where the literal
     continues into an identifier character, leaves out one in another case, between
-    parentheses or before a closing full stop, or when the literal without the flag
-    stops matching inside longer identifiers."""
+    parentheses, before a closing full stop or before a ':' and a space, or when the
+    literal without the flag stops matching inside longer identifiers. Also fails when
+    the text index prunes `ref x-ab-12é here`: its text has the token `12é` and not
+    `12`, so an index that took the literal's edge tokens from the match would drop it."""
     org = unique_org("whole-identifier")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         await _corpus(c, org)
