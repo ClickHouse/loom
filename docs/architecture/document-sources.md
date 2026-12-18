@@ -10,7 +10,9 @@ in [document extraction](document-extraction.md). Optional provider notification
 request the same sync path; [source push](source-push.md) describes their setup,
 authentication and lifecycle. A remote MCP server is read by the
 [source worker](mcp-source-worker.md), which holds its credential; the
-[worker boundary](mcp-source-worker-boundary.md) states what crosses to Loom.
+[worker boundary](mcp-source-worker-boundary.md) states what crosses to Loom. What a
+source's reader can prove, the read mode that follows and how stale each of its clocks
+may get is its [source contract](source-contract.md).
 
 ## What changes
 
