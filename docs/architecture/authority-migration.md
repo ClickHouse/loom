@@ -334,27 +334,25 @@ otherwise counts a round and is not closed. Each transaction of a removal:
 A process without `LOOM_PG_DSN`, or with one naming another database, fails the step, which
 the saga retries; the census counts the copy's rows too (`copy:loom.<table>`, under the same
 lock) and reopens the step while they remain. A privacy purge removes the namespace after
-its deletes, a call that then raised too, and a stopped pass leaves it to its next walk; a
-failed removal fails the batch the same way, whose records stay `removed` for the worker's
-next walk, and after the purge's own failure it is logged and the purge's error raised. The
-Slack source sync's purges of older message versions and of moved days run the same purge,
-so they reach the copy too; a failed removal fails such a purge, whose ClickHouse deletes
-stand, and the sync logs it and keeps its queue for the next turn. A speaker erasure purges
-the versions below each document it rewrote, and the documents it removed, through the same
-purge, so the document text it removes leaves the copy too, and its census counts the copy's
-rows of those documents (`versions:copy:loom.<table>`). A privacy purge's residue counts the
-copy's rows of its addresses below the purge's floors, a head below the revision floor, live
-or not, as the copy may hold a version from before the removal, and a catalog row below the
-version floor, so a record stays `removed` while the copy holds a version the purge removes.
-A removal from the copy waits for its org's copy in flight, a scope's or the org's refusals,
-so the largest namespace, or the org's refusals, bound that wait too. A build before this
-one lacks the privacy purge's, the org deletion's and the release's removal and a user's
-erasure's removal of another writer's heads that name the user, and one before migration 162
-the marker and every removal. So `--precopy` refuses while a live process of any deployment
-sharing the database reports a schema version below 273 (`COPY_MIGRATION`, a migration with
-no statement that marks this build), every replica runs this build with `LOOM_PG_DSN` set to
-the mover's Postgres before the first pass, and no command of an earlier build (an erasure
-resumed from an older install, say) runs until the move ends.
+its deletes, a call that then raised too, and a stopped pass leaves it to its next walk.
+Every caller of the purge reaches the copy through it: a failed removal fails the purge,
+whose ClickHouse deletes stand, and its caller keeps its work for its next run, as after a
+failed delete (the worker's records stay `removed`); after the purge's own failure the
+removal's is logged and the purge's error raised. A speaker erasure's census counts the
+copy's rows of the versions and documents its purges removed (`versions:copy:loom.<table>`).
+A privacy purge's residue counts the copy's rows of its addresses below the purge's floors,
+a head below the revision floor, live or not, as the copy may hold a version from before the
+removal, and a catalog row below the version floor, so a record stays `removed` while the
+copy holds a version the purge removes. A removal from the copy waits for its org's copy in
+flight, a scope's or the org's refusals, so the largest namespace, or the org's refusals,
+bound that wait too. A build before this one lacks the privacy purge's, the org deletion's
+and the release's removal and a user's erasure's removal of another writer's heads that name
+the user, and one before migration 162 the marker and every removal. So `--precopy` refuses
+while a live process of any deployment sharing the database reports a schema version below
+273 (`COPY_MIGRATION`, a migration with no statement that marks this build), every replica
+runs this build with `LOOM_PG_DSN` set to the mover's Postgres before the first pass, and no
+command of an earlier build (an erasure resumed from an older install, say) runs until the
+move ends.
 
 Two first passes started at once, each on its own Postgres, both mark. Each reads the marker
 again after writing it: the one that reads both rows refuses, and the other may finish its
