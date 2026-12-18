@@ -531,8 +531,8 @@ async def _apply_held(
             later = await watermark_past(repo, org, ns, tier, commit)
             if later:
                 logger.info(
-                    "code_scip_apply: batch %s of %s is late: %s's watermark holds %s, which"
-                    " follows it; it leaves the files a later build wrote",
+                    "code_scip_apply: batch %s of %s is late: the %s build of %s follows it;"
+                    " it leaves the files a later build wrote",
                     batch["batch_id"],
                     commit[:12],
                     tier,

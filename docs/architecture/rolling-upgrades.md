@@ -9900,7 +9900,8 @@ those tables in ClickHouse as before.
      digest), as an upload sent again under the same ID leaves it, marks the files the
      earlier attempt wrote the same way before it names itself again; a batch whose key
      names it with a record of another tier's producer, an upload sent under the ID since,
-     reads it as expired. An N batch's move writes its ID and the digest of its parts as
+     reads it as expired, but once the tier's watermark records the move of the attempt the
+     key names, which then owes nothing, and the claim gives the key up. An N batch's move writes its ID and the digest of its parts as
      the watermark's detail, a JSON object, where N-1 writes the ID alone: N reads a key
      whose attempt's digest the watermark does not hold as unmoved, so after an N-1 move of
      a batch an N attempt named, its files read stale until a claim gives the key up. An N

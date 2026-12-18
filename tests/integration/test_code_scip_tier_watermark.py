@@ -2219,6 +2219,16 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
     assert await _names(repo, org, ns, TS) == {"b.f"}
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
     assert (await repo.get_scip_batch(org, ns, second) or {}).get("status") == "applied"
+    # A build of `b` again is not late: it applies the file, ends the mark and moves the
+    # watermark to `b` keeping no later commit, so a batch it follows reads late by it alone.
+    rebuilt = ScipDelta(commit=c["b"], files=[_symbol_file(TS, "b.g")])
+    await _stage(repo, org, ns, rebuilt, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(15))
+    entry = await repo.get_state_entry(org, ns, "scip_commit_ts")
+    assert entry is not None and entry["value"] == c["b"]
+    assert moved_detail_of(entry["detail"])[2] == ""
+    assert await _names(repo, org, ns, TS) == {"b.g"}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
 
 
 @pytest.mark.asyncio
@@ -2246,17 +2256,19 @@ async def test_a_late_batch_leaves_a_file_whose_later_build_only_retired_an_edge
     await _stage(repo, org, ns, built, producer="scip-typescript")
     await _apply_uploads(org, monkeypatch, _ago(150))
     assert len(await repo.live_edges_for_path(org, ns, TS, "scip")) == 1
-    await _stage(
-        repo, org, ns, ScipDelta(commit=c["b"], files=[importer()]), producer="scip-typescript"
-    )
+    # `b` also drops `lib.g`, so the symbol is retired too
+    rebuilt = ScipDelta(commit=c["b"], files=[importer(), ScipFile(path=lib)])
+    await _stage(repo, org, ns, rebuilt, producer="scip-typescript")
     await _apply_uploads(org, monkeypatch, _ago(120))
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
-    retired = ch_client.query(
-        "SELECT toString(argMax(indexed_commit, version)) FROM loom.code_edges"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}",
-        parameters={"org": org, "ns": ns, "path": TS},
-    ).result_rows
-    assert retired[0][0].rstrip("\0") == c["b"]  # the retirement is `b`'s build's row
+    for table, path in (("code_edges", TS), ("code_symbols", lib)):
+        retired = ch_client.query(
+            f"SELECT toString(argMax(indexed_commit, version)) FROM loom.{table}"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}"
+            " AND tier = 'scip'",
+            parameters={"org": org, "ns": ns, "path": path},
+        ).result_rows
+        assert retired[0][0].rstrip("\0") == c["b"], table  # `b`'s build's retirement
     late = ScipDelta(commit=c["a"], files=[importer(call)])
     await _stage(repo, org, ns, late, producer="scip-typescript")
     await _apply_uploads(org, monkeypatch, _ago(60))

@@ -1060,10 +1060,11 @@ class _Applying:
         ("", "", 0, False),
         ("scip_commit_ts_applying", "applied", 2, True),
         ("scip_commit_ts_applying", "applied", 2, False),
+        ("scip_commit_ts_applying", "failed", 2, False),
     ],
     ids=["pending", "a-part-expired", "parts-expired", "record-expired", "failed", "applied"]
     + ["a-pass-unmoved", "another-tier", "none", "another-tier-s-record"]
-    + ["another-tier-s-record-after-the-move"],
+    + ["another-tier-s-record-after-the-move", "another-tier-s-failed-record-after-the-move"],
 )
 async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     key: str, status: str | None, parts: int, held: bool, request: pytest.FixtureRequest
@@ -1085,13 +1086,13 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     holds to the end of the run either way. A record of another tier's producer, an upload
     sent under the ID since, is not the attempt the key names, whose parts it replaced: it
     reads expired, applied or not, until the watermark records that attempt's move, which
-    then owes nothing, and the claim gives the key up."""
+    then owes nothing, that upload failed or not, and the claim gives the key up."""
     from server.code.app.index import entry_lock as el
     from server.code.domain.index.compiler_tiers import PASS_APPLY
 
     case = request.node.callspec.id
     retiered = case == "another-tier-s-record"
-    landed = case == "another-tier-s-record-after-the-move"
+    landed = case.endswith("-after-the-move")
     batch = PASS_APPLY + "c" * 40 if status == "pass" else "b1" if key else ""
     producer = "scip-python" if retiered or landed else ""
     repo = _Applying(key, batch, status, parts, total=2, producer=producer, landed=landed)
@@ -1110,6 +1111,8 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     given_up = [("scip_commit_ts_applying", "", None)]
     cleared = [("marks", ended, None), ("marks", marks, None), ("scip_commit_ts", "", 5)]
     expected = [*cleared, *given_up] if expired else given_up if status == "applied" else []
+    if landed:  # the move of the attempt the key names landed: the claim gives the key up
+        expected = given_up
     if status == "pass":
         expected = [("marks", ended, None), ("marks", marks, None), *given_up]
     assert repo.writes == expected

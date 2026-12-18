@@ -1634,8 +1634,8 @@ def main(argv: list[str] | None = None) -> int:
         changed = set(_read_lines(args.changed_file_list))
         tracked = [path for path in _read_lines(args.tracked_file_list) if path not in changed]
         # NUL-terminated, as `git_paths` writes the window's lists the output joins
-        moved = _read_lines(args.added_file_list) + _read_lines(args.deleted_file_list)
-        for path in same_name_files(moved, tracked):
+        added_or_deleted = _read_lines(args.added_file_list) + _read_lines(args.deleted_file_list)
+        for path in same_name_files(added_or_deleted, tracked):
             sys.stdout.buffer.write(path.encode("utf-8") + b"\0")
         return 0
     elif args.cmd == "has-config":

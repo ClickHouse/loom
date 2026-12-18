@@ -538,8 +538,8 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     kept: no pass applies it again. A record whose producer applies for another tier is an
     upload sent under the ID since, which replaced the parts of the attempt the key names:
     expired too, whatever its status, but once the tier's watermark records that attempt's
-    move (`moved_by`), which then owes nothing. A native pass's apply that its move did not
-    follow (`name_pass_apply`) reads expired too."""
+    move (`moved_by`), which then owes nothing, also when that upload failed. A native
+    pass's apply that its move did not follow (`name_pass_apply`) reads expired too."""
     from server.code.domain.index.compiler_tiers import (
         PASS_APPLY,
         applying_key,
@@ -564,12 +564,12 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
         if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
             return NamedBatch(batch_id, commit, "expired", since, digest)
         status, total, payload, producer = await _batch_status(repo, org, namespace, batch_id)
-        if status in ("", "failed"):
-            return NamedBatch(batch_id, commit, "expired", since, digest)
-        if watermark_key_for(producer) != watermark:
+        if status and watermark_key_for(producer) != watermark:
             moved = await repo.get_state_entry(org, namespace, watermark)
             if moved_by(moved, commit, batch_id, digest):
                 return NamedBatch(batch_id, commit, "", since, digest)
+            return NamedBatch(batch_id, commit, "expired", since, digest)
+        if status in ("", "failed"):
             return NamedBatch(batch_id, commit, "expired", since, digest)
         if status != "pending":
             return NamedBatch(batch_id, commit, "", since, digest)
