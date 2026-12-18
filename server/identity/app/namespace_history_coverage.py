@@ -121,7 +121,7 @@ def _with_shared(block: Coverage, shared: past_time.SharedSet) -> Coverage:
     listed, and the summary saying so."""
     # A block of a read of the past: build_coverage set its past-time fields.
     assert block.clock is not None and block.known_as_of is not None
-    assert block.namespace is not None and block.kinds is not None
+    assert block.namespace is not None and block.kinds is not None and block.todays is not None
     kinds = [shared.kind() if k.kind == "shared" else k for k in block.kinds]
     gaps = [*block.gaps, *shared.gaps()]
     return block.model_copy(
@@ -136,7 +136,7 @@ def _with_shared(block: Coverage, shared: past_time.SharedSet) -> Coverage:
                 namespace=block.namespace,
                 kinds=kinds,
                 gaps=gaps,
-                todays=block.todays or [],
+                todays=block.todays,
             ),
         }
     )
@@ -169,8 +169,9 @@ async def _history_starts(org: str, namespace: str) -> dict[Kind, datetime]:
 
 def _with_starts(block: Coverage, starts: dict[Kind, datetime]) -> Coverage:
     """`block` with each kind of `starts` dated from where its history starts."""
+    assert block.kinds is not None  # a block of a read of the past: build_coverage set it
     kinds = [
         k.model_copy(update={"retained_from": starts[k.kind]}) if k.kind in starts else k
-        for k in block.kinds or ()
+        for k in block.kinds
     ]
     return block.model_copy(update={"kinds": kinds})

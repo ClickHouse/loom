@@ -4,6 +4,7 @@ of who asks."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from typing import Any, get_args
@@ -193,7 +194,6 @@ def test_summary_shows_words_not_codes() -> None:
     """Every leg reason has words, and the sentence uses them: fails when a reason
     lacks words or a code (a reason, an error code or a state) reaches the sentence,
     while the structured leg keeps the code."""
-    assert set(REASON_WORDS) == LEG_REASONS
     assert NARROWING_REASONS <= LEG_REASONS
     states = [s for s in get_args(LegState) if s != "searched"]
     for reason in sorted(LEG_REASONS | {"BACKEND_UNAVAILABLE"}):
@@ -387,15 +387,20 @@ DIGEST = {"org": "acme", "subject": "sa:reader", "acting_party": "", "audience":
 
 
 def test_the_digest_is_stable_and_binds_every_part() -> None:
-    """Fails when reordering or repeating reach pairs changes the digest, or when a
-    change to any part leaves it unchanged."""
+    """Fails when reordering or repeating reach pairs changes the digest, when a change
+    to any part leaves it unchanged, or when a caller without read claims hashes other
+    than the five parts' canonical JSON."""
     reach = [("shop", "viewer"), ("wiki", "writer")]
     base = principal_set_digest(**DIGEST, reach=reach)
-    assert len(base) == 32 and int(base, 16) >= 0
+    canonical = (
+        '{"acting_party":"","audience":"","org":"acme",'
+        '"reach":[["shop","viewer"],["wiki","writer"]],"subject":"sa:reader"}'
+    )
+    assert base == hashlib.sha256(canonical.encode()).hexdigest()[:32]
     assert principal_set_digest(**DIGEST, reach=[*reversed(reach), reach[0]]) == base
     changed = [
         principal_set_digest(**{**DIGEST, part: "other"}, reach=reach)
-        for part in ("org", "subject", "acting_party", "audience")
+        for part in ("org", "subject", "acting_party", "audience", "read_claims")
     ]
     changed.append(principal_set_digest(**DIGEST, reach=[("shop", "writer"), ("wiki", "writer")]))
     changed.append(principal_set_digest(**DIGEST, reach=reach[:1]))

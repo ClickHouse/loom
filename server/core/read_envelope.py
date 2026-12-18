@@ -37,28 +37,6 @@ LegState = Literal[
     "refused",
     "not_found",
 ]
-# Why a leg is in the state it is. A leg that failed may carry an error code instead.
-LEG_REASONS: Final[frozenset[str]] = frozenset(
-    {
-        "filtered_out",
-        "identity",
-        "audience",
-        "not_permitted",
-        "deadline",
-        "hits",
-        "bytes",
-        "series",
-        "breaker_open",
-        "no_query",
-        "fanout_limit",
-        "scope_ceiling",
-        "not_at_record_time",
-        "order_recent",
-        "timeout",
-        "not_configured",
-        "sources_unread",
-    }
-)
 # A leg skipped for one of these reasons was narrowed away by the request, so it is not
 # selected and never makes the answer incomplete. A corpus the request did not ask for
 # is not listed at all.
@@ -82,9 +60,9 @@ HeldBackReason = Literal[
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
 
-# not a setting: the bound on a coverage block in its summary view
+# not a setting: clients budget the summary view by it, so every deployment has one value
 SUMMARY_VIEW_MAX_CHARS = 1_000
-# not a setting: how many names one clause of the summary sentence lists
+# not a setting: the summary sentence is fixed wording, the same on every deployment
 SUMMARY_NAMES_MAX = 5
 
 # The one wording of the absence rule; tool descriptions that state it start with it.
@@ -100,8 +78,8 @@ LEG_WORDS: Final = {
     "catalog": "the catalogue",
     "live": "live sources",
 }
-# A leg reason in words. Every value of `LEG_REASONS` has one; an error code has none
-# and adds no words.
+# Why a leg is in the state it is, in words. A leg that failed may carry an error code
+# instead, which has no words and adds none.
 REASON_WORDS: Final = {
     "filtered_out": "your filters leave it out",
     "no_query": "needs words to search",
@@ -121,6 +99,8 @@ REASON_WORDS: Final = {
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
 }
+# The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
+LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
 _STATE_WORDS: Final = {
     "cut_off": "cut off",
     "rate_limited": "rate limited",
@@ -135,33 +115,35 @@ _SOURCE_STATE_LEADS: Final = {
     "paused": "Paused",
     "unknown": "Sync state unknown",
 }
-# Each count's words, for one item and for several.
-_WITHHELD_WORDS: Final[dict[str, tuple[str, str]]] = {
-    "unverified_copy": ("unverified copy", "unverified copies"),
-    "stale_copy": ("stale copy", "stale copies"),
-    "acl_stale": ("with a stale access list",) * 2,
-    "audience": ("not readable by the audience",) * 2,
-    "label": ("labelled for other readers",) * 2,
-    "changed_since_page": ("changed since the page was made",) * 2,
-    "unplaceable": ("outside their source's scope",) * 2,
+# Each count's words after its number; `_ONE_WORDS` holds the few that change for one.
+_WITHHELD_WORDS: Final = {
+    "unverified_copy": "unverified copies",
+    "stale_copy": "stale copies",
+    "acl_stale": "with a stale access list",
+    "audience": "not readable by the audience",
+    "label": "labelled for other readers",
+    "changed_since_page": "changed since the page was made",
+    "unplaceable": "outside their source's scope",
 }
-_TRIMMED_WORDS: Final[dict[str, tuple[str, str]]] = {
-    "answer_first": ("held back by a leading answer",) * 2,
-    "below_floor": ("below the similarity floor",) * 2,
-    "no_created_at": ("without a creation date",) * 2,
-    "archived": ("archived",) * 2,
+_TRIMMED_WORDS: Final = {
+    "answer_first": "held back by a leading answer",
+    "below_floor": "below the similarity floor",
+    "no_created_at": "without a creation date",
+    "archived": "archived",
 }
+_ONE_WORDS: Final = {"unverified_copy": "unverified copy", "stale_copy": "stale copy"}
 
 
 class NextCall(BaseModel):
     """The one call that continues or completes a read.
 
-    A transport renders it for the connection that asked (`server.transport.next_render`).
+    `server.transport.next_render.render_next` renders it for the connection that asks.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    # The op's MCP tool name, filled per connection when the reply is rendered.
+    # The MCP tool its builder names, or empty. Rendering ignores it: `render_next` takes
+    # the tool from the registry for the connection that asks.
     tool: str = ""
     # The op to call.
     op: str = Field(min_length=1, max_length=64)
@@ -419,7 +401,8 @@ def finish_coverage(
     vector_method: str | None = None,
 ) -> Coverage:
     """A copy of `cov` with `complete` and `summary` set from its parts, zero counts
-    dropped and, under the summary view, cut to `SUMMARY_VIEW_MAX_CHARS`.
+    dropped and, under the summary view, cut until it fits `SUMMARY_VIEW_MAX_CHARS` or no
+    cut is left.
 
     The answer is complete exactly when every selected leg was searched, every source
     is current, nothing was withheld and `past_complete` is not false; a trim never
@@ -559,8 +542,12 @@ def _sources_clause(sources: list[SourceCoverage]) -> str:
     return " ".join(parts)
 
 
-def _counts_clause(lead: str, counts: dict[str, int], words: dict[str, tuple[str, str]]) -> str:
-    items = [f"{n} {words[r][n != 1]}" for r, n in counts.items() if n > 0]
+def _counts_clause(lead: str, counts: dict[str, int], words: dict[str, str]) -> str:
+    items = [
+        f"{n} {_ONE_WORDS.get(r, words[r]) if n == 1 else words[r]}"
+        for r, n in counts.items()
+        if n > 0
+    ]
     return _clause(lead, items)
 
 
@@ -583,22 +570,28 @@ def summary_sentence(cov: Coverage, *, empty: bool) -> str:
 
 
 def principal_set_digest(
-    *, org: str, subject: str, acting_party: str, audience: str, reach: Iterable[tuple[str, str]]
+    *,
+    org: str,
+    subject: str,
+    acting_party: str,
+    audience: str,
+    reach: Iterable[tuple[str, str]],
+    read_claims: str = "",
 ) -> str:
     """Who asks, as 32 hex characters: the sha256 of the canonical JSON of the caller's
     org, subject, acting party, audience and `(namespace, role)` reach pairs, the pairs
-    sorted and deduplicated. A stored continuation bound to it is served to the same
-    principal set only. It reads no live grant: what the caller may read is checked
-    again where content is served."""
-    canonical = json.dumps(
-        {
-            "org": org,
-            "subject": subject,
-            "acting_party": acting_party,
-            "audience": audience,
-            "reach": sorted({(ns, role) for ns, role in reach}),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    sorted and deduplicated, and of `read_claims` (the claims beside the reach pairs that
+    change which rows it reads) when there are any. A stored continuation bound to it is
+    served to the same principal set only. It reads no live grant: what the caller may
+    read is checked again where content is served."""
+    who: dict[str, Any] = {
+        "org": org,
+        "subject": subject,
+        "acting_party": acting_party,
+        "audience": audience,
+        "reach": sorted({(ns, role) for ns, role in reach}),
+    }
+    if read_claims:
+        who["read_claims"] = read_claims
+    canonical = json.dumps(who, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:32]

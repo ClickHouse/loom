@@ -8,6 +8,7 @@ fall back to an explicit `subject` in the input body.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -72,20 +73,43 @@ def quota_key_for(auth: AuthInfo | None) -> str:
 
 def principal_of(auth: AuthInfo | None) -> str:
     """The digest of the principal set a token asks as (`principal_set_digest`): its
-    org, its subject, the party acting for it (the creator of a delegated token, the
-    bearer acting on behalf of another subject) and its reach claim, the per-namespace
-    roles or else the namespaces. It reads the token alone, with no grant and no query,
-    so a stored continuation binds who asked and the content it serves is checked
-    against the caller's grants when served. Every value is empty with no caller."""
+    org, its subject, the parties acting for it (a delegated token's creator, the bearer
+    acting on behalf of the subject, the agent an end-user token names), its reach claim
+    (the per-namespace roles, or else the namespaces) and the claims beside it that change
+    which rows it reads (a flat token's roles, `read_scope`, `read_user_id`). A claim the
+    token leaves unset adds nothing. It reads the token alone, with no grant and no query,
+    so a stored continuation binds who asked and the content it serves is checked against
+    the caller's grants when served. Every value is empty with no caller.
+
+    The org is the token's: a `*` token, which may act in more than one org, hashes alike
+    in each. A store that keeps content under the digest also keys it by the org the
+    request acts in, as the identity tuple of every row does."""
     if auth is None:
         return principal_set_digest(org="", subject="", acting_party="", audience="", reach=())
     return principal_set_digest(
         org=auth.org,
         subject=auth.subject,
-        acting_party=",".join(p for p in (auth.creator, auth.impersonated_by) if p),
+        acting_party=_tagged(
+            creator=auth.creator,
+            impersonated_by=auth.impersonated_by,
+            agent_principal=auth.agent_principal,
+        ),
         audience="",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
+        read_claims=_tagged(
+            # a scoped token's roles are its `ns_roles`; a flat token's hold on every namespace
+            roles="" if auth.ns_roles else ",".join(sorted({r.name.lower() for r in auth.roles})),
+            read_scope=auth.read_scope,
+            read_user_id=auth.read_user_id,
+        ),
     )
+
+
+def _tagged(**claims: str) -> str:
+    """The claims that are set, as canonical JSON keyed by claim, so one value under two
+    claims never hashes alike; '' when none is set."""
+    held = {name: value for name, value in claims.items() if value}
+    return json.dumps(held, sort_keys=True, separators=(",", ":")) if held else ""
 
 
 def org_quota_key(org: str) -> str:

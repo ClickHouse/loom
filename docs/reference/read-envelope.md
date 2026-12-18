@@ -1,11 +1,12 @@
 # Read envelope
 
-A read answer states what it covered, which request options it served differently, where
-it was cut and the one call that reads the rest, in fields that keep one name, type and
-meaning on every answer that carries them. This page lists those fields, the coverage
-block and its vocabularies, the summary sentence, and how a continuation is rendered on
-each transport. The [operations reference](operations.md) lists which answer carries
-which field.
+The read envelope is the set of fields a read answer uses to state what it covered, which
+request options it served differently, where it was cut and the one call that reads the
+rest. Each field keeps one name, type and meaning on every answer that carries it. An
+answer carries only the fields its op has adopted, which the op's entry in the
+[operations reference](operations.md) lists: the answers about another time carry
+`coverage`. This page lists the fields, the coverage block and its vocabularies, the
+summary sentence, and how `render_next` renders a continuation for each transport.
 
 ## Envelope fields
 
@@ -164,18 +165,22 @@ sentence ends every answer that is empty or not complete.
 
 ## Summary view
 
-The summary view keeps a block within 1,000 characters of JSON. It lists only the sources
-that are not current and counts the rest in `sources_current`, and drops the `vector`
-entries that used the configured method and were not skipped. While the block is too long
-it then cuts, in order: each leg's `namespaces` to one name, `sources` to five and then
-one, each source to `name`, `kind` and `state`, each `vector` list to its skipped entries,
-and finally every remaining name, counting what it cut in `namespaces_more` and
-`sources_more`. No cut drops a leg or the summary. The full view lists everything.
+The summary view cuts a block until its JSON fits 1,000 characters or no cut is left. It
+lists only the sources that are not current and counts the rest in `sources_current`, and
+drops the `vector` entries that used the configured method and were not skipped. While the
+block is too long it then cuts, in order: each leg's `namespaces` to one name, `sources`
+to five and then one, each source to `name`, `kind` and `state`, each `vector` list to its
+skipped entries, and finally every remaining name, counting what it cut in
+`namespaces_more` and `sources_more`. No cut drops a leg or shortens the summary. The
+bound holds for a search over 100 sources whose memory, document and conversation legs
+each stop at the fan-out limit over 200 namespaces; a block with many legs that were not
+searched can stay above it. The full view lists everything.
 
 ## Continuation
 
-`next` is the one call that continues or completes a read: `{tool, op, arguments}`. Each
-transport renders it for the connection that asked:
+`next` holds the one call that continues or completes a read as an op and its arguments
+(`NextCall`). `server.transport.next_render.render_next` renders it for the connection
+that asks:
 
 | Connection                                               | Rendered as                                                            |
 | -------------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -184,8 +189,8 @@ transport renders it for the connection that asked:
 | MCP, the op routed through `loom_op`                     | `{"tool": "loom_op", "arguments": {"op": "<op>", "arguments": {...}}}` |
 | MCP, the op hidden, or a write on a read-only connection | absent: the cut keeps its counts                                       |
 
-The tool comes from the operation registry, never from the stored call, so a continuation
-names only what the connection can call.
+The tool comes from the operation registry: a `tool` the stored call names is ignored, so
+a continuation names only what the connection can call.
 
 ## Related
 

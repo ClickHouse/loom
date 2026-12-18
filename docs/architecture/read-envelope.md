@@ -1,8 +1,9 @@
 # Read envelope
 
-Every read answer that says what it covered, where it was cut or how to read the rest uses
-one set of models, defined once in `server/core/read_envelope.py`. This page explains the
-rules those models hold, why the module does no I/O, and how a continuation and the
+`server/core/read_envelope.py` defines one set of models for a read answer that says what
+it covered, where it was cut or how to read the rest. The answers about another time carry
+its `Coverage` block; an op adopts the other fields as it fills them. This page explains
+the rules those models hold, why the module does no I/O, and how a continuation and the
 digest of who asks are built. The fields themselves are listed in the
 [read envelope reference](../reference/read-envelope.md).
 
@@ -54,20 +55,31 @@ test with no fake.
 
 ## Continuations
 
-`NextCall` is a call: an op and its arguments. A transport renders it for the connection
-that asked (`server/transport/next_render.py`, `render_next`), resolving the MCP tool from
-the operation registry rather than trusting a stored tool name. An op the connection
-cannot reach, hidden from MCP or a write on a read-only connection, renders as nothing,
-so the reply never names a call that would be refused.
+`NextCall` is a call: an op and its arguments. `render_next`
+(`server/transport/next_render.py`) renders it for the connection that asks, resolving the
+MCP tool from the operation registry and ignoring any tool the call names. An op the
+connection cannot reach, hidden from MCP or a write on a read-only connection, renders as
+nothing, so a rendered reply never names a call that would be refused.
 
 ## Who asks
 
 `principal_set_digest` hashes the canonical JSON of a caller's org, subject, acting
-party, audience and `(namespace, role)` reach pairs, sorted and deduplicated, to 32 hex
-characters. `server.auth.context.principal_of` is its one caller-side builder. It reads
-the token alone (subject, org, a delegated token's creator, the bearer acting for another
-subject, and the token's per-namespace roles or else its namespaces), synchronously and
-with no query, so a synchronous caller can afford it on every request.
+party, audience and `(namespace, role)` reach pairs, sorted and deduplicated, and its read
+claims when it has any, to 32 hex characters. `server.auth.context.principal_of` is its
+one caller-side builder. It reads the token alone, synchronously and with no query, so a
+synchronous caller can afford it on every request:
+
+- the acting party names each party under its claim: a delegated token's creator, the
+  bearer acting on behalf of another subject, the agent an end-user token names;
+- the reach pairs are the token's per-namespace roles, or else its namespaces;
+- the read claims are the claims beside the reach pairs that change which rows the token
+  reads: a flat token's roles, which hold on every namespace it names, `read_scope` and
+  `read_user_id`. Tokens one subject mints per end user therefore hash apart.
+
+A claim the token leaves unset adds nothing, so a token that sets none of them hashes the
+five parts alone. The org is the token's own: a `*` token may act in more than one org
+and hashes alike in each, so a store that keeps content under a digest also keys it by
+the org the request acts in, as the identity tuple of every row does.
 
 The digest binds who asked, never what they may read now: a grant removed after a page
 was stored leaves the digest unchanged. Whatever serves stored content under a digest

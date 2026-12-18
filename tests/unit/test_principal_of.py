@@ -34,15 +34,42 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         {"org": "globex"},
         {"creator": "user@example.com"},
         {"impersonated_by": "admin@example.com"},
+        {"agent_principal": "agent:helper"},
         {"namespaces": ("shop",)},
         {"ns_roles": (("shop", "viewer"), ("wiki", "viewer"))},
+        {"read_scope": "own_user"},
+        {"read_user_id": "alice"},
     ],
-    ids=["subject", "org", "creator", "impersonator", "namespaces", "ns_roles"],
+    ids=[
+        "subject",
+        "org",
+        "creator",
+        "impersonator",
+        "agent",
+        "namespaces",
+        "ns_roles",
+        "read_scope",
+        "read_user_id",
+    ],
 )
 def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> None:
     base: dict[str, Any] = {"namespaces": ("shop", "wiki"), "subject": "sa:viewer"}
     assert principal_of(principal("viewer", **{**base, **change})) != principal_of(
         principal("viewer", **base)
+    )
+
+
+def test_tokens_pinned_to_two_users_hash_apart() -> None:
+    """One subject minted once per end user: fails when a page kept for one user's token
+    could be served to the other's."""
+    assert principal_of(_viewer(read_user_id="alice")) != principal_of(_viewer(read_user_id="bob"))
+
+
+def test_a_flat_token_hashes_its_roles() -> None:
+    """A token without per-namespace roles holds its flat roles on every namespace it
+    names: the same namespaces at another role is another principal set."""
+    assert principal_of(_viewer()) != principal_of(
+        principal("writer", namespaces=("shop", "wiki"), subject="sa:viewer")
     )
 
 
@@ -65,13 +92,25 @@ def test_the_digest_is_the_token_claims() -> None:
     assert principal_of(auth) == principal_set_digest(
         org="acme",
         subject="sa:viewer",
-        acting_party="user@example.com,admin@example.com",
+        acting_party='{"creator":"user@example.com","impersonated_by":"admin@example.com"}',
         audience="",
         reach=[("wiki", ""), ("shop", "")],
+        read_claims='{"roles":"viewer"}',
+    )
+    scoped = principal("viewer", ns_roles=(("shop", "viewer"),), subject="sa:viewer")
+    assert principal_of(scoped) == principal_set_digest(
+        org="acme", subject="sa:viewer", acting_party="", audience="", reach=[("shop", "viewer")]
     )
     assert principal_of(None) == principal_set_digest(
         org="", subject="", acting_party="", audience="", reach=()
     )
+
+
+def test_one_party_in_two_roles_hashes_apart() -> None:
+    """A delegated token's creator and a bearer acting on behalf of the same subject are
+    two principal sets, though the same party acts in both."""
+    party = "user@example.com"
+    assert principal_of(_viewer(creator=party)) != principal_of(_viewer(impersonated_by=party))
 
 
 def test_each_bound_principal_gets_its_own_digest() -> None:

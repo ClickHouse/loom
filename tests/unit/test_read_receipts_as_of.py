@@ -59,8 +59,9 @@ def _block(at: datetime = ASKED, *, defaulted: bool = False) -> Coverage:
             record_bound_ns(ASKED),
         ),
         (SimpleNamespace(coverage={"pages": 3}, history_coverage=None), 0),
-        # a read with no time field carries no block
+        # a read with no time field carries no block, or a block of the present
         (SimpleNamespace(coverage=None), 0),
+        (SimpleNamespace(coverage=Coverage(complete=True, summary="")), 0),
         (SimpleNamespace(results=[]), 0),
         (None, 0),
     ],
@@ -68,7 +69,7 @@ def _block(at: datetime = ASKED, *, defaulted: bool = False) -> Coverage:
 def test_as_of_ns_from_the_answers_coverage(out: Any, expected: int) -> None:
     """Fails when a read with a time field is stored as a read of today's state, when
     the extraction report of a document is read as the block, or when a read with no
-    time field writes a non-zero value."""
+    time field, or with a block of the present, writes a non-zero value or raises."""
     assert rr.as_of_ns(out) == expected
 
 
