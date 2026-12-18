@@ -569,13 +569,12 @@ async def test_a_users_document_step_waits_for_a_write_under_its_claim_and_rewri
     """A write holds its document's claim, with the row read under it, while a user's
     documents step rewrites the protector's name in place: the write then stores the name
     it read. The step waits for that claim, finds the name again and rewrites it, so it
-    ends only after the write and leaves no version that names the user. In this
-    process, so ClickHouse only: under the Postgres authority the saga first waits out
-    the copiers."""
+    ends only after the write and leaves no version that names the user. Under the
+    Postgres authority the case below runs the same step and asserts the head too."""
     from server.core import pg
 
     if pg.enabled():
-        pytest.skip("the step runs here without the saga's wait for the copiers")
+        pytest.skip("under Postgres the case below runs the same step and asserts the head too")
     api, ns, user, uri = await _a_protected_doc(
         control_plane_url, mint_test_token, monkeypatch, "erasewait"
     )
