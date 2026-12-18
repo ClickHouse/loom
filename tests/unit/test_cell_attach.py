@@ -633,6 +633,7 @@ def test_a_stopped_unaccounted_participant_refuses_or_is_waited_out() -> None:
     refused = _judge([_beat("a"), stopped])
     assert [r.subject for r in refused.refusals] == [f"participant {_PID} on ops-box"]
     assert beats.UNACCOUNTED_STOPPED in str(refused.refusals[0])
+    assert "still booting" not in str(refused.refusals[0])
     waited = _judge([_beat("a"), stopped], "wait")
     assert (waited.refusals, waited.aging) == ([], {_PID: beats.UNACCOUNTED_STOPPED})
     assert beats.waited_refusals(waited, "--wait")[0].subject == f"participant {_PID} on ops-box"
@@ -644,22 +645,20 @@ async def test_the_watch_refuses_a_participant_seen_unaccounted_once_it_is_gone(
 ) -> None:
     """Through the real beats read on faked stores. `gone` ran during the rescan and is
     gone; `retired` registered and retired between two reads, so it is read only as a row
-    retired after the start: both are refused at the end. `still` writes on, left to the
-    final checks. `booted` and `left` were seen before their first cell beat, and a later
-    read found a cell row carrying each: `booted` once retired, `left` once its row no
-    longer was read. Neither is refused (fails while the watch keeps a participant's cell
-    row only from a read that also returns its row)."""
-    gone, still, retired, booted, left = (
-        f"00000000-0000-0000-0000-00000000000{i}" for i in range(5)
-    )
+    retired after the start: both are refused at the end, naming when each was last seen.
+    `still` writes on, left to the final checks. `booted` was seen before its first cell
+    beat, a later read found it retired with a cell row carrying it, and it stays the cell's
+    once the leader sweeps that row (fails while the watch forgets a read that found it
+    carried)."""
+    gone, still, retired, booted = (f"00000000-0000-0000-0000-00000000000{i}" for i in range(4))
 
     def row(i: str, live: int = 1) -> dict[str, Any]:
         return {"participant_id": i, "host_proof": "ops-box|b", "last_beat": "t", "live": live}
 
     rounds = [
-        ([row(gone), row(still), row(booted), row(left)], []),
-        ([row(still), row(retired, 0), row(booted, 0)], [booted, left]),
-        ([row(still)], []),
+        ([row(gone), row(still), row(booted)], []),
+        ([row(gone, 0), row(still), row(retired, 0), row(booted, 0)], [booted]),
+        ([row(gone, 0), row(still), row(retired, 0), row(booted, 0)], []),
     ]
     current: list[Any] = []
 
@@ -688,8 +687,11 @@ async def test_the_watch_refuses_a_participant_seen_unaccounted_once_it_is_gone(
             f"participant {gone} on ops-box",
             f"participant {retired} on ops-box",
         ]
-    assert "wrote this ClickHouse during the rescan" in str(watch.refusals()[0])
-    assert watch.carried == {booted, left}
+    assert str(watch.refusals()[0]).endswith(
+        "wrote this ClickHouse during the rescan with no cell row in this cell's Postgres "
+        f"(last seen t; {cell_participants.STOPPED_CAUSES})"
+    )
+    assert watch.accounted == {booted}
 
 
 @pytest.mark.asyncio

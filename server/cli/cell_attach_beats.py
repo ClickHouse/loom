@@ -77,12 +77,9 @@ class Beat:
         return str(self.participant) if self.participant else f"process {self.instance_id}"
 
 
-async def read_beats(
-    ch: Any, *, since: cell_participants.Since | None = None, carried: set[str] | None = None
-) -> list[Beat]:
+async def read_beats(ch: Any, *, since: cell_participants.Since | None = None) -> list[Beat]:
     """The processes beating into this cell's Postgres and the participants writing this
-    ClickHouse, from `since` or now; `carried` collects the participant ids a cell row
-    carries across reads (`cell_participants.counted`)."""
+    ClickHouse, from `since` or now."""
     rows = await instances.read_recent(
         window_s=widened_window_s(), since=None if since is None else since.postgres
     )
@@ -103,9 +100,7 @@ async def read_beats(
             value=None if found is None else _decoded(str(found["fingerprint"])),
         )
         out.append(beat)
-    participants = await cell_participants.counted(
-        ch, window_s=widened_window_s(), since=since, carried=carried
-    )
+    participants = await cell_participants.counted(ch, window_s=widened_window_s(), since=since)
     out += [
         Beat(
             instance_id=p.participant_id,
@@ -146,7 +141,7 @@ UNACCOUNTED = (
     f"({cell_participants.CAUSES}): stop it or let it finish"
 )
 UNACCOUNTED_STOPPED = (
-    f"stopped beating with no cell row in this cell's Postgres ({cell_participants.CAUSES})"
+    f"stopped beating with no cell row in this cell's Postgres ({cell_participants.STOPPED_CAUSES})"
 )
 STALE_OPEN = (
     "still reports cell state 'open', a read from before prepare, at the end of {until}: "
@@ -418,7 +413,9 @@ class Watch:
     refused at the end even once the leader swept its rows. A process seen with no cell row
     and live at the last read is left to the final checks' judgment. A participant seen with
     no cell row carrying it, one retired after `since` included, is judged the same way,
-    unless any read found a cell row that carries it (`carried`)."""
+    unless a read found a cell row that carries it (`accounted`). One seen before its first
+    cell beat is still read once it writes one, retired or not: its last beat or its
+    retirement is then past `since`."""
 
     def __init__(
         self,
@@ -433,7 +430,7 @@ class Watch:
         self.unset: dict[str, str] = {}
         self.no_cell: dict[str, str] = {}
         self.unaccounted: dict[str, Beat] = {}
-        self.carried: set[str] = set()
+        self.accounted: set[str] = set()
         self.live: set[str] = set()
         self.gap = False
         self._good = clock()
@@ -441,7 +438,7 @@ class Watch:
     async def read_once(self) -> list[Beat]:
         try:
             async with asyncio.timeout(_READ_TIMEOUT_S):
-                beats = await read_beats(self.ch, since=self.since, carried=self.carried)
+                beats = await read_beats(self.ch, since=self.since)
         except Exception:  # A failed read still checks whether the heartbeat watch has a gap.
             self._check_gap()
             raise
@@ -449,7 +446,9 @@ class Watch:
         self._good = self._clock()
         for b in beats:
             if b.participant is not None:
-                if not b.participant.accounted:
+                if b.participant.accounted:
+                    self.accounted.add(b.instance_id)
+                else:
                     self.unaccounted[b.instance_id] = b
             elif b.cell == self.name:
                 self.cell_ids.add(b.instance_id)
@@ -498,10 +497,10 @@ class Watch:
             Refusal(
                 b.who,
                 "wrote this ClickHouse during the rescan with no cell row in this cell's "
-                f"Postgres (last beat {b.last_beat}; {cell_participants.CAUSES})",
+                f"Postgres (last seen {b.last_beat}; {cell_participants.STOPPED_CAUSES})",
             )
             for i, b in sorted(self.unaccounted.items())
-            if i not in self.carried and i not in self.live
+            if i not in self.accounted and i not in self.live
         ]
         if self.gap:
             out.append(
