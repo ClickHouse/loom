@@ -427,17 +427,13 @@ superseded in the record plane and does not keep the record.
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
-| `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                                                                             |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
 
-`decision.chain` takes a `caused` or `influenced` edge's `from_key` as upstream of its `to_key`, and a `depends_on` or
-`derived_from` edge's `to_key` as upstream of its `from_key`: `upstream` from a decision reaches what caused it and the
-facts it depends on, and `downstream` from a fact reaches what it caused and the decisions that depend on it.
-
-`memory.chain` walks every relation from any row, `why` (what the row rests on and the evidence about it), `impact`
-(what rests on it) or `both`, serves each row with its kind and status, and answers a decision's record as
-`seed_decision`. A question's panel and **Edit and confirm** on the dashboard, `loom review correct` and
-`loom memory chain` read it. `decision.chain` is deprecated and goes in the next release; read `memory.chain` instead.
+`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
+rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
+(what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
+and status, and answers a decision's record as `seed_decision`. A question's panel and **Edit and confirm** on the
+dashboard, `loom review correct` and `loom memory chain` read it.
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -586,8 +582,8 @@ mined), a read takes it from the document the row's `source_resource_id` cites, 
   within 40 ms;
 - reads whose rows carry no citation: `namespace.worklist`, `memory.inspect`, and `memory.list` ordered by score.
 
-A decision record whose writer's row is gone, as `decision.chain` can serve one, takes the origin its key's edges name,
-else `document`. A read whose edge or document read fails serves the row without the fields it could not work out and
+A decision record whose writer's row is gone, as `run.get` can serve one, takes the origin its key's edges name, else
+`document`. A read whose edge or document read fails serves the row without the fields it could not work out and
 names `decision_trust` in `degraded`.
 
 `check_flags` lists the words of a meeting decision to check against its recording ([check flags](#check-flags)).
@@ -1902,7 +1898,7 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 
 - Claims are exclusive but not transactional with the work. Completing a task and writing its result are two calls;
   make the result write idempotent.
-- `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
+- `memory.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
 - A `formerly`, `count_within` or `not_since` leaf reads only the rows recorded under the same agent (and user or
   session, by its `key`) as the call, so the calls a rule relates carry the same labels: a call that sends an `agent`

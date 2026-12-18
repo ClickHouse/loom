@@ -232,6 +232,7 @@ SELF = "tests/unit/test_public_copy.py"
 COMPARISON_COPY = (
     "docs/guides/compare-coding-agent-memory.md",
     "docs/guides/best-memory-mcp-server-for-coding-agents.md",
+    "docs/guides/local-memory-server-without-docker.md",
     "docs/guides/loom-vs-mem0.md",
     "docs/guides/loom-vs-claude-mem.md",
     "docs/guides/loom-vs-supermemory.md",

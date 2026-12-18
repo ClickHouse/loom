@@ -920,16 +920,6 @@ type ChainNode struct {
 	Rows      []ChainRow `json:"rows"`
 }
 
-// ChainNodeRow is a model used by Loom operations.
-type ChainNodeRow struct {
-	MemoryKey string                `json:"memory_key"`
-	Hop       int64                 `json:"hop"`
-	Relation  string                `json:"relation"`
-	Direction string                `json:"direction"`
-	Via       string                `json:"via"`
-	Decision  Optional[DecisionRow] `json:"decision,omitempty"`
-}
-
 // ChainRow is a model used by Loom operations.
 type ChainRow struct {
 	KindState   Optional[KindState] `json:"kind_state,omitempty"`
@@ -6052,26 +6042,6 @@ type DatasetRejectedOut struct {
 	Row    int64  `json:"row"`
 	Column string `json:"column"`
 	Reason string `json:"reason"`
-}
-
-// DecisionChainInput is the request to decision.chain.
-type DecisionChainInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	MemoryKey string  `json:"memory_key"`
-	Direction *string `json:"direction,omitempty"`
-	MaxHops   *int64  `json:"max_hops,omitempty"`
-}
-
-// DecisionChainOutput is the response from decision.chain.
-type DecisionChainOutput struct {
-	IgnoredArgs  *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                 `json:"mirrored,omitempty"`
-	Degraded     *[]string             `json:"degraded,omitempty"`
-	Seed         string                `json:"seed"`
-	SeedDecision Optional[DecisionRow] `json:"seed_decision,omitempty"`
-	Nodes        []ChainNodeRow        `json:"nodes"`
 }
 
 // DecisionChangeOut is a model used by Loom operations.

@@ -21,38 +21,12 @@ from server.memory.app import (
     rerank,
 )
 from server.memory.store import code_links, conflicts, curator, reminders, review_gate
+from tests.unit._registry_seams import Seams, install
 
 # review_gate.read is the real read here, not the suite's all-off stand-in.
 pytestmark = pytest.mark.review_gate
 
 ORG = "acme"
-
-
-class Seams:
-    """The statements each store was sent, and the head rows a Postgres read answers.
-    `pg` also records any Postgres connection a read opens another way."""
-
-    def __init__(self) -> None:
-        self.ch: list[str] = []
-        self.pg: list[str] = []
-        self.rows: list[dict[str, Any]] = []
-        self.during_read: Callable[[], None] = lambda: None
-
-    def registry_reads(self) -> list[str]:
-        return [sql for sql in self.ch if "loom.namespaces" in sql]
-
-    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        self.pg.append(sql)
-        self.during_read()
-        return list(self.rows)
-
-    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
-        rows = await self.fetch(sql, *args)
-        return rows[0] if rows else None
-
-    async def pool(self) -> Any:
-        self.pg.append("a Postgres connection")
-        raise RuntimeError("no Postgres in this test")
 
 
 def _clear_caches() -> None:
@@ -63,20 +37,7 @@ def _clear_caches() -> None:
 
 @pytest.fixture
 def seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[Seams]:
-    out = Seams()
-
-    async def query_one(client: Any, sql: str, *args: Any, **kwargs: Any) -> None:
-        out.ch.append(sql)
-
-    async def query_all(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[Any]:
-        out.ch.append(sql)
-        return []
-
-    monkeypatch.setattr(ch.CHClient, "query_one", query_one)
-    monkeypatch.setattr(ch.CHClient, "query_all", query_all)
-    monkeypatch.setattr(pg, "fetch", out.fetch)
-    monkeypatch.setattr(pg, "fetchrow", out.fetchrow)
-    monkeypatch.setattr(pg, "_pool_for_loop", out.pool)
+    out = install(monkeypatch)
     _clear_caches()
     yield out
     _clear_caches()

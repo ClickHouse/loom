@@ -9222,24 +9222,6 @@ fn decision_precedents() {
     );
 }
 #[test]
-fn decision_chain() {
-    let value: clickhouse_loom::DecisionChainInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\"}",
-    )
-    .unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    let value: clickhouse_loom::DecisionChainOutput =
-        serde_json::from_str("{\"seed\":\"sample\",\"nodes\":[]}").unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    assert_eq!(
-        encoded["seed_decision"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "decision.chain:seed_decision"
-    );
-}
-#[test]
 fn decision_outcome() {
     let value: clickhouse_loom::DecisionOutcomeInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\",\"realized_outcome\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

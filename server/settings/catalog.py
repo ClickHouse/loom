@@ -7724,7 +7724,6 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # their proposals' ids. For a namespace in `assist` mode, three more: the mode, the
     # pending proposals without their values and the guide.
     "curator.status": 1500,
-    "decision.chain": 500,
     "decision.outcome": 1500,
     # Per namespace read (the trunk and one or two more, four at once): the runs' keys
     # from their field rows, then the keys' rows and active records side by side; the

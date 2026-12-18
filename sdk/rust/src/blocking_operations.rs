@@ -4169,23 +4169,6 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::DecisionPrecedentsOutput>, crate::CallFailure> {
         self.call("decision.precedents", &request, options)
     }
-    /// Call `decision.chain`.
-    pub fn decision_chain(
-        &self,
-        request: crate::DecisionChainInput,
-    ) -> Result<crate::DecisionChainOutput, crate::Error> {
-        self.decision_chain_with_options(request, crate::CallOptions::default())
-            .map(|result| result.data)
-            .map_err(|failure| failure.error)
-    }
-    /// Call `decision.chain` with per-request options and metadata.
-    pub fn decision_chain_with_options(
-        &self,
-        request: crate::DecisionChainInput,
-        options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::DecisionChainOutput>, crate::CallFailure> {
-        self.call("decision.chain", &request, options)
-    }
     /// Call `decision.outcome`.
     pub fn decision_outcome(
         &self,

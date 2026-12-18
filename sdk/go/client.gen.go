@@ -272,9 +272,6 @@ type ChainEdge = wire.ChainEdge
 // ChainNode is a model used by Loom operations.
 type ChainNode = wire.ChainNode
 
-// ChainNodeRow is a model used by Loom operations.
-type ChainNodeRow = wire.ChainNodeRow
-
 // ChainRow is a model used by Loom operations.
 type ChainRow = wire.ChainRow
 
@@ -1408,12 +1405,6 @@ type DatasetOut = wire.DatasetOut
 
 // DatasetRejectedOut is a model used by Loom operations.
 type DatasetRejectedOut = wire.DatasetRejectedOut
-
-// DecisionChainInput is the request to decision.chain.
-type DecisionChainInput = wire.DecisionChainInput
-
-// DecisionChainOutput is the response from decision.chain.
-type DecisionChainOutput = wire.DecisionChainOutput
 
 // DecisionChangeOut is a model used by Loom operations.
 type DecisionChangeOut = wire.DecisionChangeOut
@@ -7919,20 +7910,6 @@ func (s CuratorService) Status(ctx context.Context, opts ...Option[CuratorStatus
 	return callOperation[CuratorStatusOutput](s.client, ctx, "curator.status", in)
 }
 
-// Chain calls decision.chain.
-// Use WithInput to supply additional request fields.
-func (s DecisionService) Chain(ctx context.Context, memoryKey string, opts ...Option[DecisionChainInput]) (*DecisionChainOutput, error) {
-	in := applyOptions(opts)
-	in.MemoryKey = memoryKey
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
-	}
-	if in.Org == "" {
-		in.Org = s.client.identity.Org
-	}
-	return callOperation[DecisionChainOutput](s.client, ctx, "decision.chain", in)
-}
-
 // Outcome calls decision.outcome.
 func (s DecisionService) Outcome(ctx context.Context, in DecisionOutcomeInput) (*DecisionOutcomeOutput, error) {
 	if in.Agent == nil && s.client.identity.Agent != "" {
@@ -13685,7 +13662,6 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.summary":                           {idempotent: true, readOnly: true},
 	"curator.opinions_request":               {idempotent: true, readOnly: false},
 	"curator.status":                         {idempotent: true, readOnly: false},
-	"decision.chain":                         {idempotent: true, readOnly: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false},
 	"decision.pr_block":                      {idempotent: true, readOnly: true},
 	"decision.precedents":                    {idempotent: true, readOnly: true},

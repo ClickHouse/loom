@@ -1715,9 +1715,9 @@ async def _retire_derived(
                 existing.memory_key,
                 error_summary(e),
             )
-    # A kind's record is retired once its writer's row is gone, or decision.chain and
-    # decision.precedents keep serving the text the writer deleted; under Postgres the
-    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    # A kind's record is retired once its writer's row is gone, or reads of the record
+    # (a run's decisions on run.get) keep serving the text the writer deleted; under
+    # Postgres the tombstone's publication retires it (`pg_publish.retire_kind_records`).
     if existing.memory_type in KIND_TYPES and not pg.enabled():
         try:
             await memory_repo.tombstone_kind_records(
