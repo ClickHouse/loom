@@ -1485,10 +1485,10 @@ describe("Skills", () => {
     // Fails if the author is kept from the review, the confirmation or the publish where
     // the rule is off: the server answers no self_publish for a revision that is no draft,
     // and the publish is theirs to make. A namespace with no record holds no rule.
-    it.each<{ rule: string; info: NamespaceInfo | null }>([
-      { rule: "off", info: { namespace: "ns", review_policy: "off" } as NamespaceInfo },
-      { rule: "held by no record", info: null },
-    ])("is reviewed and published by its author where the rule is $rule", async ({ info }) => {
+    it.each<{ where: string; info: NamespaceInfo | null }>([
+      { where: "the rule is off", info: { namespace: "ns", review_policy: "off" } as NamespaceInfo },
+      { where: "the namespace has no record", info: null },
+    ])("is reviewed and published by its author where $where", async ({ info }) => {
       vi.mocked(getNamespace).mockResolvedValue(info);
       render(<Skills />);
       const own = await screen.findByRole("region", { name: "Decision" });

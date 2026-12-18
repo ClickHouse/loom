@@ -163,10 +163,8 @@ export function ReviewBar({
   const [served, setServed] = useState<Served | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // The namespace's review rule, with the namespace it was read for; `ruleAsked` reads it
-  // again once the settings dialog closes.
+  // The namespace's review rule, with the namespace it was read for.
   const [ruleRead, setRuleRead] = useState<{ key: string; rule: Rule } | null>(null);
-  const [ruleAsked, setRuleAsked] = useState(0);
   const mounted = useMounted();
 
   const name = detail.name;
@@ -221,7 +219,7 @@ export function ReviewBar({
         if (live()) setRuleRead({ key: ruleKey, rule: null });
       }
     },
-    [org, namespace, fetchesRule, ruleAsked],
+    [org, namespace, fetchesRule],
   );
   const rule = ruleRead?.key === ruleKey ? ruleRead.rule : null;
 
@@ -233,7 +231,7 @@ export function ReviewBar({
   // The reason names the rule; where it is Publish's description, the rule has a line of
   // its own, and where it is a line, the settings stand beside it.
   const ruleOn = readsRule && !detail.self_publish && rule === "on";
-  const ruleLine = ruleOn && decides && waiting;
+  const ruleLine = ruleOn && waiting;
   const settings = ruleOn && (
     <Button type="secondary" htmlType="button" onClick={() => setSettingsOpen(true)}>
       Settings…
@@ -242,11 +240,13 @@ export function ReviewBar({
   // An administrator who publishes a revision they saved part of, where the rule is off.
   const ownPublish = readsRule && (!!detail.self_publish || rule === "off");
   const servedNow = served?.key === servedKey ? served : null;
+  // A draft a newer revision replaced waits for nothing, whoever saved it: that comes
+  // before who may publish it.
   const publishReason =
     notAPerson ??
+    stale ??
     contributed ??
     roleReason ??
-    stale ??
     (compares && servedNow === null ? "Still reading the published revision." : null);
   // Only the draft that waits is sent back, and a service account may send it back.
   const sendBackReason = roleReason ?? stale;
@@ -479,11 +479,9 @@ export function ReviewBar({
             open
             onOpenChange={(open) => {
               setSettingsOpen(open);
-              // A review rule changed there changes who publishes the draft.
-              if (!open) {
-                setRuleAsked((n) => n + 1);
-                onDialogClosed();
-              }
+              // A review rule changed there changes who publishes the draft. The page reads
+              // the skill again and draws a new bar, which reads the rule again.
+              if (!open) onDialogClosed();
             }}
             org={org}
             namespace={namespace}

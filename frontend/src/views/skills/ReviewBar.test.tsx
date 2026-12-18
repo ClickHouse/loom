@@ -489,14 +489,20 @@ describe("The decision bar", () => {
     expect(within(decision).queryByText(RULE_ON)).toBeNull();
   });
 
-  // Fails if a draft that is no longer the latest revision keeps a live Publish.
-  it("says why it cannot decide: a newer revision was saved", async () => {
+  // Fails if a draft that is no longer the latest revision keeps a live Publish, or if its
+  // author is told who publishes it, with no way to the revision that replaced it.
+  it.each([
+    { who: "a reviewer", whoami: undefined },
+    { who: "its author", whoami: person("bob") },
+  ])("says why $who cannot decide: a newer revision was saved", async ({ whoami }) => {
+    if (whoami) useStore.setState({ whoami });
     reads(() => MOVED);
     render(<Skills />);
     const decision = await bar();
     expect(publishButton(decision)).toBeNull();
     expect(within(decision).queryByRole("button", { name: "Send back" })).toBeNull();
     expect(within(decision).getByText(/^Revision 4 was saved after this one/)).toBeVisible();
+    expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
     await userEvent.click(within(decision).getByRole("button", { name: "Open revision 4" }));
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("revision")).toBe("4"));
     // The link is gone with the answer it was drawn from: the section's heading has the focus.
