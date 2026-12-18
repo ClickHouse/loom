@@ -6565,7 +6565,7 @@ before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-seven steps:
+     the start runs them first. N names these twenty-eight steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6586,8 +6586,10 @@ before.
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
      the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
      the namespace registry into its Postgres head and keeps the ClickHouse table as the
-     head's mirror (rule 445), `heads_copied:conflict_allowlist`, which copies the live
-     conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     head's mirror (rule 445), `head_copied:code_repos`, which copies the repository
+     registry into its Postgres head and keeps the ClickHouse table as the head's mirror
+     without the sealed fetch tokens, `heads_copied:conflict_allowlist`, which copies the
+     live conflict allowlist pairs and keeps the ClickHouse table (rule 440),
      `table_copied:revoked_tokens`, which copies every unexpired revocation,
      `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
      owed revocations and drops ClickHouse's partition of refresh grants,
