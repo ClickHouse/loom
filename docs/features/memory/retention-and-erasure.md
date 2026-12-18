@@ -1047,9 +1047,11 @@ No call can name a namespace whose name is longer than 128 characters in `namesp
 auth off, and from an org admin, unless an org-wide read hides the namespace from that
 admin (a restricted namespace it holds no grant and claim for, a repository its reach
 does not cover), which answers 404; an admin of that namespace alone is refused.
-`erasure.status` answers that erasure with auth off, to a platform admin, and to an org
-admin from whom an org-wide read does not hide the namespace; every other caller is
-answered as for an unknown id. `erasure.list` lists it, with its name, with auth off, and
+`erasure.status` answers a namespace or session erasure of it with auth off, to a platform
+admin, and to an org admin from whom an org-wide read does not hide the namespace; every
+other caller is answered as for an unknown id. An erasure of a namespace list that names
+it is answered to those callers and to a token whose namespaces claim is `*` from whom an
+org-wide read hides no namespace of the list. `erasure.list` lists it, with its name, with auth off, and
 to an org admin, a platform admin or a token whose namespaces claim is `*` from whom an
 org-wide read does not hide the namespace. `erasure.export` of such a namespace is
 refused to every token and served with auth off.

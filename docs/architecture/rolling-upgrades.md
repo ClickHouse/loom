@@ -9251,10 +9251,12 @@ before.
      refuses the same install as `invalid_arguments`, where N-1 installs it. A token
      whose saved default namespace an N-1 server
      stored past the bound is refused that name by N's gate, so N's default pick takes
-     the caller's next candidate where N-1 picks the saved name. `erasure.status` of an
-     erasure of a longer namespace answers on N with auth off, to a platform admin, and
-     to an org admin from whom an org-wide read does not hide the namespace, and
-     `erasure.export` of such a namespace answers on N only with auth off; N-1 answers
+     the caller's next candidate where N-1 picks the saved name. `erasure.status` of a
+     namespace or session erasure of a longer namespace answers on N with auth off, to a
+     platform admin, and to an org admin from whom an org-wide read does not hide the
+     namespace, and of a namespace-list erasure that names one to those and to a token
+     whose namespaces claim is `*`; `erasure.export` of such a namespace answers on N only
+     with auth off; N-1 answers
      each as it answers any namespace's. Nothing is migrated or deleted. Rows under a
      longer namespace stay until an erasure names it in `scope_value`: N takes that
      request with auth off, from a platform admin, and from an org admin from whom an
