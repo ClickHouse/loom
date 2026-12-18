@@ -668,7 +668,7 @@ async def _embed_turn(
         with traced(
             "embed.compute.conversation", model=embedder.model_name, excerpt_len=len(excerpt)
         ):
-            vector = await document_vector(embedder, excerpt)
+            vector = await document_vector(embedder, excerpt, path="conversation")
         return EmbeddedTurn(excerpt, vector, embedder.dim, embedder.model_name, "")
     except Exception as e:  # noqa: BLE001 — a failed embed is returned to the caller, not raised
         log.warning(

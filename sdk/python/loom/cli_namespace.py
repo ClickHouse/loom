@@ -161,9 +161,10 @@ file hook offers a collection's or personal namespace's documents that cover the
 being edited. A grant alone does not take a namespace up.
 
 A scoped or delegated token can hold less than your grant: its role is printed beside
-the grant's, as `admin (token: writer)`. A join request that is not approved yet gives
-no access: its role cell reads `<role> requested, waiting`. A request for a higher role
-on a namespace you already reach reads `<role> (<higher role> requested, waiting)`.
+the grant's, as `admin (token: writer)`, or `admin (token: none)` where it holds no role
+there. A join request that is not approved yet gives no access: its role cell reads
+`<role> requested, waiting`. A request for a higher role on a namespace you already
+reach reads `<role> (<higher role> requested, waiting)`.
 Where the server names the admins who can approve, a line under the table lists them. A
 namespace your token names with no grant behind it reads `<role> (token)`, the role the
 token holds there, or `token` when the server names no role.
@@ -535,11 +536,13 @@ def _in_sessions(row: Mapping[str, Any]) -> str:
     return _SAYS[state] if isinstance(state, bool) else "-"
 
 
-def _role(row: Mapping[str, Any]) -> str:
+def _role(row: Mapping[str, Any], own_roles: bool = False) -> str:
     """The role cell. A `pending` row is a join request with no access yet, whose role
     is the one asked for; an active row may wait for a higher one. A `jwt` row is a
     namespace the token names with no grant behind it: the role the token holds there.
-    On a grant row, a lower role a scoped or delegated token holds is printed beside it."""
+    On a grant row, a lower role a scoped or delegated token holds is printed beside it,
+    and `none` where list_mine answered that token's own role there (`own_roles`) and it
+    holds none."""
     role = _line(row.get("role") or "-")
     held = row.get("token_role")
     if role == "jwt":
@@ -548,23 +551,31 @@ def _role(row: Mapping[str, Any]) -> str:
         return f"{role} requested, waiting"
     if held and held != row.get("role"):
         role = f"{role} (token: {_line(held)})"
+    elif own_roles and not held:
+        role = f"{role} (token: none)"
     if asked := row.get("pending_role"):
         return f"{role} ({_line(asked)} requested, waiting)"
     return role
 
 
-def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
+def render(org: str, rows: list[Any], session: Sequence[str], own_roles: bool = False) -> str:
     """The table, then who can approve each waiting request, then the command that takes
     up the first namespace that reads `no` and whose taking up is the caller's own act,
     then who takes up an inherited one. `session` is the `--org`, `--server` and
-    `--profile` this command was given."""
+    `--profile` this command was given; `own_roles`, whether the rows answer the token's
+    own role on each active row (`_own_roles`)."""
     served = [r for r in rows if isinstance(r, Mapping)]
     if not served:
         return f"You reach no namespace in {_line(org)}."
     lines = _table(
         _HEADER,
         [
-            (_line(r.get("namespace")), _role(r), _line(r.get("kind") or "-"), _in_sessions(r))
+            (
+                _line(r.get("namespace")),
+                _role(r, own_roles),
+                _line(r.get("kind") or "-"),
+                _in_sessions(r),
+            )
             for r in served
         ],
     )
@@ -608,12 +619,24 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     org, answer, claims = asyncio.run(_mine(args, base_url))
     rows = _served_rows(answer)
     # `--json` prints the rows alone, so the answer's notes are printed with it too.
-    _say(_json(rows) if args.json else render(org, rows, session), answer)
+    _say(
+        _json(rows) if args.json else render(org, rows, session, _own_roles(claims, answer)), answer
+    )
     # A flat `*` claim reaches every namespace of the org (`context.flat_star_claim`): a
     # scoped token's role map, or a delegated token's creator's grants, list_mine lists.
     if claims is not None and "*" in claims.namespaces and not (claims.ns_roles or claims.creator):
         print(_star_note(claims, org, session), file=sys.stderr)
     return 0
+
+
+def _own_roles(claims: TokenClaims | None, answer: Mapping[str, Any]) -> bool:
+    """Whether the answer names the token's own role on every active row: a token scoped
+    per namespace or delegated, which list_mine asks about there, and an answer that says
+    it read those roles (`token_roles_read`, which an older server does not send)."""
+    return (
+        bool(claims and (claims.ns_roles or claims.creator))
+        and answer.get("token_roles_read") is True
+    )
 
 
 def _star_note(claims: TokenClaims, org: str, session: Sequence[str]) -> str:

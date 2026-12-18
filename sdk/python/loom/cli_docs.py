@@ -849,7 +849,9 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
         if isinstance(named, Mapping):
             where = ".".join(str(part) for part in named.get("loc") or [])
             message = named.get("msg") or ""
-            lines.append(CLI_TEXT["cli.refused_field"].format(where=where, message=message))
+            # A refusal of the whole call names no field: its sentence alone.
+            field = CLI_TEXT["cli.refused_field"].format(where=where, message=message)
+            lines.append(field if where else f"  {message}")
     more = detail.get("errors_more")
     if isinstance(more, int) and not isinstance(more, bool) and more >= 1:
         lines.append(CLI_TEXT["cli.refused_more"].format(n=more))

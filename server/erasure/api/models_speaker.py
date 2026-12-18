@@ -89,7 +89,9 @@ class ErasureSpeakerPreviewInput(BaseModel):
     """Preview one person's words in the meetings and chats of one or more namespaces:
     the documents and turns that match, what could not be checked, names the person may
     appear under, titles that name them, documents on legal hold, and the decisions that
-    quote or name them. Writes nothing but an audit row with hashed identifiers."""
+    quote or name them. Writes nothing but an audit row with hashed identifiers. A later
+    minor release stops serving it over MCP: a person previews on the dashboard's Erasures
+    tab or with `loom erasure speaker preview`."""
 
     org: str
     namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(

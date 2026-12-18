@@ -15,6 +15,7 @@ import {
   hasAdminClaim,
   hasOrgAdminClaim,
   isNamespaceAdmin,
+  rolePerRow,
   wieldedRoles,
 } from "./role";
 import { loadingLine, rolesUnseen, unreadLine } from "./callReason";
@@ -36,12 +37,16 @@ export function hasWriterClaim(whoami: WhoAmI | null): boolean {
 
 /** The caller administers a namespace whose own grant list (`grants.list`) the screen read,
  *  rather than `namespace.list_mine`: an admin claim that reaches every namespace, or an
- *  active admin grant row. That list does not carry a scoped or delegated token's own role. */
+ *  active admin grant row. That list does not carry a scoped or delegated token's own role,
+ *  which the gate checks: for such a token (`rolePerRow`) only `held`, its role there from
+ *  list_mine (`roleOnNamespace`), counts. */
 export function holdsAdminGrant(
   whoami: WhoAmI | null,
   grant: { role: string; status?: "active" | "pending" } | undefined,
+  held: NamespaceRole | null,
 ): boolean {
   if (adminEverywhere(whoami)) return true;
+  if (whoami && rolePerRow(whoami)) return held === "admin";
   return grant?.role === "admin" && grant.status !== "pending";
 }
 

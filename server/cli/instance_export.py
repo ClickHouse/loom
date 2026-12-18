@@ -647,12 +647,16 @@ _LEFT_BEHIND = (
 )
 
 # The kinds of `_LEFT_BEHIND` whose live rows are Postgres's under the Postgres authority,
-# each with its Postgres table, which holds no tombstone.
+# each with its Postgres table.
 _PG_LEFT_BEHIND = {
     "working_memory": "loom.working_memory",
     "tasks": "loom.tasks",
     "conflict_allowlist": "loom.conflict_allowlist",
+    "shared": "loom.shared_current",
 }
+# The live rows of a `_PG_LEFT_BEHIND` table that holds others: a demote leaves the key's
+# head as a tombstone.
+_PG_LIVE = {"loom.shared_current": "row IS NOT NULL AND row->>'tombstoned_at' IS NULL"}
 
 
 async def _left_behind(
@@ -721,12 +725,14 @@ def _left_behind_legs(scope: str, *, heads: bool) -> list[tuple[str, str, str]]:
 
 
 async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
-    """The rows of the Postgres `table` per (org, namespace) of `orgs`, of the
+    """The live rows of the Postgres `table` per (org, namespace) of `orgs`, of the
     `org/namespace` pairs `keys` only when given."""
     from server.core import pg
 
     args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
     where = "org = ANY($1::text[])"
+    if table in _PG_LIVE:
+        where += f" AND {_PG_LIVE[table]}"
     if keys is not None:
         args.append([k for k in keys if not pg.unstorable(k)])
         where += " AND org || '/' || namespace = ANY($2::text[])"

@@ -30059,6 +30059,7 @@ class NamespaceListMineBody(TypedDict, total=False):
 
 class NamespaceListMineOutput(TypedDict, total=False):
     rows: Required[list["MineEntry"]]
+    token_roles_read: NotRequired[bool]
 
 
 class MineEntry(TypedDict, total=False):

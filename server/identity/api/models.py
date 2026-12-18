@@ -692,6 +692,11 @@ class NamespaceListMineOutput(BaseModel):
     # The caller's grant rows (newest first), then namespaces named only by the token
     # (role `jwt`), then those a client token reads through its creator.
     rows: list[_MineEntry]
+    # True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and
+    # every row but a pending one of a token scoped per namespace or delegated): a null
+    # there is no role. False with auth off and when the roles could not be read (`degraded`
+    # names `token_roles_unread`).
+    token_roles_read: bool = False
 
 
 class NamespaceMarkSeenInput(BaseModel):

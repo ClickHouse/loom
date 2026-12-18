@@ -924,16 +924,17 @@ younger; the lanes embed nothing. The send admits a document only while the head
 under its lock has the document's content and status; one it refuses stays owed, and its
 claim is held back, due again in 0.2 s.
 
-A fenced send treats any error after it passed its refusal fences (a timeout, a late start,
-a ClickHouse refusal, even a refusal known to precede the send) as one that may have started
-the insert, so it leaves its fences to expire, about 142 s at the defaults, and logs the
-error that left it uncertain. A write that meets a stripe left to expire takes another
-stripe of that scope. A deletion of that scope that meets one waits for it as for a write in
-flight until the stripe has gone unrenewed past its holder's block deadline, about a minute
-at the defaults. From then the deletion releases what it holds, so writes are not held back
-meanwhile; when the stripe expires within its wait it waits for that and takes everything
-again, and otherwise a forget answers 503 with `retry_after_s` and an erasure step fails
-without spending one of the saga's attempts.
+With ClickHouse alone, a fenced send treats any error after it passed its refusal fences (a
+timeout, a late start, a ClickHouse refusal, even a refusal known to precede the send) as
+one that may have started the insert, so it leaves its fences to expire, about 142 s at the
+defaults, and logs the error that left it uncertain. A write that meets a stripe left to
+expire takes another stripe of that scope. A deletion of that scope that meets one waits for
+it as for a write in flight until the stripe has gone unrenewed past its holder's block
+deadline, about a minute at the defaults. From then the deletion releases what it holds, so
+writes are not held back meanwhile; when the stripe expires within its wait it waits for
+that and takes everything again, and otherwise a forget answers 503 with `retry_after_s` and
+an erasure step fails without spending one of the saga's attempts. Under Postgres no send
+takes these fences ([content deliveries](#content-deliveries)).
 
 A publication lane's send takes no fence. Its memory rows, search documents and old
 vectors' retirement are a delivery's sends (`refusals.publication(delivered=True)`): each
@@ -962,17 +963,17 @@ The server logs one warning for each memory write or deletion that these fences 
 write and the same with `side=delete passes=<n> slept_s=<s> restarts=<cause>:<id>,…` for a
 deletion, and one for each deletion that released what it held and took it again,
 `lease_writes: deletion waited again: passes=<n> slept_s=<s> waited_s=<s>
-restarts=<cause>:<id>,…`. An erasure whose drain failed logs
-`erasure <id> failed at step memory.refusals (transient, will retry, attempt not
-counted)`, or `attempt counted`, followed by the fence's kind and id and, for a fence left
-to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
-`<8 hex>/gate` for its gate. The 8 hex characters start the SHA-256 of the scope written as
-compact JSON, with non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
+restarts=<cause>:<id>,…`. With ClickHouse alone, an erasure whose drain failed logs `erasure
+<id> failed at step memory.refusals (transient, will retry, attempt not counted)`, or
+`attempt counted`, followed by the fence's kind and id and, for a fence left to expire,
+`frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and `<8 hex>/gate` for its
+gate. The 8 hex characters start the SHA-256 of the scope written as compact JSON, with
+non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
 `["namespace","<org>","<namespace>"]` or `["user_id","<org>","<user id>"]`. For example,
-`printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of
-organization `acme`'s user `'-'` scope. A `side=publish` line always reads
-`kind=admission_deadline`: the write waited the whole write limit, 60 s at the defaults,
-and sent nothing. What the rest of a line tells:
+`printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of organization
+`acme`'s user `'-'` scope. A `side=publish` line always reads `kind=admission_deadline`: the
+write waited the whole write limit, 60 s at the defaults, and sent nothing. What the rest of
+a line tells:
 
 - A `/gate` id on `side=publish` is a write that a deletion of that scope held back for
   the whole wait. Resending it once the deletion ends is safe.
@@ -1148,8 +1149,12 @@ it would show only after the insert ended, too late to bound an insert a rolled-
 transaction left running. The decision purge reads its namespace's rows after its Postgres
 deletes commit and waits for them within half its fence's time left; while one is left, the
 group stays unconfirmed for the next call
-([decision lineage](decision-lineage.md#purge)). The extraction queue's payloads keep
-their fence: the first capture still reads that table after its drain.
+([decision lineage](decision-lineage.md#purge)). No other send takes a fence under this
+authority either: a delivery's send runs under its delivery lease
+([publication](#publication)), a digest under its delivery rows, a shared promotion or
+retirement under its head's held job, and a deferred extraction request is a job committed
+under the refusal locks. So `memory.refusals` runs no drain ([erasure](#erasure)), and
+`refusals.fence_slots` raises if a send would take a stripe.
 
 ### Audit
 
@@ -2041,8 +2046,8 @@ user erasure every one of the org's), and waits, alongside the publishers, until
 gone or past its lease and the insert bound. Between the wait and those steps,
 `memory.refusals.delivered` records refusals from the scope's memory rows, search
 documents, session digests, evidence and chunks in ClickHouse, the one capture of those
-five tables: `memory.refusals` reads none of them under this authority, since no delivery's
-send, digest's send or content send takes a fence for its drain to wait out. A replay after
+five tables: `memory.refusals` reads none of them under this authority, and runs no drain,
+as no send takes any fence there ([content deliveries](#content-deliveries)). A replay after
 a restore does not run it; a resumed saga that runs `pg_memory.delete` again runs it again
 too, and an erasure requeued after a Postgres restore runs both captures again, which
 record only what ClickHouse still holds. So each capture page's refusal rows also go to

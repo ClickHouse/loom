@@ -415,7 +415,7 @@ async def _page_vectors(
         keyed = [i for i, (_e, _t, key) in enumerate(part) if key]
         try:
             got = await document_vectors(
-                embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed]
+                embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed], path="memory"
             )
         except Exception as e:  # only a refused text is split out; anything else fails the call
             if not (why := _refused_text(e)):
@@ -424,7 +424,7 @@ async def _page_vectors(
             if not probed and not isinstance(e, EmbedderInputTooLarge):
                 probed = True
                 word = "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
-                await document_vectors(embedder, [word])
+                await document_vectors(embedder, [word], path="memory")
             if len(part) == 1:
                 out.append(None)
                 return

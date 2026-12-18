@@ -380,9 +380,11 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 - A successful response carries `ignored_args` (the top-level keys the op did
   not apply) and, when one is a near miss for a real field, `did_you_mean`
-  (`{"namepsace": "namespace"}`). The identity keys (`org`, `namespace`,
-  `agent`, `user_id`, `session_id`, `run_id`), `consumer`, `traffic_class`,
-  `explain` and the idempotency keys are never reported.
+  (`{"namepsace": "namespace"}`). A `422 VALIDATION_FAILED` carries the same two
+  fields in `detail`, and its message names each guess: `memory.get` with `key`
+  is told `did you mean 'memory_key' for 'key'?`. The identity keys (`org`,
+  `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
+  `traffic_class`, `explain` and the idempotency keys are never reported.
 - An op that **changes state** (role `writer` or higher, or a viewer op that
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the

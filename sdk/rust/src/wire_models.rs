@@ -78255,6 +78255,8 @@ pub struct MineEntry {
 #[non_exhaustive]
 pub struct NamespaceListMineOutput {
     pub rows: Vec<MineEntry>,
+    #[serde(default = "default_namespace_list_mine_output_token_roles_read")]
+    pub token_roles_read: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114418,6 +114420,9 @@ fn default_mine_entry_open_document_drafts() -> Option<Integer> {
 }
 fn default_mine_entry_open_marks() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_list_mine_output_token_roles_read() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_ontology_entry_cardinality() -> String {
     serde_json::from_str("\"\"").expect("schema default")

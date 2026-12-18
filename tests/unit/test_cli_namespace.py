@@ -188,17 +188,18 @@ def _row(namespace: str, in_sessions: bool | None, **more: Any) -> dict[str, Any
 
 
 class _Wire:
-    """A server that answers every `namespace.list_mine` with `rows` and keeps the bodies
-    it was sent."""
+    """A server that answers every `namespace.list_mine` with `rows` and the fields in
+    `more`, and keeps the bodies it was sent."""
 
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
+    def __init__(self, rows: list[dict[str, Any]], **more: Any) -> None:
         self.rows = rows
+        self.more = more
         self.bodies: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path == "/v1/namespace.list_mine"
         self.bodies.append(json.loads(request.content))
-        return httpx.Response(200, json={"rows": self.rows})
+        return httpx.Response(200, json={"rows": self.rows, **self.more})
 
 
 class _Server:
@@ -608,6 +609,49 @@ def test_a_delegated_or_scoped_star_token_is_told_nothing(
     star = {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"]}
     monkeypatch.setenv("LOOM_API_KEY", _token(**star, **claims))
     assert _list(capsys)[2] == ""
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [{"creator": "ada@acme.test"}, {"ns_roles": {"personal-ada": "writer"}}],
+    ids=["delegated", "scoped"],
+)
+def test_a_grant_row_where_a_scoped_or_delegated_token_holds_no_role_says_none(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    claims: dict[str, Any],
+) -> None:
+    """Fails when a grant the token cannot use reads as held: list_mine answers a scoped
+    or delegated token's own role on each active row, and a null there is no role once the
+    answer says it read the roles. A flat token's null is a role nobody asked about, and
+    an answer that did not read them (an older server's, or an unread gate) says nothing."""
+    rows = [
+        _row("personal-ada", True, role="admin", token_role="writer"),
+        _row("ops", True, role="admin"),
+        _row("billing", None, role="viewer", status="pending"),
+    ]
+    wire = _wired(monkeypatch, tmp_path, _Wire(rows, token_roles_read=True))
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"], **claims))
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    role_at, kind_at = out[0].index("ROLE"), out[0].index("KIND")
+    cells = {line[:role_at].strip(): line[role_at:kind_at].strip() for line in out[1:4]}
+    assert cells == {
+        "personal-ada": "admin (token: writer)",
+        "ops": "admin (token: none)",
+        "billing": "viewer requested, waiting",
+    }
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"]))
+    assert _list(capsys)[1][2].split()[:2] == ["ops", "admin"]
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["ops"], **claims))
+    wire.rows, wire.more = [_row("ops", True, role="admin")], {}
+    assert _list(capsys)[1][1].split() == ["ops", "admin", "memory", "yes"]
+    unread = ["namespace.list_mine: token_roles_unread (registry unreadable)"]
+    wire.more = {"token_roles_read": False, "degraded": unread}
+    code, out, err = _list(capsys)
+    assert out[1].split() == ["ops", "admin", "memory", "yes"]
+    assert err == f"degraded: {unread[0]}\n"
 
 
 def _paged(
