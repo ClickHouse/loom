@@ -767,6 +767,35 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
     assert f"; {key}; it is among {named}; the Postgres authority" in text, text
 
 
+def test_an_index_text_counts_the_org_the_namespace_and_a_dataset_in_bytes() -> None:
+    """Fails when a document's, a catalog row's or a refusal's index text counts the org, the
+    namespace or a dataset id in characters: each text below is over `pg.KEY_MAX_BYTES` in
+    bytes, and at most at it with the org or the namespace counted in characters (the
+    address), the dataset id (the catalog row) or the org (the user id and the refusal)."""
+    org, namespace = "ö" * 40, "ñ" * 40
+    rows = [
+        {"source_uri": "a" * 2_420, "user_id": "x"},
+        {"source_uri": "d", "dataset_id": "é" * 1_250, "doc_version": 1, "user_id": "x"},
+        {"source_uri": "c", "user_id": "x" * 2_500},
+    ]
+    assert mover.overlong((org, namespace), rows) == [
+        f"{'a' * 100!r} (its address, 2,580 bytes of index text)",
+        "'d' (its address and dataset, 2,661 bytes of index text)",
+        "'c' (its user id, 2,580 bytes of index text)",
+    ]
+    refusal = {
+        "scope_kind": "identity",
+        "scope_value": "s" * 1_212,
+        "user_id": "u" * 1_212,
+        "kind": "text",
+        "units": 0,
+        "digest": "ab" * 32,
+    }
+    assert mover.overlong_refusals(org, [refusal]) == [
+        f"identity {'s' * 100!r} of user {'u' * 100!r} (2,580 bytes of index text)"
+    ]
+
+
 @needs_clickhouse
 @pytest.mark.asyncio
 async def test_another_error_of_a_refusal_insert_reaches_the_operator_as_itself(
