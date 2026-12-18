@@ -14184,6 +14184,8 @@ class CostSummaryRow(TypedDict, total=False):
     latency_p99_ms: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    response_tokens: NotRequired[Optional[int]]
+    response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
 
 
 class CuratorOpinionsRequestInput(TypedDict, total=False):
@@ -19280,7 +19282,7 @@ class KnowledgeLegalHoldGetInput(TypedDict, total=False):
 
 
 class HoldTargetInput(TypedDict, total=False):
-    kind: Required[Literal["source", "document"]]
+    kind: Required[Literal["source", "document", "repository"]]
     value: Required[str]
 
 
@@ -19323,7 +19325,7 @@ class Hold(TypedDict, total=False):
 
 
 class HoldTargetOut(TypedDict, total=False):
-    kind: Required[Literal["source", "document"]]
+    kind: Required[Literal["source", "document", "repository"]]
     value: Required[str]
     source_state: NotRequired[Optional[Literal["live", "retired"]]]
     title: NotRequired[Optional[str]]
@@ -19332,6 +19334,7 @@ class HoldTargetOut(TypedDict, total=False):
 class TargetCoverage(TypedDict, total=False):
     target: Required[str]
     documents: Required[int]
+    mirrored: NotRequired[bool]
 
 
 class WaitingErasure(TypedDict, total=False):
@@ -21560,6 +21563,8 @@ class WouldDelete(TypedDict, total=False):
     decisions_exact: NotRequired[bool]
     documents_on_hold: NotRequired[Optional[int]]
     unknown_time: Required[int]
+    shortened: NotRequired[int]
+    shortened_on_hold: NotRequired[Optional[int]]
     as_of: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
     preview_sha256: NotRequired[str]
@@ -25394,7 +25399,7 @@ class EvidenceDigest(TypedDict, total=False):
 
 
 class EvidenceEdge(TypedDict, total=False):
-    "One live `loom.operator_edges` row: a typed link the"
+    "One live typed link of `loom.operator_edges`, once whichever authors hold it: the"
 
     from_key: Required[str]
     to_key: Required[str]
@@ -26714,6 +26719,7 @@ class MemoryLinkOutput(TypedDict, total=False):
     kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
     status_set: NotRequired[list["StatusSet"]]
     status_deferred: NotRequired[bool]
+    other_authors: NotRequired[int]
 
 
 class KeptOldEdge(TypedDict, total=False):
@@ -28838,6 +28844,7 @@ class MemorySuggestionsOutput(TypedDict, total=False):
     total: NotRequired[int]
     next_cursor: NotRequired[str]
     hidden: NotRequired[int]
+    paused_reason: NotRequired[Optional[str]]
 
 
 class Suggestion(TypedDict, total=False):
@@ -31647,6 +31654,7 @@ class OrgListBody(TypedDict, total=False):
 class OrgListOutput(TypedDict, total=False):
     orgs: Required[list["Org"]]
     next_cursor: Required[str]
+    unregistered: NotRequired[list[str]]
 
 
 class OrgModelCallsInput(TypedDict, total=False):

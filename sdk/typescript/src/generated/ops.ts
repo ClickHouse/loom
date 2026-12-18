@@ -4456,6 +4456,8 @@ export interface CostSummaryRow {
   latency_p99_ms: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  response_tokens?: number | null;
+  response_tokens_basis?: "estimated_bytes_by_class";
 }
 
 export interface CostSummaryOutput {
@@ -8314,7 +8316,7 @@ export interface KnowledgeInspectOutput {
 }
 
 export interface HoldTargetInput {
-  kind: "source" | "document";
+  kind: "source" | "document" | "repository";
   value: string;
 }
 
@@ -8349,7 +8351,7 @@ export interface Hold {
 }
 
 export interface HoldTargetOut {
-  kind: "source" | "document";
+  kind: "source" | "document" | "repository";
   value: string;
   source_state?: "live" | "retired" | null;
   title?: string | null;
@@ -8358,6 +8360,7 @@ export interface HoldTargetOut {
 export interface TargetCoverage {
   target: string;
   documents: number;
+  mirrored?: boolean;
 }
 
 export interface WaitingErasure {
@@ -9818,7 +9821,7 @@ export interface KnowledgeSourceInspectOutput {
   effective_retention?: EffectiveRetention | null;
   /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
   retention_unknown_time?: number;
-  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass */
   retention_pending?: number;
   /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
   pending_changes?: PendingChange[];
@@ -9895,7 +9898,7 @@ export interface KnowledgeSourceEntry {
   effective_retention?: EffectiveRetention | null;
   /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
   retention_unknown_time?: number;
-  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass */
   retention_pending?: number;
   /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
   pending_changes?: PendingChange[];
@@ -10110,7 +10113,7 @@ export interface KnowledgeSourceSetRetentionInput {
   cancel_pending?: string;
   /** Answer would_delete and a preview_sha256, and write nothing. */
   dry_run?: boolean;
-  /** The source's name; needed when the change deletes at least one document. */
+  /** The source's name; needed when the change deletes at least one document or older messages of a chat thread. */
   confirm?: string;
   /** The hash of an unexpired dry run of the same values. */
   preview_sha256?: string;
@@ -10137,6 +10140,10 @@ export interface WouldDelete {
   documents_on_hold?: number | null;
   /** Documents in scope with no item time, which retention never deletes. */
   unknown_time: number;
+  /** Chat threads kept with their newer messages that lose those past retention when the change applies, every earlier version included; held threads are counted in  */
+  shortened?: number;
+  /** Chat threads under a legal hold that lose their messages past retention when the hold is released; namespace admins only. */
+  shortened_on_hold?: number | null;
   /** The moment the counts describe, UTC. */
   as_of: string; // date-time
   /** When the preview's hash stops confirming the change, UTC. */
@@ -14033,6 +14040,7 @@ export interface MemoryLinkOutput {
   kept_old_edge?: KeptOldEdge | null;
   status_set?: StatusSet[];
   status_deferred?: boolean;
+  other_authors?: number;
 }
 
 export interface MemoryListInput {
@@ -15410,6 +15418,7 @@ export interface MemorySuggestionsOutput {
   total?: number;
   next_cursor?: string;
   hidden?: number;
+  paused_reason?: string | null;
 }
 
 export interface MemorySweepExpiredInput {
@@ -17453,6 +17462,8 @@ export interface OrgListOutput {
   orgs: Org[];
   /** Pass as `cursor` for the next page; empty at the end. */
   next_cursor: string;
+  /** With no router: orgs that hold namespaces and have no directory row, since such an org serves as its tokens' claim. On the first page with no filter, in name or */
+  unregistered?: string[];
 }
 
 export interface OrgModelCallsInput {

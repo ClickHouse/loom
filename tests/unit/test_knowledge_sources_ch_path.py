@@ -121,6 +121,7 @@ CALLS: dict[str, Call] = {
     "mirrors_of": lambda ch: mirrors.mirrors_of(ORG, [NS], ch=ch),
     "mirrors_of_live": lambda ch: mirrors.mirrors_of(ORG, [NS], live_only=True, ch=ch),
     "mirrors_any_live": lambda ch: mirrors.any_live(ch=ch),
+    "mirror_owners": lambda ch: mirrors.owners_of([(ORG, "acl-1")], ch=ch),
     "forget_mirrors": lambda ch: mirrors.forget_mirrors(ORG, {"acl-1": NS}, ch=ch),
     "add_mirror": lambda ch: mirrors.add_mirror(ORG, NS, "acl-1", ch=ch),
     "active_sources": lambda ch: source_access.active_sources(ORG, [NS], ch=ch),

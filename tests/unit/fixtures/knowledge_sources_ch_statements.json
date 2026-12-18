@@ -648,6 +648,21 @@
    {}
   ]
  ],
+ "mirror_owners": [
+  [
+   "query_all",
+   "SELECT org, mirror, namespace FROM loom.knowledge_mirrors FINAL WHERE (org, mirror) IN {keys:Array(Tuple(String, String))}",
+   "",
+   {
+    "keys": [
+     [
+      "acme",
+      "acl-1"
+     ]
+    ]
+   }
+  ]
+ ],
  "forget_mirrors": [
   [
    "insert",

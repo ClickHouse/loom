@@ -31,17 +31,10 @@ import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { SqlAccessDialog } from "../flows/SqlAccessLine";
 import { GuideDialog } from "../flows/GuideDialog";
-import {
-  COLLECTION_PREFIX,
-  NAMESPACE_NAME,
-  claimStanding,
-  isCollectionName,
-  isPersonalCollection,
-  withdrawWords,
-} from "../lib/namespace";
+import { COLLECTION_PREFIX, NAMESPACE_NAME, isCollectionName, isPersonalCollection } from "../lib/namespace";
 import { RANK } from "../lib/canCall";
 import { roleOnNamespace } from "../lib/namespaceRole";
-import { AUTO_REGISTER_TAG, canEditGuide, ownerSetupLine } from "../lib/namespaceUpdate";
+import { AUTO_REGISTER_TAG, canEditGuide, claimStanding, ownerSetupLine, withdrawWords } from "../lib/namespaceUpdate";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
 import { InvitationCard } from "./InvitationCard";

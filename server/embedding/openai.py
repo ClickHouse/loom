@@ -148,7 +148,7 @@ class OpenAIEmbedder:
             return await self._embed_one_raw_inner(text, who)
 
     async def _embed_one_raw_inner(self, text: str, who: customer.Customer) -> list[float]:
-        async for attempt in retrying():
+        async for attempt in retrying("openai"):
             with attempt:
                 data = await self._post(self._payload(text), who)
                 self._last_billed_tokens = _report_billed(self.model_name, data)
@@ -198,7 +198,7 @@ class OpenAIEmbedder:
             sent = [t for _, t in batch]
             try:
                 with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):
-                    async for attempt in retrying():
+                    async for attempt in retrying("openai"):
                         with attempt:
                             data = await self._post(self._payload(sent), who)
                     billed += _report_billed(self.model_name, data)

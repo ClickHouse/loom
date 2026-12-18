@@ -350,6 +350,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_mirrors", (("namespace", "text"), ("mirror", "text"))),
     Batch("loom.knowledge_source_retirements", (("namespace", "text"), ("source_id", "text"))),
     Batch("loom.knowledge_source_exclusions", (("namespace", "text"), ("name", "text"))),
+    Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
+    # The record schemas, with no ClickHouse mirror.
+    Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -471,19 +474,26 @@ def bucket_prefix(org: str) -> str:
 
 def _owned(org: str) -> Any:
     def owned(key: str) -> bool:
-        scope = object_store.scope_of(key)
+        scope = object_store.scope_of(key) or object_store.offload_scope_of(key)
         return scope is not None and scope[0] == org
 
     return owned
 
 
+def _prefixes(org: str) -> list[str]:
+    """The prefixes `org`'s objects sit under: its originals', and under the Postgres
+    authority its context offloads' (`object_store.offload_prefix`)."""
+    if pg.enabled():
+        return [bucket_prefix(org), object_store.offload_prefix(org)]
+    return [bucket_prefix(org)]
+
+
 async def delete_objects(org: str) -> None:
-    """Every original of `org` in the document bucket and, under the Postgres authority,
-    every part of its compiler-tier uploads there; none with no bucket."""
+    """The originals of `org` in the document bucket and, under the Postgres authority, its
+    context offloads there (`_prefixes`) and every part of its compiler-tier uploads; none
+    with no bucket."""
     if settings.document_s3_bucket:
-        await object_store.delete_under(
-            settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
-        )
+        await object_store.delete_under(settings.document_s3_bucket, _prefixes(org), _owned(org))
     if bucket := object_store.scip_bucket():
         await object_store.delete_under(
             bucket,
@@ -492,13 +502,18 @@ async def delete_objects(org: str) -> None:
         )
 
 
-async def object_residue(org: str) -> int:
-    """The originals of `org` on the first listing page under its prefix."""
+async def object_residue(org: str) -> dict[str, int]:
+    """The objects of `org` on the first listing page under each of its prefixes, by
+    prefix; a prefix with none is left out."""
     bucket = settings.document_s3_bucket
     if not bucket:
-        return 0
-    page = await object_store.list_page(bucket, bucket_prefix(org))
-    return sum(1 for o in page.objects if _owned(org)(o.key))
+        return {}
+    left = {}
+    for prefix in _prefixes(org):
+        page = await object_store.list_page(bucket, prefix)
+        if n := sum(1 for o in page.objects if _owned(org)(o.key)):
+            left[prefix] = n
+    return left
 
 
 async def part_residue(org: str) -> int:

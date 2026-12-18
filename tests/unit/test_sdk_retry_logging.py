@@ -259,6 +259,32 @@ async def test_a_configuration_error_is_not_retried(sleeps: list[float], code: s
     await t.close()
 
 
+async def test_a_provider_past_the_retry_share_is_not_resent(sleeps: list[float]) -> None:
+    """A resend adds to the load the server's retry share sheds: the caller gets the
+    error, retryable after its wait, and decides."""
+    calls = 0
+    detail = {
+        "code": "RETRY_BUDGET_EXHAUSTED",
+        "message": "x",
+        "category": "dependency",
+        "retryable": True,
+        "retry_after_s": 57,
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503, json={"detail": detail}, headers={"Retry-After": "57"})
+
+    t = Transport("http://x")
+    _mock(t, handler)
+    with pytest.raises(BackendUnavailable) as raised:
+        await t.post("/v1/memory.set", {})  # idempotent, yet not resent
+    assert calls == 1 and sleeps == []
+    assert raised.value.retryable and raised.value.detail["retry_after_s"] == 57
+    await t.close()
+
+
 async def test_timeouts_retry_only_for_ops_the_server_dedups_unless_told(
     sleeps: list[float],
 ) -> None:

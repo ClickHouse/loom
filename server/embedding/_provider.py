@@ -42,14 +42,11 @@ def vector(values: Iterable[Any], width: int | None) -> list[float]:
     return vec
 
 
-def retrying() -> AsyncRetrying:
-    """`embedding_retry_attempts` attempts, backoff capped at `embedding_retry_max_wait_s`."""
+def retrying(upstream: str) -> AsyncRetrying:
+    """Retries of one call to `upstream` within `embedding_retry_total_s`."""
     from server.settings import settings
 
-    return _retry.retrying(
-        attempts=settings.embedding_retry_attempts,
-        max_wait_s=settings.embedding_retry_max_wait_s,
-    )
+    return _retry.retrying(total_s=settings.embedding_retry_total_s, upstream=upstream)
 
 
 class _TokenEncoder(Protocol):

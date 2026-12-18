@@ -84,8 +84,8 @@ that user id. A row is filed under the `user_id` its capture named, as an eviden
 under its author: a capture that named no user (`-`) is reached by the erasure of its
 namespace.
 
-A link or kind suggestion (`loom.memory_suggestions`) is a model's proposal about a row a
-coding capture wrote: that it is a requirement, hypothesis, experiment or decision, or that
+A [link or kind suggestion](link-suggestions.md) (`loom.memory_suggestions`) is a model's
+proposal about a row a coding capture wrote: that it is a requirement, hypothesis, experiment or decision, or that
 it links to another row. It holds the model's reason and a quote, and once decided the
 decider and their note. A pending suggestion expires 14 days after it was made and is
 stored 7 days past that; a decided one is stored 30 days past its decision, which blanks
@@ -1355,8 +1355,14 @@ leaves no removal row; Source details lists it under **Excluded** with its title
 ## Legal holds
 
 A legal hold keeps a namespace's documents from being deleted or moved while a matter is
-open. It names a source, whose documents it covers by their `source:<name>` tag, or single
-documents by address. A document target, an `if_removed` one and a removed one may also be
+open. It names a source, whose documents it covers by their `source:<name>` tag, a
+repository's document set, or single documents by address. A source synced into the
+namespace's mirror is held there too: the hold keeps its copies in the mirror, and its
+coverage answers `mirrored: true` on that target, since nobody's read counts them. A
+`repository` target names a repository by its `repo:<id>` tag, its id or its git remote,
+and covers every document the code ingest pass keeps for it in the namespace
+(`repo-doc:<id>:<path>`); `place` refuses one with no document there as
+`unknown_repository`. A document target, an `if_removed` one and a removed one may also be
 a Google Drive or Slack link to a stored document: the hold stores and answers the
 document's address, and a link that names no live document, nor one deleted within the
 89-day restore window, is refused as `unknown_document`. While a hold covers a document, `knowledge.delete`,
@@ -1372,7 +1378,10 @@ A namespace admin places a hold once every server runs a release whose deletions
 erasures all skip held documents. Until then `place` answers 503 `OVERLOADED`,
 `detail.reason` `holds_not_ready`, and `knowledge.legal_hold.list` reads `placement`
 `rolling_out`; a server of a release that cannot place holds answers 409
-`PRECONDITION_FAILED`, `detail.reason` `holds_not_in_release`, and `not_in_release`.
+`PRECONDITION_FAILED`, `detail.reason` `holds_not_in_release`, and `not_in_release`. A
+hold on a mirrored source or a repository waits until every server keeps those too: until
+then `place`, and `update` adding one, answer 503 `OVERLOADED`, `detail.reason`
+`rollout_incomplete`, and a dry run answers at once.
 
 | Op                             | Does                                                                                                                                                                               |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1398,8 +1407,9 @@ numbers restart in each namespace, so a hold is addressed by its namespace and i
 | Dashboard  | Admin, Holds and erasures, Legal holds                                              | the hold's panel, **Release…**                     |
 
 **What waits on a hold.** A background deletion that meets a held document (a sync's
-retirement of a document gone from its store, a removed source's documents, an assigned
-source's retired copies, a privacy purge) leaves it live and waits on the hold. A hold's
+retirement of a document gone from its store, in the namespace or its mirror, a removed
+source's documents, an assigned source's retired copies, a repository document whose file
+left the tree, a privacy purge) leaves it live and waits on the hold. A hold's
 `deferred_deletions` counts what waits by cause, and a source's counts those of its
 documents; `get` with `waiting_only` lists the documents, each with its `deferred_cause`
 and `also_held_by`, the other holds that keep it. The retired-version purge, the

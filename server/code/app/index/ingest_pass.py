@@ -99,6 +99,7 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
         "files_indexed": result.files_indexed,
         "files_errored": result.files_errored,
         "files_excluded": result.files_excluded,
+        "repo_documents_deferred": result.repo_documents_deferred,
         "chunks_new": result.chunks_new,
         "embedded": result.embedded,
         "packs_built": result.packs_built,

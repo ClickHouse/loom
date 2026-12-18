@@ -1015,12 +1015,17 @@ describe("a link's namespace", () => {
   });
 
   it("denies the link of an org admin token of org `*`, which the server says reads nothing past its claim", async () => {
+    localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: "*", namespaces: [NS], roles: ["ORG_ADMIN"] }));
     window.history.replaceState(null, "", "/memories?namespace=team-x");
     serve(MINE, ["ORG_ADMIN"], { "team-x": { found: true, active: true, kind: "memory" } }, [NS], {
       whoami: { org: "*", reads_org: false },
     });
     render(<App />);
-    await until(() => screen.queryByRole("heading", { level: 1, name: /team-x$/ }) !== null);
+    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to team-x" }) !== null);
+    // The page is on the token's own space `*`: it names the org as the next step.
+    expect(
+      screen.getByRole("heading", { level: 2, name: "This token is of org *, not of one org" }),
+    ).toBeInTheDocument();
     expect(useStore.getState().deniedNamespace).toBe("team-x");
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
     expect(calls.some((c) => c.path === "namespace.list")).toBe(false);
@@ -1065,6 +1070,29 @@ describe("a link's namespace", () => {
       "team-x",
     ]);
     expect(savedDefault()).toBe(false);
+  });
+
+  // A platform admin opens another org from Admin → Orgs, for this tab: every call the page
+  // makes names that org. The same tab mark means nothing to any other token.
+  it.each([
+    ["a platform admin works in the org it opened", ["PLATFORM_ADMIN"], "adm"],
+    ["an org admin stays in its token's org", ["ORG_ADMIN"], ORG],
+  ])("%s", async (_who, roles, org) => {
+    sessionStorage.setItem("loom_opened_org_v1", "adm");
+    window.history.replaceState(null, "", "/memories");
+    serve([], roles, {}, [NS], {
+      whoami: { reads_org: true },
+      orgList: [
+        { namespace: "adm-team", kind: "memory", owner_email: "", description: "", tags: [], visibility: "private" },
+      ],
+    });
+    render(<App />);
+    await until(() => calls.some((c) => c.path === "namespace.list"));
+    expect(useStore.getState().identity?.org).toBe(org);
+    const named = (path: string) => calls.filter((c) => c.path === path).map((c) => c.body?.org);
+    // The read that starts before whoami names the token's org; the one the page keeps, this one.
+    expect(named("namespace.list_mine").at(-1)).toBe(org);
+    expect(named("namespace.list")).toEqual([org]);
   });
 
   // A platform admin's link to a namespace it holds nothing on, which namespace.get finds.

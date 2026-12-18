@@ -2467,13 +2467,15 @@ def test_a_codex_mcp_entry_on_another_port_is_kept(
     assert "always uses" not in result.stdout
 
 
+# The model server on the host answers the container over plain HTTP with no key.
+LOCAL_ALLOWED = '{"host.docker.internal":"the model server on this machine"}'
 LOCAL_PRESET = {
     "LOOM_LLM_PROVIDER": "local",
     "LOOM_LLM_MODEL": "qwen2.5:3b",
     "LOOM_LOCAL_LLM_BASE_URL": "http://host.docker.internal:11434/v1",
+    "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED": LOCAL_ALLOWED,
     "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED": "false",
     "LOOM_LLM_REQUEST_TIMEOUT_S": "900",
-    "LOOM_LLM_RETRY_ATTEMPTS": "1",
     "LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS": "1",
     "LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS": "3600",
     "LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS": "2",
@@ -2506,21 +2508,28 @@ def test_the_local_preset_loads_with_the_verifier_resolver_and_entity_tagging_of
     monkeypatch,
 ) -> None:
     from server.settings import Settings
+    from server.settings.catalog import parse_insecure_allowed
 
     for key, value in LOCAL_PRESET.items():
         monkeypatch.setenv(key, value)
     loaded = Settings(_env_file=None)  # type: ignore[call-arg]
     assert loaded.llm_provider == "local"
     assert loaded.memory_extract_verify_models == ""
+    # Restricted content may go to the model server on the host.
+    assert parse_insecure_allowed(loaded.model_endpoint_insecure_allowed) == {
+        "host.docker.internal": "the model server on this machine"
+    }
     assert loaded.memory_conflict_resolver_enabled is False
     assert loaded.entity_extract_enabled is False
     assert loaded.assistant_answer_ceiling_usd == 0.10
     assert loaded.assistant_enabled is False
     # A call with every retry fits in the extraction queue's pass (its lease follows the
-    # pass: test_extraction_queue).
-    tries = loaded.llm_retry_attempts
-    call = loaded.llm_request_timeout_s * tries + loaded.llm_retry_max_wait_s * (tries - 1)
+    # pass: test_extraction_queue): its last retry starts within the retry budget, and the
+    # budget never cuts the attempt in flight.
+    call = loaded.llm_retry_total_s + loaded.llm_request_timeout_s
     assert loaded.extraction_queue_max_pass_seconds > call
+    # An attempt that times out outlasts the budget, so it is not tried again.
+    assert loaded.llm_request_timeout_s > loaded.llm_retry_total_s
 
 
 def test_without_a_terminal_ollama_is_not_offered(install, installer_env) -> None:
@@ -2530,6 +2539,49 @@ def test_without_a_terminal_ollama_is_not_offered(install, installer_env) -> Non
     assert run().returncode == 0
     assert _env(target)["LOOM_LLM_PROVIDER"] == "fake"
     assert "LOOM_LOCAL_LLM_BASE_URL" not in _env(target)
+    assert "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" not in _env(target)
+
+
+@pytest.mark.parametrize(
+    ("lines", "allowed"),
+    [
+        # A local preset from before the allowance gets it.
+        (["LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1"], LOCAL_ALLOWED),
+        # The operator's own allowance stays as it is, empty included.
+        (
+            [
+                "LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1",
+                'LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED={"emb.internal": "lab"}',
+            ],
+            '{"emb.internal": "lab"}',
+        ),
+        (
+            [
+                "LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1",
+                "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED=",
+            ],
+            "",
+        ),
+        # A model server elsewhere is the operator's to allow.
+        (["LOOM_LOCAL_LLM_BASE_URL=https://models.example/v1"], None),
+        (["# LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1"], None),
+    ],
+)
+def test_an_upgrade_allows_the_local_model_server_once(
+    install, lines: list[str], allowed: str | None
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    env_path = target / ".env"
+    env_path.write_text(env_path.read_text() + "\n".join(lines) + "\n")
+    for _ in range(2):  # a rerun changes nothing more
+        result = run()
+        assert result.returncode == 0, result.stderr
+        text = env_path.read_text()
+        assert _env(target).get("LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED") == allowed
+        assert text.count("\nLOOM_MODEL_ENDPOINT_INSECURE_ALLOWED=") == (allowed is not None)
+    for line in lines:  # every line the operator wrote is kept byte for byte
+        assert line in text.splitlines()
 
 
 def test_local_models_takes_only_ollama_or_off(install) -> None:
@@ -2559,6 +2611,7 @@ def test_declining_the_ollama_offer_keeps_the_fake_models(installer_env) -> None
     env = _env(Path(installer_env["LOOM_INSTALL_DIR"]))
     assert env["LOOM_LLM_PROVIDER"] == "fake"
     assert "LOOM_LOCAL_LLM_BASE_URL" not in env
+    assert "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" not in env
 
 
 def test_a_rerun_or_off_is_not_offered_ollama(install, installer_env) -> None:

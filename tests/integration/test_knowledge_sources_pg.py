@@ -162,6 +162,9 @@ async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
     await mirrors.forget_mirrors(org, {mirror: NS}, ch=ch)
     assert await mirrors.mirrors_of(org, [NS], live_only=True, ch=ch) == {}
     assert await mirrors.mirrors_of(org, [NS], ch=ch) == {mirror: NS}
+    # A mirror written deleted still names its namespace, whose holds keep its copies.
+    unknown = "acl-" + "2" * 24
+    assert await mirrors.owners_of([(org, mirror), (org, unknown)], ch=ch) == {(org, mirror): NS}
     for table in TABLES:
         assert await _ch_count(ch, table, org) == 0
 

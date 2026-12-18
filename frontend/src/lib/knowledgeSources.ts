@@ -6,7 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
-import { listTimeTitle, momentAhead, relativeTime, utcDate } from "./format";
+import { listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
@@ -170,6 +170,12 @@ export interface WouldDelete {
   decisions_exact: boolean;
   /** Counted documents under a legal hold: namespace admins only. */
   documents_on_hold?: number | null;
+  /** Chat threads kept with their newer messages that lose those past retention, every
+   *  earlier version included; held threads are counted in shortened_on_hold. */
+  shortened?: number | null;
+  /** Chat threads under a legal hold that lose them when the hold is released: namespace
+   *  admins only. */
+  shortened_on_hold?: number | null;
   unknown_time: number;
   as_of: string;
   expires_at: string;
@@ -353,6 +359,12 @@ export interface KnowledgeSource {
   /** Whether decisions are mined from the source's documents; false on a mirrored or
    *  assigned source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
+  /** How the source is read: indexed, a rolling window, a cache or live; a server without
+   *  the field sends none. */
+  mode?: string;
+  /** How far the source's import has come, in the server's words; a server without the
+   *  field sends none. */
+  progress?: { summary: string } | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */
@@ -663,6 +675,21 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
       `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
   ],
 ]);
+
+// The same rules in a list's few words: who reads the copies.
+const POLICY_SHORT = new Map<string, string>([
+  ["collection_wide", "Everyone here"],
+  ["source_permission_checked", "Per provider permissions"],
+  ["owner_only", "Its owner"],
+  ["current_team_access", "Its owner and linked members"],
+  ["unavailable", "Nobody for now"],
+]);
+
+/** Who reads a source's copies, in a list column's few words; "—" where the server states
+ *  no rule, or one this dashboard does not know. */
+export function readerPolicyShort(rule: AccessRule | null | undefined): string {
+  return POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+}
 
 const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
@@ -1271,6 +1298,21 @@ export function previewSentences(
       `${plural(held, noun)} ${held === 1 ? "is" : "are"} on legal hold and will be deleted when the hold is released.`,
     );
   }
+  const shortened = w.shortened ?? 0;
+  if (shortened > 0) {
+    const one = shortened === 1;
+    // The line of deleted documents says how to stop the change; without one, this does.
+    const stop = w.documents > 0 ? "" : " Until then, Cancel on the source's row stops it.";
+    lines.push(
+      `${plural(shortened, "thread")} ${one ? "keeps its" : "keep their"} newer messages. ${one ? "Its" : "Their"} messages older than ${plural(days, "day")} will be deleted 1 hour after you confirm, from every earlier version too, and cannot be restored.${stop}`,
+    );
+  }
+  const heldThreads = w.shortened_on_hold ?? 0;
+  if (heldThreads > 0) {
+    lines.push(
+      `${plural(heldThreads, "thread")} on legal hold ${heldThreads === 1 ? "loses its" : "lose their"} messages older than ${plural(days, "day")} when the hold is released.`,
+    );
+  }
   if (w.unknown_time > 0)
     lines.push(
       `${documentsWord(w.unknown_time)} ${w.unknown_time === 1 ? "has" : "have"} no date and ${w.unknown_time === 1 ? "is" : "are"} kept.`,
@@ -1278,10 +1320,10 @@ export function previewSentences(
   return lines;
 }
 
-/** Whether a preview asks for the typed confirm: it deletes at least one document, a held
- *  one included. */
+/** Whether a preview asks for the typed confirm: it deletes at least one document, or
+ *  older messages of a chat thread, held ones included. */
 export function previewDeletes(w: WouldDelete): boolean {
-  return w.documents + (w.documents_on_hold ?? 0) > 0;
+  return w.documents + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0;
 }
 
 /** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
@@ -1297,17 +1339,34 @@ export function quietSentence(kind: string, scope: RetentionScope, days: number)
   return `No ${noun} is older than ${span}. They will be deleted as they pass ${span}.`;
 }
 
+type ChangeCounts = Pick<PendingChange, "cause" | "by_type" | "documents" | "deletes_at">;
+
+/** What a pending change deletes: its documents by type, or, for a chat source's retention
+ *  change that deletes none, the older messages of the threads it cuts (`threads`, when a
+ *  preview counted them). */
+function changeCounts(change: ChangeCounts, kind: string, threads = 0): string {
+  if (change.documents > 0 || change.cause !== "retention" || kind !== "slack") {
+    return typedCounts(change.by_type, change.documents);
+  }
+  return `older messages of ${threads > 0 ? plural(threads, "thread") : "chat threads past retention"}`;
+}
+
 /** A retention change already waits: what it deletes, when, and what the person may do. */
-export function waitingLine(change: Pick<PendingChange, "by_type" | "documents" | "deletes_at">): string {
-  return `A deletion is pending: ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
+export function waitingLine(change: ChangeCounts, kind: string): string {
+  return `A deletion is pending: ${changeCounts(change, kind)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
 }
 
 /** The toast after a retention was saved: the days, and the deletion it opened, which the
- *  row's Cancel stops. */
-export function retentionSavedToast(days: number, change: PendingChange | null | undefined): string {
+ *  row's Cancel stops; `shortened`, the chat threads its preview said lose older messages. */
+export function retentionSavedToast(
+  days: number,
+  change: PendingChange | null | undefined,
+  kind: string,
+  shortened = 0,
+): string {
   const set = `Retention set to ${plural(days, "day")}.`;
   if (!change) return set;
-  return `${set} ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  return `${set} ${sentenceCase(changeCounts(change, kind, shortened))} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** What retiring a source keeps of its retention when its documents stay: the retention
@@ -1399,6 +1458,11 @@ export function optoutRow(reaction: string): string {
   return `Threads with the :${reaction}: reaction`;
 }
 
+/** What every reader of a Slack source is told of its opt-out reaction. */
+export function optoutLine(reaction: string): string {
+  return `To leave out your messages, add the :${reaction}: reaction to a message, or to the first message of its thread.`;
+}
+
 /** The button on the opt-out row: it opens Privacy and retention… at the reaction field. */
 export const OPEN_THE_SETTING = "Open the setting";
 
@@ -1423,8 +1487,8 @@ export function linksToast(name: string, on: boolean): string {
 
 /** A pending change as Source details lists it: "214 meeting transcripts will be deleted
  *  at 14:00 UTC (in 58 min)." */
-export function pendingChangeLine(change: Pick<PendingChange, "by_type" | "documents" | "deletes_at">): string {
-  return `${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}.`;
+export function pendingChangeLine(change: ChangeCounts, kind: string): string {
+  return `${sentenceCase(changeCounts(change, kind))} will be deleted ${momentAhead(change.deletes_at)}.`;
 }
 
 /** A source's retention as its row and its details state it, "" when the server answered

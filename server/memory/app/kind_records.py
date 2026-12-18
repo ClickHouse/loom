@@ -179,7 +179,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
         sid = str(existing["schema_id"])
         if _COMPLETE.get((org, namespace, sid)):
             return
-        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, sid)}
+        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, existing)}
         # Optional fields only: a schema that lacks a required one was registered by hand
         # under the name, and the record write refuses its records as it always has.
         missing = [
@@ -188,7 +188,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
             if f["name"] not in stored and not (f.get("required") or f.get("identity"))
         ]
         if missing:
-            await add_schema_fields(org, namespace, sid, missing)
+            await add_schema_fields(org, namespace, existing, missing)
         _COMPLETE.put((org, namespace, sid), True)
         return
     registered = await handle_memory_schema_register(
@@ -234,10 +234,13 @@ async def checked_text(
     blacklist over `blacklist_text`, the level of `labels` and the statement unless
     `declared` names one, and the attribute labels of each of `labels` beside `tags`.
     Returns (sensitivity, attribute labels to add). A blacklisted record raises."""
-    from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
 
     try:
-        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text)
+        # Under Postgres the policy generations, not the timed watermark read, say whether
+        # the patterns moved, as for memory.set's own check.
+        policy = await capture_policy(org)
+        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text, policy=policy)
     except HTTPException:
         count_write("blacklisted")
         raise
@@ -931,16 +934,20 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
     # The experiment's live evidence edges by hypothesis and relation, with what each
     # asserts, before anything is written: what the tests change, and for a planned record
     # the outcomes that would stand. Read sequentially, as every read that decides a write:
-    # a lagging replica could miss the edge a resend replaces.
+    # a lagging replica could miss the edge a resend replaces. A changed outcome removes
+    # every author's row of the one it replaces (`holders`).
     held: dict[str, dict[str, list[str]]] = {}
+    holders: dict[tuple[str, str], list[str]] = {}
     if input.tests or input.status == "planned":
         with own_write_reads():
-            stored = await operator_edges.edge_rows_out(
+            stored = await operator_edges.author_rows_out(
                 org, namespace, [key], relations=EVIDENCE_RELATIONS
             )
-        for r in stored:
-            if r["tombstoned_at"] is None:
-                held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = list(r["evidence"])
+        standing = [r for r in stored if r["tombstoned_at"] is None]
+        for r in operator_edges.collapse(standing):
+            held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = list(r["evidence"])
+        for r in standing:
+            holders.setdefault((str(r["to_key"]), str(r["relation"])), []).append(r["author"])
     if input.status == "planned" and any(
         rel in OUTCOME_RELATIONS for rels in held.values() for rel in rels
     ):
@@ -1001,7 +1008,11 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
                 run_id=run_id,
                 tombstone=rel != want,
             )
-            rows.append(edge_row(link, key, t.key, rel, author))
+            row = edge_row(link, key, t.key, rel, author)
+            if rel == want:
+                rows.append(row)
+            else:
+                rows += [row | {"author": a} for a in holders[(t.key, rel)]]
         written.append(t.key)
     if rows:
         # One insert: each outcome removed lands with the edge that replaces it.

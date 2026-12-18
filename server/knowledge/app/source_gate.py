@@ -231,7 +231,9 @@ def _stale(raw: object) -> dict[str, str]:
 async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
     """The turn's gate. Every read is attempted, so one turn reports every unreadable
     state; any → Blocked. The rules version is read before the rules: a rule saved
-    between the two makes the first recheck read them again, harmlessly."""
+    between the two makes the first recheck read them again, harmlessly. The holds are
+    those of where the documents live: a mirrored source's mirror reads only its
+    namespace's source targets, never one naming an address of the namespace."""
     found: list[str] = []
     controls: Controls | None = None
     held: HeldSet | None = None
@@ -243,7 +245,7 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
         log.warning("source %s: retention unread: %s", src.source_id, e)
         found.append(RETENTION_UNREADABLE)
     try:
-        held = await legal_holds.held_set(src.org, src.namespace)
+        held = await legal_holds.held_set(src.org, domain.home(src)[0])
     except HoldsUnreadable as e:
         log.warning("source %s: legal holds unread: %s", src.source_id, e)
         found.append(HOLDS_UNREADABLE)

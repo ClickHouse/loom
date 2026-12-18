@@ -30204,6 +30204,13 @@ impl CostRecordTurnsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CostSummaryRowResponseTokensBasis {
+    #[serde(rename = "estimated_bytes_by_class")]
+    EstimatedBytesByClass,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CostSummaryRow {
@@ -30239,6 +30246,10 @@ pub struct CostSummaryRow {
     pub cache_hits: Integer,
     #[serde(default = "default_cost_summary_row_cache_saved_usd")]
     pub cache_saved_usd: f64,
+    #[serde(default = "default_cost_summary_row_response_tokens")]
+    pub response_tokens: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_response_tokens_basis")]
+    pub response_tokens_basis: CostSummaryRowResponseTokensBasis,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42806,6 +42817,8 @@ pub enum HoldTargetOutKind {
     Source,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "repository")]
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42833,6 +42846,8 @@ pub struct HoldTargetOut {
 pub struct TargetCoverage {
     pub target: String,
     pub documents: Integer,
+    #[serde(default = "default_target_coverage_mirrored")]
+    pub mirrored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42917,6 +42932,8 @@ pub enum HoldTargetInputKind {
     Source,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "repository")]
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49538,6 +49555,10 @@ pub struct WouldDelete {
     #[serde(default = "default_would_delete_documents_on_hold")]
     pub documents_on_hold: Option<Integer>,
     pub unknown_time: Integer,
+    #[serde(default = "default_would_delete_shortened")]
+    pub shortened: Integer,
+    #[serde(default = "default_would_delete_shortened_on_hold")]
+    pub shortened_on_hold: Option<Integer>,
     pub as_of: String,
     pub expires_at: String,
     #[serde(default = "default_would_delete_preview_sha256")]
@@ -66328,6 +66349,8 @@ pub struct MemoryLinkOutput {
     pub status_set: Vec<StatusSet>,
     #[serde(default = "default_memory_link_output_status_deferred")]
     pub status_deferred: bool,
+    #[serde(default = "default_memory_link_output_other_authors")]
+    pub other_authors: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74019,6 +74042,8 @@ pub struct MemorySuggestionsOutput {
     pub next_cursor: String,
     #[serde(default = "default_memory_suggestions_output_hidden")]
     pub hidden: Integer,
+    #[serde(default = "default_memory_suggestions_output_paused_reason")]
+    pub paused_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83865,6 +83890,8 @@ pub struct OrgListOutputOrg {
 pub struct OrgListOutput {
     pub orgs: Vec<OrgListOutputOrg>,
     pub next_cursor: String,
+    #[serde(default = "default_org_list_output_unregistered")]
+    pub unregistered: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106570,6 +106597,12 @@ fn default_cost_summary_row_cache_hits() -> Integer {
 fn default_cost_summary_row_cache_saved_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
+fn default_cost_summary_row_response_tokens() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_response_tokens_basis() -> CostSummaryRowResponseTokensBasis {
+    serde_json::from_str("\"estimated_bytes_by_class\"").expect("schema default")
+}
 fn default_cost_summary_output_cache_hits() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -109118,6 +109151,9 @@ fn default_hold_released_by() -> String {
 fn default_hold_released_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_target_coverage_mirrored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_hold_deferred_deletions() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -110343,6 +110379,12 @@ fn default_would_delete_decisions_exact() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_would_delete_documents_on_hold() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_would_delete_shortened() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_would_delete_shortened_on_hold() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_would_delete_preview_sha256() -> String {
@@ -113176,6 +113218,9 @@ fn default_memory_link_output_status_set() -> Vec<StatusSet> {
 fn default_memory_link_output_status_deferred() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_link_output_other_authors() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_list_output_rows_read() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -114040,6 +114085,9 @@ fn default_memory_suggestions_output_next_cursor() -> String {
 }
 fn default_memory_suggestions_output_hidden() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_suggestions_output_paused_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_sweep_expired_output_scanned() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -115413,6 +115461,9 @@ fn default_org_list_output_org_deleting_at() -> Option<String> {
 }
 fn default_org_list_output_org_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_output_unregistered() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_org_model_calls_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")

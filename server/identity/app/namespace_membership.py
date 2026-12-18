@@ -727,7 +727,7 @@ _MEMBERSHIP_SQL = f"""{_GRANT_ROWS}
 
 # The most auto-registered rows of one owner a list reads.
 # ponytail: a fixed cap; page the owned rows if one person ever owns more.
-_OWNED_CAP = 500
+_OWNED_CAP = 500  # not a setting: past it the owned rows need paging, not a larger cap
 
 # With the caller's own auto-registered rows (`owned`): a first write names its owner and
 # grants nothing, so a person who signs in after it holds no grant there. The owner is

@@ -750,7 +750,7 @@ A namespace's legal holds, newest first, with what each covers.
 
 ## `knowledge.legal_hold.place`
 
-Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes) and each document target stay undeletable and unmovable until a namespace admin…
+Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes, a mirrored source's copies in the namespace's mirror included), each document target…
 
 `POST /v1/knowledge.legal_hold.place` · MCP `loom_knowledge_legal_hold_place` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
@@ -759,7 +759,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
-| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address, repositories' document sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
 | `dry_run` | `bool` | `False` | Answer what the hold would cover; write nothing. |
 
 | Output field | Type | Meaning |
@@ -1480,7 +1480,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
 | `retention_unknown_time` | `int` | Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. |
-| `retention_pending` | `int` | Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. |
+| `retention_pending` | `int` | Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass; held ones count for namespace admins only. |
 | `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
 | `follow_store` | `bool` | Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always removed. |
@@ -1691,7 +1691,7 @@ Set, preview or cancel one source's retention: a partial update.
 | `retention_scope` | `Literal['discussions', 'all'] \| None` | `None` | discussions or all; unset leaves it. |
 | `cancel_pending` | `str` | `''` | The id of the source's pending retention change to cancel; nothing else may be sent with it; default none. |
 | `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
-| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document. |
+| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document or older messages of a chat thread. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
 | `follow_store` | `bool \| None` | `None` | Recording sources: delete copies of transcripts Zoom deleted; turning it on needs a finished store check; unset leaves it. |
 | `start_store_check` | `bool` | `False` | Recording sources: start a store check, or answer the one running; writes nothing else; default false. |

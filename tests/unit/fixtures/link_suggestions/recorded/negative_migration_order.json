@@ -1,0 +1,36 @@
+{
+  "about": "Rows on nearby topics with no relation stated between them.",
+  "synthetic": true,
+  "negative": true,
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "none",
+  "prompt_version": "suggest-1",
+  "prompt_sha256": "15f5f4dc9da543ef9bbfe6a17d9fd33d492b0fda2ca4ab1d5e858099f1d197ab",
+  "new_rows": [
+    {
+      "label": "N1",
+      "key": "migration_order",
+      "value": "Migrations run in file-name order from schemas/migrations.",
+      "tags": [
+        "source_role:assistant"
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "label": "S1",
+      "key": "req:schema-review",
+      "value": "Every schema change is reviewed by two people.",
+      "kind": "requirement",
+      "status": ""
+    }
+  ],
+  "reply": {
+    "kinds": [],
+    "links": []
+  },
+  "gold": {
+    "kinds": [],
+    "links": []
+  }
+}

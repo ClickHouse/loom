@@ -123,6 +123,7 @@ import { AddDocumentDialog } from "../flows/AddDocumentDialog";
 import { useKnowledgeFormatsRead } from "../flows/FileIngest";
 import { fileKinds } from "../lib/fileIngest";
 import { LibraryCollections, treeOrder, useReadableCollections } from "./LibraryCollections";
+import { NO_SOURCES, NoSourcesPanel } from "./NoSourcesPanel";
 import { useCollectionSharing } from "./CollectionSharing";
 import { MoveDocumentsDialog, type MovePlace } from "../flows/MoveDocumentsDialog";
 import { PlaceTitleLink, TopLevelPlaces } from "./LibraryHierarchy";
@@ -527,6 +528,7 @@ export function Documents() {
       ? shown.role === "writer" || shown.role === "admin"
       : canCall("knowledge.source.add", roleRead.role, whoami));
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
+  const sourcesOpen = useUrlParam("sources") === "open";
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
   const seesGaps = shown ? shown.role === "admin" : canCall("knowledge.gaps.list", roleRead.role, whoami);
   // The document check reads one namespace: no collection, and not All documents.
@@ -2737,7 +2739,11 @@ export function Documents() {
       )}
 
       {/* The Sources button opens the place's sources here, so a closed list costs the rows
-          no room. */}
+          no room. The rail's Document sources opens the panel on any place: one with no
+          sources of its own says so here. */}
+      {sourcesOpen && !resolving && (all || shown?.personal || repository) && (
+        <NoSourcesPanel line={all ? NO_SOURCES.all : shown?.personal ? NO_SOURCES.personal : NO_SOURCES.repository} />
+      )}
       <div ref={setSourcesPanel} />
 
       {/* The search, the sort and the count, in the one bar that stays at the top as the list

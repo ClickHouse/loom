@@ -336,6 +336,7 @@ class GovWorld:
                     len(domain.unsettled_of(detail)),
                     detail.get("more") is True,
                     len(detail.get("blocked") or []),
+                    len(domain.purge_owed(detail)),
                 )
             return out
 

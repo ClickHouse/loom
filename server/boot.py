@@ -458,11 +458,11 @@ async def require_storage_authority(ch: Any) -> None:
 async def carry_clickhouse_only_rows(ch: Any) -> None:
     """The rows an earlier build kept in ClickHouse, moved into Postgres before this
     process or a worker it leads serves them from Postgres alone: the regression suites
-    and instance transfers a ClickHouse-only deployment left, the conversation threads and
-    saved messages every earlier build kept in ClickHouse alone, the document sources' sync
-    rows, which 1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap
-    mirror latch an earlier build left, then each one-time step's copy. Under
-    ClickHouse-only each returns before any statement. Runs before
+    and instance transfers a ClickHouse-only deployment left, the conversation threads,
+    saved messages and context offloads every earlier build kept in ClickHouse alone, the
+    document sources' sync rows, which 1.4 kept in ClickHouse under the Postgres authority
+    too, the KeeperMap mirror latch an earlier build left, then each one-time step's copy.
+    Under ClickHouse-only each returns before any statement. Runs before
     `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
     from server.identity.app import transfers_boot
     from server.knowledge.app import (
@@ -472,11 +472,13 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
         suites_boot,
         threads_boot,
     )
+    from server.memory.app import offloads_boot
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
     await threads_boot.copy_at_boot(ch)
     await saved_boot.copy_at_boot(ch)
+    await offloads_boot.copy_at_boot(ch)
     await source_states_boot.copy_at_boot(ch)
     await latch_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
@@ -707,6 +709,15 @@ def _knowledge_source_exclusions(ch: Any, unfinished: Unfinished) -> Step:
     return sources_boot.exclusions_step(ch, org_deletions.past_batches)
 
 
+def _record_schemas(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`, since no erasure saga has a step on the record
+    schemas, and leaves out the orgs whose deletion has passed its Postgres batches."""
+    from server.erasure.store import org_deletions
+    from server.memory.app import record_schemas_boot
+
+    return record_schemas_boot.mode_step(ch, org_deletions.past_batches)
+
+
 def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
     from server.erasure.store import scope_reads
     from server.memory.app import shared_boot
@@ -790,6 +801,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_mirrors": _knowledge_mirrors,
     "heads_copied:knowledge_source_retirements": _knowledge_source_retirements,
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
+    # Each record schema name's newest row with its fields; the ClickHouse rows stay.
+    "heads_copied:record_schemas": _record_schemas,
     # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,

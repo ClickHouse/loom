@@ -156,6 +156,10 @@ jobs:
       # generated from server/core/invisible_chars.py.
       - name: invisible-character fixture is current
         run: python scripts/codegen/invisible_chars.py --check
+      # The dashboard's coverage words and the phrase fixture their ports test against are
+      # generated from server/core/read_envelope.py.
+      - name: coverage words are current
+        run: python scripts/codegen/coverage_words.py --check
       # The SDK ships py.typed: it is type-checked strictly
       # on its own, apart from the server's ratchet below.
       - name: mypy --strict on the Python SDK
@@ -1592,6 +1596,19 @@ jobs:
         env:
           LOOM_PGCH_POSTGRES: ${{ matrix.postgres }}
         run: bash dev/ci_start_pg_clickhouse.sh
+      # A local S3-compatible store for the context offload objects
+      # (tests/integration/test_context_offloads_pg.py).
+      - name: Start a local S3-compatible store
+        if: ${{ matrix.profile == 'storage' }}
+        run: |
+          docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
+            motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5000/ >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:5000/ >/dev/null
+          echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
       - name: Apply migrations
         run: python -m server.cli migrate
       # The service in front of Loom that signs a token per end user, so the isolation
@@ -1683,6 +1700,7 @@ jobs:
           tests/integration/test_knowledge_bulk_delete.py
           tests/integration/test_legal_holds.py
           tests/integration/test_legal_hold_deferral.py
+          tests/integration/test_legal_hold_mirror_and_repository.py
           tests/integration/test_check_document.py
           tests/integration/test_erasure_legal_holds.py
           tests/integration/test_speaker_erasure.py
@@ -1871,6 +1889,8 @@ jobs:
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
           tests/integration/test_conversation_saves_pg.py
+          tests/integration/test_context_offloads_pg.py
+          tests/integration/test_record_schemas_pg.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py

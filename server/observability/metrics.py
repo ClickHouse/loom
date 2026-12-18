@@ -40,6 +40,7 @@ from itertools import product
 from typing import Any
 
 from server.core.diagnostics import public_only
+from server.observability.token_estimate import estimate_value
 from server.settings import settings as _settings
 
 log = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
+_links_refused: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -100,6 +102,7 @@ _question_events: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
+_provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _llm_response_cache: Any = None
@@ -115,6 +118,11 @@ _budget_backoff_served: Any = None
 _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
+_listing_tokens: Any = None
+
+# The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
+# lists a few thousand, the whole surface tens of thousands.
+_LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 
 _initialized = False
 
@@ -279,7 +287,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events
+    global _suggestion_events, _links_refused
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -319,6 +327,13 @@ def _init_memory_instruments(meter: Any) -> None:
             "Items the memory ingest pipeline dropped, truncated or gave "
             "up on, by stage and reason (mirrors loom.memory_drops)"
         ),
+        unit="1",
+    )
+
+    # Links refused at write; `reason` is a closed enum (`self_link`).
+    _links_refused = meter.create_counter(
+        name="loom.links.refused",
+        description="Links refused at write, by reason",
         unit="1",
     )
 
@@ -373,7 +388,7 @@ def _init_memory_instruments(meter: Any) -> None:
             description=f"Link and kind suggestions {event}, by type and relation",
             unit="1",
         )
-        for event in ("accepted", "rejected", "expired", "dropped")
+        for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
 
 
@@ -416,7 +431,8 @@ def _init_governance_instruments(meter: Any) -> None:
     global _governance_removed, _governance_deferred, _store_check_checked
     _governance_removed = meter.create_counter(
         name="loom.knowledge.governance.removed",
-        description="Documents source governance deleted for good, by source kind and cause",
+        description="Documents source governance deleted for good, and chat threads it "
+        "removed messages past retention from, by source kind and cause",
         unit="1",
     )
     _governance_deferred = meter.create_counter(
@@ -593,7 +609,8 @@ def _init_build_cost_instruments(meter: Any) -> None:
 def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
     global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
-    global _llm_response_cache, _budget_backoff_served, _budget_unverified
+    global _llm_response_cache, _budget_backoff_served, _budget_unverified, _listing_tokens
+    global _provider_retries
     # --- Cost / tokens ------------------------------------------------
     # Authoritative spend stays in loom.agent_events; these put it in the
     # same store as latency and retrieval quality so a spend spike and a
@@ -614,6 +631,14 @@ def _init_cost_instruments(meter: Any) -> None:
     _llm_fallback = meter.create_counter(
         name="loom.llm.fallback",
         description="LLM calls answered by the fallback model after a provider outage",
+        unit="1",
+    )
+    # A model or embedding provider call's retry decision (server/clients/_retry.py), by
+    # `upstream` (the provider id) and `outcome`: `sent`, `budget_spent` (the call's time
+    # budget leaves no room for the wait) or `share_exhausted` (past the retry share).
+    _provider_retries = meter.create_counter(
+        name="loom.provider.retries",
+        description="Model and embedding provider retries, sent or refused, by outcome",
         unit="1",
     )
     # The exact-prompt response cache (server/llm/cache.py):
@@ -638,6 +663,14 @@ def _init_cost_instruments(meter: Any) -> None:
     # A zero each, so the first increase after a start moves increase().
     _budget_backoff_served.add(0)
     _budget_unverified.add(0)
+    # What a client reads before its first call: one point per `tools/list` answer. The
+    # default boundaries stop at 10,000, below the larger listings.
+    _listing_tokens = meter.create_histogram(
+        name="loom.mcp.listing_tokens",
+        description="Estimated tokens of one tools/list answer, by toolset, profile and plane",
+        unit="{token}",
+        explicit_bucket_boundaries_advisory=_LISTING_TOKEN_BOUNDS,
+    )
 
 
 def _init_embed_input_instruments(meter: Any) -> None:
@@ -1070,7 +1103,9 @@ def record_search_quality(
                         query=query,
                         hits=hits,
                         org=org,
-                        namespace=_short_label(namespace),
+                        # The whole name, uncut: the judge's call is consented, judged
+                        # and metered by it.
+                        namespace=namespace or "-",
                     )
         except Exception:  # noqa: BLE001 — judging is additive
             pass
@@ -1246,6 +1281,19 @@ def record_llm_fallback(*, from_model: str, to_model: str, reason: str) -> None:
         pass
 
 
+@public_only
+def record_provider_retry(upstream: str, outcome: str) -> None:
+    """One retry decision of a provider call. Bounded labels: `upstream` is a provider id
+    (`anthropic`, `openai`, `compatible`, ...), `outcome` one of `sent`, `budget_spent`,
+    `share_exhausted`."""
+    if _provider_retries is None:
+        return
+    try:
+        _provider_retries.add(1, attributes={"upstream": upstream, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _extraction_histograms(meter: Any) -> tuple[Any, Any]:
     """The two build-side histograms: `loom.memory.extraction_yield` (prompt
     tokens per memory written) and the marginal cost of construction —
@@ -1297,6 +1345,26 @@ def record_llm_response_cache(*, model: str, outcome: str) -> None:
 
 
 @public_only
+def record_listing_tokens(
+    *, toolset: str, profile: str, plane: str, tools: list[dict[str, Any]]
+) -> None:
+    """One point per `tools/list`: the estimated tokens of `tools`, walked only when the
+    point is kept. `toolset` is the resolved listing, a roster or the sorted parts of a
+    union of curated rosters joined by `+`; `profile` is the resolved schema profile;
+    `plane` is the one plane the listing holds, `code` or `memory`, or '' for every tool
+    of its toolset. All three are closed sets."""
+    if _listing_tokens is None:
+        return
+    try:
+        _listing_tokens.record(
+            estimate_value(tools, item_kind="tool_definition"),
+            attributes={"toolset": toolset, "profile": profile, "plane": plane},
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
     """One tick of `loom.worker.passes` + `loom.worker.pass_duration_ms`.
 
@@ -1330,6 +1398,18 @@ def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
 
 
 @public_only
+def record_links_refused(refused: Mapping[str, int]) -> None:
+    """Count refused links by reason, a bounded enum. Never raises."""
+    if _links_refused is None:
+        return
+    try:
+        for reason, n in refused.items():
+            _links_refused.add(int(n), attributes={"reason": str(reason)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_instruction_plan(*, outcome: str) -> None:
     """Count one memory.instructions_plan answer: "added" (a rule added), "changed" (lines
     only rewritten, removed or marked), "counted" (count_only), or the reason nothing was
@@ -1345,8 +1425,9 @@ def record_instruction_plan(*, outcome: str) -> None:
 @public_only
 def record_link_suggestions(event: str, *, type: str, relation: str = "", n: int = 1) -> None:
     """Count `n` suggestions of `type` (`kind` or `link`) and `relation` ("" for a kind)
-    by what became of them: "accepted", "rejected", "expired" (asked after their expiry)
-    or "dropped" (their row was rejected in review, changed or redacted)."""
+    by what became of them: "made" (stored pending by the pass), "accepted", "rejected",
+    "expired" (asked after their expiry) or "dropped" (their row was rejected in review,
+    changed or redacted)."""
     counter = _suggestion_events.get(event)
     if counter is None:
         return
@@ -1402,9 +1483,11 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
 
 @public_only
 def record_governance_removals(*, kind: str, cause: str, removed: int, deferred: int) -> None:
-    """Add one privacy_remove answer of source governance. `kind`: the source kind
-    (recording, gdrive, notion, linear, slack); `cause`: retention, rule or store_deleted.
-    No org, namespace, source name or address. Never raises."""
+    """Add one privacy_remove answer of source governance, or its chat threads rewritten
+    without their messages past retention. `kind`: the source kind (recording, gdrive,
+    notion, linear, slack); `cause`: retention, rule, store_deleted, or
+    retention_shortened for the rewrites. No org, namespace, source name or address.
+    Never raises."""
     try:
         attributes = {"kind": kind, "cause": cause}
         if _governance_removed is not None and removed > 0:

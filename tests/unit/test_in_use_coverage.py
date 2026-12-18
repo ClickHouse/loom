@@ -192,6 +192,7 @@ PG_EXEMPT: dict[str, str] = {
         "id matches, replaced by the next write of the current source, and deleted with it "
         "by the namespace erasure"
     ),
+    "loom.record_schemas": _CONFIG,
     "loom.knowledge_source_exclusions": (
         "a source's exclusion list; each row names the source id it was written for and a "
         "source reads only a list written for its own id, so a later owner of the name "
@@ -228,6 +229,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.saved_states_backfill": "the saved-state copy's one row: the last thread it copied",
+    "loom.offloads_backfill": "the offload copy's one row: the last key it copied",
     # A namespace whose messages are gone has nothing left these rows describe.
     "loom.conversation_states": "a message's saved state and saver; holds no content",
     "loom.erased_messages": "the message keys an erasure took; holds no content",

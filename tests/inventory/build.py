@@ -129,6 +129,7 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/code_diagram/", "fixtures"),
     ("tests/fixtures/curator/", "fixtures"),
     ("tests/fixtures/doc_sections/", "fixtures"),
+    ("tests/fixtures/links/", "fixtures"),
     ("tests/integration/", "integration"),
     ("tests/snapshots/", "snapshots"),
     ("tests/unit/fixtures/", "unit-fixtures"),

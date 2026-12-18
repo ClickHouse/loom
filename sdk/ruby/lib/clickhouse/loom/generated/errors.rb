@@ -665,6 +665,11 @@ module ClickHouse
       CODE = "MODEL_CHANGE_IN_PROGRESS"
     end
 
+    # `MODEL_ENDPOINT_INSECURE`: HTTP 503. 503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint whose host is neither loopback nor listed with a reason in `model_endpoint_insecure_allowed`; nothing was sent.
+    class ModelEndpointInsecure < Error
+      CODE = "MODEL_ENDPOINT_INSECURE"
+    end
+
     # `MODEL_VALIDATION_FAILED`: Server code
     class ModelValidationFailed < Error
       CODE = "MODEL_VALIDATION_FAILED"
@@ -1055,6 +1060,11 @@ module ClickHouse
       CODE = "RESTRICTED_NOT_OPEN"
     end
 
+    # `RETRY_BUDGET_EXHAUSTED`: HTTP 503. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent.
+    class RetryBudgetExhausted < Error
+      CODE = "RETRY_BUDGET_EXHAUSTED"
+    end
+
     # `ROLE_CEILING`: Server code
     class RoleCeiling < Error
       CODE = "ROLE_CEILING"
@@ -1123,6 +1133,11 @@ module ClickHouse
     # `SECTION_NOT_STRING`: Server code
     class SectionNotString < Error
       CODE = "SECTION_NOT_STRING"
+    end
+
+    # `SELF_LINK`: HTTP 422. 422 — `memory.link` names one key at both ends of an edge, or as its own successor: a key never links to itself, and nothing was written.
+    class SelfLink < Error
+      CODE = "SELF_LINK"
     end
 
     # `SELF_SERVICE_OFF`: Server code
@@ -1494,6 +1509,7 @@ module ClickHouse
       "MODEL_CALL_REFUSED" => ModelCallRefused,
       "MODEL_CALL_UNATTRIBUTED" => ModelCallUnattributed,
       "MODEL_CHANGE_IN_PROGRESS" => ModelChangeInProgress,
+      "MODEL_ENDPOINT_INSECURE" => ModelEndpointInsecure,
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
@@ -1572,6 +1588,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
       "RULE_UNCHECKABLE" => RuleUncheckable,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,
@@ -1586,6 +1603,7 @@ module ClickHouse
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
+      "SELF_LINK" => SelfLink,
       "SELF_SERVICE_OFF" => SelfServiceOff,
       "SELF_SIGNUP_DISABLED" => SelfSignupDisabled,
       "SELF_SIGNUP_SSO" => SelfSignupSso,

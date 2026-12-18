@@ -19,7 +19,7 @@ from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
 from server.knowledge.domain.source_rules import Rule, RuleSet, RulesUnreadable, parse_rule
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 
 NOW = datetime(2026, 12, 13, 13, 0, tzinfo=UTC)
 SID = "11111111-2222-4333-8444-555555555555"
@@ -346,6 +346,29 @@ class TestOpen:
         gate = await source_gate.open_gate(_src(), {"state_value": "s", "detail": "{}"})
         assert gate.suppressor is not None and gate.suppressor.entries == ()
         assert "suppression_unreadable" in gate.checked
+
+    @pytest.mark.asyncio
+    async def test_a_mirrored_sources_gate_reads_the_held_set_of_its_mirror(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A mirrored source's documents live in its mirror, whose held set keeps the
+        namespace's source targets and none of its document or repository targets."""
+        read: list[str] = []
+
+        async def controls(src: KnowledgeSource) -> Controls:
+            return Controls(SID, 0, "all")
+
+        async def holds(org: str, ns: str) -> HeldSet:
+            read.append(ns)
+            return HeldSet({}, {})
+
+        monkeypatch.setattr(source_gate.source_controls, "controls_for_turn", controls)
+        monkeypatch.setattr(source_gate.legal_holds, "held_set", holds)
+        mirror = "acl-" + "c3" * 12
+        mirrored = dataclasses.replace(_src(), access=MIRRORED_ACCESS, mirror=mirror)
+        await source_gate.open_gate(mirrored, {"state_value": "s", "detail": "{}"})
+        await source_gate.open_gate(_src(), {"state_value": "s", "detail": "{}"})
+        assert read == [mirror, "legal"]
 
     @pytest.mark.asyncio
     async def test_a_recording_title_rule_reads_kept_items_of_the_last_listing_window(

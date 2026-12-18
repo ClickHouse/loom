@@ -402,8 +402,9 @@ ticked. A refused check lists one line per channel that cannot be read, with the
 `/invite` command for a channel the app is not in. **Edit items** on a Slack source lists
 its channels to remove, and channel links to add go through the same check, notice and
 box; a link to a channel the source already reads is named, to be removed, before the
-check. The source's details list its channels with the time each is read from, the
-earlier threads it reads, and its notice. See
+check. The source's details list the earlier threads it reads in **Overview**, and for
+the place's administrator its channels with the time each is read from and its notice in
+**Coverage**. See
 [read Slack channels into a namespace](../guides/slack-channels.md).
 
 A namespace admin's row menu lists **Privacy and retention…** before **Retire** on every
@@ -421,9 +422,9 @@ nothing is saved until the admin picks one; a blocked row's **Save the retention
 again** opens the dialog there. A Zoom source's dialog also turns **Recording links** on,
 once the source's name is typed under the number of transcripts that gain a link, or off.
 A shared source with no retention says on its row what keeps its documents ("No
-retention: kept while Drive has them"), and Source details list its retention, its
-pending deletions and what removals did to the decisions mined from it, with **Privacy
-and retention…** for an admin. The add form's **Delete automatically** sets the retention
+retention: kept while Drive has them"), and the **Access** section of its details lists,
+for an admin, its retention, its pending deletions and what removals did to the decisions
+mined from it, with **Privacy and retention…**. The add form's **Delete automatically** sets the retention
 a shared source starts with, and retiring a source without its documents says that its
 retention ends. See [retention of a source](knowledge.md#retention-of-a-source).
 
@@ -458,8 +459,9 @@ a warning mark and its name says how many sources have withheld copies; the sour
 row says how many copies, since when nobody verified its connection, and when they are
 deleted
 ([how long an unverified source's copies are served](knowledge.md#how-long-an-unverified-sources-copies-are-served)).
-The open section is in the address, so a reload and a copied link show it:
-`/documents?namespace=<namespace>&sources=open`. A switch of namespace closes it.
+The open section and its tab are in the address, so a reload and a copied link show them:
+`/library?namespace=<namespace>&sources=open&sources_tab=live`. A switch of namespace
+keeps the section open on the same tab and lists the new namespace's sources.
 
 A source assigned to a worker subject whose last full listing dropped more documents
 than one turn may retire carries the badge **Retirement held**, and the **Sources**
@@ -485,38 +487,43 @@ model gateway refused their embedding call for the namespace.
 
 A source that keeps an exclusion list, one assigned to a worker subject or one added
 with a shared credential whose copies are in the namespace itself, has an **Excluded**
-section in its details: the one list of what the source excludes. Each restorable entry
-carries "Restorable" and **Let back in**; for an admin, each exclusion rule follows by
-number ("Rule r_14 · Title contains '[privileged]'") with how many items it deleted for
+list in the **Access** section of its details, which the place's administrator sees, and
+for an assigned source the subject that assigned it and a platform administrator: the
+one list of what the source excludes. Each restorable entry carries "Restorable" and
+**Let back in**; each exclusion rule follows by number ("Rule r_14 · Title contains '[privileged]'") with how many items it deleted for
 good and **Open the rule**, which opens **Privacy and retention…** with the focus on that
 rule's **Remove…**; then each document deleted for good, newest first, under its title
 with "Deleted for good", the date and **Open the rule**, where **Remove…** lets it back
 in. A document whose deletion waited on a legal hold reads "Deleted for good once no legal
 hold covers it" and the date the rule was added, which stays true after the hold is
-released. Anyone else reads how many rules there are ("3 exclusion rules"), never their values
-or notes. A Slack source's opt-out reaction is the last row for every reader ("Threads
-with the :no_entry_sign: reaction"), with **Open the setting** for an admin, which opens
-**Privacy and retention…** at the reaction field. "No document is excluded." shows when
-there is nothing. Where the details list the source's documents, each has **Exclude**. An
-assigned source's details list none: opened from the Documents page they read "This source's
-documents are listed in Documents." and offer **Show its documents**, which closes the
-dialog and filters the Documents list to them, and opened from a repository's card they say that
-a worker source's documents are not shown. A mirrored source and a source worker's
-registration have no such section, and a server a release behind answers
+released. A server that sends no rule's text is read as how many rules there are ("3
+exclusion rules"). A Slack source's opt-out reaction is the last row ("Threads with the
+:no_entry_sign: reaction"), with **Open the setting**, which opens **Privacy and
+retention…** at the reaction field; every reader of the source reads in **Overview** how to
+leave out their messages ("To leave out your messages, add the :no_entry_sign: reaction to
+a message, or to the first message of its thread."). "No document is excluded." shows
+when there is nothing. Where the details list the source's documents, each has
+**Exclude** for the place's administrator. An assigned source's details list none: opened
+from the Documents page they read "This source's documents are listed in Documents." and
+offer **Show its documents**, which closes the dialog and filters the Documents list to
+them, and opened from a repository's card they say that a worker source's documents are
+not shown. A mirrored source and a source worker's
+registration have no such list, and a server a release behind answers
 no list, so none is drawn. **Exclude** asks first: the document leaves search at once
 and later syncs skip it, and the source itself is not changed. **Let back in** asks
 first and requests a full sync, which imports the document again if the source still
 lists it. An administrator of the place changes the list, or for an assigned source the
-subject that assigned it or a platform administrator; anyone else sees both controls
-unavailable with that reason. The source's row counts its exclusions ("3 excluded"), and
-on the Documents page a document that is a source's copy has **Exclude from its source…** in its row
-menu. For a namespace admin on a source that takes exclusion rules it opens a dialog
-after a dry run of the document's rule: **Keep a restorable copy for 89 days** excludes
-it as above; **Delete for good now** adds a `document` rule, which deletes the copy and
-the decisions mined only from it at once, after the source's name is typed; and on a
-Zoom transcript **Never read this meeting series** previews a `meeting` rule for its
-series, counted when it is picked, and adds it after the typed name. A copy under a
-legal hold cannot be excluded, so the restorable choice is unavailable with the reason
+subject that assigned it or a platform administrator; an administrator who may not change
+it sees the controls unavailable with that reason. The source's row counts its exclusions
+("3 excluded") for every reader, and on the Documents page a document that is a source's
+copy has **Exclude from its source…** in its row menu. For a namespace admin on a source
+that takes exclusion rules it opens a dialog after a dry run of the document's rule:
+**Keep a restorable copy for 89 days** excludes it as above; **Delete for good now** adds
+a `document` rule, which deletes the copy and the decisions mined only from it at once,
+after the source's name is typed; and on a Zoom transcript **Never read this meeting
+series** previews a `meeting` rule for its series, counted when it is picked, and adds it
+after the typed name. A copy under a legal hold cannot be excluded, so the restorable
+choice is unavailable with the reason
 and **Delete for good now**, whose deletion waits for the hold, is selected; a copy a
 stored `document` rule already deletes is still listed only under a hold, so it opens the
 same way, naming the rule, with nothing to add. Anyone else,
@@ -529,10 +536,10 @@ details say so. See
 A source whose files a required regression suite holds counts them on its row ("2 held
 by a suite") beside what its last sync listed and wrote, here and on a repository's
 card, and the detail of its files that were not converted reads "held by a required
-suite". The source's details list them under **Held by a required regression suite**:
-each file's address, the suite and its revision, the state of its checks, and the hash
-results are recorded under, with a **Copy hash** button named for the address. For an
-administrator of the place, and for nobody else, each held file that has a hash also has
+suite". The **Content** section of the source's details, which the place's administrator
+sees, lists them under **Held by a required regression suite**: each file's address, the
+suite and its revision, the state of its checks, and the hash results are recorded under,
+with a **Copy hash** button named for the address. Each held file that has a hash also has
 **Show the cases**, named for the file's address. Past the 20 files the server lists,
 the section says how many more are held. The stored revision
 of a held file stays served, and the next sync writes the file once an administrator of
@@ -615,7 +622,7 @@ place reads instead who connected it: "Connected by" the owner, "who sees its sy
 state. Ask them to reconnect it if results are missing." The source's details show the
 owner in a **Connected by** row, to the owner and to an administrator.
 
-A source's details show a **Permissions** row under Access for a connected source whose
+A source's details show a **Permissions** row in **Overview** for a connected source whose
 copies the provider's permissions decide. Its owner reads there whether a current
 listing of those permissions stands behind the copies: current; not listed yet, until
 the first sync completes; not current, with a warning badge, when nobody can read the
@@ -709,8 +716,19 @@ level, which lets nobody in, says nothing. The sources are read each time the di
 When they cannot be read, the dialog says the change may open imported documents and
 offers **Retry**, and its other controls stay available.
 
-**Settings** on a namespace you manage changes its description, visibility, spend caps,
-join rule and capture consent. On a memory namespace it also sets the
+**Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
+which holds the fields below; **Answers** and **Governance**, which have nothing to set
+yet; and **Vector search**, which holds the **Document vector search** block (a
+repository's namespace has the same tabs, and nothing to set under Vector search). Anyone
+else reads one pane with no tab bar: General with every field locked and the reason,
+then the vector search method and its state. A field the server does not return, as
+from a server a release behind, is read-only with "This server does not serve this
+setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to its
+admins and to platform admins (anyone else sees it unavailable with the role it needs),
+on the same four tabs, which have nothing to set yet.
+
+The **General** tab of a namespace you manage changes its description, visibility, spend
+caps, join rule and capture consent. On a memory namespace it also sets the
 [proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
 runs that mark a proposal ready to accept, and the count of failed graded runs that marks
 one ready to reject, which also rejects it when rejecting is automatic. Loom never accepts
@@ -768,7 +786,7 @@ line that says so when there are none
 org's admin sets them on the **Guardrails** page. A caller the server does not show the
 rules to sees no block.
 
-On a namespace that holds documents, the dialog's **Document vector search** block sets
+On a namespace that holds documents, the **Vector search** tab's **Document vector search** block sets
 the [vector search method](document-vector-search.md): **Brute force (full scan)**, the
 default, or **HNSW index**. Under the choice it says what each method found of every
 1,000 true top-ten results in the benchmark, the p95 time of a search under each, and
@@ -1954,10 +1972,38 @@ no documents, it offers no **Document**: the page's own **Add** adds where
 the page shows. The select finds a collection by its title, address or description as
 you type.
 
-**Sources**, in the header's actions and counting them (its icon alone on a phone),
-opens the document sources of the shared namespace or collection in view below the
-header, with their last sync; the [sources table](knowledge.md#document-sources) says
-who changes them.
+#### Document sources
+
+**Document sources**, in the rail's **Sources** group (in the phone's **More** sheet),
+opens this page with its Sources panel open for the namespace picked above
+(`/library?namespace=<namespace>&sources=open`); **Documents** in the rail closes the
+panel and keeps the place and document in view. **Sources**, in the header's actions and
+counting them (its icon alone on a phone), opens and closes the same panel in place, with
+the focus kept on it, and Back closes a panel it opened. The rail marks whichever of the
+two entries is the page shown. The panel has three tabs, for every reader, the open one in
+`?sources_tab=`:
+
+- **Sources**: the document sources of the shared namespace or collection in view, each
+  row with its name and state, then its kind, mode (how a source worker's registration
+  reads), progress, who reads it and its last successful sync. A field the server does
+  not send reads "—". The [sources table](knowledge.md#document-sources) says who changes
+  them.
+- **Catalogue** and **Live** say what they will show once the server serves it, and read
+  nothing.
+
+All documents, **My files** and a repository's trunk have no document sources of their
+own: opened there, the panel says so.
+
+A source's name opens its details in fixed sections. Every reader of the place sees
+**Overview** (its kind and what it reads, who connected or added it, its last sync, the
+opt-out line of a Slack source and the documents it wrote) and **Coverage** (how far its
+import has come). The place's administrator also sees **Contract**, **Access** (who reads
+its copies, its legal holds, its retention and the **Excluded** list), **Content** (the
+files a required regression suite holds) and **Jobs**, and in **Coverage** a Slack
+source's channels with **Read again…** and **Remove from this source**. **Access** also
+shows to a reader who may change an assigned source's **Excluded** list: the subject that
+assigned it and a platform administrator. A section a
+reader does not see is not drawn, and one with nothing in it yet says so.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Assigned to me** filters, and a marked document opens on its text with a
@@ -2644,7 +2690,12 @@ shows the same namespace.
   restricted namespace, or a repository, which an org admin's reach does not cover), the
   page above opens. Where a request is waiting, it says so. Otherwise it says Loom finds no
   namespace by that name that the role reaches, that a restricted namespace needs a grant
-  and a token that names it, and that a repository needs a grant, from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. When `namespace.get` cannot answer, the link opens and the server answers each read.
+  and a token that names it, and that a repository needs a grant, from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. The
+  dashboard opens such a token's own space `*`, so its denied link's page says the token is
+  of no one org: it works across orgs over the API, and the dashboard opens one org at a
+  time. It names the next step: sign in, or use a token, of the org that holds the
+  namespace, or for a platform admin, open that org from Admin → Orgs (Open in dashboard).
+  When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
   way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
   included, and opens it when found live.
@@ -2736,7 +2787,7 @@ deployment checks history policies (`LOOM_POLICY_MODE` is `shadow` or `enforce`,
 | Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Observe    | **Usage**               | `/admin/usage`       | Two tabs. **Spend**: LLM and embedding cost by day, operation, agent, user or model (by model, each row is that model's own cost, and an op of two models counts in both rows), the namespace's daily cap, and on **Coding agents** the coding agents' own model spend. **Clients** (`?tab=clients`): which clients connected in a window (`agents.connected`), with the namespaces each wrote to, its primary namespace and when it was last seen; confirms a new MCP connection works. A namespace admin can forget every memory one client holds there.                                                                                                                                                                                                                                                                                                                                                                                        |
 | Access     | **Users**               | `/admin/users`       | Org and platform admins only: every subject with a grant or an owned namespace outside the restricted namespaces the admin cannot read, those grants (namespaces, collections and repositories) and roles, which accounts are org admins, last activity, and releasing a namespace whose owner lost their password. A platform admin, or an org admin of the org, makes an account an org admin or removes one (**Make org admin**, **Remove org admin**), after a confirmation that says what the role reaches; the org's last org admin cannot be removed there ([org admins](../guides/tokens-and-grants.md#org-admins)). When Loom cannot check which namespaces the admin can read, the page lists nobody, says so and offers **Retry**; **Load more accounts** answered that way adds nothing and says so; an answer that left something else out shows the "Part of this answer is missing:" notice of the Memories search above the list. |
-| Deployment | **Orgs**                | `/admin/orgs`        | Platform admins on a deployment that requires sign-in: every org, with its state, origin, cell (with a router) and owner claim, filtered by state and origin; create an org, edit its display name, issue a new owner claim (shown once), suspend or reactivate it, and delete a suspended one after typing its name. A Postgres deployment with no router, and a router cell other than the first, have no org directory, and the page says so ([the org directory](../architecture/cells.md#the-org-directory)).                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Deployment | **Orgs**                | `/admin/orgs`        | Platform admins on a deployment that requires sign-in: every org in the directory, with its state, origin, cell (with a router) and owner claim, filtered by state and origin, and with no router the orgs that hold data with no directory row, each with **Register**, which opens Create on its name and warns that the org already holds data; create an org, edit its display name, issue a new owner claim (shown once), suspend or reactivate it, and delete a suspended one after typing its name. **Open in dashboard** makes an active org the one every page of this browser tab reads and changes, starting at its **Users**; the account menu names it and goes **Back to org** the token's own. A Postgres deployment with no router, and a router cell other than the first, have no org directory, and the page says so ([the org directory](../architecture/cells.md#the-org-directory)).                                        |
 | Deployment | **Deployment settings** | `/admin/settings`    | Platform admins only: every setting the deployment runs with, where each value comes from, and the live ones to override or reset, with their history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Deployment | **Instance transfers**  | `/admin/transfers`   | Platform admins only: exports of whole orgs, each stored bundle's download, an upload of a bundle exported elsewhere, and its import, planned first and applied as reviewed ([consolidation](../operations/consolidation.md#from-the-dashboard-the-api-or-the-sdk)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 

@@ -266,7 +266,7 @@ def test_a_credential_fix_names_the_host_the_submodule_and_the_setting() -> None
 @pytest.mark.parametrize(
     "secret",
     [
-        "https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r",
+        "https://x-access-token:" + "ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r",
         "token ghp_abc" + "0" * 33,
         "Authorization: Basic eC1hY2Nlc3MtdG9rZW46c2VjcmV0",
         "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
@@ -815,7 +815,7 @@ def test_as_of_counts_a_compiler_tiers_lag_from_the_published_status() -> None:
 
 def test_a_remote_url_credential_is_redacted_from_a_fetch_error() -> None:
     health = tier_health.failed(
-        None, "fetch", "fetch https://bot:s3cretvalue@git.example.com/o/r.git: refused", T0
+        None, "fetch", "fetch https://bot:" + "s3cretvalue@git.example.com/o/r.git: refused", T0
     )
     assert "s3cretvalue" not in health.error
     assert "https://***@git.example.com/o/r.git" in health.error
