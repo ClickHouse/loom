@@ -2512,3 +2512,27 @@ def test_a_covered_umbrella_walks_its_own_references(tmp_path: Path, compiler: s
     assert members == ["pkg/app", "pkg/ref"]
     merged = _merged(tmp_path, members)
     assert set(merged["kept"]) == {"pkg/app/a.ts", "pkg/ref/r.ts"}
+
+
+def test_a_residual_manifest_change_selects_only_its_member(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "pkg"}]}),
+            "pkg/tsconfig.json": json.dumps({"include": ["src", "child"]}),
+            "pkg/src/r.ts": "export const r = 1;\n",
+            "pkg/child/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/child/c.ts": "export const c = 1;\n",
+            "pkg/package.json": json.dumps({"name": "pkg"}),
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "pkg/package.json", json.dumps({"name": "pkg", "version": "1.0.1"}))
+    _commit(tmp_path, "bump pkg manifest")
+    members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    assert members == ["pkg/child", "pkg"]
+    assert selected == ["pkg"]
+    assert dropped == []
+    full = _merged(tmp_path, members, tree=tree)
+    delta = _merged(tmp_path, selected, members, tree)
+    assert full["kept"]["pkg/src/r.ts"] == delta["kept"]["pkg/src/r.ts"] == "pkg"

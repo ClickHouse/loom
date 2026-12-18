@@ -1542,11 +1542,20 @@ def _competing_member_targets(
     document."""
     out: list[str] = []
     for member in members:
+        member_config = _member_config(member, checkout)
+        residual = (
+            _residual_files(tree, checkout, projects, member) if checkout is not None else None
+        )
         for config in _closure_configs(tree, member, checkout):
             entry = tree.entry(config)
             if entry is None or not entry["parsed"]:
                 continue
-            for name in entry["fileNames"]:
+            names = (
+                list(residual)
+                if config == member_config and residual is not None
+                else entry["fileNames"]
+            )
+            for name in names:
                 owner = owners.get(name)
                 if owner is None:
                     continue
