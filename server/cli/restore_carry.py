@@ -85,15 +85,14 @@ _REFUSALS = (
 # the value of the copy's head it tombstoned, older than the one the delete refused, and
 # a version of its own: its trace names the delete's (`_entries`). An expiry or
 # supersession tombstone of a value its identity also deleted under another key matches
-# too: where the value's tombstones are at more than one key, the entry says so
-# (`_shared_values`). So does a move's, unless the row it moved to leads to a live head
-# the store still serves (`_moved_live`): `_DELETES` streams those that name no row, or
-# that a sweep or an apply wrote, and `_NAMED_DELETES` reads the others a page at a time
-# (`_named_deletes`).
+# too: the entry of one that neither a mark nor a call proves says so (`_proofs`). So
+# does a move's, unless the row it moved to leads to a live head the store still serves
+# (`_moved_live`): `_DELETES` streams those that name no row, or that a sweep or an apply
+# wrote, and `_NAMED_DELETES` reads the others a page at a time (`_named_deletes`).
 _DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
-    "tombstoned_at, source_trace, toString(content_sha256) AS sha"
+    "tombstoned_at, source_trace"
 )
 _DELETE_MATCH = (
     " FROM loom.memory_versions WHERE org = {org:String} "
@@ -125,32 +124,30 @@ _NAMED_DELETES = (
     "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
     "LIMIT {page:UInt32}"
 )
-# The keys of each identity whose tombstones hold a value it holds a point refusal of,
-# every tombstone but a sweep's, which records none: a delete's, a clear's, a
-# memory.delete_version's, an apply's and those that record none (an expiry's, a
-# supersession's, a move's). A refusal names its identity and a value, never a key: where
-# they are at more than one key, nothing tells which key a removal refused the value at
-# (`_shared_values`). Of the values at more than one key, streamed: the scan is the
-# org's.
-_REFUSED_KEYS = (
-    "SELECT namespace, agent, user_id, session_id, toString(content_sha256) AS sha, "
-    "groupUniqArray(memory_key) AS keys FROM loom.memory_versions WHERE org = {org:String} "
-    "AND tombstoned_at IS NOT NULL AND NOT startsWith(expire_reason, {sweep:String}) AND "
-    "(namespace, agent, user_id, session_id, content_sha256) IN "
+# The latest `memory.delete` call that named each of a list of a namespace, a user and a
+# key, and the latest `memory.clear` call of each scope in a list of namespaces: an op's
+# transport writes its audit row once the handler returned, after its tombstones, and its
+# subject names the call's input. A delete names a key of a user, whichever agent and
+# session wrote it; a clear names a user, an agent or both, '' for either it leaves open.
+# They prove a tombstone that no mark names was a removal its writer asked for
+# (`_proofs`): a refusal names its identity and a value, never a key, and no time ties it
+# to a key (a clear stamps every tombstone with its start and records each page's
+# refusals as it writes them).
+_DELETE_CALLS = (
+    "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
+    "JSONExtractString(subject, 'memory_key') AS memory_key, max(ts) AS last "
+    "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.delete' "
+    "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))} "
+    "GROUP BY namespace, user_id, memory_key"
 )
-_GROUPED = " GROUP BY namespace, agent, user_id, session_id, content_sha256"
-_SHARED = (
-    _REFUSED_KEYS + "(SELECT scope_value, agent, user_id, session_id, digest FROM "
-    "loom.memory_refusals WHERE org = {org:String} AND scope_kind = 'identity' "
-    "AND kind = 'value')" + _GROUPED + " HAVING uniqExact(memory_key) > 1"
+_CLEAR_CALLS = (
+    "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
+    "JSONExtractString(subject, 'agent') AS agent, max(ts) AS last FROM loom.audit_log "
+    "WHERE org = {org:String} AND event_type = 'memory.clear' "
+    "AND namespace IN {namespaces:Array(String)} GROUP BY namespace, user_id, agent"
 )
-# Of each of a list of an identity and the hash of a value, whatever their keys.
-_KEYS_OF = (
-    _REFUSED_KEYS
-    + "{keys:Array(Tuple(String, String, String, String, FixedString(64)))}"
-    + _GROUPED
-)
-_VALUE_GROUP = ("namespace", "agent", "user_id", "session_id", "sha")
+# Tombstones whose calls one read asks for.
+_PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 # The tombstones of rows stored with no hash of their value (written before the column, or
 # restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
@@ -802,13 +799,11 @@ async def _entries(
             at = r.pop("created_at")
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
         marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
-        shared = await _shared_values(ch, marks)
-        async for r in stream_rows(ch, _DELETES, marks):
-            yield _delete_entry(org, r, shared)
-        async for r in _named_deletes(ch, marks):
-            yield _delete_entry(org, r, shared)
-        async for r in _unhashed(ch, org):
-            yield _delete_entry(org, r, shared)
+        for deletes in (stream_rows(ch, _DELETES, marks), _named_deletes(ch, marks)):
+            async for entry in _proofs(ch, org, deletes):
+                yield entry
+        async for entry in _proofs(ch, org, _unhashed(ch, org)):
+            yield entry
         async for entry in _redaction_entries(ch, org):
             yield entry
     async for r in stream_rows(ch, _BLACKLIST, {}):
@@ -905,54 +900,83 @@ def _redaction_entry(
     return entry, key
 
 
-def _delete_entry(
-    org: str, r: dict[str, Any], shared: Collection[tuple[str, ...]]
-) -> dict[str, Any]:
+def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     """A tombstone's `memory_delete` entry. A memory.delete_version names the version it
     checked, and removed no later one: a write it did not see is written again above its
     tombstone (`write_fence`). An apply's tombstone stands for the delete it carried, at
     that delete's version: a copy's head of a later one is a rewrite the delete never
-    removed. One read as a delete by its value's refusal alone is `unproven` when that
-    value is `shared` (`_shared_values`), or when a redaction replaced its value, which
-    the refusal hashed: nothing then tells a delete from an expiry or a supersession."""
+    removed. One that is not `proven` says so (`_proofs`)."""
     from server.memory.domain.delete_marks import delete_version_checked, restore_carry_delete
 
     at, trace = r.pop("tombstoned_at"), r.pop("source_trace")
-    value = (*(str(r[c]) for c in _UNHASHED_IDENTITY), str(r.pop("sha")))
     r["checked"] = delete_version_checked(trace)
-    carried = restore_carry_delete(trace)
-    # A sweep's, a memory.delete_version's and an apply's tombstone name their own removal.
-    marked = bool(r["swept"]) or r["checked"] is not None or carried is not None
-    unproven = bool(r.pop("scrubbed", False)) or (not marked and value in shared)
-    if carried is not None:
+    if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
     entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
-    return entry | {"unproven": True} if unproven else entry
+    return entry if proven else entry | {"unproven": True}
 
 
-async def _shared_values(ch: Any, marks: dict[str, str]) -> set[tuple[str, ...]]:
-    """The values each identity holds a point refusal of whose tombstones are at more than
-    one of its keys (`_REFUSED_KEYS`), as (namespace, agent, user, session, hash), the rows
-    stored with no hash counted by the hash of their value, read first in pages: nothing
-    tells which of those keys a removal refused the value at."""
-    from server.core.ch_stream import stream_rows
+def _marked(r: dict[str, Any]) -> bool:
+    """Whether a tombstone names the removal that wrote it: a sweep's marker, a
+    memory.delete_version's or an apply's trace."""
+    from server.memory.domain.delete_marks import delete_version_checked, restore_carry_delete
+
+    trace = str(r["source_trace"])
+    return bool(r["swept"]) or any(
+        f(trace) is not None for f in (delete_version_checked, restore_carry_delete)
+    )
+
+
+async def _proofs(
+    ch: Any, org: str, deletes: AsyncIterator[dict[str, Any]]
+) -> AsyncIterator[dict[str, Any]]:
+    """The entries of `deletes`, a page at a time. A tombstone that a mark names
+    (`_marked`), or that a move wrote of the key it moved (`move`, `_moves`), is a delete
+    as it is read. Any other one the refusal of its value matched may be an expiry's or a
+    supersession's, which keep the value a delete of another key refused: it is a delete
+    when a call of its writer's asked for it, a `memory.delete` naming its key or a
+    `memory.clear` of a scope that holds its identity, at or after its second, and is
+    `unproven` otherwise. The audit log's retention bounds the calls it holds."""
+    page: list[dict[str, Any]] = []
+    async for r in deletes:
+        page.append(r)
+        if len(page) == _PROOF_PAGE:
+            for entry in await _proved(ch, org, page):
+                yield entry
+            page = []
+    for entry in await _proved(ch, org, page):
+        yield entry
+
+
+async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`_proofs` of one page, its calls read at once."""
     from server.core.repo_base import query_all_sliced
 
-    keys: dict[tuple[str, ...], set[str]] = {}
-    async for r in stream_rows(ch, _SHARED, marks):
-        keys[tuple(str(r[c]) for c in _VALUE_GROUP)] = set(r["keys"])
-    unhashed: dict[tuple[str, ...], set[str]] = {}
-    async for r in _unhashed(ch, marks["org"]):
-        if r["sha"]:
-            value = (*(str(r[c]) for c in _UNHASHED_IDENTITY), str(r["sha"]))
-            unhashed.setdefault(value, set()).add(str(r["memory_key"]))
-    if unhashed:
-        params = {"org": marks["org"], "sweep": marks["sweep"], "keys": sorted(unhashed)}
-        for r in await query_all_sliced(ch, _KEYS_OF, params, "keys"):
-            unhashed[tuple(str(r[c]) for c in _VALUE_GROUP)].update(map(str, r["keys"]))
-    for value, held in unhashed.items():
-        keys.setdefault(value, set()).update(held)
-    return {value for value, held in keys.items() if len(held) > 1}
+    asked = [r for r in page if not _marked(r) and not r.get("move")]
+    deleted: dict[tuple[str, str, str], datetime] = {}
+    cleared: dict[tuple[str, str, str], datetime] = {}
+    if asked:
+        named = {(str(r["namespace"]), str(r["user_id"]), str(r["memory_key"])) for r in asked}
+        params = {"org": org, "keys": sorted(named)}
+        for c in await query_all_sliced(ch, _DELETE_CALLS, params, "keys"):
+            key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
+            deleted[key] = _at(c["last"])
+        params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
+        for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
+            cleared[(str(c["namespace"]), str(c["user_id"]), str(c["agent"]))] = _at(c["last"])
+
+    def called(r: dict[str, Any]) -> bool:
+        at = _at(r["tombstoned_at"])
+        ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
+        calls = [deleted.get((ns, user, str(r["memory_key"])))]
+        calls += [cleared.get((ns, u, a)) for u in ("", user) for a in ("", agent)]
+        return any(last is not None and last >= at for last in calls)
+
+    out = []
+    for r in page:
+        move = bool(r.pop("move", False))
+        out.append(_delete_entry(org, r, _marked(r) or move or called(r)))
+    return out
 
 
 def _record_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -1163,17 +1187,20 @@ async def _hops(
 
 
 async def _moved_live(
-    ch: Any, org: str, tombstones: Collection[tuple[_KeyVersion, str]]
+    ch: Any,
+    org: str,
+    tombstones: Collection[tuple[_KeyVersion, str]],
+    moves: set[_KeyVersion] | None = None,
 ) -> dict[_KeyVersion, dict[str, Any]]:
     """Of `tombstones`, each a key, its version and its `duplicate_of`, those a move wrote
     of the key it moved (`_moves`) to a row that leads to a live head the store still
     serves (`_moved_heads`), each with that head: that move removed nothing, so a copy
     from before it keeps the key, whatever value it holds there. A delete of a duplicate,
     a redirect's included, whatever its status since, carries the row's own
-    `duplicate_of`: it is no move."""
+    `duplicate_of`: it is no move. `moves`, when given, is `_moves` of `tombstones`."""
     if not tombstones:
         return {}
-    moves = await _moves(ch, org, tombstones)
+    moves = await _moves(ch, org, tombstones) if moves is None else moves
     named = dict(tombstones)
     starts = {at: (*at[:4], named[at]) for at in moves}
     heads = await _moved_heads(ch, org, set(starts.values())) if starts else {}
@@ -1183,7 +1210,7 @@ async def _moved_live(
 async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_NAMED_DELETES` reads, which name another row, a page at a time,
     less those a move wrote to a row that leads to a live head (`_moved_live`), which are
-    no delete."""
+    no delete, each saying whether a move wrote it (`move`, `_proofs`)."""
     after: tuple[str | int, ...] = ("", "", "", "", "", 0)
     while True:
         params = {**marks, "after": after, "page": _NAMED_PAGE}
@@ -1191,10 +1218,11 @@ async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[s
         named: list[tuple[_KeyVersion, str]] = []
         for r in page:
             named.append((_key_version(r, r["version"]), str(r.pop("moved_to"))))
-        live = await _moved_live(ch, marks["org"], named)
+        moves = await _moves(ch, marks["org"], named) if named else set()
+        live = await _moved_live(ch, marks["org"], named, moves)
         for r, (at, _) in zip(page, named, strict=True):
             if at not in live:
-                yield r
+                yield r | {"move": at in moves}
         if len(page) < _NAMED_PAGE:
             return
         after = named[-1][0]
@@ -1205,8 +1233,8 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     holds, or whose value a redaction replaced, a page at a time, each page's refusals
     read once the page is read. A redacted one cannot tell its value: it reads as a
     delete. Neither is one a move wrote to a row that leads to a live head in the store
-    (`_moved_live`), which removed nothing. Each names its value's hash (`sha`), and a
-    redacted one none and that it is (`scrubbed`, `_delete_entry`)."""
+    (`_moved_live`), which removed nothing. Each says whether a move wrote it (`move`,
+    `_proofs`)."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -1236,14 +1264,16 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         deletes: list[dict[str, Any]] = []
         named: list[tuple[_KeyVersion, str]] = []
         for k, r in page:
-            scrubbed, to = bool(r.pop("scrubbed")), str(r.pop("moved_to"))
+            scrubbed, to = r.pop("scrubbed"), str(r.pop("moved_to"))
             if scrubbed or k in held:
-                deletes.append(r | {"sha": "" if scrubbed else k[4], "scrubbed": scrubbed})
+                deletes.append(r)
                 named.append((_key_version(r, r["version"]), to))
-        kept = await _moved_live(ch, org, [(at, to) for at, to in named if to])
+        moving = [(at, to) for at, to in named if to]
+        moves = await _moves(ch, org, moving) if moving else set()
+        kept = await _moved_live(ch, org, moving, moves)
         for r, (at, _) in zip(deletes, named, strict=True):
             if at not in kept:
-                yield {**r, "memory_id": str(r["memory_id"])}
+                yield {**r, "memory_id": str(r["memory_id"]), "move": at in moves}
         if len(page) < _UNHASHED_PAGE:
             return
         last = page[-1][1]
@@ -1935,7 +1965,7 @@ def _since(point: datetime) -> datetime:
     """The time an erasure is run again from: `margin` and the clocks' skew before the
     point, to the second. Its completion is stamped on its process's clock, which may lag
     the backup's by that skew: one stamped later may have landed while the backup ran, and
-    a session's census may be one the copy lacks the deletes of (`_census_in_backup`)."""
+    a session's census may be one the copy lacks the deletes of (`_run_in_backup`)."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     return (point - margin() - timedelta(seconds=CLOCK_MARGIN_S)).replace(microsecond=0)
@@ -2231,10 +2261,11 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
         ):
             return "skipped: a delete of the key the record proves removes the copy's head"
         run.deletes_left.add(identity_key(e))
+        who = ", ".join(f"{c} {e[c]}" for c in ("agent", "user_id", "session_id", "memory_key"))
         return (
-            "not carried: its identity removed its value at another key too, and no refusal "
-            "tells which key a delete removed: an expiry or a supersession keeps the value; "
-            "the key is left: delete it if its writer did"
+            "not carried: no mark and no call of its writer's in the store's audit log proves "
+            "it a delete, and an expiry or a supersession keeps a value another key's delete "
+            f"refused: the key is left; delete it ({who}) if its writer did"
         )
     over = " over the copy's lock" if lock.effective_mode(head) else ""
     return await _carried(run, e, head, finish=False) + over
@@ -2646,15 +2677,16 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     backup, from the clocks' skew before the point to that after its end, the copy's rows
     of the session may be turns that run deleted or turns written since, and no clock
     tells which: a copy that holds any is not carried, and no step runs
-    (`_census_in_backup`).
+    (`_run_in_backup`).
     So too for a census before the point whose checkpoint of every step the copy's ledger
     lacks (`_ledger_unproven`). One that holds none runs every step, which finds nothing
     to delete, and writes the apply's receipt, which closes a start of the saga the backup
-    copied. Every other saga fences its scope's writes while it runs, and its scope may
-    write again once it completed: in a copy that holds rows of its scope, one that
-    completed before the backup's end and the skew may hold those writes, which the store
-    kept, and no time in every table tells them from the rows it deleted. It is not
-    carried, and no step runs (`_scope_rows`)."""
+    copied. Every other saga but a speaker's fences its scope's writes while it runs, and
+    its scope may write again once it completed: in a copy that holds rows of its scope,
+    one that completed before the backup's end and the skew may hold those writes, which
+    the store kept, and no time in every table tells them from the rows it deleted. It is
+    not carried, and no step runs (`_scope_rows`). A speaker's saga fences none, so one
+    requested before then is not carried in such a copy either."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -2667,7 +2699,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         org, erasure_id, before=_trusted_before(run, e), actor=run.actor, ch=run.ch
     )
     completed = trusted is not None and trusted["status"] == "completed"
-    during = _census_in_backup(run, e)
+    during = _run_in_backup(run, e)
     if completed and _last_run_in_copy(run, e):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
@@ -2698,15 +2730,22 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             "since: no step runs; send `erasure.request` again for the session its line in "
             "the record names, which deletes them all"
         )
+    # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
+    speaker = e["scope_type"] == "speaker"
     if (
         e["scope_type"] != "session"
-        and _before_backup_end(run, _at(e["at"]))
+        and _before_backup_end(run, _at(e["requested_at" if speaker else "at"]))
         and (rows := await _scope_rows(run, e))
     ):
         run.not_carried.add(erasure_id)
+        when = (
+            "a speaker's erasure fences no write, and it was requested"
+            if speaker
+            else "it completed"
+        )
         return (
-            "not carried: it completed before the backup's end and the clocks' skew after it "
-            "(--backup-end), so a table the backup copied after it may hold what its scope "
+            f"not carried: {when} before the backup's end and the clocks' skew after it "
+            "(--backup-end), so a table the backup copied after it ran may hold what its scope "
             f"wrote since, which the store kept, and the copy holds {rows} rows of its scope, "
             "which no time in them tells from those it deleted: no step runs; send "
             "`erasure.request` again for the scope its line in the record names, which "
@@ -2802,7 +2841,7 @@ def _after_backup(run: _Apply, at: datetime) -> bool:
     return at > run.backup_end.replace(microsecond=0) + timedelta(seconds=CLOCK_MARGIN_S)
 
 
-def _census_in_backup(run: _Apply, e: dict[str, Any]) -> bool:
+def _run_in_backup(run: _Apply, e: dict[str, Any]) -> bool:
     """Whether the last run of session erasure `e` overlaps the time the backup may have
     run: from the clocks' skew before the point to that after the backup's end, each read
     to the second, which the backup's own time may follow by up to a second. The run

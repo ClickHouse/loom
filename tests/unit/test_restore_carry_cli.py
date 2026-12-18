@@ -5,7 +5,6 @@ point on, after reading what the copy holds, and refuses what it cannot run."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import stat
 import uuid
@@ -124,7 +123,7 @@ def _store(
     ledger: list[dict[str, Any]] | None = None,
     kept: Answer | None = None,
     records: Answer | None = None,
-    shared: Answer | None = None,
+    calls: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -136,8 +135,8 @@ def _store(
     audit log's retention changes and its clause (`_instances`); `ledger` the live ledger's
     rows after its one completed erasure; `kept` the heads an earlier apply kept with what
     it cleared beside their value; `records` the typed records of a redacted version's key
-    (`kind_records`); `shared` the values each identity refused whose tombstones are at
-    more than one of its keys (`_shared_values`)."""
+    (`kind_records`); `calls` the `memory.delete` calls that asked for its tombstones, its
+    delete's by default (`_proofs`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
@@ -185,9 +184,11 @@ def _store(
     )
     ch.on("content_sha256 IN ('', '0')", [])
     ch.on("duplicate_of AS moved_to FROM loom.memory_versions", [])
-    # The tombstones of a value its identity refused at more than one key, and when.
-    ch.on("HAVING uniqExact(memory_key) > 1", shared or [])
-    ch.on("content_sha256) IN {keys:Array", [])
+    # The calls that asked for the tombstones: a `memory.delete` of the store's one.
+    deleted = [{"namespace": "n", "user_id": "u1", "memory_key": "k1"}]
+    deleted[0]["last"] = "2000-01-01 00:00:01.000"
+    ch.on("event_type = 'memory.delete'", calls if calls is not None else deleted)
+    ch.on("event_type = 'memory.clear'", [])
     redacted = {
         "namespace": "n",
         "memory_id": "m-0",
@@ -309,9 +310,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
         # trace; the unhashed read leaves those to these.
         assert read.params["carried"] == "restore-carry:"
         assert "startsWith(source_trace, {carried:String})" in read.sql
-    # Read twice: once to count the keys each value is at, once to record them.
-    unhashed, again = ch.statements("content_sha256 IN ('', '0')")
-    assert again.sql == unhashed.sql and again.params == unhashed.params
+    (unhashed,) = ch.statements("content_sha256 IN ('', '0')")
     assert unhashed.params["carried"] == "restore-carry:"
     assert "NOT startsWith(source_trace, {carried:String})" in unhashed.sql
     # And a sweep's, whatever its hash.
@@ -1022,9 +1021,19 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     monkeypatch.setattr(speaker_saga, "speaker_residue", speaker_residue)
     identifiers = {"emails": ["a" * 64], "slack_user_ids": [], "speaker_names": []}
     person = {"v": "speaker:v1", "namespaces": ["n"], "identifiers": identifiers}
-    speaker = during | {"scope_type": "speaker", "scope_value": json.dumps(person)}
+    speaker_scope = {"scope_type": "speaker", "scope_value": json.dumps(person)}
+    speaker = during | speaker_scope
     assert applied(speaker, rc=3) == []
     assert "the copy holds 4 rows of its scope" in capsys.readouterr().out
+    # A speaker's saga fences no write: one that completed after the end and the skew is
+    # not carried either when it was requested before them, and runs when it was not.
+    done = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1)) | speaker_scope
+    assert applied(done | {"requested_at": _iso(POINT + timedelta(seconds=10))}, rc=3) == []
+    assert "a speaker's erasure fences no write, and it was requested before" in (
+        capsys.readouterr().out
+    )
+    late = _iso(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
+    assert applied(done | {"requested_at": late}) == ["erasure"]
     # A copy that holds no row of its scope holds no write since: every step runs.
     copy.scopes["u1"] = 0
     assert applied(during) == ["erasure"]
@@ -1218,9 +1227,9 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     delete's refusal holds the hash of the value. A redaction of the tombstone replaces
     the value that hash names, and the tombstone is recorded whatever its value. The
     tombstones are read a page at a time, after the last key of the page before, each
-    page's refusals in one read, once to count the keys each value is at and once to
-    record them. A redacted one cannot tell its value: it is unproven, and so is each of
-    a value at two keys of its identity."""
+    page's refusals in one read, and each page's calls in one: a tombstone only its
+    value's refusal matched is unproven unless a call of its writer's asked for it from
+    its second on, a redacted one too."""
     from server.core.hashing import sha256_value
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
 
@@ -1268,6 +1277,14 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     ch.on("FROM loom.erasure_requests", [])
     ch.on("SELECT DISTINCT org FROM (", [{"org": "o"}])
     ch.on("AS fingerprints", [])
+    called: list[dict[str, Any]] = []
+    calls = [{"namespace": "n", "user_id": "u1", "memory_key": "k1", "last": "2000-01-01 00:00:00"}]
+
+    def delete_calls(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        called.append(params)
+        return calls
+
+    ch.on("event_type = 'memory.delete'", delete_calls)
     ch.on("content_sha256 IN ('', '0')", page)
     ch.on("FROM loom.memory_versions", [])
     ch.on("FROM loom.audit_log", [])
@@ -1284,12 +1301,14 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     assert "served" not in entries[0] and entries[0]["at"] == "2000-01-01T00:00:00+00:00"
     assert entries[0]["memory_id"] == str(uuid.UUID(int=1))
     assert "sha" not in entries[0] and "scrubbed" not in entries[0]
-    assert [e["memory_key"] for e in entries if e.get("unproven")] == ["k4"]
-    assert [len(part) for part in asked] == [2, 2] * 2
+    assert [e["memory_key"] for e in entries if e.get("unproven")] == ["k3", "k4"]
+    # One read of the calls a page of entries, of the keys only a refusal matched.
+    named = [("n", "u1", "k1"), ("n", "u1", "k3"), ("n", "u1", "k4")]
+    assert [sorted(c["keys"]) for c in called] == [named]
+    assert [len(part) for part in asked] == [2, 2]
     assert asked[0][0] == ("n", "a", "u1", "-", sha256_value("deleted"))
     pages = [s.params["after"] for s in ch.statements("content_sha256 IN ('', '0')")]
-    assert pages[1:3] == [("n", "a", "u1", "-", "k2", 3), ("n", "a", "u1", "-", "k4", 3)]
-    assert pages[3:] == pages[:3]
+    assert pages[1:] == [("n", "a", "u1", "-", "k2", 3), ("n", "a", "u1", "-", "k4", 3)]
 
     # The org list reads the tombstones' table too: a sweep records no refusal.
     (orgs,) = ch.statements("SELECT DISTINCT org FROM (")
@@ -1300,9 +1319,11 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         lines = (tmp_path / name).read_text().splitlines()[1:-1]
         return [e["memory_key"] for e in map(json.loads, lines) if e.get("unproven")]
 
-    # The value k1 holds at k3 too: nothing tells which key a removal refused it at.
-    stored[2] = tombstone("k3", "deleted")
-    assert unproven("shared.jsonl") == ["k1", "k3", "k4"]
+    # A call of k3 before its tombstone asked for an earlier value; one after it proves it.
+    calls.append(calls[0] | {"memory_key": "k3", "last": "1999-12-31 23:59:59"})
+    assert unproven("before.jsonl") == ["k3", "k4"]
+    calls[-1]["last"] = "2000-01-01 00:00:02"
+    assert unproven("after.jsonl") == ["k4"]
 
 
 def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
@@ -1347,8 +1368,8 @@ def test_a_delete_the_record_does_not_prove_leaves_its_key_and_exits_3(
         copy.issued.clear()
         assert _run(path, apply=apply, ch=copy.ch) == 3
         out, err = capsys.readouterr()
-        assert "not carried: its identity removed its value at another key too" in out
-        assert "the key is left: delete it if its writer did" in out
+        assert "not carried: no mark and no call of its writer's in the store's audit" in out
+        assert "delete it (agent a, user_id u1, session_id -, memory_key k1) if its" in out
         assert "1 keys are left that the record does not prove a delete of" in err
         assert copy.names() == (["memory.delete"] if apply else [])
     ((_, head),) = copy.issued
@@ -3451,7 +3472,7 @@ def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     clocks' skew, to the second, is not run again. One within the skew of the point is,
     whatever its scope, even under a write limit that short: its completion is stamped
     on its process's clock, which may lag the backup's, and a session's census is read
-    against the copy (`_census_in_backup`)."""
+    against the copy (`_run_in_backup`)."""
     from server.core import ch
 
     monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
@@ -4133,20 +4154,20 @@ def _insert(table: str, row: str) -> str:
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
-def test_a_tombstone_of_a_value_its_identity_refused_at_another_key_is_unproven() -> None:
+def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_for_it() -> None:
     """On clickhouse-local, against the tables as schema.sql has them. The backup held
     A=alpha with no expiry; A then took beta, which expired, and under the same identity
     B=beta was written and removed: only B's removal recorded a refusal, of beta, which
-    names no key, and no time tells B's refusal from A's. A's entry is unproven whether B
-    went by `memory.delete`, `memory.delete_version` or an apply's carry, each of which
-    records the refusal. B's is a delete where a mark names its removal, and unproven where
-    none does: a plain delete's tombstone holds nothing an expiry's does not. A sweep
-    records no refusal, so a swept key does not count, and a key whose value no other key
-    of its identity held is a delete. A row stored with no hash counts by the hash of its
-    value."""
+    names no key and no time ties to one. A is unproven however B went: by `memory.delete`,
+    whose audit row names B and proves it; by `memory.delete_version`, a sweep or an apply,
+    whose marks name their own removal; or with B's versions gone from the history, so
+    that A's is the one tombstone of the value. A `memory.clear` of the identity's user, or
+    of its agent, after a tombstone proves it, and one of another user, or one before the
+    tombstone, does not."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+    from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
 
     alpha, beta = sha256_value("alpha"), sha256_value("beta")
@@ -4158,57 +4179,72 @@ def test_a_tombstone_of_a_value_its_identity_refused_at_another_key_is_unproven(
         "b": {"source_trace": f"{DELETE_VERSION_TRACE}1"},
         "c": {"expire_reason": f"{SWEEP_REASON_PREFIX}p-1"},
         "d": {"source_trace": f"{RESTORE_CARRY_TRACE}2026-01-02T00:00:00+00:00@2"},
+        "e": None,  # B's versions left the history
     }
-    versions, refusals = [], []
+    versions = []
     refusal = {"org": "o", "namespace": "n", "user_id": "u", "session_id": "-"}
     refusal |= {"scope_kind": "identity", "scope_value": "n", "actor": "human:a"}
     refusal |= {"kind": "value", "units": 0, "digest": beta, "created_at": removed}
+    refusals = [json.dumps(refusal | {"agent": agent}) for agent in removals]
+    refusals += [json.dumps(refusal | {"agent": a, "user_id": "w"}) for a in ("g", "h")]
     for agent, marks in removals.items():
         mid, other = next(ids), next(ids)
         versions += [
             _version_row("n", "A", mid, 1, alpha, agent=agent),
             _version_row("n", "A", mid, 2, beta, agent=agent),
             _version_row("n", "A", mid, 3, beta, agent=agent, tombstoned_at=expired),
-            _version_row("n", "B", other, 1, beta, agent=agent),
-            _version_row("n", "B", other, 2, beta, agent=agent, tombstoned_at=removed, **marks),
         ]
-        refusals.append(json.dumps(refusal | {"agent": agent}))
-    # A value no other key of its identity held: a delete.
-    versions.append(_version_row("n", "C", next(ids), 2, beta, agent="e", tombstoned_at=expired))
-    refusals.append(json.dumps(refusal | {"agent": "e"}))
-    # A row stored with no hash, its value refused, beside a hashed tombstone of it.
-    unhashed = {"value": json.dumps("beta"), "tombstoned_at": removed}
-    versions.append(_version_row("n", "U", next(ids), 2, "0", agent="f", **unhashed))
-    versions.append(_version_row("n", "V", next(ids), 2, beta, agent="f", tombstoned_at=expired))
-    refusals.append(json.dumps(refusal | {"agent": "f"}))
-    setup = [clickhouse_local.ddl("memory_versions"), clickhouse_local.ddl("memory_refusals")]
-    setup += [clickhouse_local.ddl("memory")]
+        if marks is not None:
+            versions.append(_version_row("n", "B", other, 1, beta, agent=agent))
+            row = {"tombstoned_at": removed, **marks}
+            versions.append(_version_row("n", "B", other, 2, beta, agent=agent, **row))
+    # Cleared, under user w: L by a clear of agent h; a clear of user v, and one of w
+    # before the tombstones, prove nothing.
+    for agent, key in (("g", "K"), ("h", "L"), ("g", "M")):
+        at = {"tombstoned_at": removed, "user_id": "w"}
+        versions.append(_version_row("n", key, next(ids), 2, beta, agent=agent, **at))
+
+    def call(event: str, at: str, **subject: Any) -> str:
+        when = datetime.fromisoformat(at).replace(tzinfo=UTC)
+        row = audit_row(event, "o", "n", "human:a", {"org": "o", "namespace": "n", **subject})
+        return _insert("audit_log", json.dumps(row | {"ts": when.isoformat()}, default=str))
+
+    later = "2026-01-01 00:10:01"
+    audits = [
+        call("memory.delete", later, agent="a", user_id="u", session_id="-", memory_key="B"),
+        call("memory.clear", later, user_id="v", agent=None),
+        call("memory.clear", later, user_id=None, agent="h"),
+        call("memory.clear", "2026-01-01 00:05:00", user_id="w", agent=None),
+    ]
+    setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
+    setup += [clickhouse_local.ddl("audit_log")]
     setup += [_insert("memory_versions", r) for r in versions]
     setup += [_insert("memory_refusals", r) for r in refusals]
 
     class Local:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
-            return clickhouse_local.run(setup, sql, params or {})
+            return clickhouse_local.run(setup + audits, sql, params or {})
 
-        @contextlib.asynccontextmanager
-        async def raw_stream(self, sql: str, params: Any = None, **_: Any) -> Any:
-            rows = await self.query_all(sql.removesuffix("\nFORMAT JSONEachRow"), params)
+    def unproven() -> list[tuple[str, str]]:
+        marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        rows = clickhouse_local.run(setup, restore_carry._DELETES, marks)
 
-            async def lines() -> Any:
-                for row in rows:
-                    yield (json.dumps(row, default=str) + "\n").encode()
+        async def entries() -> list[dict[str, Any]]:
+            async def stream() -> AsyncIterator[dict[str, Any]]:
+                for r in rows:
+                    yield r
 
-            yield lines()
+            return [e async for e in restore_carry._proofs(Local(), "o", stream())]
 
-    marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
-    shared = asyncio.run(restore_carry._shared_values(Local(), marks))
-    assert shared == {("n", agent, "u", "-", beta) for agent in ("a", "b", "d", "f")}
-    rows = clickhouse_local.run(setup, restore_carry._DELETES, marks)
-    entries = [restore_carry._delete_entry("o", r, shared) for r in rows]
-    left = sorted((e["agent"], e["memory_key"]) for e in entries if e.get("unproven"))
-    assert left == [("a", "A"), ("a", "B"), ("b", "A"), ("d", "A"), ("f", "V")]
-    deletes = sorted((e["agent"], e["memory_key"]) for e in entries if not e.get("unproven"))
-    assert deletes == [("b", "B"), ("c", "A"), ("c", "B"), ("d", "B"), ("e", "C")]
+        got = asyncio.run(entries())
+        assert len(got) == len(rows)
+        return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
+
+    every_a = [(agent, "A") for agent in removals]
+    assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M")])
+    # A clear of user w from after the tombstones proves K and M.
+    audits.append(call("memory.clear", later, user_id="w", agent=None))
+    assert unproven() == every_a
 
 
 @pytest.mark.skipif(

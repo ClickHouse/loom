@@ -952,21 +952,24 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   holds, and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
   stamps all its tombstones with its start and records each page's refusals as it writes
-  them). Where the identity's tombstones of a value, every one but a sweep's, are at more
-  than one key, the entry of each that no mark names says `unproven`: the apply leaves the
-  copy's head of its key, names it and exits 3; delete it if its writer did. A tombstone a
-  `memory.delete_version` or an apply wrote names its own removal and is a delete as
-  before, and counts as a key of the value. A delete of a row stored with no hash is told
-  by the hash of its value, which counts as any other's; once a redaction replaced that
-  value, any such tombstone in a scope with a point refusal says `unproven`: nothing tells
-  its value. Neither holds for the tombstone `memory.move` wrote of the key it
-  moved, whose row names the row it moved to (`duplicate_of`) where the version below it
-  names none or another, when that row, followed through each later move under the
-  identity it moved in (or, when no row of it holds the row a merge or a duplicate's write
-  named, the one other identity that does), leads to a live head the store still serves:
-  the writer deleted no value of that key, and a copy from before the move keeps the key,
-  whatever value it holds there. A delete of a duplicate, or of the redirect a move left,
-  whatever its status since, keeps the row's `duplicate_of` on both versions and reads as
+  them). A tombstone a sweep, a `memory.delete_version` or an apply wrote names its own
+  removal. Any other is a delete when the store's audit log holds a call that asked for
+  it, from the tombstone's second on: a `memory.delete` naming its namespace, user and key,
+  or a `memory.clear` of its namespace whose user and agent, where it names them, are the
+  tombstone's. Without one its entry says `unproven`: the apply leaves the copy's head of
+  its key, names its agent, user, session and key, and exits 3; delete it if its writer
+  did. A delete made by another path (`memory.apply`), or older than the audit log keeps,
+  is unproven too. A delete of a row stored with no hash is told by the hash of its value;
+  once a redaction replaced that value, any such tombstone in a scope with a point refusal
+  is matched, and needs a call as above. Neither holds for the tombstone `memory.move`
+  wrote of the key it moved, whose row names the row it moved to (`duplicate_of`) where
+  the version below it names none or another, when that row, followed through each later
+  move under the identity it moved in (or, when no row of it holds the row a merge or a
+  duplicate's write named, the one other identity that does), leads to a live head the
+  store still serves: the writer deleted no value of that key, and a copy from before the
+  move keeps the key, whatever value it holds there. A delete of a duplicate, or of the
+  redirect a move left, whatever its status since, keeps the row's `duplicate_of` on both
+  versions and reads as
   a delete; nothing stored tells the two apart, so a move whose row was deleted so is
   followed on only to a live head that serves the deleted row's own value, by its hash. A
   row a fresh row took the key of since, after it moved on, is read from its last version
@@ -1094,8 +1097,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   again past the steps a checkpoint shows done more than 5 seconds, the bound on two
   clocks' skew, before `--point`'s whole second: a step's checkpoint is stamped on the
   clock of the process that ran it, so one that landed while the backup ran may read up to
-  that much earlier. Its saga fences its scope's writes while it runs, and its scope
-  writes again once it completed: one that completed before 6 seconds after
+  that much earlier. Its saga fences its scope's writes while it runs, but for a speaker's,
+  and its scope writes again once it completed: one that completed before 6 seconds after
   `--backup-end`'s whole second (the backup's own time may follow it by up to a second)
   may leave a table the backup copied after it holding what its scope wrote since, which
   the store kept, and no time in every table tells those rows from the ones it deleted.
@@ -1103,8 +1106,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it
   the copy holds, those written since too, and so does the recovery worker once the
-  deployment runs when the copy holds the saga unfinished. In a copy that holds none it
-  runs again. A checkpoint later than `--backup-end`'s whole second and those 5 seconds
+  deployment runs when the copy holds the saga unfinished. A speaker's saga fences no
+  write, so one requested before that time is not carried in such a copy either. In a copy
+  that holds none it runs again. A checkpoint later than `--backup-end`'s whole second and
+  those 5 seconds
   is in no copy of that backup: the apply and its dry run refuse it, with
   `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that
   is not that backup's copy. A session's saga runs every step again: it fences no write,
