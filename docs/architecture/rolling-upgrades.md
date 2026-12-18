@@ -9879,42 +9879,45 @@ in ClickHouse as before.
 481. **Each author's row of an operator edge is kept** (migration
      `272_operator_edges_author_key.sql`): the sort key of `loom.operator_edges` gains
      `author`, a column every build already writes, so nothing is gated. A sort key is
-     CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table, and on
-     a table with rows it stops with `RebuildBlocked` until the operator has run
-     `scripts/ops/table_rebuild.py --table operator_edges`, which N-1 serves through,
-     the columns being unchanged; `loom migrate --dry-run --strict` fails until then.
-     Loom Lite copies the rows at boot. Under the old key a removal replaced every
-     author's row written before it, so the file's statement before the target
-     tombstones, at the removal's time, each author's live row older than its edge's
-     newest tombstone. It is a step on the old key: the tool runs it on the live table
-     before its copy and on the old table after its swap, copying what it writes, so a
-     removal written during the copy gets it too, and Loom Lite runs it before its copy;
-     the runner skips it after the tool's swap, where N-1 writes on the new key. It
-     changes no read under the old key, and a rerun writes nothing, so from the swap on
-     every build reads an edge removed under the old key as removed. N reads an edge's
-     rows as one edge (`operator_edges.collapse`): live while any author's row is live.
-     N's `memory.link` refuses a self link with `SELF_LINK`, and its tombstone rescinds
-     the caller's row alone and answers `other_authors`; its re-point and an experiment
-     outcome it replaces tombstone every author's row. N-1 on the rebuilt table keeps
-     its rows per author too, so a tombstone it writes rescinds its caller's row only.
-     Its reads of the edges out of a key take each edge's newest row, so they read as
-     removed an edge whose newest row is a tombstone while another author's row is live,
-     and its `memory.export_evidence` may list an edge once per author holding it. N-1
-     still accepts a self link. Every write is a row each build reads, so nothing is
-     left to do once every replica runs N.
-     **Rollback**: N-1 runs on the rebuilt table as above, or the tool's `--rollback`
-     puts the old key back while `loom.operator_edges_pre_rebuild` exists, with the
-     rows written since; that key merges an edge's rows into its newest, as N-1 reads
-     it. The erasure step `curation.tombstone` deletes by org and namespace
-     and does not reach the rollback copy, which holds link explanations and evidence:
-     drop it with `--drop-pre-rebuild` once the result is checked, before an erasure
-     runs. `tests/unit/test_migrations_additive.py` checks the target,
-     `tests/unit/test_operator_edges_authors_sql.py` the step, a removal written during
-     the copy included, and the reads, `tests/unit/test_table_rebuild.py` and
-     `tests/unit/test_table_rebuild_tool.py` where the step runs, and
-     `tests/unit/test_memory_link_self.py` and
-     `tests/integration/test_memory_link_authors.py` N's link; the mixed-version gate
-     does not check this rule.
+     CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table, and on a
+     table with rows it stops with `RebuildBlocked` until the operator has run
+     `scripts/ops/table_rebuild.py --table operator_edges`, which N-1 serves through, the
+     columns being unchanged; `loom migrate --dry-run --strict` fails until then. Loom
+     Lite copies the rows at boot. Under the old key a removal replaced every author's row
+     written before it, so the file's statement before the target tombstones, one second
+     before the removal, each author's live row older than its edge's newest tombstone. It
+     is a step on the old key: the tool runs it on the live table before its copy and
+     again before its swap, then reads the old table into the new one with it after the
+     swap, for a removal written in the last seconds before the exchange; a run stopped
+     after its exchange finishes with `--yes`, which runs it that way again. Loom Lite
+     runs it before its copy; the runner skips it after the tool's swap, where N-1 writes
+     on the new key. Its tombstone is never an edge's newest row under the old key, so it
+     changes no read there; a rerun on the old key writes nothing, and a repeat after the
+     swap writes rows the new key collapses. From the post-swap step on, every build reads
+     an edge removed under the old key as removed. N reads an edge's rows as one edge
+     (`operator_edges.collapse`): live while any author's row is live. N's `memory.link`
+     refuses a self link with `SELF_LINK`, and its tombstone rescinds the caller's row
+     alone and answers `other_authors`; its re-point and an experiment outcome it replaces
+     tombstone every author's row. N-1 on the rebuilt table keeps its rows per author too,
+     so a tombstone it writes rescinds its caller's row only. Its reads of the edges out
+     of a key take each edge's newest row, so they read as removed an edge whose newest
+     row is a tombstone while another author's row is live, and its
+     `memory.export_evidence` may list an edge once per author holding it. N-1 still
+     accepts a self link. Every write is a row each build reads, so nothing is left to do
+     once every replica runs N.
+     **Rollback**: N-1 runs on the rebuilt table as above, or the tool's `--rollback` puts
+     the old key back while `loom.operator_edges_pre_rebuild` exists, with the rows
+     written since; that key merges an edge's rows into its newest, as N-1 reads it. The
+     erasure step `curation.tombstone` deletes by org and namespace and does not reach the
+     rollback copy, which holds link explanations and evidence: drop it with
+     `--drop-pre-rebuild` once the result is checked, before an erasure runs.
+     `tests/unit/test_migrations_additive.py` checks the target,
+     `tests/unit/test_operator_edges_authors_sql.py` the step, a link and a removal in one
+     second and a removal written before the exchange included, and the reads,
+     `tests/unit/test_table_rebuild.py` and `tests/unit/test_table_rebuild_tool.py` where
+     the step runs, and `tests/unit/test_memory_link_self.py` and
+     `tests/integration/test_memory_link_authors.py` N's link; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

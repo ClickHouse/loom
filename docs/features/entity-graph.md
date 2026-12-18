@@ -119,14 +119,14 @@ Automatic extraction runs on the bulk path: `memory.set_from_messages`, or a bul
 With the stock fake providers, only the entities you pass form edges.
 
 **Asserted links.** `memory.link` writes an edge an agent or a person asserts, under its author, the calling
-token's subject. A key never links to itself: equal ends, and a re-point whose `successor_key` is the edge's subject
-once a reversed verb such as `blocked_by` is turned around, answer 422 `SELF_LINK` with nothing written, and the
-refusal is counted in `loom.links.refused`. Each author holds its own row of an edge, so a second author's link
-of the same two keys and relation stands beside the first, and every read takes the rows as one edge, live while any
-author's row is. `tombstone: true` retracts the caller's row alone: its answer's `other_authors` counts the authors
-whose rows still hold the edge, and while that is above 0 the edge is still served. A re-point moves the dependency
-and removes every author's row of the old edge, and a changed `experiment.record` outcome removes every author's row
-of the outcome it replaces. A self link stored before the refusal can still be retracted with a tombstone.
+token's subject. A key never links to itself: equal ends, and a re-point whose `successor_key` is the edge's
+`from_key`, answer 422 `SELF_LINK` with nothing written, and the refusal is counted in `loom.links.refused`. Each
+author holds its own row of an edge, so a second author's link of the same two keys and relation stands beside the
+first, and every read takes the rows as one edge, live while any author's row is. `tombstone: true` retracts the
+caller's row alone: its answer's `other_authors` counts the authors whose rows still hold the edge, and while that
+is above 0 the edge is still served. A re-point moves the dependency and removes every author's row of the old
+edge, and a changed `experiment.record` outcome removes every author's row of the outcome it replaces. A self link
+stored before the refusal can still be retracted with a tombstone.
 
 ### Entities on a revision
 

@@ -18,20 +18,24 @@
 -- retracted every author's link written before it. A link and a removal by two authors
 -- that had not merged would read as two rows under the new key, the link live again:
 -- this writes, for each author whose newest row is a live one older than the edge's
--- newest removal, a tombstone of that row at the removal's time. As a statement before
--- the target it is a step on the old key, run where the rows are copied: by the rebuild
--- tool on the live table before its copy and on the old table after its swap, or by the
--- chDB boot before its copy. It reads only the edges that hold a tombstone, changes no
--- read under the old key, and a rerun finds nothing left to write.
+-- newest removal, a tombstone of that row one second before the removal. Under the old
+-- key it is never an edge's newest row, so no read there changes; under the new key it
+-- replaces its author's row as a newer version or, in the same second, as the later
+-- insert. An author already holding a tombstone at that second is skipped, so a rerun
+-- finds nothing left to write. As a statement before the target it is a step on the old
+-- key, run where the rows are copied: by the rebuild tool before its copy, before its
+-- swap and, reading the old table, after it, or by the chDB boot before its copy. It
+-- reads only the edges that hold a tombstone.
 INSERT INTO loom.operator_edges
     (org, namespace, from_key, to_key, relation, label, explanation, evidence, confidence,
      weight, author, run_id, created_at, tombstoned_at, declared_at)
 SELECT org, namespace, from_key, to_key, relation, kept.1, kept.2, kept.3, kept.4, kept.5,
-       author, kept.6, removed, removed, kept.7
+       author, kept.6, removed - INTERVAL 1 SECOND AS retracted, retracted, kept.7
 FROM (
     SELECT org, namespace, from_key, to_key, relation, author, max(created_at) AS written,
+           maxIf(created_at, tombstoned_at IS NOT NULL) AS unlinked,
            argMax((label, explanation, evidence, confidence, weight, run_id, declared_at,
-                   tombstoned_at IS NULL), created_at) AS kept
+                   tombstoned_at IS NULL), (created_at, tombstoned_at IS NULL)) AS kept
     FROM loom.operator_edges
     WHERE (org, namespace, from_key, to_key, relation) IN (
         SELECT org, namespace, from_key, to_key, relation FROM loom.operator_edges
@@ -45,7 +49,7 @@ INNER JOIN (
     WHERE tombstoned_at IS NOT NULL
     GROUP BY org, namespace, from_key, to_key, relation
 ) AS removals USING (org, namespace, from_key, to_key, relation)
-WHERE kept.8 AND written < removed;
+WHERE kept.8 AND written < removed AND unlinked < retracted;
 
 CREATE TABLE loom.operator_edges
 (

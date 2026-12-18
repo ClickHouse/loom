@@ -26,9 +26,11 @@ and stops. The steps of a rebuild:
    still the one this run created.
 2. Run the declaring file's statements before the target, steps on the old
    layout (`server/core/schema/table_rebuild.py`), on the live table. Then copy
-   every row, not FINAL, part by part, a part over `--batch-rows` in
-   `_part_offset` ranges, with `--max-insert-threads` threads. The engine's
-   version column decides which row wins, in the twin as in the live table.
+   every row, not FINAL, part by part in insert order (by partition, then
+   first block), a part over `--batch-rows` in `_part_offset` ranges, with
+   `--max-insert-threads` threads. The engine's version column decides which
+   row wins, and among rows of one version the later insert, in the twin as in
+   the live table.
 3. Writes landing meanwhile sit in parts the copy has not seen: a merge or an
    insert makes a new part name. Each delta pass copies the parts not copied
    yet, until one comes back small. A row copied twice is a duplicate of the
@@ -50,19 +52,22 @@ and stops. The steps of a rebuild:
    metadata time since the twin's columns were checked: a rebuild does not
    carry it over either. An added column fails the next copy pass (exit 1, no
    swap), or the run exits 3 once the last verify pass ran.
-6. A last delta pass, then `EXCHANGE TABLES`, then the old table becomes
-   `loom.<t>_pre_rebuild`, and its merges are stopped. Two delta passes
-   `--settle-s` apart copy what in-flight writers put into it after the swap.
-   The steps of step 2 then run on that old table, and a last pass copies what
-   they write, so the rows written during the copy get them too; a row written
-   after the swap is on the new key, which they never see.
+6. The steps of step 2 again on the live table, a last delta pass, then
+   `EXCHANGE TABLES`, then the old table becomes `loom.<t>_pre_rebuild`, and
+   its merges are stopped. Two delta passes `--settle-s` apart copy what
+   in-flight writers put into it after the swap. The steps then run once more,
+   reading that old table and inserting into the live one, for the rows
+   written in the last seconds before the exchange; a row written after it is
+   on the new key, which they never read.
 7. Check the result: the live table has the target layout and the rollback
    copy exists with the same columns.
 
 A run is not resumable: an interrupted copy leaves the twin, and `--restart`
 drops it and copies again. `--restart` drops a twin whether its run died or
 is still going, so check no other run is live first (the plan prints when the
-twin was created).
+twin was created). A run stopped after its exchange leaves the steps' last run
+undone: `--yes` again finds the table swapped and runs them, reading the old
+table; a repeat writes rows the engine collapses.
 
 Materialized views follow the name: a view reading the table and a view
 writing to it both act on whichever table holds the name after the exchange.
@@ -122,6 +127,13 @@ _FREE_SPACE_SQL = (
     "WHERE database = currentDatabase() AND name = {t:String}))"
 )
 
+# A table's parts and their rows in insert order: a part name is
+# `<partition>_<first block>_<last block>_<level>[_<mutation>]`.
+PARTS_SQL = (
+    "SELECT _part, count() FROM loom.{t} GROUP BY _part "
+    "ORDER BY splitByChar('_', _part)[1], toUInt64(splitByChar('_', _part)[2])"
+)
+
 
 def batches(rows: int, size: int) -> list[tuple[int, int]]:
     """`_part_offset` ranges [lo, hi) covering a part of `rows` rows. Pure."""
@@ -159,9 +171,12 @@ def compare_sample(live: list[Row], twin: list[Row], in_flight_above: int) -> li
     return sorted(bad, key=repr)
 
 
-def on_table(stmt: str, table: str, name: str) -> str:
-    """`stmt` reading and writing `loom.<name>` where it names `loom.<table>`. Pure."""
-    return re.sub(rf"\bloom\.{re.escape(table)}\b", f"loom.{name}", stmt)
+def reading_from(stmt: str, table: str, name: str) -> str:
+    """`stmt` reading `loom.<name>` where it reads `loom.<table>`; the table it inserts into,
+    named before its first SELECT, stays. Pure."""
+    m = re.search(r"\bSELECT\b", stmt, re.IGNORECASE)
+    at = m.start() if m else len(stmt)
+    return stmt[:at] + re.sub(rf"\bloom\.{re.escape(table)}\b", f"loom.{name}", stmt[at:])
 
 
 def compared_by(live: list[str], target: list[str]) -> list[str]:
@@ -219,10 +234,9 @@ class Rebuild:
         return tr.table_row(self.ch, name)
 
     def parts(self, name: str) -> dict[str, int]:
-        return {
-            str(p): int(n)
-            for p, n in self.q(f"SELECT _part, count() FROM loom.{name} GROUP BY _part")
-        }
+        """The parts of `name` and their rows, in insert order: by partition, then first
+        block, so of two rows of one version the later insert is copied later too."""
+        return {str(p): int(n) for p, n in self.q(PARTS_SQL.format(t=name))}
 
     def count_final(self, name: str) -> int:
         """The rows of `name` under FINAL; the live keys it holds, where the target splits
@@ -239,11 +253,13 @@ class Rebuild:
         return bool(self.abort and self.abort.exists())
 
     # -- copy ---------------------------------------------------------------
-    def run_steps(self, name: str) -> None:
-        """The declaring file's steps on the old layout, run on `loom.<name>`."""
+    def run_steps(self, src: str) -> None:
+        """The declaring file's steps on the old layout, reading `loom.<src>` and inserting
+        into the live table: the live table itself before the swap, the old one after it."""
         for step in self.steps:
-            self.ch.command(on_table(step, self.t, name), settings=tr.CONSISTENT)
-        log(f"ran {len(self.steps)} step(s) of {self.file} on loom.{name}")
+            self.ch.command(reading_from(step, self.t, src), settings=tr.CONSISTENT)
+        if self.steps:
+            log(f"ran {len(self.steps)} step(s) of {self.file} reading loom.{src}")
 
     def copy_part(self, src: str, dst: str, part: str, rows: int) -> None:
         sql = tr.copy_sql(
@@ -272,7 +288,7 @@ class Rebuild:
     def copy_new(self, src: str, dst: str) -> int:
         """Copy the parts of `src` not copied yet; the rows they held."""
         todo = new_parts(self.parts(src), self.copied)
-        for part, rows in sorted(todo.items()):
+        for part, rows in todo.items():
             self.copy_part(src, dst, part, rows)
         return sum(todo.values())
 
@@ -413,7 +429,7 @@ class Rebuild:
         if self.steps:
             log(
                 f"  {len(self.steps)} step(s) on the old layout before the target: run on the "
-                "live table before the copy and on the old table after the swap"
+                "live table before the copy and before the swap, then reading the old table"
             )
 
     def report_state(self) -> str:
@@ -424,6 +440,7 @@ class Rebuild:
             None if live is None else live == self.target,
             None if twin is None else twin == self.target,
             None if pre is None else pre == self.target,
+            steps=bool(self.steps),
         )
 
     # -- the run ------------------------------------------------------------
@@ -431,6 +448,8 @@ class Rebuild:
         live = tr.live_layout(self.ch, self.t)
         if live == self.target:
             self.plan()
+            if self.steps and tr.live_layout(self.ch, self.pre) not in (None, self.target):
+                return self.steps_after_swap()
             log("already on the target layout; nothing to do")
             return OK
         if live is not None:
@@ -489,8 +508,7 @@ class Rebuild:
             return REFUSED
         started = self.q("SELECT now()")[0][0]
         patches = self.patch_parts()
-        if self.steps:
-            self.run_steps(self.t)
+        self.run_steps(self.t)
         t0 = time.time()
         n = self.copy_new(self.t, self.twin)
         log(f"copied {n} rows in {time.time() - t0:.1f} s")
@@ -526,15 +544,30 @@ class Rebuild:
         return self.check_swapped()
 
     def swap(self) -> None:
+        # The steps again first, so only the rows of the last seconds before the exchange
+        # wait for their run after it.
+        self.run_steps(self.t)
         self.copy_new(self.t, self.twin)
         tr.swap_in(self.ch, self.t)
         for _ in range(2):
             time.sleep(self.a.settle_s)
             log("post-swap delta rows:", self.copy_new(self.pre, self.t))
-        if self.steps:
-            # The old table, under the old key, holds every row written during the copy.
-            self.run_steps(self.pre)
-            log("post-swap step rows:", self.copy_new(self.pre, self.t))
+        # The old table holds every row written before the exchange, under the old key.
+        self.run_steps(self.pre)
+
+    def steps_after_swap(self) -> int:
+        """The steps' run after the swap, which a run stopped after its exchange left
+        undone: reading the old table, inserting into the live one. A repeat writes again
+        what an earlier run wrote, rows the engine collapses."""
+        log(f"swapped: the step(s) run again, reading loom.{self.pre}")
+        if self.a.dry_run:
+            log("dry run: nothing changed")
+            return OK
+        if not self.a.yes:
+            log("plan only: pass --yes to run them")
+            return UNCONFIRMED
+        self.run_steps(self.pre)
+        return OK
 
     def check_swapped(self) -> int:
         live = tr.live_layout(self.ch, self.t)

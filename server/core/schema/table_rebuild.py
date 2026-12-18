@@ -13,10 +13,11 @@ operator tool (`scripts/ops/table_rebuild.py`) both read it from the file.
 
 A statement before the target is a step on the table's old layout, for rows the
 new key would read differently (`steps_before`). It runs where the rows are
-copied: the tool runs it on the live table before its copy and on the old table
-after its swap, copying what it writes; the runner runs it only where it copies
-the rows itself (chDB). A step must change no read under the old key, and a rerun
-must write nothing.
+copied: the tool runs it on the live table before its copy and before its swap,
+then reading the old table into the new one after it; the runner runs it only
+where it copies the rows itself (chDB). A step must change no read under the old
+key, and a rerun must write nothing there, or after the swap only rows the new
+key collapses.
 
 What the runner does with each declared table:
 
@@ -413,8 +414,11 @@ def statements_to_run(
     with the copy. On a server the tool ran them, and N-1 writes on the new key since its
     swap; an empty or missing table holds no row to step on."""
     left_out = {s: t for s, t in steps_before(stmts, targets).items() if states[t][0] != "blocked"}
-    for t, n in Counter(left_out.values()).items():
-        print(f"    · loom.{t}: {n} step(s) on the old layout left out; they run with its copy")
+    for t, n in Counter(t for t in left_out.values() if states[t][0] == "matches").items():
+        print(
+            f"    · loom.{t}: {n} step(s) on the old layout left out; they ran with the copy "
+            "into the target layout"
+        )
     return [s for s in stmts if s not in left_out]
 
 
@@ -508,10 +512,19 @@ def swap_in(ch: Any, table: str) -> None:
         log("could not stop merges on the rollback copy:", str(e)[:120])
 
 
-def guidance(table: str, run: str, live: bool | None, twin: bool | None, pre: bool | None) -> str:
+def guidance(
+    table: str,
+    run: str,
+    live: bool | None,
+    twin: bool | None,
+    pre: bool | None,
+    *,
+    steps: bool = False,
+) -> str:
     """The next step from what the three names hold. `live` / `twin` / `pre`: None
     when the name is absent, else whether it holds the target layout; `run` is the
-    tool's command line up to its flags. Pure."""
+    tool's command line up to its flags; `steps`: the declaring file has steps on the
+    old layout, whose run after a swap reads the rollback copy. Pure."""
     tw, pr = f"loom.{table}{TWIN_SUFFIX}", f"loom.{table}{PRE_SUFFIX}"
     if live is None:
         return f"loom.{table} is absent: inspect {tw} and {pr} by hand before anything else"
@@ -528,7 +541,13 @@ def guidance(table: str, run: str, live: bool | None, twin: bool | None, pre: bo
             f"either by hand"
         )
     if live and pre is not None:
-        return f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
+        kept = f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
+        if steps and pre is False:
+            kept += (
+                f"; a run stopped after its exchange is finished first by `{run} --yes`, "
+                f"which runs the steps on the old layout again, reading {pr}"
+            )
+        return kept
     if live:
         return "on the target layout; nothing to do"
     if pre:

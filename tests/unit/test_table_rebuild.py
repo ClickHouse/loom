@@ -362,22 +362,25 @@ def test_the_statements_before_a_target_are_its_tables_steps() -> None:
 
 
 @pytest.mark.parametrize(
-    ("storage", "live", "ran"),
+    ("storage", "live", "ran", "said"),
     [
-        ("chdb", ("path, k", "", 7), True),
-        ("clickhouse", ("k, path", "", 7), False),
-        ("clickhouse", ("path, k", "", 0), False),
+        ("chdb", ("path, k", "", 7), True, False),
+        ("clickhouse", ("k, path", "", 7), False, True),
+        ("clickhouse", ("path, k", "", 0), False, False),
     ],
     ids=["chdb_copies_the_rows", "after_the_tools_swap", "empty"],
 )
 def test_a_step_runs_only_where_the_runner_copies_the_rows(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
     storage: str,
     live: tuple[str, str, int],
     ran: bool,
+    said: bool,
 ) -> None:
     # After the tool's swap N-1 writes on the new key, where the step would misread its rows.
+    # Only a table on the target layout says why it is left out: an empty one has no row.
     from server.settings import settings
 
     monkeypatch.setattr(settings, "storage", storage)
@@ -386,6 +389,7 @@ def test_a_step_runs_only_where_the_runner_copies_the_rows(
     ch = _CH({"t": live})
     _migrate._apply_file(ch, path, dry=False)
     assert (STEP in ch.commands) is ran
+    assert ("left out; they ran with the copy" in capsys.readouterr().out) is said
     assert "SELECT 1" in ch.commands  # a statement after the target runs as ever
     if ran:
         assert ch.commands.index(STEP) < ch.commands.index(

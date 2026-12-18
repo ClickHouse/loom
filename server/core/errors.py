@@ -71,10 +71,9 @@ class ValidationError(LoomServerError):
 
 class SelfLinkError(ValidationError):
     """422 — `memory.link` names one key at both ends of an edge, or as its own successor:
-    a key never links to itself, and nothing was written. The successor is compared with
-    the edge's subject after a reversed verb is turned around, and `field` names the end
-    that repeats the subject. A tombstone of a self link stored before this refusal is
-    accepted."""
+    a key never links to itself, and nothing was written. `field` is `to_key` for equal
+    ends, or `successor_key` for a re-point whose successor is the edge's `from_key`. A
+    tombstone of a self link stored before this refusal is accepted."""
 
     code = "SELF_LINK"
     status_code = 422
