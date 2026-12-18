@@ -105,9 +105,10 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
     driven: dict[str, set[Any]] = {"operator": set(), "group_by": set()}
     # reader -> the pair lists it was given; a reader the drive leaves out keeps an empty set
     pair_lists: dict[str, set[str]] = {}
+    # the readers that take an org list
+    org_readers: set[str] = set()
     # reader -> the org list it was given in the combination being driven, and the shapes
     # it rendered over it; a reader the drive leaves out has no entry
-    org_readers: set[str] = set()
     org_reads: dict[str, tuple[str, list[str]]] = {}
 
     def org_list(orgs: Any) -> str:
