@@ -1,7 +1,8 @@
 """The ClickHouse reads that copy the document sources' sync rows (`knowledge_source:<name>`
 rows of `loom.code_index_state`) into Postgres before a process serves in Postgres mode
-(`server/knowledge/app/source_states_boot.py`), and the exclusion lists of the same table
-at the first boot (`server/knowledge/app/sources_boot.py`).
+(`server/knowledge/app/source_states_boot.py`), and the retirement queue
+(`knowledge_source_retire:<source id>` rows) and the exclusion lists of the same table at
+the first boot (`server/knowledge/app/sources_boot.py`).
 
 Each read is sequentially consistent: the copy runs once, and a replica that lacks the
 last inserts would copy an older version of a row, which the copy's `done` then keeps.

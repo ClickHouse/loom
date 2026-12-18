@@ -9424,9 +9424,9 @@ before.
      erasure deletes both in `pg_knowledge_sources.retire`. N's first boot runs the steps
      `heads_copied:knowledge_source_retirements`, which copies each pending entry's newest
      ClickHouse row, and `heads_copied:knowledge_source_exclusions`, which copies each
-     list's, except the rows of an org whose deletion has passed its Postgres batches, and
-     leaves the ClickHouse rows in place, read by no request and still reached by
-     `code_index.purge`; `loom reconcile --restored postgres` runs both again when the
+     list's. Both leave out the rows of an org whose deletion has passed its Postgres
+     batches, and leave the ClickHouse rows in place, read by no request and still reached
+     by `code_index.purge`; `loom reconcile --restored postgres` runs both again when the
      restore took back their records. N-1 writes these keys in ClickHouse alone, where N
      does not read them: N is the first release after 1.4, whose upgrade is a full stop, so
      no N-1 process runs beside N. Under the ClickHouse authority N sends the statements N-1
