@@ -15,6 +15,10 @@ A profile is one sign-in to one server: `profile="staging"` (or
 refuses any other before it sends a request: one that holds a `user:password@`, a
 query or a fragment. Every message here that names a server, and the `server` that
 `whoami()` answers, show the address without them (`loom._address.server_shown`).
+No sign-in client is built for an address a transport refuses
+(`loom._address.sendable`), and a session stored under one gives no token: reading it
+names the sign-in to run (`check_stored_address`), and `logout()` forgets it here and
+asks the server nothing.
 
 A message that tells you to sign in, to sign out or to check a session names the whole
 command, with the profile and, for a sign-in, the server (`login_command`): a bare
@@ -53,7 +57,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from loom._address import SERVER_PLACEHOLDER, server_shown
+from loom._address import SERVER_PLACEHOLDER, not_sendable, sendable, server_shown
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     AuthInvalid,
@@ -418,7 +422,13 @@ else:
 @contextlib.contextmanager
 def _server(server: str) -> Iterator[httpx.Client]:
     """A client for `server` whose failures to reach it come out as
-    BackendUnavailable: callers catch LoomError, never httpx."""
+    BackendUnavailable: callers catch LoomError, never httpx. None is built for an
+    address no request goes to (`sendable`): the refusal is an `input` `LoomError`, not
+    retryable, in the transport's words under the subject `server`."""
+    if not sendable(server):
+        refused = LoomError(not_sendable("server", server))
+        _set_sdk_class(refused, "input", False)
+        raise refused
     try:
         with httpx.Client(base_url=server, timeout=_REQUEST_TIMEOUT_S) as client:
             yield client
@@ -912,16 +922,29 @@ def _refresh(profile: str, refused: str, server: str | None) -> dict[str, Any]:
     return dict(_read()["profiles"][profile])
 
 
+def check_stored_address(profile: str, server: str) -> None:
+    """Refuse the session `profile` stored under `server` when no request goes to that
+    address (`sendable`): the profile is told to sign in again, before a token is read
+    or a client is built on it. The stored entry stays as it is."""
+    if not sendable(server):
+        raise AuthInvalid(
+            f"the session for profile {profile!r} is stored under an address the client "
+            f"does not send to; run `{login_command(profile, server)}`"
+        )
+
+
 def _entry_for(profile: str, server: str | None) -> dict[str, Any]:
     """The profile's tokens, which must still be the ones for `server` (when
     given): a profile signed in again to another server never lends its
     token to a client made for the first. A profile that holds none is told to sign
-    in at `server`, the one its client was built for."""
+    in at `server`, the one its client was built for. A session stored under an address
+    no request goes to hands no token (`check_stored_address`)."""
     entry = _read()["profiles"].get(profile)
     if not entry:
         raise AuthInvalid(
             f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
         )
+    check_stored_address(profile, entry["server"])
     if server is not None and entry["server"] != server:
         held, asked = server_shown(entry["server"]), server_shown(server)
         if held == asked:  # the two differ only in what a text does not show
@@ -1019,8 +1042,17 @@ def header_token(profile: str, token: str) -> str:
 
 def call_server() -> str:
     """The server a call goes to when none is named: LOOM_BASE_URL, else the one
-    `loom login` signed in to, else localhost."""
-    return os.environ.get("LOOM_BASE_URL") or signed_in_server() or DEFAULT_SERVER
+    `loom login` signed in to, else localhost. A session stored under an address no
+    request goes to is refused as one (`check_stored_address`): the call is told the
+    sign-in to run, not how to write a `base_url` it never gave."""
+    if given := os.environ.get("LOOM_BASE_URL"):
+        return given
+    profile = default_profile()
+    held = signed_in_server(profile)
+    if not held:
+        return DEFAULT_SERVER
+    check_stored_address(profile, held)
+    return held
 
 
 # The profile a sign-in beside a held session is told to name; the person picks it.

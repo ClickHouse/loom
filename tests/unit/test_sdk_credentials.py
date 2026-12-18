@@ -1261,11 +1261,14 @@ def test_an_org_host_that_hands_sign_in_off_names_the_host_to_sign_in_at() -> No
 # ---- the server address in a text ----------------------------------------
 
 # A server address with a `user:password@`, a query and a fragment, and what a text
-# shows of it. With a query in the address every request goes to the path before it, so
-# the cases that need a sign-in route to answer store the address without the query.
+# shows of it. `_STORED` is the address a session is stored under in the cases about what
+# a text shows: it holds the query and the fragment and no `@`, so the client sends to
+# it. With a query in the address every request goes to the path before it, so the cases
+# that need a sign-in route to answer store `_ROUTED`, the address without the query.
 _ADDRESS = "https://ci:made-up@loom.example/base?key=word#frag"
 _SHOWN = "https://loom.example/base"
-_ROUTED = "https://ci:made-up@loom.example/base#frag"
+_STORED = "https://loom.example/base?key=word#frag"
+_ROUTED = "https://loom.example/base#frag"
 _DISCOVERY = "/base/.well-known/oauth-authorization-server"
 _REFUSAL = "sign in at the server's address alone, without user:password@, query or fragment"
 # How the refusal ends where it can name no address: how to write one.
@@ -1388,27 +1391,27 @@ def test_loom_login_prints_the_refusal_on_standard_error_and_exits_1(
 
 def test_whoami_answers_the_server_address_alone(server, capsys) -> None:
     """Fails when `whoami()` or `loom whoami` answers the stored address with its
-    `user:password@`, query or fragment, or when the stored entry is rewritten."""
-    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    query or fragment, or when the stored entry is rewritten."""
+    credentials._save("default", _STORED, _TOKENS, session="s")
     server.answer = lambda request: httpx.Response(200, json={"subject": "alice", "org": "acme"})
     assert credentials.whoami()["server"] == _SHOWN
     assert cli.main(["whoami"]) == 0
     printed = capsys.readouterr().out
     assert json.loads(printed)["server"] == _SHOWN and _shows_the_address_alone(printed)
-    assert credentials.signed_in_server() == _ADDRESS
-    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+    assert credentials.signed_in_server() == _STORED
+    assert _stored()["profiles"]["default"]["server"] == _STORED
 
 
 def test_a_session_asked_for_another_server_names_both_addresses_alone(server) -> None:
-    """Fails when the refusal holds a `user:password@`, a query or a fragment of the
-    stored address or of the address asked for."""
-    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    """Fails when the refusal holds the query or the fragment of the stored address,
+    or the `user:password@` of the address asked for."""
+    credentials._save("default", _STORED, _TOKENS, session="s")
     with pytest.raises(AuthInvalid) as refused:
         credentials.access_token(server="https://ci:made-up@other.example")
     assert str(refused.value) == (
         f"profile 'default' is now signed in to {_SHOWN}, not https://other.example"
     )
-    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+    assert _stored()["profiles"]["default"]["server"] == _STORED
 
 
 def test_a_session_whose_profile_signed_in_again_names_the_one_address_once(server) -> None:
@@ -1426,31 +1429,31 @@ def test_a_session_whose_profile_signed_in_again_names_the_one_address_once(serv
 
 
 def test_a_session_refused_to_another_host_names_its_server_address_alone(server) -> None:
-    """Fails when the refusal to send a session to another host holds more of the
-    session's address than scheme, host, port and path."""
-    credentials._save("default", _ADDRESS, _TOKENS, session="s")
-    auth = credentials.StoredLogin("default", _ADDRESS)
+    """Fails when the refusal to send a session to another host holds the query or the
+    fragment of the session's address."""
+    credentials._save("default", _STORED, _TOKENS, session="s")
+    auth = credentials.StoredLogin("default", _STORED)
     with pytest.raises(AuthInvalid) as refused:
         auth._token(httpx.Request("GET", "https://other.example/v1/ping"))
     assert str(refused.value) == f"refusing to send {_SHOWN}'s session to other.example"
-    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _ADDRESS
+    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _STORED
 
 
 def test_a_refresh_past_its_deadline_names_the_server_address_alone(server, monkeypatch) -> None:
-    """Fails when the deadline's message holds the stored address's `user:password@`,
-    query or fragment."""
-    credentials._save("default", _ADDRESS, _EXPIRED, session="s")
+    """Fails when the deadline's message holds the stored address's query or
+    fragment."""
+    credentials._save("default", _STORED, _EXPIRED, session="s")
     monkeypatch.setattr(credentials, "_REFRESH_DEADLINE_S", 0.0)
     with pytest.raises(BackendUnavailable) as late:
         credentials.access_token()
     assert str(late.value) == f"refreshing the session at {_SHOWN} took over 0 s; retry"
-    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _ADDRESS
+    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _STORED
 
 
 def test_a_server_that_cannot_be_reached_is_named_by_its_address_alone(server) -> None:
     """Fails when the message for a sign-in server that cannot be reached holds the
-    address's `user:password@`, query or fragment."""
-    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    address's query or fragment."""
+    credentials._save("default", _STORED, _TOKENS, session="s")
 
     def unreachable(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
@@ -1459,7 +1462,7 @@ def test_a_server_that_cannot_be_reached_is_named_by_its_address_alone(server) -
     with pytest.raises(BackendUnavailable) as lost:
         credentials.whoami()
     assert str(lost.value) == f"cannot reach {_SHOWN}: ConnectError"
-    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+    assert _stored()["profiles"]["default"]["server"] == _STORED
 
 
 @pytest.mark.parametrize(
@@ -1473,14 +1476,14 @@ def test_a_server_that_cannot_be_reached_is_named_by_its_address_alone(server) -
 def test_an_answer_that_is_not_json_names_the_address_asked_alone(
     server, answer: httpx.Response, said: str
 ) -> None:
-    """Fails when the message for an answer that is no JSON object holds the
-    `user:password@`, the query or the fragment of the address the request went to."""
-    credentials._save("default", _ADDRESS, _TOKENS, session="s")
+    """Fails when the message for an answer that is no JSON object holds the query or
+    the fragment of the address the request went to."""
+    credentials._save("default", _STORED, _TOKENS, session="s")
     server.answer = lambda request: answer
     with pytest.raises(BackendUnavailable) as unread:
         credentials.whoami()
     assert str(unread.value) == f"{_SHOWN} answered {said}"
-    assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+    assert _stored()["profiles"]["default"]["server"] == _STORED
 
 
 @pytest.mark.parametrize(
@@ -1513,7 +1516,7 @@ def test_a_refresh_that_fails_names_the_server_address_alone(
     server, discovery: httpx.Response, token: httpx.Response | None, marked: bool, said: str
 ) -> None:
     """Fails when the message of a refresh the server could not serve holds the stored
-    address's `user:password@` or fragment, or when the stored entry is rewritten."""
+    address's fragment, or when the stored entry is rewritten."""
     credentials._save("default", _ROUTED, _EXPIRED, session="s", marked=marked)
     server.queued[_DISCOVERY] = [discovery]
     if token is not None:
@@ -1561,12 +1564,9 @@ async def test_a_retry_warning_names_the_server_address_alone(server, monkeypatc
 
 
 def _signs_in_at(answer: httpx.Response) -> httpx.Client:
-    """A client on an address that holds a `user:password@`, whose server answers the
-    sign-in metadata with `answer`."""
-    return httpx.Client(
-        base_url="https://ci:made-up@loom.example/base",
-        transport=httpx.MockTransport(lambda request: answer),
-    )
+    """A client on an address that holds a fragment, whose server answers the sign-in
+    metadata with `answer`."""
+    return httpx.Client(base_url=_ROUTED, transport=httpx.MockTransport(lambda request: answer))
 
 
 @pytest.mark.parametrize(
@@ -1595,10 +1595,10 @@ def _signs_in_at(answer: httpx.Response) -> httpx.Client:
     ids=["handed to another host", "no sign-in", "endpoints on another host"],
 )
 def test_a_sign_in_refusal_names_each_address_alone(answer: httpx.Response, said: str) -> None:
-    """Fails when a refusal of the sign-in metadata holds the `user:password@` of the
-    server's address, or of the address the server named."""
+    """Fails when a refusal of the sign-in metadata holds the fragment of the server's
+    address, or the `user:password@` of the address the server named."""
     with _signs_in_at(answer) as client, pytest.raises(LoomError) as refused:
-        credentials._endpoints(client, "default", "https://ci:made-up@loom.example/base")
+        credentials._endpoints(client, "default", _ROUTED)
     assert str(refused.value) == said
 
 
@@ -1625,11 +1625,10 @@ def test_a_sign_in_refusal_names_each_address_alone(answer: httpx.Response, said
 def test_a_lookup_refusal_names_the_router_s_address_alone(
     server, answer: httpx.Response, said: str
 ) -> None:
-    """Fails when a refusal of the org lookup holds the router address's
-    `user:password@`."""
+    """Fails when a refusal of the org lookup holds the router address's fragment."""
     server.queued["/base/cells/lookup"] = [answer]
     with pytest.raises(LoomError) as refused:
-        credentials.org_server("https://ci:made-up@loom.example/base", "acme", wait_s=0)
+        credentials.org_server(_ROUTED, "acme", wait_s=0)
     assert str(refused.value) == said
 
 
@@ -1640,13 +1639,190 @@ def test_an_agent_given_a_profile_and_more_names_the_session_s_address_alone(
     server, other: dict[str, str]
 ) -> None:
     """Fails when the refusal of a profile given with another server or a key holds the
-    `user:password@`, the query or the fragment of the profile's stored address."""
+    query or the fragment of the profile's stored address."""
     from loom import Agent
 
-    credentials._save("work", _ADDRESS, _TOKENS, session="s")
+    credentials._save("work", _STORED, _TOKENS, session="s")
     with pytest.raises(ValueError) as refused:
         Agent("acme", "team", "a", profile="work", **other)
     assert str(refused.value) == f"profile 'work' is a session for {_SHOWN}; pass one or the other"
+
+
+# ---- a session stored under an address the client does not send to ---------
+
+# An address a session can be stored under that no request goes to, and the sign-in a
+# refusal names for it: one with a `user:password@`, and one with an `@` in its path,
+# which no text can tell from the end of one.
+_HELD = "https://ci:made-up@loom.example/base"
+_HELD_ADDRESSES = [
+    (_HELD, f"loom login --server {_SHOWN} --profile default"),
+    ("https://loom.example/@team", "loom login --server '<server-url>' --profile default"),
+]
+_HELD_IDS = ["user information", "an @ in the path"]
+_NO_SIGN_IN_CLIENT = "server must be an http(s) URL"
+
+
+def _not_sent_to(command: str, profile: str = "default") -> str:
+    """What a session of `profile` stored under such an address is refused with."""
+    return (
+        f"the session for profile {profile!r} is stored under an address the client does "
+        f"not send to; run `{command}`"
+    )
+
+
+@pytest.mark.parametrize(("held", "command"), _HELD_ADDRESSES, ids=_HELD_IDS)
+async def test_a_session_stored_under_such_an_address_names_the_sign_in_command(
+    server, held: str, command: str
+) -> None:
+    """Fails when a session stored under an address the client does not send to gives
+    its token, renews it, asks the server who it is or signs a request: each is refused
+    with the line that names the sign-in to run, nothing is sent and the stored entry
+    stays as it was."""
+    said = _not_sent_to(command)
+    op = Op()
+    for tokens in (_TOKENS, _EXPIRED):
+        credentials._save("default", held, tokens, session="s")
+        before = credentials.CREDENTIALS_FILE.read_bytes()
+        for read in (
+            credentials.access_token,
+            lambda: credentials.access_token(refused="a1"),
+            credentials.whoami,
+            lambda: credentials.whoami("default"),
+        ):
+            with pytest.raises(AuthInvalid) as refused:
+                read()
+            assert str(refused.value) == said
+            assert (refused.value.category, refused.value.retryable) == ("auth", False)
+        for how in ("post", "blocking"):
+            with pytest.raises(AuthInvalid) as unsigned:
+                await _send(how, credentials.StoredLogin("default", held), op)
+            assert str(unsigned.value) == said
+        assert credentials.CREDENTIALS_FILE.read_bytes() == before
+    assert op.bearers == [] and server.sent == []
+    assert credentials.signed_in_server() == held
+
+
+async def test_a_client_on_the_address_alone_does_not_use_such_a_session(server) -> None:
+    """Fails when a client built on the server's address without its `user:password@`
+    sends the token of the session stored with it, or fails its call with another error
+    than the line that names the sign-in."""
+    from loom import Agent
+
+    credentials._save("default", _HELD, _TOKENS, session="s")
+    agent = Agent("acme", "team", "a", base_url=_SHOWN)
+    op = Op()
+    agent.transport._client._transport = httpx.MockTransport(op)
+    try:
+        with pytest.raises(AuthInvalid) as refused:
+            await agent.transport.post("/v1/memory.get", {})
+    finally:
+        await agent.transport.close()
+    assert str(refused.value) == _not_sent_to(f"loom login --server {_SHOWN} --profile default")
+    assert op.bearers == [] and server.sent == []
+    assert _stored()["profiles"]["default"]["server"] == _HELD
+
+
+@pytest.mark.parametrize(
+    "more", [{}, {"base_url": _SHOWN}, {"api_key": "a-key"}], ids=["alone", "server", "key"]
+)
+def test_an_agent_given_the_profile_of_such_a_session_names_the_sign_in_command(
+    server, more: dict[str, str]
+) -> None:
+    """Fails when an agent given the profile of a session stored under an address the
+    client does not send to is built, or is refused with the transport's words about a
+    `base_url` the caller never gave in place of the line that names the sign-in."""
+    from loom import Agent
+
+    credentials._save("work", _HELD, _TOKENS, session="s")
+    before = credentials.CREDENTIALS_FILE.read_bytes()
+    with pytest.raises(AuthInvalid) as refused:
+        Agent("acme", "team", "a", profile="work", **more)
+    assert str(refused.value) == _not_sent_to(
+        f"loom login --server {_SHOWN} --profile work", "work"
+    )
+    assert server.sent == [] and credentials.CREDENTIALS_FILE.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["whoami"],
+        ["whoami", "--profile", "default"],
+        ["call", "memory.list"],
+        ["call", "memory.list", "--profile", "default"],
+    ],
+    ids=["whoami", "whoami --profile", "call", "call --profile"],
+)
+def test_a_loom_command_on_such_a_session_prints_the_sign_in_command_and_exits_1(
+    server, capsys, words: list[str]
+) -> None:
+    """Fails when a `loom` command that takes a session stored under an address the
+    client does not send to sends a request, exits other than 1, or prints another line
+    than the one that names the sign-in."""
+    credentials._save("default", _HELD, _TOKENS, session="s")
+    before = credentials.CREDENTIALS_FILE.read_bytes()
+    assert cli.main(words) == 1
+    printed = capsys.readouterr()
+    said = _not_sent_to(f"loom login --server {_SHOWN} --profile default")
+    assert (printed.out, printed.err) == ("", f"loom {words[0]}: {said}\n")
+    assert server.sent == [] and credentials.CREDENTIALS_FILE.read_bytes() == before
+
+
+@pytest.mark.parametrize("held", [held for held, _ in _HELD_ADDRESSES], ids=_HELD_IDS)
+def test_sign_out_of_such_a_session_forgets_it_and_sends_nothing(server, capsys, held: str) -> None:
+    """Fails when `logout()` or `loom logout` asks anything of an address the client
+    does not send to, keeps the session stored under it, or says the server confirmed."""
+    credentials._save("default", held, _TOKENS, session="s")
+    assert credentials.logout() is False
+    assert "default" not in _stored()["profiles"]
+    credentials._save("default", held, _TOKENS, session="s")
+    assert cli.main(["logout"]) == 0
+    assert capsys.readouterr().out == "Signed out here; the server did not confirm.\n"
+    assert server.sent == [] and "default" not in _stored()["profiles"]
+
+
+def test_login_asks_nothing_of_such_an_address_for_the_session_it_replaces(server) -> None:
+    """Fails when a sign-in that replaces a session stored under an address the client
+    does not send to asks that address to end it."""
+    credentials._save("default", _HELD, _TOKENS, session="s0")
+    credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    assert [path for path, _ in server.sent if path.startswith("/base")] == []
+    assert _stored()["profiles"]["default"]["server"] == _SERVER
+
+
+@pytest.mark.parametrize(
+    ("address", "said"),
+    [
+        (_HELD, f"{_NO_SIGN_IN_CLIENT} without user:password@"),
+        ("https://loom.example/@team", f"{_NO_SIGN_IN_CLIENT} without user:password@{_WRITTEN}"),
+        ("https://ci%40loom.example", f"{_NO_SIGN_IN_CLIENT} without user:password@{_WRITTEN}"),
+        ("loom.example", f"{_NO_SIGN_IN_CLIENT} with a host"),
+        ("ftp://loom.example", f"{_NO_SIGN_IN_CLIENT} with a host"),
+    ],
+    ids=[*_HELD_IDS, "%40 in the host part", "no scheme", "another scheme"],
+)
+def test_no_cell_is_looked_up_at_such_an_address(server, address: str, said: str) -> None:
+    """Fails when `org_server` asks an address the client does not send to for an org's
+    cell, or refuses it other than as the transport refuses a `base_url`, under the
+    subject `server`: another text, class or retryable flag, or a part of the address."""
+    with pytest.raises(LoomError) as refused:
+        credentials.org_server(address, "acme", wait_s=0)
+    assert type(refused.value) is LoomError and str(refused.value) == said
+    assert (refused.value.category, refused.value.retryable) == ("input", False)
+    assert server.sent == []
+
+
+@pytest.mark.parametrize("address", ["loom.example", "ftp://loom.example"])
+def test_login_at_an_address_that_is_no_http_address_builds_no_sign_in_client(
+    server, address: str
+) -> None:
+    """Fails when `login` at an address that is no `http` or `https` address with a
+    host is refused as a server that cannot be reached, which a caller asks again, or
+    with a text that repeats the address."""
+    said = f"{_NO_SIGN_IN_CLIENT} with a host"
+    assert str(_refused_login(server, address)) == said
+    assert str(_refused_login(server, address, org="acme")) == said
+    assert not credentials.CREDENTIALS_FILE.exists()
 
 
 # ---- a session's token on the Authorization header -------------------------
@@ -1879,8 +2055,8 @@ def test_an_ended_session_names_its_server_though_its_entry_is_gone(server) -> N
 
 def test_a_session_with_no_refresh_token_names_its_server_without_a_credential(server) -> None:
     """Fails when the sign-in named for a session that cannot refresh holds the stored
-    address's `user:password@`, query or fragment, or names another profile."""
-    credentials._save("work", _ADDRESS, {**_EXPIRED, "refresh_token": ""}, session="s")
+    address's query or fragment, or names another profile."""
+    credentials._save("work", _STORED, {**_EXPIRED, "refresh_token": ""}, session="s")
     with pytest.raises(AuthInvalid) as ended:
         credentials.access_token("work")
     assert str(ended.value) == (

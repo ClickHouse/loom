@@ -75,7 +75,15 @@ an error message, the lines `loom.login()` prints and the `server` of
 `loom.login()` takes the server's address alone, an `@` in its path written
 `%40`, and refuses any other before it sends a request: the refusal names the
 address to give where it can tell one, and otherwise says how to write the
-address.
+address. A bot login (`loom.machine.MachineLogin`) is refused when it is built
+for a server address the transport refuses, with the transport's `input`
+`LoomError` under the subject `MachineLogin: server`; `loom.login()` and
+`loom.credentials.org_server()` build no sign-in client for such an address and
+raise the same error under the subject `server`. A session stored under such an
+address is sent nothing: reading its token, renewing it, `loom.whoami()`, a call
+through it, `Agent(profile=...)` and a `loom` command that takes it raise an
+`AuthInvalid` that names the `loom login` to run, and `loom.logout()` forgets it
+here, asks the server nothing and returns `False`.
 
 ## Quick example
 
@@ -615,7 +623,9 @@ whose body has neither, or one the SDK raised itself:
   `; an @ in its path is written %40` when what stands before the `@` cannot be told
   from a path, and for a `%40` in the host part: the client sends nothing to an address
   that holds a `user:password@`. Such a `base_url` given with a `profile` that holds a
-  session is refused the same way. The client sends no credential to a proxy in front of
+  session is refused the same way, and one given without a profile is refused before a
+  bot login is built, a stored session is looked up or `~/.loom/token` is read. The
+  client sends no credential to a proxy in front of
   the server, so such a proxy has to let the Loom token through; a forward proxy is named
   by the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
   client reads;
