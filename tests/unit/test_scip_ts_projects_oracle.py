@@ -135,6 +135,10 @@ def _plan_fields(records: list[tuple[str, ...]]) -> tuple[dict, dict, list, list
 def _run_docs(root: Path, arg: str, tree: Any) -> list[str]:
     raw = root / arg if not os.path.isabs(arg) else Path(arg)
     config = raw / "tsconfig.json" if raw.is_dir() else raw
+    if config.name == "tsconfig.scip.json" and config.is_file():
+        payload = _MOD.run_oracle(root, [_MOD._checkout_rel(root, config)])
+        entries = (payload or {}).get("configs") or []
+        return list(entries[0].get("fileNames") or []) if entries else []
     if config.name.startswith(".scip-root.") and config.is_file():
         data = json.loads(config.read_text())
         return [
@@ -2783,3 +2787,280 @@ def test_deleting_a_symlink_alias_lists_the_emitted_spellings(
     )
     assert proc.returncode == 0
     assert b"link/src/x.ts\0" in dropped.read_bytes()
+
+
+# ---------------------------------------------------------------------------
+# delta == full differential harness: fixed fixture shapes, one change each.
+# Each shape's change selects every member of its fixture, so the delta's
+# merged index must keep exactly the full pass's documents and owner tags over
+# the same compiled tree, and its deletion list must equal the TypeScript
+# documents BASE emitted that the HEAD full pass no longer keeps.
+# ---------------------------------------------------------------------------
+
+
+def _diff_change_shared_manifest(root: Path) -> None:
+    _write(root, "b/package.json", json.dumps({"name": "b", "version": "1.0.1"}))
+
+
+def _diff_change_extended_base(root: Path) -> None:
+    _write(root, "aa/tsconfig.base.json", json.dumps({"files": ["x.ts", "y.ts"]}))
+
+
+def _diff_change_covered_root_manifest(root: Path) -> None:
+    _write(root, "package.json", json.dumps({"name": "root", "version": "1.0.1"}))
+
+
+def _diff_change_generated_source(root: Path) -> None:
+    _write(root, "plug/a.js", "module.exports = 2;\n")
+
+
+def _diff_change_delete_symlink_target(root: Path) -> None:
+    (root / "real" / "src" / "x.ts").unlink()
+
+
+def _diff_change_retained_non_ts(root: Path) -> None:
+    _write(root, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
+
+
+def _diff_change_remove_reference(root: Path) -> None:
+    _write(root, "a/tsconfig.json", json.dumps({"include": ["src"]}))
+
+
+def _diff_change_symlink_spelling(root: Path) -> None:
+    _write(root, "link/src/x.ts", "export const x = 2;\n")
+
+
+_DIFF_SHAPES: list[dict[str, Any]] = [
+    {
+        "id": "two_members_shared_file",
+        "files": {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+            "b/package.json": json.dumps({"name": "b"}),
+            "shared.ts": "export const s = 1;\n",
+        },
+        "change": _diff_change_shared_manifest,
+        "changed": ["b/package.json"],
+    },
+    {
+        "id": "referenced_project_extended_base",
+        "files": {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../aa"}]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "aa/tsconfig.json": json.dumps({"extends": "./tsconfig.base.json"}),
+            "aa/tsconfig.base.json": json.dumps({"files": ["x.ts"]}),
+            "aa/x.ts": "export const x = 1;\n",
+            "aa/y.ts": "export const y = 1;\n",
+        },
+        "change": _diff_change_extended_base,
+        "changed": ["aa/tsconfig.base.json"],
+    },
+    {
+        "id": "covered_umbrella_nested_reference",
+        "files": {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "pkg"}]}),
+            "package.json": json.dumps({"name": "root"}),
+            "pkg/tsconfig.json": json.dumps(
+                {"include": ["app"], "references": [{"path": "./ref"}]}
+            ),
+            "pkg/app/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/app/a.ts": "export const a = 1;\n",
+            "pkg/ref/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/ref/r.ts": "export const r = 1;\n",
+        },
+        "change": _diff_change_covered_root_manifest,
+        "changed": ["package.json"],
+    },
+    {
+        "id": "generated_no_tsconfig_member",
+        "files": {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "plug"}]}),
+            "plug/a.js": "module.exports = 1;\n",
+        },
+        "change": _diff_change_generated_source,
+        "changed": ["plug/a.js"],
+    },
+    {
+        "id": "symlinked_directory_file_deleted",
+        "files": {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+        "symlinks": [("link", "real")],
+        "change": _diff_change_delete_symlink_target,
+        "changed": [],
+        "deleted": ["real/src/x.ts"],
+    },
+    {
+        "id": "non_typescript_file_retained",
+        "files": {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"files": ["local.ts", "../worker.py"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "worker.py": "print('live')\n",
+        },
+        "change": _diff_change_retained_non_ts,
+        "changed": ["a/tsconfig.json"],
+    },
+    {
+        "id": "reference_removed_winner_flip",
+        "files": {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../aa"}]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "aa/tsconfig.json": json.dumps({"include": ["src", "../shared.ts"]}),
+            "aa/src/aa.ts": "export const aa = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src", "../shared.ts"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "shared.ts": "export const s = 1;\n",
+        },
+        "change": _diff_change_remove_reference,
+        "changed": ["a/tsconfig.json"],
+    },
+    {
+        "id": "symlink_spelling_source_edit",
+        "files": {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+        "symlinks": [("link", "real")],
+        "change": _diff_change_symlink_spelling,
+        "changed": ["real/src/x.ts"],
+        "aliased": ["link/src/x.ts"],
+    },
+]
+
+
+def _diff_reachable(tree: Any, root: Path, members: list[str]) -> set[str]:
+    files: set[str] = set()
+    for member in members:
+        for config in _MOD._closure_configs(tree, member, root):
+            entry = tree.entry(config)
+            if entry is not None and entry["parsed"]:
+                files.update(entry["fileNames"])
+    return files
+
+
+def _diff_prepare_targets(root: Path, members: list[str]) -> tuple[dict[str, str], list[Path]]:
+    targets: dict[str, str] = {}
+    cleanup: list[Path] = []
+    for member in members:
+        if not _MOD._is_generated_member(member, root):
+            targets[member] = member
+            continue
+        directory = root / member
+        config = directory / "tsconfig.scip.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "compilerOptions": {
+                        "allowJs": True,
+                        "checkJs": False,
+                        "noEmit": True,
+                        "target": "es2022",
+                        "module": "nodenext",
+                        "moduleResolution": "nodenext",
+                        "skipLibCheck": True,
+                    },
+                    "include": [
+                        "**/*.ts",
+                        "**/*.tsx",
+                        "**/*.mts",
+                        "**/*.cts",
+                        "**/*.js",
+                        "**/*.jsx",
+                        "**/*.mjs",
+                        "**/*.cjs",
+                    ],
+                    "exclude": ["node_modules"],
+                }
+            )
+            + "\n"
+        )
+        cleanup.append(config)
+        package = directory / "package.json"
+        if not package.exists():
+            package.write_text(
+                json.dumps(
+                    {
+                        "name": f"scip-{member.replace('/', '-')}",
+                        "version": "0.0.0",
+                        "private": True,
+                    }
+                )
+                + "\n"
+            )
+            cleanup.append(package)
+        targets[member] = f"{member}/tsconfig.scip.json"
+    return targets, cleanup
+
+
+@pytest.mark.parametrize("shape", _DIFF_SHAPES, ids=lambda shape: shape["id"])
+def test_delta_and_full_pass_agree_on_the_same_compiled_tree(
+    tmp_path: Path, compiler: str, shape: dict[str, Any]
+) -> None:
+    _repo(tmp_path, shape["files"])
+    for rel, target in shape.get("symlinks", []):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, tmp_path / rel)
+    if shape.get("symlinks"):
+        base = _commit(tmp_path, "base tree")
+    else:
+        base = _git(tmp_path, "rev-parse", "HEAD")
+    shape["change"](tmp_path)
+    _commit(tmp_path, shape["id"])
+    tree = _MOD.load_tree(tmp_path)
+    base_tree = _MOD.build_base_tree(tmp_path, base)
+    assert base_tree.fallback is None
+    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
+    deleted = list(shape.get("deleted", []))
+    changed = list(shape["changed"]) + deleted
+    aliased = list(shape.get("aliased", []))
+    dropped: list[str] = []
+    selected = _MOD.select_projects_for_delta(
+        members,
+        changed,
+        None,
+        _MOD.expanded_config_paths(tmp_path, tree=tree),
+        None,
+        tree,
+        tmp_path,
+        base_tree,
+        dropped,
+        aliased,
+        deleted,
+    )
+    assert selected == members
+    targets, cleanup = _diff_prepare_targets(tmp_path, members)
+    try:
+        full = _merged(tmp_path, [targets[m] for m in members], known=members, tree=tree)
+        delta = _merged(tmp_path, [targets[m] for m in selected], known=members, tree=tree)
+    finally:
+        for path in cleanup:
+            path.unlink(missing_ok=True)
+    assert delta["kept"] == full["kept"]
+    base_docs = _diff_reachable(base_tree, tmp_path, base_tree.members or members)
+    full_dropped = sorted(
+        path for path in base_docs - set(full["kept"]) if _MOD.is_typescript_path(path)
+    )
+    assert sorted(dropped) == full_dropped
+    if shape["id"] == "symlinked_directory_file_deleted":
+        assert full["kept"] == {}
+    else:
+        assert full["kept"]
+    if shape["id"] in {"symlinked_directory_file_deleted", "reference_removed_winner_flip"}:
+        assert dropped
+    else:
+        assert dropped == []
+    if shape["id"] == "generated_no_tsconfig_member":
+        assert "plug/a.js" in full["kept"]
