@@ -711,7 +711,8 @@ holds. Every line prints together, and the exit code is 2.
 
 - No margin, or no budget.
 - A model the price table lacks, or a high estimate above the budget.
-- An item id that is not a declared id of at most 64 characters.
+- An item id that is not a declared id of at most 64 characters, or no item left once
+  the strata and the cohort file are applied.
 - Arm B's recorded listing differs from the listing the cohort mounts at cutover. The line
   names the cohort, both listings and the tools that moved.
 - An A5 record without its tool-search configuration, instruction or reduce path, unless
@@ -719,10 +720,12 @@ holds. Every line prints together, and the exit code is 2.
   that is not a per-system tool; a reduce path whose tool type is not a dated
   code-execution type.
 - A judge J below 0.6.
-- At `check` only: a plan flag given with another value than the plan's; any pinned entry
-  this checkout or these inputs compute differently; arm B's tools other than the recorded
-  listing plus the residual tools; and with `--base-url`, a cohort whose client fetches
-  another listing than the recorded one, or whose fetch fails.
+- At `check` only: a plan flag given with another value than the plan's; any entry that
+  comes out otherwise when the plan is composed again from its own arguments at this
+  checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
+  recording or A5 record); arm B's tools other than the recorded listing plus the residual
+  tools; and with `--base-url`, a cohort whose client fetches another listing than the
+  recorded one, or whose fetch fails. The refusals above apply to the plan's own entries.
 
 ## When two numbers compare
 

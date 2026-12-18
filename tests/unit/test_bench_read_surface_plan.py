@@ -61,15 +61,12 @@ def _plan_args(inputs: Path = FIXTURES, *extra: str) -> argparse.Namespace:
     return rs.parser().parse_args(_argv(inputs / "plan.json", *extra, inputs=inputs))
 
 
-def _plan(inputs: Path = FIXTURES, *extra: str) -> tuple[dict[str, Any], list[str]]:
-    args = _plan_args(inputs, *extra)
+def _build(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     return rs.build_plan(rs.load_items(args.items), rs.load_cohorts(args.cohorts), args)
 
 
-def _current(plan: dict[str, Any], inputs: Path = FIXTURES) -> dict[str, Any]:
-    planned = set(plan["items"])
-    items = [it for it in rs.load_items(inputs / "items.jsonl") if it.id in planned]
-    return rs.checkout_values(items, rs.load_cohorts(inputs / "cohorts.json"))
+def _plan(inputs: Path = FIXTURES, *extra: str) -> tuple[dict[str, Any], list[str]]:
+    return _build(_plan_args(inputs, *extra))
 
 
 def _check(
@@ -78,13 +75,22 @@ def _check(
     given: dict[str, Any] | None = None,
     live: dict[str, rs.LiveListing] | None = None,
 ) -> list[str]:
-    return rs.check(plan, given or {}, _current(plan, inputs), live)
+    items, cohorts = rs.load_items(inputs / "items.jsonl"), rs.load_cohorts(inputs / "cohorts.json")
+    return rs.check(plan, given or {}, items, cohorts, live)
 
 
 def _ok_plan() -> dict[str, Any]:
     plan, lines = _plan()
     assert lines == []
     return plan
+
+
+def _moved(entry: str) -> str:
+    return (
+        f"plan: {entry} at this checkout differs from the plan's; the plan was edited, or the "
+        "prompt, limits, prices, items, cohort file, listings, recordings or A5 record changed "
+        "since it was written; write the plan again at this checkout"
+    )
 
 
 def test_plan_writes_plan_and_ids_and_holds_out_a_share_of_each_stratum(
@@ -123,15 +129,10 @@ def test_a_plan_without_a_margin_is_refused(
     assert not out.exists() and not out.with_suffix(".ids").exists()
     plan = _ok_plan()
     del plan["gate"]["margin_pp"]
-    assert _check(plan) == ["plan: the plan states no margin; write it again with --margin-pp"]
-
-
-def _moved(entry: str) -> str:
-    return (
-        f"plan: {entry} at this checkout differs from the plan's; the prompt, limits, items, "
-        "cohort file, listings, recordings or A5 record changed since the plan was written; "
-        "write the plan again at this checkout"
-    )
+    assert _check(plan) == [
+        "plan: the plan states no margin; write it again with --margin-pp",
+        _moved("gate"),
+    ]
 
 
 def test_check_refuses_a_plan_the_checkout_no_longer_matches(
@@ -212,6 +213,14 @@ def test_arm_b_is_the_recorded_listing_plus_its_residual_writes(tmp_path: Path) 
     assert _check(edited) == [
         _moved("cohort coding_agent b_tools"),
         "plan: cohort coding_agent: arm B lists tickets_search beyond the cohort's recorded "
+        "listing and its residual writes",
+    ]
+
+    left_out = json.loads(json.dumps(plan))
+    left_out["cohorts"]["coding_agent"]["b_tools"].remove("tickets_comment")
+    assert _check(left_out) == [
+        _moved("cohort coding_agent b_tools"),
+        "plan: cohort coding_agent: arm B leaves out tickets_comment of the cohort's recorded "
         "listing and its residual writes",
     ]
 
@@ -371,14 +380,62 @@ def test_an_estimate_above_the_budget_and_a_flag_the_plan_sets_are_refused() -> 
     ]
 
 
-def test_an_unpriced_model_cannot_bound_the_budget() -> None:
+def test_a_plan_without_a_budget_is_refused() -> None:
     args = _plan_args(FIXTURES)
-    args.judge_model = "no-such-model"
-    _, lines = rs.build_plan(rs.load_items(args.items), rs.load_cohorts(args.cohorts), args)
-    assert lines == [
-        "plan: --judge-model no-such-model has no price in "
-        "server/observability/cost_accumulator.py, so the estimate cannot bound the spend; "
-        "pick a priced model"
+    args.budget = None
+    assert _build(args)[1] == ["plan: no budget; pass --budget with the run's spend cap in USD"]
+    plan = _ok_plan()
+    plan["budget_usd"] = None
+    assert _check(plan) == ["plan: the plan states no budget; write it again with --budget"]
+
+
+def _unpriced(flag: str, model: str) -> str:
+    return (
+        f"plan: {flag} {model} has no price in server/observability/cost_accumulator.py, so "
+        "the estimate cannot bound the spend; pick a priced model"
+    )
+
+
+@pytest.mark.parametrize("dest, flag", [("model", "--model"), ("judge_model", "--judge-model")])
+def test_an_unpriced_model_cannot_bound_the_budget(dest: str, flag: str) -> None:
+    args = _plan_args(FIXTURES)
+    setattr(args, dest, "no-such-model")
+    assert _build(args)[1] == [_unpriced(flag, "no-such-model")]
+
+
+def test_check_composes_the_plan_again_and_refuses_what_plan_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan, _ = _plan(FIXTURES, "--judge-j", "0.8")
+    assert _check(plan) == []
+    # A hand-edited entry comes out otherwise when the plan is composed again.
+    for key, value in (
+        ("hold_out", []),
+        ("aa_items", plan["items"][:3]),
+        ("estimate_usd", [0.0, 1.0]),
+    ):
+        assert _check({**plan, key: value}) == [_moved(key)]
+    # The refusals of `plan` apply to the plan's own entries.
+    lines = _check({**plan, "budget_usd": 1.0})
+    assert len(lines) == 1 and lines[0].endswith(
+        " is above the budget $1.00; raise --budget or plan fewer items, arms or trials"
+    )
+    assert _check({**plan, "gate": {**plan["gate"], "judge_j": 0.55}}) == [
+        _moved("gate"),
+        "plan: judge J 0.55 is below the 0.6 floor: no gate runs below it",
+    ]
+    # A model the price table no longer has.
+    monkeypatch.setattr(rs, "is_priced", lambda model: False)
+    assert _check(plan) == [_unpriced(flag, MODEL) for flag in ("--model", "--judge-model")]
+
+
+def test_a_plan_with_no_item_of_a_cohort_in_the_file_is_refused(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    rows = [json.loads(line) for line in (inputs / "items.jsonl").read_text().splitlines()]
+    elsewhere = "".join(json.dumps({**r, "cohort": "elsewhere"}) + "\n" for r in rows)
+    (inputs / "items.jsonl").write_text(elsewhere)
+    assert _plan(inputs)[1] == [
+        "plan: no item of the planned strata names a cohort of the cohort file"
     ]
 
 

@@ -95,6 +95,10 @@ TIME_FIELDS = ("as_of", "known_as_of")
 # Characters of a failed call's body kept in its trace and shown to the model.
 ERROR_EXCERPT_CHARS = 400
 
+# The input schema of a tool that lists none. Shared, never mutated: the listing hashes
+# read it in place of a missing schema.
+EMPTY_INPUT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
+
 
 def listed_descriptor(op_name: str) -> dict[str, Any]:
     """The op's descriptor as the MCP listing builds it for a coding client with the
@@ -153,9 +157,7 @@ def definition_sha256(descriptors: Sequence[Mapping[str, Any]]) -> str:
             {
                 "name": str(d["name"]),
                 "description": str(d.get("description") or ""),
-                "input_schema": d.get("inputSchema")
-                or d.get("input_schema")
-                or {"type": "object", "properties": {}},
+                "input_schema": d.get("inputSchema") or d.get("input_schema") or EMPTY_INPUT_SCHEMA,
             }
             for d in descriptors
         ]
@@ -390,7 +392,7 @@ def anthropic_tools(descriptors: Sequence[Mapping[str, Any]], prefix: str) -> li
         tool: dict[str, Any] = {
             "name": prefix + str(d["name"]),
             "description": str(d.get("description") or ""),
-            "input_schema": d.get("inputSchema") or {"type": "object", "properties": {}},
+            "input_schema": d.get("inputSchema") or EMPTY_INPUT_SCHEMA,
         }
         if not (d.get("_meta") or {}).get("anthropic/alwaysLoad"):
             tool["defer_loading"] = True

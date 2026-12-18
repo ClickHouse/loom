@@ -12,10 +12,11 @@ as through the per-system tools it calls today. Its arms:
 
 `plan` pins the run before any spend: the items, their strata and the frozen hold-out,
 the arms and trials, the margin (it has no default), the judge, the budget against the
-high estimate, and per cohort the hash of every input the run reads. `check` refuses a
-plan that this checkout and these inputs no longer match, before any model call; with
-`--base-url` it also compares each cohort's recorded listing with the one its client
-fetches. A plan is refused whole: every refusal line prints, and the exit code is 2.
+high estimate, and per cohort the hash of every input the run reads. `check` composes the
+plan again from its own arguments and refuses one that was edited, or that this checkout
+and these inputs no longer match, before any model call; with `--base-url` it also
+compares each cohort's recorded listing with the one its client fetches. A plan is
+refused whole: every refusal line prints, and the exit code is 2.
 
 Items, cohort files, listings and recordings are private inputs kept outside the
 repository; `fixtures/read_surface/` holds synthetic ones. A refusal names inputs by
@@ -41,8 +42,9 @@ from typing import Any, Final
 
 import httpx
 
-from bench._gate import GATE_REPEATS, JudgeFloorError, judged_set_size
+from bench._gate import GATE_REPEATS, judged_set_size
 from bench.agent_arms import (
+    EMPTY_INPUT_SCHEMA,
     McpError,
     McpSession,
     anthropic_tools,
@@ -92,7 +94,6 @@ SYSTEM_PROMPT: Final = (
     "Answer in a few sentences and name the sources you used. If the tools do not hold "
     "the answer, say that you do not know."
 )
-_EMPTY_SCHEMA: Final = {"type": "object", "properties": {}}
 
 
 class PlanInputError(ValueError):
@@ -412,7 +413,7 @@ def _per_system(path: Path, where: str) -> tuple[SystemTool, ...]:
         tool = {
             "name": _field(row, "name", str, at),
             "description": _field(row, "description", str, at, ""),
-            "input_schema": _field(row, "input_schema", dict, at, _EMPTY_SCHEMA),
+            "input_schema": _field(row, "input_schema", dict, at, EMPTY_INPUT_SCHEMA),
         }
         kind = _one_of(_field(row, "kind", str, at), TOOL_KINDS, "kind", at)
         tools.append(SystemTool(_field(row, "system", str, at), kind, tool))
@@ -429,11 +430,6 @@ def items_sha256(items: Sequence[Item]) -> str:
     """The hash of the planned items' records, gold records included, in id order."""
     records = [asdict(it) for it in sorted(items, key=lambda it: it.id)]
     return hashlib.sha256(canonical_bytes(records)).hexdigest()
-
-
-def limits_entry(limits: LoopLimits) -> dict[str, Any]:
-    """The loop's budgets as the plan holds them (`effort` is held beside them)."""
-    return {k: v for k, v in asdict(limits).items() if k != "effort"}
 
 
 def a5_entry(c: Cohort) -> dict[str, Any]:
@@ -501,10 +497,15 @@ def cohort_entry(c: Cohort) -> dict[str, Any]:
         "b_offered": [n for n in b_tools if n in upfront],
         "b_deferred": [n for n in b_tools if n not in upfront],
         "surface_sha256": sha256_text(c.surface_text),
-        "recordings_sha256": hashlib.sha256(c.recordings.read_bytes()).hexdigest(),
+        "recordings_sha256": _file_sha256(c.recordings),
         "corpus_namespace": c.corpus_namespace,
         "a5": a5_entry(c),
     }
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def checkout_values(items: Sequence[Item], cohorts: Mapping[str, Cohort]) -> dict[str, Any]:
@@ -516,7 +517,7 @@ def checkout_values(items: Sequence[Item], cohorts: Mapping[str, Cohort]) -> dic
     return {
         "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
         "effort": limits.effort,
-        "limits": limits_entry(limits),
+        "limits": limits.budgets(),
         "items_sha256": items_sha256(items),
         "cohorts": {name: cohort_entry(c) for name, c in cohorts.items()},
     }
@@ -557,6 +558,22 @@ def build_plan(
 ) -> tuple[dict[str, Any], list[str]]:
     """The plan and its refusal lines, in a fixed order; a plan with any line is not
     written."""
+    plan = _compose(items, cohorts, args)
+    lines = []
+    if args.margin_pp is None:
+        lines.append(
+            "plan: no margin; pass --margin-pp with the margin the claim is tested at, in "
+            "points (7, or 5 for the tighter claim); a plan has no default"
+        )
+    if args.budget is None:
+        lines.append("plan: no budget; pass --budget with the run's spend cap in USD")
+    return plan, lines + plan_lines(plan, plan["cohorts"])
+
+
+def _compose(
+    items: Sequence[Item], cohorts: Mapping[str, Cohort], args: argparse.Namespace
+) -> dict[str, Any]:
+    """The plan these inputs and `plan` arguments give, before its refusals."""
     strata = [s for s in STRATA if s in args.strata]
     arms = [a for a in ARMS if a in args.arms]
     planned = [it for it in items if it.stratum in strata and it.cohort in cohorts]
@@ -569,41 +586,15 @@ def build_plan(
     aa_items = ids[: _share_of(AA_SHARE, len(ids))] if "aa" in arms else []
     judged = {i for i in ids if by_id[i].gold is not None}
     paired = len([a for a in arms if a != "aa"])
-    limits = LoopLimits()
     low, high = estimate_usd(
         args.model,
         args.judge_model,
         runs=args.trials * (paired * len(ids) + len(aa_items)),
         judged_runs=args.trials * (paired * len(judged) + len(judged.intersection(aa_items))),
         judged_items=len(judged),
-        limits=limits,
+        limits=LoopLimits(),
     )
-    lines = []
-    if args.margin_pp is None:
-        lines.append(
-            "plan: no margin; pass --margin-pp with the margin the claim is tested at, in "
-            "points (7, or 5 for the tighter claim); a plan has no default"
-        )
-    lines += _budget_lines(args, high)
-    lines += [
-        f"plan: item {i}: not a declared id of at most {ITEM_ID_MAX} characters"
-        for i in ids
-        if len(i) > ITEM_ID_MAX or not DECLARED_ID.fullmatch(i)
-    ]
-    if not ids:
-        lines.append("plan: no item of the planned strata names a cohort of the cohort file")
-    current = checkout_values(planned, cohorts)
-    for name, entry in current["cohorts"].items():
-        lines += cutover_lines(name, entry, entry)
-    for name, entry in current["cohorts"].items():
-        lines += a5_lines(name, entry["a5"], entry["per_system_tools"])
-    judged_min = None
-    if args.judge_j is not None and args.margin_pp is not None:
-        try:
-            judged_min = judged_set_size(args.judge_j, args.margin_pp)
-        except JudgeFloorError as e:
-            lines.append(f"plan: {e}")
-    plan = {
+    return {
         "bench": "read_surface",
         "plan_version": PLAN_VERSION,
         "model": args.model,
@@ -619,36 +610,71 @@ def build_plan(
         "gate": {
             "margin_pp": args.margin_pp,
             "judge_j": args.judge_j,
-            "judged_set_min": judged_min,
+            "judged_set_min": _judged_set(args.judge_j, args.margin_pp)[0],
             "repeats": args.trials,
             "time_sd_log_ratio": args.time_sd,
         },
         "judge": {"harness": JUDGE_HARNESS, "model": args.judge_model},
         "budget_usd": args.budget,
         "estimate_usd": [round(low, 2), round(high, 2)],
-        **current,
+        **checkout_values(planned, cohorts),
     }
-    return plan, lines
 
 
-def _budget_lines(args: argparse.Namespace, high: float) -> list[str]:
-    """A spend cap, priced models, and a high estimate within the cap."""
-    lines = []
-    if args.budget is None:
-        lines.append("plan: no budget; pass --budget with the run's spend cap in USD")
-    unpriced = [
-        f"plan: {flag} {model} has no price in server/observability/cost_accumulator.py, so "
-        "the estimate cannot bound the spend; pick a priced model"
-        for flag, model in (("--model", args.model), ("--judge-model", args.judge_model))
-        if not is_priced(model)
+def _judged_set(judge_j: float | None, margin_pp: float | None) -> tuple[int | None, str]:
+    """The judged-set size a judge J and a margin need, or the line refusing them (a
+    judge below the floor, or a J or margin out of range); (None, "") when the plan
+    states no judge J or no margin."""
+    if judge_j is None or margin_pp is None:
+        return None, ""
+    try:
+        return judged_set_size(judge_j, margin_pp), ""
+    except ValueError as e:
+        return None, f"plan: {e}"
+
+
+def plan_lines(plan: Mapping[str, Any], cutover: Mapping[str, Any]) -> list[str]:
+    """The refusals of a plan's own entries, in a fixed order: priced models and a high
+    estimate within the spend cap, the item ids, each cohort's arm B listing
+    against the listing it mounts at cutover (`cutover`: the cohort entries these inputs
+    give), its A5 record, and the judge floor."""
+    gate = plan.get("gate") or {}
+    lines = _budget_lines(
+        plan["model"], plan["judge"]["model"], plan.get("budget_usd"), plan["estimate_usd"][-1]
+    )
+    ids = plan.get("items") or []
+    lines += [
+        f"plan: item {i}: not a declared id of at most {ITEM_ID_MAX} characters"
+        for i in ids
+        if len(i) > ITEM_ID_MAX or not DECLARED_ID.fullmatch(i)
     ]
-    lines += unpriced
-    if args.budget is not None and not unpriced and high > args.budget:
-        lines.append(
-            f"plan: the high estimate ${high:,.2f} is above the budget ${args.budget:,.2f}; "
-            "raise --budget or plan fewer items, arms or trials"
-        )
+    if not ids:
+        lines.append("plan: no item of the planned strata names a cohort of the cohort file")
+    cohorts: Mapping[str, Any] = plan.get("cohorts") or {}
+    for name, entry in cohorts.items():
+        if name in cutover:
+            lines += cutover_lines(name, entry, cutover[name])
+    for name, entry in cohorts.items():
+        lines += a5_lines(name, entry.get("a5") or {}, entry.get("per_system_tools") or {})
+    if floor := _judged_set(gate.get("judge_j"), gate.get("margin_pp"))[1]:
+        lines.append(floor)
     return lines
+
+
+def _budget_lines(model: str, judge_model: str, budget: float | None, high: float) -> list[str]:
+    """Priced models, and a high estimate within the spend cap."""
+    unpriced = [
+        f"plan: {flag} {name} has no price in server/observability/cost_accumulator.py, so "
+        "the estimate cannot bound the spend; pick a priced model"
+        for flag, name in (("--model", model), ("--judge-model", judge_model))
+        if not is_priced(name)
+    ]
+    if budget is not None and not unpriced and high > budget:
+        return [
+            f"plan: the high estimate ${high:,.2f} is above the budget ${budget:,.2f}; "
+            "raise --budget or plan fewer items, arms or trials"
+        ]
+    return unpriced
 
 
 def cutover_lines(name: str, planned: Mapping[str, Any], now: Mapping[str, Any]) -> list[str]:
@@ -673,7 +699,7 @@ _A5_TECHNIQUES: Final = (
         "tool-search configuration",
         f"its main tools (at most {A5_MAIN_TOOLS_MAX})",
     ),
-    ("instruction", "sha256", "parallel-call instruction", "its text"),
+    ("instruction", "sha256", "parallel-call instruction", "the path of its text file"),
     ("reduce", "tool_type", "reduce path", "its tool type"),
 )
 
@@ -731,6 +757,11 @@ READ_SURFACE_FLAGS: Final[dict[str, Callable[[Mapping[str, Any]], Any]]] = {
     "--seed": lambda p: p.get("seed"),
     "--judge-model": lambda p: (p.get("judge") or {}).get("model"),
 }
+# The other `plan` flags: the value each takes from the plan.
+_PLAN_ONLY_FLAGS: Final[dict[str, Callable[[Mapping[str, Any]], Any]]] = {
+    "--judge-j": lambda p: (p.get("gate") or {}).get("judge_j"),
+    "--time-sd": lambda p: (p.get("gate") or {}).get("time_sd_log_ratio"),
+}
 # Per-tool maps a cohort entry carries beside the hash they detail: compared through
 # that hash, and read for the moved tools a refusal names.
 _TOOL_MAPS: Final = {
@@ -743,33 +774,47 @@ _DETAIL_ENTRIES: Final = frozenset({*_TOOL_MAPS.values(), "per_system_tools"})
 def check(
     plan: Mapping[str, Any],
     given: Mapping[str, Any],
-    current: Mapping[str, Any],
+    items: Sequence[Item],
+    cohorts: Mapping[str, Cohort],
     live: Mapping[str, LiveListing] | None = None,
 ) -> list[str]:
     """Refusal lines; [] is a plan this checkout may run. `given` holds the plan flags
-    the command line set, `current` is `checkout_values` over the plan's items, and
-    `live` each cohort's listing as its client fetched it."""
+    the command line set, `items` and `cohorts` the input files, and `live` each cohort's
+    listing as its client fetched it. The plan is composed again from its own arguments
+    over the items it lists, and every entry must come out the same; the refusals of
+    `plan` then apply to the plan's own entries."""
     if plan.get("plan_version") != PLAN_VERSION:
         return [
             f"plan: the plan's version is {plan.get('plan_version')}, not {PLAN_VERSION}; "
             "write it again at this checkout"
         ]
+    listed = set(plan.get("items") or [])
+    rebuilt = _compose([it for it in items if it.id in listed], cohorts, _plan_arguments(plan))
     lines = []
     if (plan.get("gate") or {}).get("margin_pp") is None:
         lines.append("plan: the plan states no margin; write it again with --margin-pp")
+    if plan.get("budget_usd") is None:
+        lines.append("plan: the plan states no budget; write it again with --budget")
     lines += _flag_lines(plan, given)
-    lines += _checkout_lines(plan, current)
+    lines += _rebuilt_lines(plan, rebuilt)
     planned: Mapping[str, Any] = plan.get("cohorts") or {}
     for name, entry in planned.items():
         lines += _composition_lines(name, entry)
-    for name, entry in planned.items():
-        if name in current["cohorts"]:
-            lines += cutover_lines(name, entry, current["cohorts"][name])
-    for name, entry in planned.items():
-        lines += a5_lines(name, entry.get("a5") or {}, entry.get("per_system_tools") or {})
+    lines += plan_lines(plan, rebuilt["cohorts"])
     if live is not None:
         lines += _live_lines(planned, live)
     return lines
+
+
+def _plan_arguments(plan: Mapping[str, Any]) -> argparse.Namespace:
+    """The `plan` arguments a plan was written with, read back from it."""
+    flags = {**READ_SURFACE_FLAGS, **_PLAN_ONLY_FLAGS}
+    return argparse.Namespace(**{_dest(flag): read(plan) for flag, read in flags.items()})
+
+
+def _dest(flag: str) -> str:
+    """The argument a flag sets: `--judge-model` sets `judge_model`."""
+    return flag.removeprefix("--").replace("-", "_")
 
 
 def _flag_lines(plan: Mapping[str, Any], given: Mapping[str, Any]) -> list[str]:
@@ -803,18 +848,20 @@ def _flag_text(value: Any) -> str:
 def _moved(entry: str, diff: str = "") -> str:
     shown = f" ({diff})" if diff else ""
     return (
-        f"plan: {entry} at this checkout differs from the plan's{shown}; the prompt, limits, "
-        "items, cohort file, listings, recordings or A5 record changed since the plan was "
-        "written; write the plan again at this checkout"
+        f"plan: {entry} at this checkout differs from the plan's{shown}; the plan was "
+        "edited, or the prompt, limits, prices, items, cohort file, listings, recordings or "
+        "A5 record changed since it was written; write the plan again at this checkout"
     )
 
 
-def _checkout_lines(plan: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
+def _rebuilt_lines(plan: Mapping[str, Any], rebuilt: Mapping[str, Any]) -> list[str]:
+    """A line for each entry the plan holds otherwise than `rebuilt`, the plan composed
+    again at this checkout; a listing entry names the tools that moved."""
     lines = [
-        _moved(key) for key, value in current.items() if key != "cohorts" and plan.get(key) != value
+        _moved(key) for key, value in rebuilt.items() if key != "cohorts" and plan.get(key) != value
     ]
     planned: Mapping[str, Any] = plan.get("cohorts") or {}
-    now: Mapping[str, Any] = current["cohorts"]
+    now: Mapping[str, Any] = rebuilt["cohorts"]
     for name in [*planned, *(n for n in now if n not in planned)]:
         p, c = planned.get(name), now.get(name)
         if p is None or c is None:
@@ -1049,13 +1096,11 @@ def run_check(args: argparse.Namespace) -> int:
     plan = _read_json(args.plan, "plan")
     if not isinstance(plan, dict):
         raise PlanInputError(f"plan: {args.plan.name} is not a plan object")
-    planned_ids = set(plan.get("items") or [])
-    items = [it for it in load_items(args.items) if it.id in planned_ids]
-    current = checkout_values(items, load_cohorts(args.cohorts))
+    items, cohorts = load_items(args.items), load_cohorts(args.cohorts)
     given = {
         flag: value
         for flag in READ_SURFACE_FLAGS
-        if (value := getattr(args, flag.removeprefix("--").replace("-", "_"))) is not None
+        if (value := getattr(args, _dest(flag))) is not None
     }
     live = None
     token_lines = []
@@ -1065,7 +1110,7 @@ def run_check(args: argparse.Namespace) -> int:
             live = asyncio.run(_fetch(plan, args.base_url, token))
         else:
             token_lines.append(f"plan: --base-url needs a token in ${args.token_env}")
-    lines = check(plan, given, current, live) + token_lines
+    lines = check(plan, given, items, cohorts, live) + token_lines
     if lines:
         print("\n".join(lines), file=sys.stderr)
         return 2

@@ -120,7 +120,7 @@ class JudgeFloorError(ValueError):
 def judged_set_size(j: float, margin_pp: float) -> int:
     """Questions a gate at `margin_pp` points needs under a judge of Youden `j`:
     ceil(12250 / (margin_pp² · j²)), 250 at 7 points and 490 at 5 with a perfect
-    judge. Exact over the decimal values, so 7 points at j = 1 is 250, not 251."""
+    judge. Exact over the decimal values, so 2 points at j = 0.7 is 6250, not 6251."""
     if not margin_pp > 0:
         raise ValueError(f"margin {margin_pp} points: give the positive margin the plan states")
     if not j <= 1:
@@ -1085,8 +1085,8 @@ __all__ = [
     "DEFAULT_FAILURE_LIMIT",
     "FEW_CLUSTERS",
     "GATE_REPEATS",
-    "JUDGE_J_FLOOR",
     "GateResult",
+    "JUDGE_J_FLOOR",
     "JudgeCalibration",
     "JudgeFloorError",
     "RunHealth",
