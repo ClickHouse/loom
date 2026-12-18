@@ -231,8 +231,11 @@ Each search resolves thresholds in three tiers:
    `LOOM_MEMORY_SEARCH_QUERY_REWRITE_THRESHOLD`, `LOOM_LLM_RERANK_SKIP_ABOVE`,
    `LOOM_CONFLICT_THRESHOLD`).
 
-`calibration.get` and `/v1/health` (`adaptive_thresholds`) show what is in force;
-`adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates.
+`calibration.get` and `/v1/health` (`adaptive_thresholds`) show the calibrated
+thresholds and the tier that set them; `adaptive_thresholds.calibration_hash` is equal on
+every replica serving the same gates. A search's `min_similarity`, or the namespace's
+default for it, outranks the noise floor, and a memory type's `dedup_threshold` and the
+namespace's `conflict_threshold` outrank the conflict threshold.
 
 - Every replica serves one calibration. At boot a replica adopts the
   `loom.embedder_calibration` row of its embedder and probes only when there is none

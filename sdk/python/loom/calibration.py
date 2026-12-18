@@ -21,7 +21,7 @@ class CalibrationClient:
         self._agent = agent
 
     async def get(self) -> dict[str, Any]:
-        """The effective calibration for this agent's namespace, shaped as
+        """The calibration this agent's namespace gets, shaped as
         `loom.ops.CalibrationGetOutput` (percentiles are zero when
         `source == "scalar"`)."""
         return await self._agent.transport.post(
