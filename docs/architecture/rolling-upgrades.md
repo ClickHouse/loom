@@ -6582,8 +6582,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
      webhook events of the last 3 days not yet delivered (rule 432),
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
-     watches (rule 435), and `heads_copied:namespace_calibration` and
-     `heads_copied:embedder_calibration`, which copy every similarity calibration and keep
+     watches (rule 435), and `table_copied:namespace_calibration_result` and
+     `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
      the ClickHouse tables (rule 446). A step may be added only by a release whose upgrade
      is a full stop: a process of the build before it would run sagas while the step copies.
      N is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
@@ -8959,24 +8959,28 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 446. **The similarity calibrations live in Postgres under the Postgres authority**
      (`loom.namespace_calibration` and `loom.embedder_calibration`, Postgres migration
-     `096_calibration.sql`; the one-time steps `heads_copied:namespace_calibration` and
-     `heads_copied:embedder_calibration`): N writes a namespace's calibration
+     `096_calibration.sql`; the one-time steps `table_copied:namespace_calibration_result`
+     and `table_copied:embedder_calibration`): N writes a namespace's calibration
      (`code.calibrate`, the `code_calibration` worker) and the cluster's for each embedding
      space (a boot's first probe, the refresh loop's publish, the `recalibration` worker) as
      Postgres upserts that leave a higher stored version alone, and reads both by key from
      Postgres. No calibration read or write of N touches ClickHouse's
      `loom.namespace_calibration_result` or `loom.embedder_calibration`, which N keeps, and
      an org's deletion deletes the org's namespace rows in both stores. N's first boot
-     copies every ClickHouse row into Postgres and keeps the ClickHouse rows. N-1 writes and
-     reads the calibrations in ClickHouse alone, so beside N each build would miss the
-     other's calibrations: N is the first release after 1.4, whose upgrade is a full stop,
-     so no N-1 process runs beside N. Under the ClickHouse authority N writes and reads both
-     tables in ClickHouse with the statements N-1 runs, and runs no step. A rollback is the
-     full stop's restore; N-1 ignores the Postgres tables. An N-1 started without the
-     restore serves the calibrations as they stood at the upgrade until the next probe or
+     copies into Postgres every ClickHouse row whose key Postgres can store, logging the
+     count of those it leaves out, and keeps the ClickHouse rows. N-1 writes and reads the
+     calibrations in ClickHouse alone, so beside N each build would miss the other's
+     calibrations: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N. Under the ClickHouse authority N writes and reads both tables in
+     ClickHouse with the statements N-1 runs, and runs no step. A rollback is the full
+     stop's restore; N-1 ignores the Postgres tables. An N-1 started without the restore
+     serves the calibrations as they stood at the upgrade until the next probe or
      recalibration writes them again. `tests/unit/test_embedder_calibration.py` and
      `tests/unit/test_calibration_boot_copy.py` check the writes, the reads and the copies,
-     and `tests/integration/test_calibration_pg.py` checks them on live stores; the
+     and `tests/integration/test_calibration_pg.py` checks them on a live Postgres;
+     `tests/unit/test_moved_auth_tables.py` and the Postgres-mode integration runs
+     (`tests/integration/_moved_tables.py`) check that under the Postgres authority no
+     server statement but the copy's and org deletion's names the ClickHouse tables. The
      mixed-version gate does not check this rule.
 
 ## What checks them

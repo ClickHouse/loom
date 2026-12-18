@@ -2111,9 +2111,9 @@ to run while the ledger holds a namespace list they cannot read or a scope type 
 knows, whose org they would otherwise hide whole, and the boot stops until the row is
 corrected: the boot makes every open step before it runs one, so no other step has copied or
 cleared a row of that org. A session scope they cannot read reaches no block or pair.
-`heads_copied:namespace_calibration` and `heads_copied:embedder_calibration` leave
+`table_copied:namespace_calibration_result` and `table_copied:embedder_calibration` leave
 `loom.namespace_calibration_result` and `loom.embedder_calibration` frozen and copy every
-row, since no erasure deletes them in either store.
+row whose key Postgres can store, since no erasure deletes them in either store.
 
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no

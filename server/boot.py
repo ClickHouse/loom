@@ -675,8 +675,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The undelivered watches of the last 30 days, then the ClickHouse table emptied.
     "queue_carried:code_coverage_watches": _code_coverage_watches,
     # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
-    "heads_copied:namespace_calibration": _namespace_calibrations,
-    "heads_copied:embedder_calibration": _embedder_calibrations,
+    "table_copied:namespace_calibration_result": _namespace_calibrations,
+    "table_copied:embedder_calibration": _embedder_calibrations,
 }
 
 

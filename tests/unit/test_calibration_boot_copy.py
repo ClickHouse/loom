@@ -1,5 +1,5 @@
-"""The one-time steps `heads_copied:namespace_calibration` and
-`heads_copied:embedder_calibration` (server/memory/app/calibration_boot.py): each walks its
+"""The one-time steps `table_copied:namespace_calibration_result` and
+`table_copied:embedder_calibration` (server/memory/app/calibration_boot.py): each walks its
 ClickHouse table, which is not partitioned, copies every row into Postgres, an unfinished
 erasure's namespace included, leaves out a row whose key Postgres cannot store, and keeps
 the ClickHouse table."""

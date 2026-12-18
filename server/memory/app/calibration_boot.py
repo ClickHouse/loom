@@ -1,7 +1,8 @@
-"""The one-time steps `heads_copied:namespace_calibration` and
-`heads_copied:embedder_calibration` of the first boot under the Postgres authority: each
-copies every row of its ClickHouse table into Postgres and keeps the table
-(docs/architecture/storage-layout.md#how-a-table-moves).
+"""The one-time steps `table_copied:namespace_calibration_result` and
+`table_copied:embedder_calibration` of the first boot under the Postgres authority: each
+copies into Postgres every row of its ClickHouse table whose key Postgres can store and
+keeps the table, which no server statement but org deletion's reads or writes once the step
+passed (docs/architecture/storage-layout.md#how-a-table-moves).
 """
 
 from __future__ import annotations
@@ -16,8 +17,8 @@ from server.memory.store import pg_calibration
 
 log = logging.getLogger("loom.memory.calibration_boot")
 
-NAMESPACES = "heads_copied:namespace_calibration"
-EMBEDDERS = "heads_copied:embedder_calibration"
+NAMESPACES = "table_copied:namespace_calibration_result"
+EMBEDDERS = "table_copied:embedder_calibration"
 
 
 def _step(
@@ -56,7 +57,7 @@ def _step(
 
 
 def namespaces_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    """`heads_copied:namespace_calibration`. `unfinished` is not applied: no erasure
+    """`table_copied:namespace_calibration_result`. `unfinished` is not applied: no erasure
     deletes a namespace's calibration."""
     return _step(
         ch,
@@ -68,7 +69,7 @@ def namespaces_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
 
 
 def embedders_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    """`heads_copied:embedder_calibration`. `unfinished` is not applied: the rows have no
+    """`table_copied:embedder_calibration`. `unfinished` is not applied: the rows have no
     org."""
     return _step(
         ch,
