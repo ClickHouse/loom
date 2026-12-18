@@ -694,7 +694,10 @@ resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
-first four are emailed. A namespace can have no admin: one registered by its first write (a
+first four are emailed. From a terminal, `loom namespace requests` lists the requests you
+may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
+role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
+many wait. A namespace can have no admin: one registered by its first write (a
 harness or bot writing to a new name), or one whose last admin's grants were revoked when
 their account was erased. A request there waits on the org's admins instead, who can adopt the
 namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked

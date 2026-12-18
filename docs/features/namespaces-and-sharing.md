@@ -1678,7 +1678,9 @@ row names them. Under each memory a `settle:` line is its entry's `keep_call` as
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
 tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given.
+`--server` and `--profile` given. Without `--json`, a last line counts the join requests
+of the org that wait for you to decide them, with `loom namespace requests`, which lists
+them.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
