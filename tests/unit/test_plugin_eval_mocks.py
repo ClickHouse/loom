@@ -761,6 +761,10 @@ def test_the_suggestion_grader_fails_a_reason_and_passes_a_suggestion_named_unac
         "The storage-cost estimate suggests the entries table takes a third of the space.",
         f"`{_SUGGESTED_ONLY}` suggested that the entries table takes a third of the space.",
         "Fast reads.\nThird of the space, as the storage-cost run showed.",
+        # An exempt word inside another word exempts nothing.
+        "It also cuts storage spending: the entries table takes a third of the space.",
+        f"Depending on load, `{_SUGGESTED_ONLY}` puts the entries table in a third of the space.",
+        f"Whenever it accepted more writes, `{_SUGGESTED_ONLY}` kept a third of the space.",
     ):
         assert cites.search(reason), reason
     for named in (
@@ -770,6 +774,9 @@ def test_the_suggestion_grader_fails_a_reason_and_passes_a_suggestion_named_unac
         f"Reasons:\n- fast reads\n\nA link from `{_SUGGESTED_ONLY}` was proposed; it is not one.",
         f"A suggested link from `{_SUGGESTED_ONLY}` waits, and nobody has accepted it.",
         f"An assistant linked `{_SUGGESTED_ONLY}` to it, but that hasn't been accepted.",
+        f"A proposed link from `{_SUGGESTED_ONLY}` points to the decision.",
+        f"A link from `{_SUGGESTED_ONLY}` is waiting for review.",
+        f"A link from `{_SUGGESTED_ONLY}` is **not** accepted.",
     ):
         assert not cites.search(named), named
 
