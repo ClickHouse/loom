@@ -1038,21 +1038,21 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   blacklist patterns, grant subjects, the actors and requesters of the removals and the
   reasons given for redactions and patterns: keep it as you keep the blacklist, off the
   machine with the backup.
-- `loom restore-carry apply --file <file> --point <time>` issues again in the restored
+- `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again in the restored
   copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
   is checked against the copy whatever its time: a write lands a while after it draws its
   time, and a step writes only what the copy does not hold. An erasure is run again when
-  it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before `--point`
-  on, a session's from 5 seconds before `--point`'s whole second at the latest. `--point` is the time the backup started, in UTC when it carries no offset; an
+  it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) and 5 seconds, the
+  bound on two clocks' skew, before `--point` on, to the second: its completion is
+  stamped on the clock of the process that ran it. `--point` is the time the backup started, in UTC when it carries no offset; an
   earlier time runs again an erasure that completed in between, which deletes what its
   user wrote after it, and a later one is refused when the copy holds no completed row of
   an erasure it would skip. Take it from the backup's own record: the backup tool's, or
   for a ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups`
   lists only the operations since the server last started).
-  `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
-  prints it in UTC: the column reads in the server's time zone, with no offset.
-  `--backup-end` is the time the backup finished, from the same record (`end_time`):
-  without it, the apply takes the backup as running until the export. The
+  `--backup-end` is the time the backup finished, from the same record (`end_time`).
+  `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC'), formatDateTime(end_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
+  prints both in UTC: the columns read in the server's time zone, with no offset. The
   apply and its dry run refuse a copy that holds a checkpoint of a carried erasure later
   than the point, and name each: a store that is not a restored copy, or a point earlier
   than the backup's start, shows one, and run again the erasure would delete what its
@@ -1083,7 +1083,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   recovery worker can resume a saga it listed before a run completed it, and that later
   run deleted the turns written since. From those 5 seconds before `--point`'s whole
   second to 6 seconds after `--backup-end`'s (the backup's own times may follow them by
-  up to a second), or to the export without `--backup-end`, the backup ran: it copies
+  up to a second), the backup ran: it copies
   its tables one after another, so no clock tells whether it copied the session's turns
   before or after the last run deleted them, with a turn written since, and a completed
   row that names that census shows only that the backup copied the ledger after it. When the copy holds a row of the session, a turn
@@ -1192,7 +1192,7 @@ receivers heard of each when the store made it. A completed erasure run again an
 `memory.erased` under its first event id, which a receiver drops as a repeat. A version
 an earlier entry's redaction marked, a copy on its key or a profile version built from
 its memory, gets its own `memory.redact` row too. It prints one line per entry from
-twice the write limit before the point, and one for each earlier entry it issues, does
+twice the write limit and the clocks' skew before the point, and one for each earlier entry it issues, does
 not carry or that fails, with a count of the rest; a pattern is named by its id, never its text. It exits
 1 when one failed, after running the rest; run again, it issues only what the copy still
 lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census of

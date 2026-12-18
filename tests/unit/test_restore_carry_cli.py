@@ -364,7 +364,7 @@ def test_both_commands_refuse_under_the_postgres_authority(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert app.main(["restore-carry", "export", "--out", str(tmp_path / "x")]) == 2
-    point = ["--point", _iso(POINT)]
+    point = ["--point", _iso(POINT), "--backup-end", _iso(POINT)]
     assert app.main(["restore-carry", "apply", "--file", str(tmp_path / "x"), *point]) == 2
     assert capsys.readouterr().err.count("loom reconcile") == 2
     assert not (tmp_path / "x").exists()
@@ -657,9 +657,9 @@ def _run(
     point: datetime = POINT,
     backup_end: datetime | None = None,
 ) -> int:
-    return asyncio.run(
-        restore_carry.apply_record(path, point, apply=apply, ch=ch, backup_end=backup_end)
-    )
+    """The apply of `path` at `point`, the backup ending at `backup_end`, else at `point`."""
+    end = point if backup_end is None else backup_end
+    return asyncio.run(restore_carry.apply_record(path, point, apply=apply, ch=ch, backup_end=end))
 
 
 def test_every_kind_is_issued_in_order_with_its_audit_row(
@@ -733,8 +733,9 @@ def test_an_earlier_entry_is_checked_against_the_copy_and_shown_only_when_issued
 def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An erasure stamps its completion before its ledger row lands: one stamped within
-    the bound before the point is checked against the copy, an earlier one is in it."""
+    """An erasure stamps its completion before its ledger row lands, on a clock that may
+    lag the backup's: one stamped within the bound and the clocks' skew before the point
+    is checked against the copy, an earlier one is in it."""
     first, second = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
     completed = RecordingCH().on(
         "IN {ids:Array(UUID)} AND status = 'completed'", [{"erasure_id": second}]
@@ -742,7 +743,8 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
     copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
     assert bound == timedelta(seconds=2 * 60)  # the default write limit
-    late, early = POINT - bound + timedelta(seconds=1), POINT - bound - timedelta(seconds=1)
+    late = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S - 1)
+    early = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S + 1)
     path = _record(tmp_path, _erasure(late, first), _erasure(early, second))
     assert _run(path, apply=True, ch=copy.ch, point=POINT + timedelta(milliseconds=700)) == 0
     ((_, kwargs),) = copy.issued
@@ -768,7 +770,8 @@ def test_a_dry_run_issues_nothing_and_ends_with_the_apply_hint(
         return asyncio.run(run(copy.ch))
 
     monkeypatch.setattr(restore_carry, "run_connected", connected)
-    rc = app.main(["restore-carry", "apply", "--file", str(path), "--point", _iso(POINT)])
+    times = ["--point", _iso(POINT), "--backup-end", _iso(POINT)]
+    rc = app.main(["restore-carry", "apply", "--file", str(path), *times])
     assert rc == 0
     assert copy.issued == [] and copy.audits == []
     captured = capsys.readouterr()
@@ -916,6 +919,40 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
 
 
+def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A step's checkpoint is stamped on its process's clock: with that clock 3 seconds
+    slow, a saga that completed a second into the backup stamps its completed row 2
+    seconds before the point, and the backup may hold its ledger row without its deletes.
+    That row is not trusted: the saga runs again past the steps of the latest row checkpointed
+    more than the skew before the point, and runs every step with none."""
+    rows = [
+        (POINT - timedelta(minutes=1), _ledger("in_progress", ["memory.tombstone"])),
+        (POINT - timedelta(seconds=2), _ledger("completed", ["memory.tombstone", "x.y"])),
+    ]
+
+    def trusted(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        before = params["before"].replace(tzinfo=UTC)
+        held = [row for at, row in rows if at < before]
+        return held[-1:]
+
+    copy = _Copy(
+        monkeypatch,
+        _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", trusted)),
+    )
+    path = _record(tmp_path, _erasure(POINT - timedelta(seconds=2)))
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    ((_, kwargs),) = copy.issued
+    assert kwargs["previously_completed"] == {"memory.tombstone"} | restore_carry._not_restored()
+    assert ": issued, residue 0\n" in capsys.readouterr().out
+    rows.pop(0)
+    copy.issued.clear()
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    ((_, kwargs),) = copy.issued
+    assert kwargs["previously_completed"] == restore_carry._not_restored()
+
+
 @pytest.mark.parametrize("resumed", [True, False])
 def test_a_resumed_speaker_erasure_keeps_the_counts_its_done_steps_saved(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, resumed: bool
@@ -1013,14 +1050,17 @@ def test_the_apply_refuses_a_file_that_is_not_a_record_and_a_bad_point(
     assert _run(other, apply=False, ch=RecordingCH()) == 2
     assert "is not a record" in capsys.readouterr().err
     args = ["restore-carry", "apply", "--file", str(other), "--point", "yesterday"]
-    assert app.main(args) == 2
-    assert "is not an ISO 8601 time" in capsys.readouterr().err
+    with pytest.raises(SystemExit):  # the backup's end is required
+        app.main(args)
+    assert "--backup-end" in capsys.readouterr().err
+    assert app.main([*args, "--backup-end", _iso(POINT)]) == 2
+    assert "--point 'yesterday' is not an ISO 8601 time" in capsys.readouterr().err
     args = [*args[:-1], _iso(POINT), "--backup-end", "later"]
     assert app.main(args) == 2
     assert "--backup-end 'later' is not an ISO 8601 time" in capsys.readouterr().err
     record = _record(tmp_path)
     early = POINT - timedelta(seconds=1)
-    assert _run(record, apply=False, ch=RecordingCH(), backup_end=early) == 2
+    assert _run(record, apply=False, ch=RecordingCH(), backup_end=early) == 2  # before it
     assert "--backup-end is earlier than --point" in capsys.readouterr().err
 
 
@@ -1074,7 +1114,12 @@ def test_an_export_applied_to_a_copy_issues_its_entries(
     grant = _grants(datetime(1999, 1, 1))
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", grant)))
     copy.heads = {"k1": _head(1)}
-    assert asyncio.run(restore_carry.apply_record(out, point, apply=True, ch=copy.ch)) == 0
+    assert (
+        asyncio.run(
+            restore_carry.apply_record(out, point, backup_end=point, apply=True, ch=copy.ch)
+        )
+        == 0
+    )
     assert copy.names() == [
         "erasure",
         "memory.delete",
@@ -2046,7 +2091,9 @@ def test_a_copy_of_another_deployment_is_applied_only_when_asked(
     assert "this store records 'd-new'" in err and "--other-deployment" in err
     assert copy.issued == []
     rc = asyncio.run(
-        restore_carry.apply_record(path, POINT, apply=True, ch=copy.ch, other_deployment=True)
+        restore_carry.apply_record(
+            path, POINT, backup_end=POINT, apply=True, ch=copy.ch, other_deployment=True
+        )
     )
     assert rc == 0 and copy.names() == ["memory.delete"]
 
@@ -2078,7 +2125,12 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
     assert copy.issued == []
     rc = asyncio.run(
         restore_carry.apply_record(
-            _record(tmp_path, entry), POINT, apply=True, ch=copy.ch, checkpoints_after_point=True
+            _record(tmp_path, entry),
+            POINT,
+            backup_end=POINT,
+            apply=True,
+            ch=copy.ch,
+            checkpoints_after_point=True,
         )
     )
     assert rc == 0 and copy.names() == ["erasure"]
@@ -2584,7 +2636,9 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
     assert "older than the session erasures the record holds" in capsys.readouterr().err
     rc = asyncio.run(
-        restore_carry.apply_record(out, old, apply=False, ch=copy.ch, past_window=True)
+        restore_carry.apply_record(
+            out, old, backup_end=old, apply=False, ch=copy.ch, past_window=True
+        )
     )
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
@@ -2631,7 +2685,9 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
     assert "older than the session erasures the record holds" in capsys.readouterr().err
     rc = asyncio.run(
-        restore_carry.apply_record(out, old, apply=False, ch=copy.ch, past_window=True)
+        restore_carry.apply_record(
+            out, old, backup_end=old, apply=False, ch=copy.ch, past_window=True
+        )
     )
     assert rc == restore_carry.UNCARRIED_EXIT
     assert "the record may lack session erasures since the point" in capsys.readouterr().err
@@ -2710,7 +2766,9 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     )
     assert copy.issued == []
     rc = asyncio.run(
-        restore_carry.apply_record(out, before, apply=False, ch=copy.ch, past_window=True)
+        restore_carry.apply_record(
+            out, before, backup_end=before, apply=False, ch=copy.ch, past_window=True
+        )
     )
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
@@ -2787,7 +2845,9 @@ def test_a_point_past_the_erasure_window_carries_the_rest_when_asked(
     path = _record(tmp_path, _delete(AFTER))
     assert _run(path, apply=True, ch=copy.ch, point=old) == 2
     rc = asyncio.run(
-        restore_carry.apply_record(path, old, apply=True, ch=copy.ch, past_window=True)
+        restore_carry.apply_record(
+            path, old, backup_end=old, apply=True, ch=copy.ch, past_window=True
+        )
     )
     assert rc == 0 and copy.names() == ["memory.delete"]
 
@@ -2893,7 +2953,9 @@ def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
     before = _refusal(old - timedelta(days=1)) | {"scope_kind": "user_id", "scope_value": "u0"}
     path = _record(tmp_path, user, space, carried, before, _erasure(AFTER))
     rc = asyncio.run(
-        restore_carry.apply_record(path, old, apply=False, ch=copy.ch, past_window=True)
+        restore_carry.apply_record(
+            path, old, backup_end=old, apply=False, ch=copy.ch, past_window=True
+        )
     )
     assert rc == 3
     captured = capsys.readouterr()
@@ -3114,7 +3176,7 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
         census: datetime | None = None,
         rows: int = 0,
         rc: int = 0,
-        end: datetime | None = POINT,
+        end: datetime = POINT,
     ) -> list[str]:
         held = [row | {"verified_at": census} for row in completed]
         ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", held)
@@ -3167,16 +3229,14 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     # The backup copied the ledger first and the session's turns 9 seconds in: a census
     # 7 seconds in, with a turn written at 8, leaves the copy a turn the store kept and
     # no later checkpoint. Within the skew of the backup's end the census is read as
-    # during it, and so is any before the export when the apply is not told the end.
+    # during it, and so is one 5 minutes in, under a backup that ran 10.
     during = later | {"verified_at": _iso(POINT + timedelta(seconds=7))}
-    assert applied(during, rows=1, end=None, rc=3) == []
-    out = capsys.readouterr().out
-    assert "after the backup's end (the export's time: no --backup-end)" in out
-    assert applied(later, rows=1, end=None, rc=3) == []
-    assert applied(during, rows=1, end=POINT + timedelta(seconds=2), rc=3) == []
+    assert applied(during, rows=1, end=POINT + timedelta(seconds=9), rc=3) == []
     assert "after the backup's end (--backup-end)" in capsys.readouterr().out
+    assert applied(later, rows=1, end=POINT + timedelta(minutes=10), rc=3) == []
+    assert applied(during, rows=1, end=POINT + timedelta(seconds=2), rc=3) == []
     assert applied(during, rows=1, end=POINT + timedelta(seconds=1)) == ["erasure"]
-    assert applied(during, end=None) == ["erasure"]
+    assert applied(during, end=POINT + timedelta(seconds=9)) == ["erasure"]
     capsys.readouterr()
     # A copy that holds no row of the session holds no turn the run deleted: the steps
     # run, find nothing to delete, and the apply's receipt closes a start the copy holds.
@@ -3189,22 +3249,25 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     assert applied(older | {"at": _iso(last)}, rows=2, rc=3) == []
 
 
-def test_a_session_erasure_within_the_skew_runs_again_whatever_the_write_limit(
+def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An erasure completed before `since`, the point less twice the write limit, is not
-    run again; a session's within the clocks' skew of the point's second is, so its census
-    is read against the copy (`_census_near_point`) even under a write limit that short."""
+    """An erasure completed before `since`, the point less twice the write limit and the
+    clocks' skew, to the second, is not run again. One within the skew of the point is,
+    whatever its scope, even under a write limit that short: its completion is stamped
+    on its process's clock, which may lag the backup's, and a session's census is read
+    against the copy (`_census_in_backup`)."""
     from server.core import ch
 
     monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
     point = POINT + timedelta(milliseconds=400)
     at = POINT - timedelta(seconds=CLOCK_MARGIN_S - 0.5)
-    assert restore_carry._since(point) == POINT - timedelta(seconds=4)
+    assert restore_carry._since(point) == POINT - timedelta(seconds=4 + CLOCK_MARGIN_S)
     assert restore_carry._runs_again(point, _erasure(at) | _SESSION)
-    assert not restore_carry._runs_again(point, _erasure(at))
-    early = POINT - timedelta(seconds=CLOCK_MARGIN_S + 1)
+    assert restore_carry._runs_again(point, _erasure(at))
+    early = POINT - timedelta(seconds=4 + CLOCK_MARGIN_S + 1)
     assert not restore_carry._runs_again(point, _erasure(early) | _SESSION)
+    assert not restore_carry._runs_again(point, _erasure(early))
 
 
 def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
@@ -3832,7 +3895,7 @@ def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
     if marked:
         assert scrubbed == [] and ": skipped: redacted in the copy\n" in out
     else:
-        ((kwargs),) = scrubbed
+        (kwargs,) = scrubbed
         assert kwargs["scrub_head"] is True and ": issued\n" in out
 
 
@@ -4587,8 +4650,11 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     fresh row took kL since, which the store's heads then hold of it, while kM was
     changed: kL's last row of the moved memory is read from the history, and kK is kept.
     kN moved to kO, which moved on to kP, deleted since, and a fresh row took kO: kN leads
-    to no live head and is a delete, and so are kO's move to the deleted kP and kP. Those
-    that name a row are read a page a row."""
+    to no live head and is a delete, and so are kO's move to the deleted kP and kP. kQ
+    moved to kR, a namespace restored into itself under agent b holds kR's memory id too,
+    b deleted it, kR moved on to kS and a fresh row took kR: the heads hold the id only as
+    b's dead end, so kR's last row is read from the history, and kQ is kept. Those that
+    name a row are read a page a row."""
     from server.core import ch_stream
     from tests.unit import clickhouse_local
 
@@ -4602,6 +4668,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     m_a, m_c, m_b, m_d, m_e, m_f, m_g = (str(uuid.UUID(int=i)) for i in range(80, 87))
     m_h, m_i, m_x = (str(uuid.UUID(int=i)) for i in range(87, 90))
     m_k, m_l, m_m, m_l2, m_n, m_o, m_p, m_o2 = (str(uuid.UUID(int=i)) for i in range(90, 98))
+    m_q, m_r, m_s, m_r2 = (str(uuid.UUID(int=i)) for i in range(98, 102))
     duplicate = {"status": "duplicate", "duplicate_of": m_x}
     gone = {"tombstoned_at": "2026-01-01 00:00:02"}
     unhashed = {"value": json.dumps("text g")}
@@ -4627,6 +4694,10 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         moved("kN", m_n, 3, beta, m_o),
         _version_row("ns1", "kO", m_o2, 3, "d" * 64),
         _version_row("ns1", "kP", m_p, 2, beta, **gone),
+        moved("kQ", m_q, 3, beta, m_r),
+        _version_row("ns1", "kR", m_r, 2, beta, agent="b", **gone),
+        _version_row("ns1", "kR", m_r2, 3, "d" * 64),
+        _version_row("ns1", "kS", m_s, 2, gamma),
     ]
     versions = [
         _version_row("ns1", "kA", m_a, 1, alpha),
@@ -4649,6 +4720,11 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kO", m_o, 1, beta),
         moved("kO", m_o, 2, beta, m_p),
         _version_row("ns1", "kP", m_p, 1, beta),
+        *(_version_row("ns1", "kQ", m_q, v, sha) for v, sha in ((1, alpha), (2, beta))),
+        _version_row("ns1", "kR", m_r, 1, beta),
+        _version_row("ns1", "kR", m_r, 1, beta, agent="b"),
+        moved("kR", m_r, 2, beta, m_s),
+        _version_row("ns1", "kS", m_s, 1, beta),
         *heads,
     ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
@@ -4918,7 +4994,7 @@ def test_the_fingerprint_and_unhashed_reads_bind_lists_in_parts_one_form_field_c
         return []
 
     ch = RecordingCH().on("FROM loom.memory_refusals WHERE org", asked)
-    run = restore_carry._Apply(ch, False, POINT, "x", "t", NOW, POINT)
+    run = restore_carry._Apply(ch, False, POINT, "x", "t", NOW, POINT, POINT)
     entries = [
         _refusal(AFTER) | {"scope_value": f"namespace-{i:05d}-" + "n" * 40} for i in range(500)
     ]
