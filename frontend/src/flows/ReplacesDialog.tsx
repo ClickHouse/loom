@@ -15,8 +15,6 @@ import { type WriteConflict, conflictOf, overRevision } from "../lib/guardedWrit
 import { useAbortableEffect } from "../lib/hooks";
 import { notApplied } from "../lib/notApplied";
 
-/** How many documents one document replaces (`knowledge.update_metadata`'s `replaces`). */
-const REPLACES_MAX = 10;
 // How many documents of the namespace the address field suggests, and after how long a pause.
 const SUGGESTED = 8;
 const SUGGEST_AFTER_MS = 250;
@@ -68,7 +66,6 @@ export function ReplacesDialog({
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState<WriteConflict | null>(null);
   const [busy, setBusy] = useState(false);
-  const full = list.length >= REPLACES_MAX;
   const prefix = typed.trim();
 
   // The documents of this namespace whose address starts with what is typed, once typing pauses.
@@ -90,7 +87,7 @@ export function ReplacesDialog({
   );
 
   const add = (address: string) => {
-    if (!address || full || list.includes(address)) return;
+    if (!address || list.includes(address)) return;
     setList([...list, address]);
     setTyped("");
     setInvalid(null);
@@ -191,10 +188,10 @@ export function ReplacesDialog({
                 value={typed}
                 onChange={setTyped}
                 aria-describedby="replaces-address-hint"
-                disabled={full || busy}
+                disabled={busy}
               />
             </div>
-            <Button type="secondary" htmlType="submit" disabled={!prefix || full || busy}>
+            <Button type="secondary" htmlType="submit" disabled={!prefix || busy}>
               {docsText("ui.links.replaces_add")}
             </Button>
             <p id="replaces-address-hint" className="m-0 basis-full text-xs text-text-muted">
@@ -202,7 +199,7 @@ export function ReplacesDialog({
             </p>
           </form>
         )}
-        {offered.length > 0 && !full && (
+        {offered.length > 0 && (
           <ul className="m-0 list-none space-y-1 p-0 text-xs">
             {offered.map((d) => (
               <li key={d.source_uri}>
@@ -212,11 +209,6 @@ export function ReplacesDialog({
               </li>
             ))}
           </ul>
-        )}
-        {full && (
-          <p className="m-0 text-xs text-text-muted">
-            {docsText("ui.links.replaces_max", { n: String(REPLACES_MAX) })}
-          </p>
         )}
         {error && <Alert role="alert" state="danger" text={error} />}
         {conflict && <WriteConflictNotice act="edit" conflict={conflict} onReload={onReload} />}

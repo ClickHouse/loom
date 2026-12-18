@@ -873,7 +873,9 @@ def _stored_server() -> str | None:
 def _sdk_server(*, session: bool) -> str | None:
     """The server a command of the SDK given no server option resolves from what is
     stored alone: with `session` the server the default profile signed in to, for an
-    agent too, else the default. `loom login` reads no stored session. None where this
+    agent too, else the default. The client config file's `url`, which such a command
+    reads after a session, is left out, so a line of a run that reached it names it.
+    `loom login` reads no stored session and no config file. None where this
     run's environment holds a variable that command resolves its server from
     (`LOOM_BASE_URL` with any value, with `session` `LOOM_PROFILE`): the shell a printed
     command is run in need not hold it."""
@@ -909,8 +911,9 @@ def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) ->
     the name), beside the `--server-url` it was given. Any other run given no
     `--server-url` names the server `connect` resolved, unless that command, given no
     `--server`, resolves the same one from the default profile's stored session or the
-    default: it reads neither the config file nor the `.env` file, and its shell need
-    not hold the `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
+    default. A server from the config file or the `.env` file is named: the shell the
+    line runs in need not read the same files, nor hold the `LOOM_BASE_URL` or
+    `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     profile = str(getattr(args, "profile_signed", None) or "")

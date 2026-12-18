@@ -6,21 +6,26 @@ that carries every column of the one it replaces.
 A defect these fail on: a caller's address spliced into SQL; a reverse read that trusts
 the reverse table's rows (an ended or re-targeted edge read as live) or a key collision;
 a tuple comparison the primary index cannot prune; a reverse read whose key list outgrows
-a form field, or that reads more than its limit across statements; a version that drops a
-column, which reads back as its default; an insert whose retry never reaches the reverse
-view; a UUID cursor that cannot be compared as text."""
+a form field, or that reads more than its limit across statements; a document's edge read
+that takes fewer edges than the document can hold, whose next write links an unread
+target again; a version that drops a column, which reads back as its default; an insert
+whose retry never reaches the reverse view; a UUID cursor that cannot be compared as
+text."""
 
 from __future__ import annotations
 
 import re
 import uuid
+from itertools import count
 from typing import Any
 
 import pytest
 
 from server.core import ch_params, ch_writes
 from server.knowledge.domain import document_links as rules
+from server.knowledge.domain.decision_links import DECISIONS_MAX
 from server.knowledge.store import document_links as store
+from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS, URI = "acme-org", "docs-ns", "kb/page.md"
@@ -77,6 +82,31 @@ async def test_a_reverse_read_takes_keys_from_the_view_and_decides_on_the_edges(
     assert "(target_namespace, target_uri) IN {targets:" in s.sql
     assert s.params["keys"] == [(NS, rules.target_key(ORG, NS, SOURCE))]
     assert s.params["targets"] == [(NS, SOURCE)]
+
+
+@pytest.mark.asyncio
+async def test_a_documents_edge_read_takes_every_edge_it_can_hold() -> None:
+    """Every kind at its ceiling, whatever the settings are now: replaces counts twice, as
+    the field and the frontmatter each name up to the setting and `plan_replaces` links
+    both, by address."""
+
+    def named(i: int) -> rules.ResolvedFacts:
+        uri = f"kb/{i}.md"
+        return rules.ResolvedFacts(NS, uri, rules.target_key(ORG, NS, uri), "-")
+
+    ids = count(1)
+    replaces = rules.plan_replaces(
+        [],
+        field=[named(i) for i in range(REPLACES_CEILING)],
+        frontmatter=[named(i) for i in range(REPLACES_CEILING, 2 * REPLACES_CEILING)],
+        new_id=lambda: str(next(ids)),
+    )
+    held = DERIVED_FROM_CEILING + len(replaces.newly_replaced()) + DECISIONS_MAX
+    ch = RecordingCH(strict=False)
+    kinds = ("derived_from", "replaces", "rests_on")
+    await store.of_documents(ORG, [(NS, URI)], kinds=kinds, ch=ch)
+    (s,) = ch.calls
+    assert s.params["n"] == held == store.EDGES_PER_DOCUMENT
 
 
 @pytest.mark.asyncio

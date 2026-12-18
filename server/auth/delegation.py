@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth import jwt as jwt_mod
 from server.auth.fail_closed import note_unreadable, unreadable
-from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
+from server.auth.jwt import REVOKED_PRINCIPAL_NEXT, AuthInfo, AuthorizationClaims, TokenError
 from server.core import pg_mirrors
 from server.core.errors import LOC_SEGMENT_CHARS, cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
@@ -183,7 +183,7 @@ async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: lis
             status_code=401,
             detail={
                 "code": "AUTH_INVALID",
-                "message": "this token or one it was made from is revoked",
+                "message": f"this token or one it was made from is revoked{REVOKED_PRINCIPAL_NEXT}",
             },
         )
 

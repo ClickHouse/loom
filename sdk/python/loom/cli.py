@@ -575,7 +575,7 @@ def _pointers_parser(sub: Any) -> None:
     )
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
@@ -591,7 +591,7 @@ def _connect_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
 
 
@@ -640,7 +640,7 @@ def _token_parser(sub: Any) -> None:
     )
     common.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p = sub.add_parser(
         "token",
@@ -723,7 +723,7 @@ def _call_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument(
         "target",
@@ -1005,13 +1005,15 @@ def _list_ops(args: argparse.Namespace) -> int:
 
 def run(args: argparse.Namespace) -> int:
     """Run one parsed command: prints the answer, returns the exit code. The command
-    runs inside its declaration scope, so every agent it builds declares or none does.
+    looks up its server and credential in a command's order (`credentials.command_order`),
+    and runs inside its declaration scope, so every agent it builds declares or none does.
     `loom call --list` runs outside it and declares nothing: the operation list is a JSON
     list, which a declaring command's capsule withholds, and it is public."""
-    if args.cmd == "call" and args.list:
-        return _run(args)
-    with scope():
-        return _run(args)
+    with credentials.command_order():
+        if args.cmd == "call" and args.list:
+            return _run(args)
+        with scope():
+            return _run(args)
 
 
 def _run(args: argparse.Namespace) -> int:

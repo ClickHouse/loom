@@ -237,8 +237,9 @@ Source details lists the reaction as the last row of **Excluded**, "Threads with
 :no_entry_sign: reaction", with **Open the setting** for namespace admins.
 
 On the dashboard, the reaction is the last field of **Privacy and retention… → Exclusion
-rules**. Elsewhere, it is the clickhouse-loom CLI's command (`pip install clickhouse-loom`,
-signed in with `loom login`):
+rules**. Elsewhere, it is a command of the Python SDK (`pip install clickhouse-loom`, which runs
+it as `python -m loom sources optout-reaction`, signed in with `python -m loom login`; the
+server package's `loom` runs it as below):
 
 ```bash
 loom sources optout-reaction --namespace eng --name eng-slack --reaction no_entry_sign \

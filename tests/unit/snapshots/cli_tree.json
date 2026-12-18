@@ -28349,7 +28349,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -28619,7 +28619,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -28769,7 +28769,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           }
          ]
@@ -28845,7 +28845,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -28980,7 +28980,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       }
      ]
@@ -29110,7 +29110,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -29334,7 +29334,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -29531,7 +29531,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -29699,7 +29699,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -29887,7 +29887,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -30206,7 +30206,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -30424,7 +30424,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -30562,7 +30562,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -30880,7 +30880,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -31034,7 +31034,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -31202,7 +31202,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -31372,7 +31372,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -31542,7 +31542,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -31696,7 +31696,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -31898,7 +31898,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -32020,7 +32020,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -32174,7 +32174,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -32360,7 +32360,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -32683,7 +32683,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -32821,7 +32821,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -32959,7 +32959,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -33139,7 +33139,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -33351,7 +33351,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -33521,7 +33521,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -33644,7 +33644,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -33801,7 +33801,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -34201,7 +34201,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -34341,7 +34341,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -34553,7 +34553,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -34781,7 +34781,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -34993,7 +34993,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -35176,7 +35176,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -35618,7 +35618,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -35788,7 +35788,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -36023,7 +36023,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -36306,7 +36306,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -36557,7 +36557,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -36753,7 +36753,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -37167,7 +37167,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -37546,7 +37546,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -37835,7 +37835,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -38181,7 +38181,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -38450,7 +38450,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -38653,7 +38653,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -38855,7 +38855,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -39145,7 +39145,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -39399,7 +39399,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -39659,7 +39659,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -39897,7 +39897,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -40133,7 +40133,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -40498,7 +40498,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -40636,7 +40636,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -40832,7 +40832,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -41028,7 +41028,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -41246,7 +41246,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -41457,7 +41457,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -41596,7 +41596,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -41750,7 +41750,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -41904,7 +41904,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -42065,7 +42065,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -42333,7 +42333,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -42487,7 +42487,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -42650,7 +42650,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -42823,7 +42823,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -43040,7 +43040,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -43383,7 +43383,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -43566,7 +43566,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -43772,7 +43772,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -44033,7 +44033,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -44222,7 +44222,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -44439,7 +44439,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -44763,7 +44763,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -45148,7 +45148,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -45383,7 +45383,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -45525,7 +45525,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -45684,7 +45684,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -45911,7 +45911,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -46049,7 +46049,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -46321,7 +46321,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -46613,7 +46613,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -46763,7 +46763,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -46958,7 +46958,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -47198,7 +47198,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -47365,7 +47365,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -47717,7 +47717,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -47902,7 +47902,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -48302,7 +48302,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -48512,7 +48512,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -48752,7 +48752,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -48890,7 +48890,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -49028,7 +49028,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -49253,7 +49253,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -49410,7 +49410,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -49549,7 +49549,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -49712,7 +49712,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -49946,7 +49946,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -50526,7 +50526,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -50751,7 +50751,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -50873,7 +50873,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -51038,7 +51038,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -51258,7 +51258,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -51380,7 +51380,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -51522,7 +51522,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -51980,7 +51980,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -52182,7 +52182,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -52320,7 +52320,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -52528,7 +52528,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -52793,7 +52793,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -52998,7 +52998,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -53264,7 +53264,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -53559,7 +53559,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -53807,7 +53807,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -54145,7 +54145,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -54362,7 +54362,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -54565,7 +54565,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -54778,7 +54778,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -54933,7 +54933,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -55087,7 +55087,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -55229,7 +55229,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -55400,7 +55400,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -55586,7 +55586,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -55771,7 +55771,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -55941,7 +55941,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -56110,7 +56110,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -56268,7 +56268,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -56654,7 +56654,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -56862,7 +56862,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -57056,7 +57056,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -57194,7 +57194,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -57332,7 +57332,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -57524,7 +57524,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -57659,7 +57659,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -57839,7 +57839,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -58019,7 +58019,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -58256,7 +58256,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -58460,7 +58460,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -58642,7 +58642,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -58932,7 +58932,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -59088,7 +59088,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -59332,7 +59332,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -59574,7 +59574,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -59879,7 +59879,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -60056,7 +60056,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -60226,7 +60226,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -60473,7 +60473,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -60687,7 +60687,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -60983,7 +60983,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -61157,7 +61157,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -61346,7 +61346,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -61595,7 +61595,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -61938,7 +61938,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -62149,7 +62149,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -62304,7 +62304,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -62479,7 +62479,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -62648,7 +62648,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -62803,7 +62803,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -62971,7 +62971,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -63542,7 +63542,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -63670,7 +63670,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -63910,7 +63910,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -64067,7 +64067,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -64280,7 +64280,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -64622,7 +64622,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -64759,7 +64759,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -64958,7 +64958,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -65212,7 +65212,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -65359,7 +65359,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -65561,7 +65561,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -65741,7 +65741,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
                "metavar": null
               },
               {
@@ -66037,7 +66037,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -66327,7 +66327,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -66580,7 +66580,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -66706,7 +66706,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
        "metavar": null
       },
       {
@@ -66856,7 +66856,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -66996,7 +66996,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -67137,7 +67137,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {
@@ -67319,7 +67319,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
            "metavar": null
           },
           {

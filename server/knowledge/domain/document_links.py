@@ -55,8 +55,6 @@ LinkWarningCode = Literal[
     "decision_key_in_supersedes",
 ]
 
-DERIVED_FROM_MAX = 50  # not a setting: sources one write may name
-REPLACES_MAX = 10  # not a setting: documents one field or one frontmatter may replace
 UNVERIFIED = "unverified"  # a replaces_unknown detail: no request could check the writer
 # a not_linked_yet detail: the writer's grants allowed the link while the gate was closed
 VERIFIED = "verified"
@@ -506,12 +504,14 @@ def declared_refs(entries: Sequence[str], home_ns: str) -> DeclaredRefs:
     return DeclaredRefs(tuple(refs), tuple(warnings), order)
 
 
-def decision_key_in_supersedes(links: Sequence[tuple[str, str]], home_ns: str) -> list[LinkWarning]:
-    """A warning for each of a frontmatter's first REPLACES_MAX `replaces` / `supersedes`
+def decision_key_in_supersedes(
+    links: Sequence[tuple[str, str]], home_ns: str, *, limit: int
+) -> list[LinkWarning]:
+    """A warning for each of a frontmatter's first `limit` `replaces` / `supersedes`
     entries that is a decision key: those name documents, so it links nothing."""
     return [
         LinkWarning("decision_key_in_supersedes", FM_KEY, raw, key)
-        for key, raw in links[:REPLACES_MAX]
+        for key, raw in links[:limit]
         if parse_ref(raw, home_ns) is not None
     ]
 
