@@ -304,6 +304,45 @@ async def test_the_sweep_keeps_the_key_the_head_budget_did_not_judge(
     seed_state.reset()
 
 
+async def test_a_spent_head_budget_defers_the_sweep_at_the_unjudged_key(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head-read budget spent: `_is_dead` raises `SweepDeferred` for the key it did
+    not judge, and the sweep leaves the key for the next pass instead of passing it on."""
+    import time
+
+    from server.core.control_state import sweep_dead
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    heads: dict[str, str] = {}
+
+    class _Repo:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return heads.get(ns, "")
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
+    old = int(time.time()) - 2 * 3600
+    for i in range(settings.code_seed_head_query_budget):
+        ns = f"code-{i:02d}"
+        seed_control.seed(ORG, ns, phase="done", chunk_id_seed="b", at=old)
+        heads[ns] = "a" * 40
+    seed_control.seed(ORG, "code-tail", phase="done", chunk_id_seed="b", at=old)
+    seed_state.reset()
+    cs._sweep_cursor = (0, None)
+    cs._sweep_registry = cs._DEAD
+
+    assert await sweep_dead(term=election_fence.UNFENCED) == 0, "the budget pass"
+
+    doc = await seed_state.read(ORG, "code-tail")
+    assert doc is not None
+    with pytest.raises(cs.SweepDeferred):
+        await seed_state._is_dead(doc)
+    assert seed_control.doc(ORG, "code-tail"), "the deferred key was not deleted"
+
+    seed_state.reset()
+
+
 async def test_offer_does_not_move_a_running_build_back_to_choose(seed_control: Any) -> None:
     await seed_state.offer(ORG, "code-feat", ["code-main"])
     await seed_state.advance(

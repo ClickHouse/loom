@@ -801,6 +801,11 @@ _TRICKY_NUMBERS: list[tuple[str, dict[str, Any]]] = [
     ("unit_float", {"n": 1.0}),
     ("large_integer", {"n": 2**53 + 1}),
     ("small_fraction", {"n": 1e-7}),
+    ("extreme_integral", {"n": 1e308}),
+    ("subnormal", {"n": 5e-324}),
+    ("large_float", {"n": float(2**53 + 2)}),
+    ("negative_zero_integer", {"n": -0}),
+    ("booleans_in_list", {"xs": [True, 1, False, 0, 1.0, 0.0]}),
     (
         "nested",
         {
@@ -867,6 +872,102 @@ async def test_mutate_detects_a_json_type_change_as_a_real_write() -> None:
         assert keys.sends == 1, f"{old!r} -> {new!r}"
 
 
+@pytest.mark.parametrize(
+    ("name", "body", "path"),
+    [
+        ("int_key", {1: "a"}, "$[1]"),
+        ("bool_key", {True: "a"}, "$[True]"),
+        ("none_key", {None: "a"}, "$[None]"),
+        ("float_key", {1.5: "a"}, "$[1.5]"),
+        ("nested", {"m": {"xs": [{"k": {0: "a"}}]}}, "$.m.xs[0].k[0]"),
+        ("mixed_keys", {1: "a", "b": 2}, "$[1]"),
+    ],
+)
+async def test_a_non_string_object_key_is_refused_on_every_write_entry(
+    monkeypatch: pytest.MonkeyPatch, name: str, body: dict[str, Any], path: str
+) -> None:
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    ch = _Ch()
+    keeper = cs.KeeperControlState(ch)
+    with pytest.raises(ValueError) as err:
+        await keeper.create("f:k", body)
+    assert path in str(err.value) and "must be a string" in str(err.value)
+    with pytest.raises(ValueError):
+        await keeper.cas("f:k", 1, "g1", body)
+    assert ch.sent == []
+
+    sent: list[Any] = []
+
+    async def fetchrow(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        sent.append(args)
+        return {"rev": 2}
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    pg_store = PgControlState()
+    with pytest.raises(ValueError) as pg_err:
+        await pg_store.create("f:k", body)
+    assert path in str(pg_err.value)
+    with pytest.raises(ValueError):
+        await pg_store.cas("f:k", 1, "g1", body)
+    assert sent == []
+
+    keys = _Keys()
+
+    async def decide(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write(body, "bad")
+
+    with pytest.raises(ValueError) as mutate_err:
+        await cs.mutate(keys, "f:k", decide)
+    assert path in str(mutate_err.value)
+    assert keys.sends == 0
+
+
+def test_the_body_validator_accepts_string_keyed_json_and_names_nested_paths() -> None:
+    cs._validate_body({"a": {"b-c": [1, 2.5, "x", None, True, {"d": []}]}})
+    with pytest.raises(ValueError) as err:
+        cs._validate_body({"a": {"b-c": [{2: "x"}]}})
+    assert "$.a['b-c'][0][2]" in str(err.value)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e309])
+async def test_a_non_finite_number_is_refused_with_the_validators_own_message(
+    monkeypatch: pytest.MonkeyPatch, value: float
+) -> None:
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    keys = _Keys()
+
+    async def decide(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write({"m": [{"n": value}]}, "bad")
+
+    with pytest.raises(ValueError) as err:
+        await cs.mutate(keys, "f:k", decide)
+    assert "control-state body number at $.m[0].n is not finite" in str(err.value)
+    assert "invalid literal" not in str(err.value)
+    assert keys.sends == 0
+
+    ch = _Ch()
+    with pytest.raises(ValueError) as keeper_err:
+        await cs.KeeperControlState(ch).create("f:k", {"n": value})
+    assert "control-state body number at $.n is not finite" in str(keeper_err.value)
+    assert ch.sent == []
+
+    sent: list[Any] = []
+
+    async def fetchrow(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        sent.append(args)
+        return {"rev": 1}
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    with pytest.raises(ValueError) as pg_err:
+        await PgControlState().create("f:k", {"n": value})
+    assert "control-state body number at $.n is not finite" in str(pg_err.value)
+    assert sent == []
+
+
 async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes() -> None:
     """A tombstone appears between the outer read and `create`: the create revives it at
     rev 3, then a third writer tombstones the key again before the read-back. `Done.rev` is
@@ -894,6 +995,81 @@ async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes(
 
     assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 3)
     assert keys.sent == 1
+
+
+async def test_a_deferred_predicate_keeps_the_key_and_the_next_sweep_judges_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned(f"f:{k}", 1, f"g{k}", "x", {"dead": True}) for k in "abc"]
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [
+                d for d in docs if d.key not in deleted and (after_key is None or d.key > after_key)
+            ]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    defer = {"b": True}
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if doc.key == "f:b" and defer["b"]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    cs.register_dead("f:", is_dead)
+    assert await cs.sweep_dead(max_docs=10, budget_s=30) == 1
+    assert deleted == ["f:a"]
+    assert cs._sweep_cursor == (0, "f:a"), "the cursor stays at the key before the deferred one"
+    defer["b"] = False
+    assert await cs.sweep_dead(max_docs=10, budget_s=30) == 2
+    assert deleted == ["f:a", "f:b", "f:c"]
+
+
+async def test_a_budget_smaller_than_the_key_count_defers_without_starving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    keys = [f"f:k{i}" for i in range(7)]
+    docs = [cs.Versioned(k, 1, f"g{i}", "x", {"dead": i >= 4}) for i, k in enumerate(keys)]
+    deleted: list[str] = []
+    judged = {"n": 0}
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [
+                d for d in docs if d.key not in deleted and (after_key is None or d.key > after_key)
+            ]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if judged["n"] >= 2:
+            raise cs.SweepDeferred("budget spent")
+        judged["n"] += 1
+        return bool(doc.body["dead"])
+
+    cs.register_dead("f:", is_dead)
+    for _ in range(4):
+        judged["n"] = 0
+        await cs.sweep_dead(max_docs=100, budget_s=30)
+    assert deleted == keys[4:], "every dead key behind the budget was judged on a later sweep"
+    assert cs._sweep_cursor == (0, None)
 
 
 async def test_a_raising_is_dead_does_not_pin_the_sweep_cursor(

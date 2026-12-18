@@ -268,6 +268,65 @@ async def test_a_feature_sweeps_the_keys_it_lets_die(store: ControlStore) -> Non
     assert await store.read(a) is None and await store.read(b) is not None
 
 
+async def test_a_deferred_key_is_kept_and_the_next_sweep_judges_it(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-defer:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    a, b = prefix + "a", prefix + "b"
+    assert await store.create(a, {"dead": True}) == 1
+    assert await store.create(b, {"dead": True}) == 1
+    defer = {"b": True}
+
+    async def is_dead(doc: Versioned) -> bool:
+        if doc.key == b and defer["b"]:
+            raise cs.SweepDeferred("budget spent")
+        return bool(doc.body["dead"])
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    assert await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED) == 1
+    assert await store.read(a) is None
+    assert await store.read(b) is not None, "the deferred key was passed over or deleted"
+    defer["b"] = False
+    assert await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED) == 1
+    assert await store.read(b) is None, "the next sweep did not resume at the deferred key"
+
+
+async def test_a_sweep_budget_defers_without_starving_the_keys_behind_it(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-budget:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    live_keys = [prefix + f"k{i}" for i in range(4)]
+    dead_keys = [prefix + f"k{i}" for i in range(4, 7)]
+    for key in live_keys:
+        assert await store.create(key, {"dead": False}) == 1
+    for key in dead_keys:
+        assert await store.create(key, {"dead": True}) == 1
+    judged = {"n": 0}
+
+    async def is_dead(doc: Versioned) -> bool:
+        if judged["n"] >= 2:
+            raise cs.SweepDeferred("budget spent")
+        judged["n"] += 1
+        return bool(doc.body["dead"])
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    for _ in range(4):
+        judged["n"] = 0
+        await cs.sweep_dead(max_docs=100, budget_s=30.0, term=election_fence.UNFENCED)
+    for key in dead_keys:
+        assert await store.read(key) is None, f"{key} starved behind the budget"
+    for key in live_keys:
+        assert await store.read(key) is not None, f"{key} was wrongly deleted"
+
+
 async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: ControlStore) -> None:
     prefix = f"live-prefix:{unique_org('cs')}:{os.urandom(4).hex()}:"
     a, b, c = prefix + "a", prefix + "b", prefix + "c"
@@ -370,6 +429,11 @@ _TRICKY_BODIES: list[tuple[str, dict[str, Any]]] = [
     ("unit_float", {"n": 1.0}),
     ("large_integer", {"n": 2**53 + 1}),
     ("small_fraction", {"n": 1e-7}),
+    ("extreme_integral", {"n": 1e308}),
+    ("subnormal", {"n": 5e-324}),
+    ("large_float", {"n": float(2**53 + 2)}),
+    ("negative_zero_integer", {"n": -0}),
+    ("booleans_in_list", {"xs": [True, 1, False, 0, 1.0, 0.0]}),
     (
         "nested",
         {
@@ -434,6 +498,64 @@ async def test_a_boolean_stays_distinct_from_a_number_across_the_numeric_round_t
 
     done = await mutate(store, key, same_bool)
     assert (done.result, done.rev) == ("still", 2)
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "path"),
+    [
+        ("int_key", {1: "a"}, "$[1]"),
+        ("bool_key", {True: "a"}, "$[True]"),
+        ("none_key", {None: "a"}, "$[None]"),
+        ("float_key", {1.5: "a"}, "$[1.5]"),
+        ("nested", {"m": {"xs": [{"k": {0: "a"}}]}}, "$.m.xs[0].k[0]"),
+        ("mixed_keys", {1: "a", "b": 2}, "$[1]"),
+    ],
+)
+async def test_non_string_object_keys_are_refused_on_every_write_entry(
+    store: ControlStore, name: str, body: dict[str, Any], path: str
+) -> None:
+    key = _key()
+    assert await store.read(key) is None
+    with pytest.raises(ValueError) as err:
+        await store.create(key, body)
+    assert path in str(err.value) and "must be a string" in str(err.value)
+    assert await store.read(key) is None, f"{name}: a refused create wrote"
+
+    assert await store.create(key, {"n": 0}) == 1
+    doc = await store.read(key)
+    assert doc is not None
+    with pytest.raises(ValueError):
+        await store.cas(key, doc.rev, doc.gen, body)
+    now = await store.read(key)
+    assert now is not None and (now.rev, now.body) == (doc.rev, {"n": 0})
+
+    async def bad(_cur: Versioned | None) -> Change[str]:
+        return write(body, "bad")
+
+    with pytest.raises(ValueError):
+        await mutate(store, key, bad)
+    after = await store.read(key)
+    assert after is not None and (after.rev, after.body) == (doc.rev, {"n": 0})
+
+
+async def test_a_string_keyed_body_round_trips_unchanged(store: ControlStore) -> None:
+    key = _key()
+    body = {"a": {"b-c": [1, 2.5, "x", None, True, {"d": []}]}}
+    assert await store.create(key, body) == 1
+    got = await store.read(key)
+    assert got is not None and got.body == body
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e309])
+async def test_a_non_finite_number_is_refused_with_the_validators_own_message(
+    store: ControlStore, value: float
+) -> None:
+    key = _key()
+    with pytest.raises(ValueError) as err:
+        await store.create(key, {"n": value})
+    assert "control-state body number at $.n is not finite" in str(err.value)
+    assert "invalid literal" not in str(err.value)
+    assert await store.read(key) is None
 
 
 async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore) -> None:

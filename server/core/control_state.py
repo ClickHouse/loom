@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import random
 import secrets
 import time
@@ -154,6 +155,37 @@ def is_tombstone(body: Any) -> bool:
 def _reject_tombstone_body(body: dict[str, Any]) -> None:
     if is_tombstone(body):
         raise ValueError("the reserved tombstone body cannot be written as a feature body")
+
+
+def _validate_body(value: Any, path: str = "$") -> None:
+    """Refuse what a JSON control-state document cannot round-trip: an object key that is
+    not a string (JSON stringifies keys, so a typed key never compares equal to its
+    read-back) and a non-finite number (NaN or Infinity, which no JSON number holds). Both
+    are refused at any depth with a `ValueError` naming the path of the offending key or
+    value, before a body is compared or written."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"control-state body number at {path} is not finite: {value!r}")
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            key_path = (
+                f"{path}.{k}" if isinstance(k, str) and k.isidentifier() else f"{path}[{k!r}]"
+            )
+            if not isinstance(k, str):
+                raise ValueError(
+                    f"control-state body object key at {key_path} must be a string, "
+                    f"got {type(k).__name__}"
+                )
+            _validate_body(v, key_path)
+        return
+    if isinstance(value, list):
+        for i, v in enumerate(value):
+            _validate_body(v, f"{path}[{i}]")
+        return
+    raise TypeError(f"not a JSON body value at {path}: {type(value).__name__}")
 
 
 def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
@@ -329,6 +361,7 @@ class KeeperControlState:
         decides again from the key it reads next, so `decide` must be idempotent given the
         key as read."""
         _reject_tombstone_body(body)
+        _validate_body(body)
         by = _nonce()
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": _body_json(body)}
@@ -350,6 +383,7 @@ class KeeperControlState:
     ) -> int | Literal[False]:
         from server.core.ch import checked_attempts
 
+        _validate_body(body)
         params = {
             "key": key,
             "rev": tombstone.rev,
@@ -385,6 +419,7 @@ class KeeperControlState:
         from server.core.ch import checked_attempts
 
         _reject_tombstone_body(body)
+        _validate_body(body)
         by = _nonce()
         params = {
             "key": key,
@@ -575,6 +610,7 @@ async def mutate[T](
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
+            _validate_body(body)
             body = _canonical_body(body)
         if body is None or (cur is not None and _body_key(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
@@ -592,6 +628,11 @@ async def mutate[T](
             return Done(change.result, rev)
         await asyncio.sleep(random.uniform(0.0, PAUSE_S * min(attempt + 1, 10)))
     raise OverloadedError("a control key is being changed by other writers; retry", retry_after_s=5)
+
+
+class SweepDeferred(Exception):
+    """A dead-document predicate could not judge this document now (its read budget is
+    spent): the sweep stops at the key before it so the next pass resumes there."""
 
 
 # Keys their feature lets die: per key prefix, whether a document is dead. Registered by the
@@ -962,6 +1003,11 @@ async def _process_page(
             )
             if gone:
                 deleted += 1
+        except SweepDeferred:
+            # The predicate spent its budget before judging this key: leave the cursor
+            # at the key before it so the next sweep resumes at this first unchecked key.
+            _sweep_cursor = (i, prev)
+            return deleted, seen, True
         except Exception:  # noqa: BLE001 — one bad document must not starve later keys
             continue
     if len(docs) < remaining:
@@ -1002,7 +1048,9 @@ async def sweep_dead(
     index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
-    predicate or delete raises is skipped and the cursor moves past it; a document `is_dead`
+    predicate or delete raises is skipped and the cursor moves past it; a predicate that
+    defers (`SweepDeferred`) stops the page at the key before it so the next sweep resumes
+    at the first key the budget prevented checking; a document `is_dead`
     confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
     so the next pass examines it again instead of paging past a known-dead key. A timed-out
     prefix's saved position is popped only by the pass that visits that prefix, so an
@@ -1082,6 +1130,7 @@ __all__ = [
     "ControlStore",
     "Done",
     "KeeperControlState",
+    "SweepDeferred",
     "Versioned",
     "control_state",
     "dead_prefixes",

@@ -25,7 +25,12 @@ import secrets
 from typing import Any, Literal
 
 from server.core import election_fence, pg, write_deadline
-from server.core.control_state import TOMBSTONE_BODY, Versioned, is_tombstone
+from server.core.control_state import (
+    TOMBSTONE_BODY,
+    Versioned,
+    _validate_body,
+    is_tombstone,
+)
 
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
 INSERT = (
@@ -104,6 +109,7 @@ class PgControlState:
         """As the contract: False when a live key is there, and also when a revive this call
         sent was superseded by another incarnation before the read-back."""
         _reject_tombstone_body(body)
+        _validate_body(body)
         by = secrets.token_hex(8)
         gen = secrets.token_hex(8)
         with pg.send_check(lambda: write_deadline.check("a control-state create")):
@@ -122,6 +128,7 @@ class PgControlState:
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
     ) -> int | Literal[False]:
+        _validate_body(body)
         write_deadline.check("a control-state revive")
         with pg.send_check(lambda: write_deadline.check("a control-state revive")):
             row = await pg.fetchrow(
@@ -134,6 +141,7 @@ class PgControlState:
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         _reject_tombstone_body(body)
+        _validate_body(body)
         write_deadline.check("a control-state write")
         with pg.send_check(lambda: write_deadline.check("a control-state write")):
             return (
