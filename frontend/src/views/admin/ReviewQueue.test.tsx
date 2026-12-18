@@ -1297,16 +1297,19 @@ describe("ReviewQueue", () => {
     vi.mocked(countReview).mockResolvedValue({
       total: 3,
       backlog: {
-        pending_judgement: { plugin_captured: 2, caller_written: 1, unknown: 0 },
-        resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 1 },
-        cosine_only: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+        pending_judgement: { plugin_captured: 2, caller_written: 1, agent_written: 3, unknown: 0 },
+        resolver_judged: { plugin_captured: 0, caller_written: 0, agent_written: 0, unknown: 1 },
+        cosine_only: { plugin_captured: 0, caller_written: 0, agent_written: 0, unknown: 0 },
       },
     });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     expect(await screen.findByText("Memories in conflict, by where they stand", {}, WAIT)).toBeVisible();
+    // Fails when an agent's or a service's write is counted as from an unknown source.
     expect(
-      screen.getByText("2 captured in coding sessions · 1 written by a person · 0 from an unknown source"),
+      screen.getByText(
+        "2 captured in coding sessions · 1 written by a person · 3 written by an agent or service · 0 from an unknown source",
+      ),
     ).toBeVisible();
     expect(screen.getByText("Flagged by similarity alone")).toBeVisible();
     expect(
@@ -1315,9 +1318,27 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
   });
 
+  // Fails when a server one build behind, which sends no `agent_written` and counts those
+  // memories as unknown, gets a line that says none was written by an agent or service.
+  it("leaves the agent or service count out for a server that sends none", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    const older = { plugin_captured: 0, caller_written: 1, unknown: 2 };
+    vi.mocked(countReview).mockResolvedValue({
+      total: 3,
+      backlog: { pending_judgement: older, resolver_judged: older, cosine_only: older },
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Memories in conflict, by where they stand", {}, WAIT)).toBeVisible();
+    expect(
+      screen.getAllByText("0 captured in coding sessions · 1 written by a person · 2 from an unknown source"),
+    ).toHaveLength(3);
+    expect(screen.queryByText(/agent or service/)).toBeNull();
+  });
+
   // Fails when a card of nine zeros is drawn over "No conflicts".
   it("draws no backlog card when every count in it is zero", async () => {
-    const none = { plugin_captured: 0, caller_written: 0, unknown: 0 };
+    const none = { plugin_captured: 0, caller_written: 0, agent_written: 0, unknown: 0 };
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(countReview).mockResolvedValue({
       total: 0,

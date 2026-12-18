@@ -64,6 +64,7 @@ _meter_unmetered: Any = None
 _org_usage_drift: Any = None
 _org_usage_timeouts: Any = None
 _process_refusals: Any = None
+_egress_refused: Any = None
 _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
@@ -119,6 +120,7 @@ _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
 _listing_tokens: Any = None
+_knowledge_windows: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -183,8 +185,10 @@ def init_domain_metrics(meter: Any) -> None:
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
+        _init_egress_instruments(meter)
         _init_assistant_instruments(meter)
         _init_usage_meter_instruments(meter)
         _init_org_usage_instruments(meter)
@@ -690,6 +694,17 @@ def _init_embed_input_instruments(meter: Any) -> None:
     )
 
 
+def _init_knowledge_window_instruments(meter: Any) -> None:
+    """How documents are cut: the windows of each stored document version, by the content
+    class they were sized by."""
+    global _knowledge_windows
+    _knowledge_windows = meter.create_counter(
+        name="loom.knowledge.windows",
+        description="Document windows of each stored document version, by content class",
+        unit="1",
+    )
+
+
 def _init_worker_instruments(meter: Any) -> None:
     """The background worker instruments."""
     global _worker_passes, _worker_pass_duration
@@ -778,6 +793,23 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Posts to the router's email-to-org index that failed and were left to the"
             " daily reconcile"
+        ),
+        unit="1",
+    )
+
+
+def _init_egress_instruments(meter: Any) -> None:
+    """The outbound host check's instrument."""
+    global _egress_refused
+    # Each outbound call to a host the outbound host allowlist does not list, reported or
+    # refused. `host` is the host for the first 50 a process sees, then `other`: the
+    # ledger rows Health reads keep the real host.
+    _egress_refused = meter.create_counter(
+        name="loom.egress.refused",
+        description=(
+            "Outbound calls to a host the outbound host allowlist does not list, by host"
+            " (the first 50 a process sees, then other), mode (report: sent, enforce:"
+            " refused) and component (web, workers, cli)"
         ),
         unit="1",
     )
@@ -879,6 +911,17 @@ def record_process_refusal(code: str, *, transport: str, surface: str) -> None:
                 "loom.surface": surface if surface in SURFACES else "other",
             },
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_egress_refused(host: str, *, mode: str, component: str) -> None:
+    """One tick of `loom.egress.refused`; `host` is already bounded. Never raises."""
+    if _egress_refused is None:
+        return
+    try:
+        _egress_refused.add(1, attributes={"host": host, "mode": mode, "component": component})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1961,6 +2004,19 @@ def record_embed_input_cut(path: str) -> None:
         return
     try:
         _embed_inputs_cut.add(1, attributes={"path": path})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_knowledge_windows(content_class: str, n: int) -> None:
+    """`n` document windows of one stored document version, by the content class they were
+    sized by (one of `content_class.CONTENT_CLASSES`); nothing for a version that planned
+    none (no class, or no window)."""
+    if _knowledge_windows is None or not (content_class and n):
+        return
+    try:
+        _knowledge_windows.add(n, attributes={"content_class": content_class})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

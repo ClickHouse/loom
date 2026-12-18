@@ -33,7 +33,7 @@ from tests.unit.test_crawl_composed_flow import key_view as key_view
 from tests.unit.test_crawl_composed_flow import world as world
 from tests.unit.test_crawl_worker_observation import _file
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("draw_scope")]
 
 
 @pytest.fixture(autouse=True)

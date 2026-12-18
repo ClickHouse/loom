@@ -266,7 +266,22 @@ describe("Sidebar admin drawer", () => {
     useStore.setState({ sidebarCollapsed: true });
     render(<Sidebar />);
     await painted();
-    expect(screen.getByRole("link", { name: "Review queue, 3" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review queue, 3 items you can decide" })).toBeInTheDocument();
+  });
+
+  // The badge counts the kinds the caller's role settles, where the page's tabs count every
+  // kind: fails when the badge is a bare number, or when only a screen reader is told what
+  // it counts.
+  it("says the badge counts what the caller can decide, in its name and in a tooltip", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ proposal: [1, "writer"], document_draft: [1, "admin"] }));
+    seed(viewer, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    const entry = screen.getByRole("link", { name: /^Review queue/ });
+    expect(within(entry).getByRole("img", { name: "1 item you can decide" })).toHaveTextContent("1");
+    act(() => entry.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("1 item you can decide");
   });
 
   it("is shown for an admin grant on the current namespace, and the polls run", async () => {

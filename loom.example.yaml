@@ -990,8 +990,15 @@ settings:
 
   # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
   # against it, so a revocation takes effect on other processes within this TTL (at once
-  # on the one that wrote it). [restart]
+  # on the one that wrote it). Under the Postgres authority each refresh reads only the
+  # revocations written since the last. [restart]
   # jwt_revocation_cache_ttl_seconds: 30.0
+
+  # Under the Postgres authority, seconds between a process's full reads of the
+  # revocations, which drop a revocation no stored row holds any more; the refreshes
+  # between them read only what was written since. Unused under ClickHouse-only, whose
+  # every refresh reads them in full. [live]
+  # jwt_revocation_full_read_seconds: 3600.0
 
   # Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep
   # failing) every bearer is refused with a retryable 503. A subject's cached grants are
@@ -3449,6 +3456,11 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal
+  # filters scan merged parts (false). Applied by `loom migrate`; set it the same on
+  # every process. [restart]
+  # knowledge_text_index_merges: false
+
   # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the
   # HNSW index off for the deployment: no search uses an index and the index worker
   # drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a
@@ -3618,14 +3630,33 @@ settings:
 
   # --- chunking ---
 
-  # Sliding-window chunking on knowledge.add/upsert, in characters. chunk_size 0 = one
-  # chunk per doc (hurts long-form retrieval). Smaller chunks mean more embed calls;
-  # 1500/1230 stays well under the text-embedding-3 context. [live]
-  # knowledge_chunk_size: 1500
+  # Tokens of the serving embedder in one window of a prose document, context included;
+  # at most the embedder's limit less 10% (docs/architecture/chunking.md). [live]
+  # knowledge_window_tokens_prose: 400
 
-  # Characters between chunk starts: below chunk_size the chunks overlap; above it the
-  # step is chunk_size, so no text falls between chunks. [live]
-  # knowledge_chunk_stride: 1230
+  # Tokens in one window of source code, SQL or a configuration file, context included;
+  # at most the embedder's limit less 10%. [live]
+  # knowledge_window_tokens_code: 400
+
+  # Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table
+  # rows), context included; at most the embedder's limit less 10%. [live]
+  # knowledge_window_tokens_tables: 400
+
+  # Tokens in one window of a chat thread, context included; at most the embedder's
+  # limit less 10%. [live]
+  # knowledge_window_tokens_chat: 400
+
+  # Tokens in one window of a meeting transcript, context included; at most the
+  # embedder's limit less 10%. [live]
+  # knowledge_window_tokens_transcript: 400
+
+  # Tokens in one window of text whose letters are 30% or more Chinese, Japanese or
+  # Korean, context included; at most the embedder's limit less 10%. [live]
+  # knowledge_window_tokens_cjk: 400
+
+  # Share of a window's length from its start to the next window's start: 1.0 leaves no
+  # overlap, 0.82 overlaps by 18%. [live]
+  # knowledge_window_stride_share: 0.82
 
   # Seconds a no-row source's chunks must have aged before a delete retires them (a
   # first write's are younger); never less than an ingest pass plus 5 minutes of clock
@@ -3677,6 +3708,16 @@ settings:
 
   # Seconds the BM25 corpus statistics of a knowledge namespace are cached. [live]
   # knowledge_bm25_corpus_ttl_s: 300.0
+
+  # Live chunks from which a namespace's keyword ranking reads only the postings that
+  # can reach the page, with the same results; a smaller namespace scores every posting.
+  # [live]
+  # knowledge_bm25_prune_min_chunks: 1000000
+
+  # Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a
+  # namespace; a needed word with more ranks a sample (coverage `lexical: capped`).
+  # [live]
+  # knowledge_bm25_capped_blocks_max: 10000
 
   # Seconds a repository's document list is cached for the docs section of a brief.
   # [live]
@@ -5942,13 +5983,15 @@ settings:
   # A principal's first write into a namespace with no loom.namespaces row inserts one:
   # owner = the person whose own token wrote (none on a name already in use, for a
   # service account's or delegated token, or from a token of another org), `kind =
-  # 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER.
-  # [restart]
+  # 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER. A first
+  # write into a new name of another alphabet than lowercase letters, digits and
+  # hyphens, with no rows stored under it, answers 422; with this off, a write registers
+  # nothing, so that refusal does not apply. [restart]
   # namespace_autoregister_enabled: true
 
   # Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into
   # it, the code plane (registers `kind = 'code'` itself), and the operator planes.
-  # [restart]
+  # Their writes are not refused for a new name's alphabet either. [restart]
   # namespace_autoregister_skip_prefixes: "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
 
   # Comma-separated name prefixes of throwaway harness namespaces: stamped `kind =
@@ -5984,8 +6027,9 @@ settings:
   # hash. [live]
   # namespace_report_hash_max_bytes: 65536
 
-  # Most live documents namespace.tune re-chunks in process to judge the chunk size and
-  # stride, picked by a hash of their source_uri; the report states the cap. [live]
+  # Most live documents namespace.tune re-chunks in process to judge the window of the
+  # documents' main content class, picked by a hash of their source_uri; the report
+  # states the cap. [live]
   # namespace_tune_document_sample: 50
 
   # Seconds namespace.tune waits for the model that drafts entity types
@@ -6568,6 +6612,16 @@ settings:
 
   # Idle connections each shared outbound HTTP client keeps for reuse. [restart]
   # http_client_max_keepalive_connections: 20
+
+  # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
+  # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are
+  # listed too. [live]
+  # outbound_hosts_allowlist: ""
+
+  # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
+  # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the
+  # check. [live]
+  # outbound_hosts_mode: "off"
 
   # --- timeouts, budgets and caches ---
 

@@ -61,9 +61,13 @@ from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 
 if TYPE_CHECKING:
+    from server.clients.upstream_draw import DrawScope
     from tests.unit.clock_fake import ManualClock
+    from tests.unit.upstream_budget_fake import FakeBudgets
 
 _REPO = Path(__file__).resolve().parents[2]
+_BUDGETS: pytest.StashKey[FakeBudgets] = pytest.StashKey()
+_WAITS: pytest.StashKey[list[float]] = pytest.StashKey()
 
 
 @pytest.fixture
@@ -360,6 +364,66 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
         documents.page_documents = _none  # type: ignore[assignment]
     yield
     documents.page_documents = before
+
+
+@pytest.fixture(autouse=True)
+def _upstream_budgets_in_memory(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every upstream call a client makes draws from its budget (`upstream_draw.draw`):
+    here the budgets live in an in-memory store whose clock starts at the wall clock, and
+    a draw's wait moves that clock, and the monotonic clock a draw reads its deadline on,
+    instead of sleeping. A test reads the store through the `upstream_budgets` fixture and
+    the waits through `budget_waits`; one marked `budget_store` keeps the module's own
+    choice of store. No `monkeypatch`, as `_no_page_documents`."""
+    from server.clients import upstream_draw
+    from server.core import upstream_budget
+    from tests.unit.upstream_budget_fake import FakeBudgets
+
+    store, sleep, clock = upstream_budget._store, upstream_draw._sleep, upstream_draw._monotonic
+    budgets = FakeBudgets(now=time.time())
+    waits: list[float] = []
+    waited = 0.0
+
+    async def wait(seconds: float) -> None:
+        nonlocal waited
+        waits.append(seconds)
+        budgets.advance(seconds)
+        waited += seconds
+
+    if not request.node.get_closest_marker("budget_store"):
+        upstream_budget._store = lambda: budgets  # type: ignore[assignment]
+    upstream_draw._sleep = wait
+    upstream_draw._monotonic = lambda: clock() + waited
+    upstream_draw._reported.clear()
+    request.node.stash[_BUDGETS] = budgets
+    request.node.stash[_WAITS] = waits
+    yield
+    upstream_budget._store = store  # type: ignore[assignment]
+    upstream_draw._sleep, upstream_draw._monotonic = sleep, clock
+    upstream_draw._reported.clear()
+
+
+@pytest.fixture
+def upstream_budgets(request: pytest.FixtureRequest) -> FakeBudgets:
+    """The in-memory upstream budget store this test's draws use."""
+    return request.node.stash[_BUDGETS]
+
+
+@pytest.fixture
+def budget_waits(request: pytest.FixtureRequest) -> list[float]:
+    """Each wait a draw of this test took for the budget, in seconds."""
+    return request.node.stash[_WAITS]
+
+
+@pytest.fixture
+def draw_scope() -> Iterator[DrawScope]:
+    """An upstream draw scope for a test that calls a client module directly: the sync
+    class, no deadline, on a budget no other test shares."""
+    from server.clients import upstream_draw
+
+    with upstream_draw.scope(
+        "acme", "sync", credential_id="source:test", upstream="test", principal="sync"
+    ) as s:
+        yield s
 
 
 @pytest.fixture(autouse=True)
@@ -2355,8 +2419,9 @@ def _clickhouse_preflight_passes() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_revocations_left_behind() -> Iterator[None]:
-    """A test's revocations stay in it: the process snapshot and the recent
-    local writes a later refresh would lay over its read."""
+    """A test's revocations stay in it: the process snapshot, a new Postgres-mode snapshot
+    for each test (a write changes it in place), and the recent local writes a later refresh
+    would lay over its read. `_revocation_snapshot_loaded` puts `_loaded` back."""
     from server.auth import revocation
 
     saved = (
@@ -2364,7 +2429,9 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     )
+    revocation._pg = revocation._Snapshot()
     revocation._recent.clear()
     yield
     (
@@ -2372,6 +2439,7 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     ) = saved
     revocation._recent.clear()
 

@@ -555,10 +555,16 @@ class AuthSettings(BaseModel):
     # tokens, seconds; at most 300; an ended session's revocation is sized for this cap.
     jwt_leeway_seconds: int = Field(default=30, le=300)
 
-    # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both
-    # jti and sub against it, so a revocation takes effect on other processes
-    # within this TTL (at once on the one that wrote it).
+    # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
+    # against it, so a revocation takes effect on other processes within this TTL (at once
+    # on the one that wrote it). Under the Postgres authority each refresh reads only the
+    # revocations written since the last.
     jwt_revocation_cache_ttl_seconds: float = 30.0
+    # Under the Postgres authority, seconds between a process's full reads of the
+    # revocations, which drop a revocation no stored row holds any more; the refreshes
+    # between them read only what was written since. Unused under ClickHouse-only, whose
+    # every refresh reads them in full.
+    jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
     # (refreshes keep failing) every bearer is refused with a retryable 503.
     # A subject's cached grants are trusted as long when a re-read fails.
@@ -2890,6 +2896,9 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters
+    # scan merged parts (false). Applied by `loom migrate`; set it the same on every process.
+    knowledge_text_index_merges: bool = False
     # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns
     # the HNSW index off for the deployment: no search uses an index and the index
     # worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty
@@ -3020,14 +3029,27 @@ class KnowledgeSettings(BaseModel):
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
 
     # ---- chunking ----
-    # Sliding-window chunking on knowledge.add/upsert, in characters.
-    # chunk_size 0 = one chunk per doc (hurts long-form retrieval). Smaller
-    # chunks mean more embed calls; 1500/1230 stays well under the
-    # text-embedding-3 context.
-    knowledge_chunk_size: Annotated[int, LIVE] = 1500
-    # Characters between chunk starts: below chunk_size the chunks overlap; above it
-    # the step is chunk_size, so no text falls between chunks.
-    knowledge_chunk_stride: Annotated[int, LIVE] = 1230
+    # Tokens of the serving embedder in one window of a prose document, context included;
+    # at most the embedder's limit less 10% (docs/architecture/chunking.md).
+    knowledge_window_tokens_prose: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of source code, SQL or a configuration file, context included;
+    # at most the embedder's limit less 10%.
+    knowledge_window_tokens_code: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table rows),
+    # context included; at most the embedder's limit less 10%.
+    knowledge_window_tokens_tables: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of a chat thread, context included; at most the embedder's
+    # limit less 10%.
+    knowledge_window_tokens_chat: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of a meeting transcript, context included; at most the
+    # embedder's limit less 10%.
+    knowledge_window_tokens_transcript: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Tokens in one window of text whose letters are 30% or more Chinese, Japanese or
+    # Korean, context included; at most the embedder's limit less 10%.
+    knowledge_window_tokens_cjk: Annotated[int, LIVE] = Field(default=400, ge=32)
+    # Share of a window's length from its start to the next window's start: 1.0 leaves no
+    # overlap, 0.82 overlaps by 18%.
+    knowledge_window_stride_share: Annotated[float, LIVE] = Field(default=0.82, ge=0.5, le=1.0)
     # Seconds a no-row source's chunks must have aged before a delete retires them (a first
     # write's are younger); never less than an ingest pass plus 5 minutes of clock skew.
     knowledge_orphan_chunk_min_age_seconds: int = Field(default=3600, ge=60)
@@ -3065,6 +3087,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_repo_docs_timeout_s: Annotated[float, LIVE] = Field(default=1.5, gt=0)
     # Seconds the BM25 corpus statistics of a knowledge namespace are cached.
     knowledge_bm25_corpus_ttl_s: Annotated[float, LIVE] = Field(default=300.0, gt=0)
+    # Live chunks from which a namespace's keyword ranking reads only the postings that can
+    # reach the page, with the same results; a smaller namespace scores every posting.
+    knowledge_bm25_prune_min_chunks: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
+    # Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a
+    # namespace; a needed word with more ranks a sample (coverage `lexical: capped`).
+    knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
+        default=10_000, ge=1, le=1_000_000
+    )
     # Seconds a repository's document list is cached for the docs section of a brief.
     knowledge_repo_docs_list_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
 
@@ -5226,11 +5256,15 @@ class NamespaceSettings(BaseModel):
     # inserts one: owner = the person whose own token wrote (none on a name
     # already in use, for a service account's or delegated token, or from a token
     # of another org), `kind = 'bench'` under a bench prefix,
-    # `retention_days = 0` (never a TTL). No ALTER.
+    # `retention_days = 0` (never a TTL). No ALTER. A first write into a new name
+    # of another alphabet than lowercase letters, digits and hyphens, with no rows
+    # stored under it, answers 422; with this off, a write registers nothing, so
+    # that refusal does not apply.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),
-    # and the operator planes.
+    # and the operator planes. Their writes are not refused for a new name's
+    # alphabet either.
     namespace_autoregister_skip_prefixes: str = (
         "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
@@ -5260,8 +5294,9 @@ class NamespaceSettings(BaseModel):
     # Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and
     # curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash.
     namespace_report_hash_max_bytes: Annotated[int, LIVE] = Field(default=65536, ge=0, le=2**32 - 1)
-    # Most live documents namespace.tune re-chunks in process to judge the chunk size and
-    # stride, picked by a hash of their source_uri; the report states the cap.
+    # Most live documents namespace.tune re-chunks in process to judge the window of the
+    # documents' main content class, picked by a hash of their source_uri; the report
+    # states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
     # Seconds namespace.tune waits for the model that drafts entity types
     # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
@@ -5692,6 +5727,43 @@ def _insecure_allowed(raw: str) -> str:
 # Startup, the settings file and `loom settings set` refuse an entry that is not one host
 # with a reason, so an empty map, the default, allows nothing beyond loopback.
 InsecureAllowedMap = AfterValidator(_insecure_allowed)
+
+
+OUTBOUND_HOSTS_MAX = 500  # not a setting: a list each process indexes and an operator reviews
+
+
+def outbound_entry(entry: str) -> str:
+    """One `outbound_hosts_allowlist` entry as the egress check compares it: a CIDR as
+    `ipaddress` spells it, an address literal as a one-address CIDR, a name as `ascii_host`
+    spells it, a `.suffix` with its dot. ValueError for an any-address range, a wildcard, a
+    bare top-level domain, or what is no host (a scheme, port, path)."""
+    entry = entry.strip()
+    if "/" in entry:
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            raise ValueError(f"outbound_hosts_allowlist: {entry[:64]!r} is not a CIDR") from None
+        if net.prefixlen == 0:
+            raise ValueError(
+                f"outbound_hosts_allowlist: {entry[:64]!r} is a range of every address"
+            )
+        return str(net)
+    suffix = entry.startswith(".")
+    name = entry[1:] if suffix else entry
+    if "*" in entry or (suffix and "." not in name):
+        raise ValueError(
+            f"outbound_hosts_allowlist: {entry[:64]!r}: a suffix entry names a domain "
+            "(.provider.example), never `*` or a bare top-level domain"
+        )
+    if refusal := host_list_refusal("outbound_hosts_allowlist", name):
+        raise ValueError(refusal)
+    host = ascii_host(name)
+    if suffix:
+        return "." + host
+    try:
+        return str(ipaddress.ip_network(host))
+    except ValueError:
+        return host
 
 
 # The gateway check merges these settings with the proposed dashboard configuration.
@@ -6745,6 +6817,39 @@ class RuntimeSettings(BaseModel):
     http_client_max_connections: int = Field(default=100, ge=1)
     # Idle connections each shared outbound HTTP client keeps for reuse.
     http_client_max_keepalive_connections: int = Field(default=20, ge=0)
+    # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
+    # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too.
+    outbound_hosts_allowlist: Annotated[str, LIVE] = ""
+    # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
+    # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check.
+    outbound_hosts_mode: Annotated[Literal["off", "report", "enforce"], CaseFolded, LIVE] = "off"
+
+    @field_validator("outbound_hosts_allowlist")
+    @classmethod
+    def _check_outbound_hosts(cls, v: str) -> str:
+        """Each entry is a host, a `.suffix` of a domain or a CIDR (`outbound_entry`)."""
+        entries = [e.strip() for e in v.split(",") if e.strip()]
+        if len(entries) > OUTBOUND_HOSTS_MAX:
+            raise ValueError(f"outbound_hosts_allowlist: at most {OUTBOUND_HOSTS_MAX} entries")
+        for entry in entries:
+            outbound_entry(entry)
+        return v
+
+    @model_validator(mode="after")
+    def _check_outbound_mode(self) -> RuntimeSettings:
+        """enforce with no list would refuse every call to a host no setting names."""
+        if self.outbound_hosts_mode == "enforce" and not self.outbound_host_entries():
+            raise ValueError(
+                "outbound_hosts_mode=enforce needs outbound_hosts_allowlist: with no list every "
+                "unlisted host would be refused; use report to see which hosts are called"
+            )
+        return self
+
+    def outbound_host_entries(self) -> tuple[str, ...]:
+        """The allowlist's entries as `outbound_entry` spells them."""
+        return tuple(
+            outbound_entry(e) for e in self.outbound_hosts_allowlist.split(",") if e.strip()
+        )
 
     # ---- timeouts, budgets and caches ----
     # First wait, in seconds, after a worker's pass fails; it doubles per failure up to
@@ -8453,9 +8558,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,
-    # A fixed number of statements for up to 50 ids: the suggestions and their ends by id,
-    # the live edges, one kind write, two edge inserts and one status recompute (about 10
-    # sequential statements), then the rejections and the decided versions.
+    # For up to 50 ids: the suggestions and their ends by id, the live edges, one kind write,
+    # two edge inserts and one status recompute (about 10 sequential statements), then the
+    # rejections and the decided versions. Accepted `supersedes` links add a third edge
+    # insert and, per new decision they name (at most 2, `SUPERSEDE_CALLS` in
+    # server/memory/app/link_suggestions.py), one `decision_supersede.supersede_keys` call
+    # of about 25 sequential statements. Against a local server, 14 calls each retiring one
+    # decision measured 386-558 ms, of which the supersede_keys call took 335-490 ms.
+    # Priced as statements times a 40 ms statement p99: about 63 at most, about 2,500 ms.
     "memory.suggestion_decide": 3000,
     "memory.sweep_expired": 2000,
     "memory.timeline": 120,
@@ -8895,6 +9005,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.import": {"rewrite": 180},
     "conversation.save_message": {"rewrite": 350},
+    # "turns": cost.summary grouped by prompt_id, run_id or session_id: one events scan over
+    # at most 31 days, grouped by the id with an op map per group, at most 5,000 groups.
+    # 420 calls over 31 days of 10,000 request rows a day (62,000 turns, so every answer
+    # held 5,000 groups) measured p50 356 ms and p99 542 ms, the statement's p99 357 ms.
+    "cost.summary": {"turns": 1000},
     # "namespaces": precedents of named namespaces too, one more search a namespace, run
     # side by side. Not measured.
     "decision.precedents": {"namespaces": 1200},

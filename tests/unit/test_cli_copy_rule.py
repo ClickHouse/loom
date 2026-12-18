@@ -131,7 +131,7 @@ def test_cli_prints_withheld_not_zero(
         "copy rule runbooks revision 3, from alice-notes: run, source counts withheld",
         "applied 1, failed 0; 1 undecided before this call",
         "outcome: ran",
-        "  applied: runbook/deploy",
+        "  runbook/deploy: proposed",
         "",
     ]
     for word in ("matched", "would_apply", "noop", "refused", "already_copied", "None"):
@@ -184,14 +184,43 @@ def test_the_default_is_a_preview_that_prints_the_counts_and_the_revision(
         "copy rule runbooks revision 3, from alice-notes: preview, 3 matched",
         "would_apply 1, applied 0, failed 0, noop 1, refused 1, already_copied 0; "
         "1 undecided before this call",
-        "reasons: pending 1, removed 1",
-        "  would_apply: runbook/deploy",
-        "  noop (pending): runbook/pager",
+        "reasons: 1 already proposed and undecided; 1 its copy was deleted here",
+        "  runbook/deploy: would be proposed",
+        "  runbook/pager: left as is, already proposed and undecided",
         # A key is its writer's text: a line break in it stays on the row's line.
-        "  refused (removed): runbook/old\\nline",
+        "  runbook/old\\nline: skipped, its copy was deleted here",
         "dry run: nothing was sent; re-run with --apply to send it, with --revision 3",
         "",
     ]
+
+
+def test_a_row_says_in_words_why_a_memory_is_not_copied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [
+        {"memory_key": "a", "status": "refused", "reason": "not_served"},
+        # A code a newer server sends is printed as sent.
+        {"memory_key": "b", "status": "refused", "reason": "brand_new"},
+        {"memory_key": "c", "status": "later", "reason": ""},
+    ]
+    reply = {**ANSWER, "rows": rows, "reasons": {"not_served": 1, "brand_new": 1}}
+    _wired(monkeypatch, tmp_path, _Wire(reply))
+    code, out, _ = _run(capsys)
+    assert code == 0
+    lines = out.split("\n")
+    assert (
+        "reasons: 1 not current in the source: superseded, conflicted, a duplicate, "
+        "expired or ended there; 1 brand_new"
+    ) in lines
+    assert (
+        "  a: skipped, not current in the source: superseded, conflicted, a duplicate, "
+        "expired or ended there"
+    ) in lines
+    assert "  b: skipped, brand_new" in lines
+    assert "  c: later" in lines
+    # The JSON keeps the codes.
+    code, out, _ = _run(capsys, "--json")
+    assert json.loads(out)["rows"] == rows
 
 
 RULE: dict[str, Any] = {
@@ -926,7 +955,7 @@ def test_run_sends_the_limit_and_prints_json(
     wire.reply = {**ANSWER, "would_apply": 5}
     code, out, _ = _run(capsys)
     assert code == 0 and out.split("\n")[-4:] == [
-        "  refused (removed): runbook/old\\nline",
+        "  runbook/old\\nline: skipped, its copy was deleted here",
         "  listed 3 of 7; --limit lists up to 1000",
         hint,
         "",

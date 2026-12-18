@@ -1203,7 +1203,18 @@ export async function listPolicyDecisions(
 // Shape backed by /v1/cost.summary — field names mirror the backend
 // (loom.agent_cost_rollup MV). Do NOT rename here; the server controls
 // these.
-export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model";
+export type CostGroupDim =
+  | "namespace"
+  | "agent"
+  | "day"
+  | "operation"
+  | "memory_key"
+  | "user_id"
+  | "model"
+  // A caller-declared turn, the server's run and the session: each the only dimension.
+  | "prompt_id"
+  | "run_id"
+  | "session_id";
 
 export interface CostRow {
   day: string | null;
@@ -1221,12 +1232,36 @@ export interface CostRow {
   latency_p50_ms: number;
   latency_p95_ms: number;
   latency_p99_ms: number;
+  // Ops that called a model with no price; by model, the ops whose calls of this model had
+  // none. Absent from a server that does not count them.
+  unpriced_ops?: number;
+  // Estimated tokens the row's ops handed back (`response_tokens_basis`), not provider usage.
+  response_tokens?: number | null;
+  response_tokens_basis?: string;
+  // Grouped by turn, run or session: the id ('' = the undeclared group) and the turn's own
+  // figures. Absent on every other grouping.
+  prompt_id?: string | null;
+  run_id?: string | null;
+  session_id?: string | null;
+  started_at?: string | null;
+  calls?: number | null;
+  calls_empty?: number | null;
+  loom_ms?: number | null;
+  provider_wait_ms?: number | null;
+  first_evidence_ms?: number | null;
+  top_ops?: { op: string; n: number }[] | null;
 }
 
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
   opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[]; total_ops: number }> {
+): Promise<{
+  rows: CostRow[];
+  total_ops: number;
+  total_unpriced_ops?: number;
+  // The group_by values the server accepts; absent from a server that lists none.
+  group_by_values?: string[];
+}> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),

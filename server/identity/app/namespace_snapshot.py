@@ -65,15 +65,23 @@ async def handle_namespace_snapshot(
 
     # Live grants only: the payload row has no status, and a restore writes
     # each one active, so a pending join request would come back as a grant.
-    grant_rows = await ch.query_all(
-        """
-        SELECT subject, role, granted_by
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": input.org, "ns": input.namespace},
-    )
+    if pg.enabled():
+        grant_rows = await pg.fetch_rows(
+            "SELECT subject, role, granted_by FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
+            input.org,
+            input.namespace,
+        )
+    else:
+        grant_rows = await ch.query_all(
+            """
+            SELECT subject, role, granted_by
+            FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND {live}
+            """.replace("{live}", LIVE_GRANT),
+            params={"org": input.org, "ns": input.namespace},
+        )
     grants = [
         _SnapshotGrantRow(
             subject=g["subject"],

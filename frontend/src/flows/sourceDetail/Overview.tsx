@@ -12,6 +12,7 @@ import {
   NO_DOCUMENT_LIMIT,
   optoutLine,
   participantsUnavailableLine,
+  rateLimitLine,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
@@ -60,6 +61,7 @@ export function Overview({
   const okTurn = detail.sync.status === "ok";
   // An assigned source's copies are withheld: its badge says so, as its list row does.
   const withheld = assigned ? copiesWithheld(detail.sync, detail.created_at) : "";
+  const limit = hidden ? "" : rateLimitLine(detail.sync);
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   return (
@@ -168,6 +170,7 @@ export function Overview({
             </>
           )}
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
+          {limit && <div>{limit}</div>}
         </MetaRow>
         {/* An assigned source's sync block is answered to every reader of the namespace,
             so the row does not follow `hidden`. */}

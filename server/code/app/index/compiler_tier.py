@@ -57,7 +57,7 @@ from server.code.store.index import pg_scip_jobs
 from server.code.store.index.base import FileRowsHeld
 from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
-from server.core.errors import caller_text
+from server.core.errors import EgressRefused, caller_text
 from server.core.past_time import CLOCK_MARGIN_S, record_bound_ns
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics_gauges
@@ -834,7 +834,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    490). The pass's claim, at its first apply or its first read of the marks, finds that
+    502). The pass's claim, at its first apply or its first read of the marks, finds that
     batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
     `claim_tier_rows`)."""
     from server.core.ch import own_write_reads
@@ -906,7 +906,7 @@ async def restamp_current(
     when the read starts (`_landed_by`), and leaves the stamp to a later pass until then:
     the previous build's apply worker records its batch applied before it moves the
     watermark, so the batch holds no restamp, and its move takes that version when
-    ClickHouse's clock is not past the row (rolling-upgrades rule 490)."""
+    ClickHouse's clock is not past the row (rolling-upgrades rule 502)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace
@@ -1166,6 +1166,8 @@ async def git(
             )
         except GitProxyRefused as e:
             raise tier_health.ToolOutputError(e.reason) from None
+        except EgressRefused as e:  # a fixed sentence, as the proxy's
+            raise tier_health.ToolOutputError(e.message) from None
         except TimeoutError:
             attempt += 1
             if attempt > retries:
@@ -1258,6 +1260,8 @@ async def run_harness(
         )
     except TimeoutError:
         raise tier_health.ToolOutputError(f"harness timed out after {timeout_s}s") from None
+    except EgressRefused as e:  # a fixed sentence: the job named no host to check
+        raise tier_health.ToolOutputError(e.message) from None
     out = done.stdout.decode("utf-8", "replace")
     skipped = list(dict.fromkeys(ln for ln in out.splitlines() if ln.startswith(SKIPPED_WARNING)))
     for line in skipped[:_SKIPPED_LOGGED]:

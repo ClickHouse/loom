@@ -210,6 +210,9 @@ _FILL_INERT = frozenset(
         "_namespace_findings_history",
         # The input is the org and the namespace alone, both bound parameters.
         "sql_access",
+        # decision.outcome is the one handler driven; its success and agent are read after
+        # the live writer read, which finds no row here.
+        "decision",
     }
 )
 
@@ -1092,10 +1095,11 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
     `.removed` and `.deferred` rows name, the page of rows about one document, and the
-    team ids its Slack links resolve through (in Postgres mode the sync states' copies
-    are read from Postgres, which this drive answers with none)."""
+    team ids its Slack links resolve through (in Postgres mode the source rows' configs and
+    the sync states' copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
+    from server.knowledge.store import pg_sources
     from server.knowledge.store import sources as S
 
     async def _none(*_: Any, **__: Any) -> list[str]:
@@ -1104,12 +1108,12 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.removed_on_day(ORG, NS, "weekly-planning", _DT.date(), limit=100, ch=ch)
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
     await A.list_page(ORG, **scope, document=(["0" * 64], ["doc://a"]), limit=101, ch=ch)
-    real = pg_cursors.require_done, pg_cursors.details
-    pg_cursors.require_done, pg_cursors.details = _none, _none  # type: ignore[assignment]
+    real = pg_cursors.require_done, pg_cursors.details, pg_sources.configs
+    pg_cursors.require_done, pg_cursors.details, pg_sources.configs = _none, _none, _none  # type: ignore[assignment]
     try:
         await S.slack_team_ids(ORG, NS, ch=ch)
     finally:
-        pg_cursors.require_done, pg_cursors.details = real  # type: ignore[assignment]
+        pg_cursors.require_done, pg_cursors.details, pg_sources.configs = real  # type: ignore[assignment]
 
 
 async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -115,9 +115,10 @@ import {
   type CodeRepoRemoteBranches,
   type CodeWorkerStatus,
   isAuthDisabled,
+  codeIndexStatus,
 } from "../api";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
-import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
+import { invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
@@ -184,6 +185,11 @@ const SessionTimelinePage = lazy(() => import("./code/AgentUse").then((m) => ({ 
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+/** One repository's index status, shared between the Health and Access tabs. */
+function sharedIndexStatus(id: { org: string; namespace: string }): Promise<CodeIndexStatus> {
+  return shared(`index_status:${id.org}/${id.namespace}`, 60_000, () => codeIndexStatus(id));
+}
 
 const short = (sha: string) => (sha || "").slice(0, 12);
 

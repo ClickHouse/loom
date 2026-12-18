@@ -471,17 +471,19 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
 
-# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),
-# `listed` (functions of it are in APPLIES or EXEMPT), `text` (it names the table in
-# prose, a setting or DDL and holds no statement that reads its rows), or, separated
+# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above), `listed`
+# (functions of it are in APPLIES or EXEMPT), `text` (it names the table in prose, a
+# constant, a setting or DDL and holds no statement that reads its rows), or, separated
 # by commas, one part for each kind of statement it holds: `through: <function>` (the
-# statements take their WHERE from that APPLIES function, or their keys from a
-# statement that did) and reasons of REASONS.
+# statements take their WHERE from that APPLIES function, or their keys from a statement
+# that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
+    "server/core/schema/migrate.py": "text",
+    "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
     "server/core/vectors/placeholders.py": "text",
@@ -504,6 +506,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
     "server/erasure/store/steps_pg.py": "erasure",
+    "server/insights/app/ops.py": "text",
     "server/insights/store/mentor.py": "count",
     "server/insights/store/provider_index.py": "text",
     "server/knowledge/api/models_knowledge.py": "text",

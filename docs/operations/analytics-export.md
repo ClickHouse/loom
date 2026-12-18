@@ -34,8 +34,11 @@ repeated run can be retried as it is. To export a day again, delete its objects 
 | `namespaces` | `org`, `namespace` registered in `loom.namespaces` or holding a live memory row                                     | `registered`, `kind`, `visibility`, `active`, `created_on`, `live_memories`, `last_memory_on`, `day`, `snapshot_at`                                                                                                                      |
 
 `kind` in `usage` is `request` for a request, `worker` for a worker pass, `verdict` for a
-deferred `memory.ask` consistency check and `settle` for a deferred conflict settle. Every
-`/v1/me/*` route is one `operation`, `me`. `users` and `sessions` are distinct counts
+deferred `memory.ask` consistency check and `settle` for a deferred conflict settle. The
+deployment's outbound host refusal rows (kind `egress`) are left out, except from a day an
+older release exported while a newer one served beside it (rule 491 of
+[rolling upgrades](../architecture/rolling-upgrades.md)). Every `/v1/me/*` route is one
+`operation`, `me`. `users` and `sessions` are distinct counts
 within the row that leave out the `-` of a call that named none; a sum over rows counts a
 user once per row. `slow` and the latency quantiles are the SLI rollup's: they count the
 `ok` requests that rollup reads (an operation with an SLO class), `slow` those whose Loom

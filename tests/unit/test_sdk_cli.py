@@ -1426,7 +1426,7 @@ def test_op_help_falls_back_to_the_installed_table(
     printed = capsys.readouterr()
     assert len(wire.seen) == len(answers) and "PARTIAL" not in printed.out
     lines = printed.out.splitlines()
-    assert lines[:3] == ["memory.set", "POST /v1/memory.set (role writer, idempotent)", ""]
+    assert lines[:3] == ["memory.set", "POST /v1/memory.set (role writer, idempotent, stable)", ""]
     fields = {line.split()[0]: line for line in lines[3:]}
     assert list(fields) == list(ops.MemorySetBody.__annotations__)
     assert "required" in fields["memory_key"].split() and "required" in fields["value"].split()
@@ -1450,13 +1450,15 @@ def test_op_help_names_role_and_audit_and_escapes_a_refusals_text(
     assert cli.main(["call", "grants.approve", "--help"]) == 0
     printed = capsys.readouterr()
     assert printed.out.splitlines()[1] == (
-        "POST /v1/grants.approve (role admin, idempotent, audited)"
+        "POST /v1/grants.approve (role admin, idempotent, audited, experimental)"
     )
     assert printed.err == _unread("grants.approve", "[AUTH_INSUFFICIENT] no \\x1b[31mred")
     monkeypatch.setattr(ops, "FreeKeysBody", dict[str, int], raising=False)
     spec = dataclasses.replace(ops.OPS["memory.get"], name="free.keys", body="FreeKeysBody")
     monkeypatch.setitem(ops.OPS, "free.keys", spec)
-    assert cli._offline_help("free.keys") == "free.keys\nPOST /v1/free.keys (role viewer, read)"
+    assert cli._offline_help("free.keys") == (
+        "free.keys\nPOST /v1/free.keys (role viewer, read, stable)"
+    )
 
 
 def test_op_help_for_a_name_no_table_knows(wire, capsys) -> None:

@@ -88,16 +88,17 @@ _SHOW_UNREADABLE: Final = (
 _RETENTION_HELP: Final = """\
 Change one source's retention: how many days after its own time (a meeting's start, a
 document's last change) each document is deleted for good, and what that reaches
-(knowledge.source.set_retention). Only what is given changes. A change that deletes stored
-documents is previewed first: at a terminal without --preview-sha256 the command previews,
-prints the counts and asks for the source's name; elsewhere --dry-run prints the counts and
-the exact command that applies them, with the full hash. A confirmed deletion waits one hour;
-stop it with --cancel-pending and the id it printed. --follow-store deletes the transcripts
-Zoom has deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin.
-Exit 0 when the change was applied, made pending, cancelled or previewed, or the check
-started; 1 when the server refused it (the counts changed since the preview, a change
-already waits, a missing confirm, no finished check), does not support it yet, or did not
-answer; 2 for flags that do not go together.
+(knowledge.source.set_retention; knowledge.source.inspect reads the source's kind for the
+summary). Only what is given changes. A change that deletes stored documents is previewed
+first: at a terminal without --preview-sha256 the command previews, prints the counts and
+asks for the source's name; elsewhere --dry-run prints the counts and the exact command that
+applies them, with the full hash. A confirmed deletion waits one hour; stop it with
+--cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has
+deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin. Exit 0
+when the change was applied, made pending, cancelled or previewed, or the check started; 1
+when the server refused it (the counts changed since the preview, a change already waits, a
+missing confirm, no finished check), does not support it yet, or did not answer; 2 for flags
+that do not go together.
 
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --retention-days 30 \\

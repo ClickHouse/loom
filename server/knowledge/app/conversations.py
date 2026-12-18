@@ -1610,7 +1610,8 @@ async def readable_threads(
     `conversation.get` opens one. None under a scope bounded below the namespace. It
     answers a reader outside the conversation ops that names threads: a thread it leaves
     out reads as one that does not exist. A namespace directory that cannot be read raises
-    `BackendUnavailableError`, as every reach read does."""
+    `PostgresUnavailableError` when the registry's Postgres head is unreachable and
+    `BackendUnavailableError` otherwise, as every reach read does."""
     from server.knowledge.store import conversations as conversation_repo
 
     if scope.narrowed:

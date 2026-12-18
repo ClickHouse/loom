@@ -48,7 +48,7 @@ from server.code.domain.index.state import (
 )
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
-from server.core.errors import error_kind
+from server.core.errors import EgressRefused, error_kind
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -348,6 +348,8 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         return CLONE_TIMED_OUT
     except SandboxRequiredError:
         return SANDBOX_REQUIRED_REFUSAL
+    except EgressRefused as e:
+        return e.message  # a fixed sentence: the host is Health's to name, to an admin
     except GitProxyRefused as e:
         return e.reason  # a fixed sentence: it names settings, no path and no remote
     except OSError as e:

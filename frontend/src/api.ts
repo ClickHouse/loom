@@ -8,8 +8,8 @@ import { ApiError, apiErrorFromResponse } from "./lib/errors";
 import { DECLARATION, observe } from "./lib/sessionProtection";
 import { wait } from "./lib/wait";
 export { ApiError } from "./lib/errors";
-// The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
-import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
+// The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
+import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
 import type { UpstreamChange } from "./api/upstream";
 
@@ -579,7 +579,7 @@ function asDashboardCall(path: string, body: unknown): unknown {
  *  call the server's request pool refused, and a typed ApiError (status, server code,
  *  message, request id) for any non-2xx — never a "403: {json}" string. Answers the ok
  *  Response. */
-async function request(
+export async function request(
   method: "GET" | "POST",
   path: string,
   body?: unknown,
@@ -700,33 +700,9 @@ export async function post<T>(
   return readJson(r);
 }
 
-/** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
- *  chat). `signal` is required: a stream is bounded by its caller, not the 60 s default.
- *  The request counts as done for the progress bar and the view's call span once its
- *  headers arrive: the caller shows that the body is still coming in. */
-export async function postStreaming(
-  path: string,
-  body: unknown,
-  headers: Record<string, string>,
-  signal: AbortSignal,
-): Promise<Response> {
-  return request("POST", path, body, signal, headers);
-}
-
-/** POST a file's bytes as the body (`/v1/knowledge.upload?...`), parsed as JSON. Pass a
- *  `signal` for a large file: without one the call is bounded like any other. */
-export async function postFile<T>(path: string, file: Blob, signal?: AbortSignal): Promise<T> {
-  return readJson(await request("POST", path, file, signal));
-}
-
 /** A GET read on the shared request path, parsed as JSON. */
 export async function getJson<T>(path: string, opts: RequestOpts = {}): Promise<T> {
   return readJson(await request("GET", path, undefined, opts.signal));
-}
-
-/** A GET whose body is not JSON (a download): the ok Response, for the caller to read. */
-export async function getResponse(path: string, opts: RequestOpts = {}): Promise<Response> {
-  return request("GET", path, undefined, opts.signal);
 }
 
 /** The namespace's memory total, and nothing else: `memory.list` with `count_only`, two
@@ -911,6 +887,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   last_served_at?: string | null;
   /** Agent reads of the key per named agent, last 30 days. */
   recall_by_agent?: Array<{ agent: string; count: number; last_at: string | null }>;
+  /** Only with include_shared: whether the namespace holds a live shared copy under the
+   *  key, which Stop sharing removes. Absent from a server that does not answer it. */
+  shared?: boolean;
   tags?: string[];
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */
@@ -1242,21 +1221,6 @@ export interface ConflictRow {
   capture_origin?: "claude-code" | "codex" | "";
 }
 
-/** The namespace's Review queue counts from one read: `total` conflicted rows,
- *  `open_conflicts` open conflicts and `proposals` pending (absent from a server that does not count them). `fresh`
- *  counts now instead of answering from the replica's minute-long cache (the review queue,
- *  and the sidebar's read after a decision; its minute polls take the cache). */
-export function countReview(
-  id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts & { fresh?: boolean } = {},
-): Promise<ReviewCounts> {
-  return post(
-    "/v1/conflicts.list",
-    { org: id.org, namespace: id.namespace, count_only: true, fresh: opts.fresh },
-    opts.signal,
-  );
-}
-
 export interface ReviewCounts {
   total?: number | null;
   /** Two conflicted rows that name each other count once, as a person decides them. */
@@ -1268,6 +1232,9 @@ export interface ReviewCounts {
 export interface ConflictSourceCounts {
   plugin_captured: number;
   caller_written: number;
+  /** Written by an agent or a service (a `process:` actor); absent from a server one build
+   *  behind, which counts those rows as unknown. */
+  agent_written?: number;
   unknown: number;
 }
 
@@ -1289,6 +1256,11 @@ export interface BudgetStatus {
   over_cap: boolean;
   pct_of_cap: number | null;
   namespaces_with_spend?: number;
+  // An op in the window called a model with no price: the spend is a lower bound. Absent from
+  // a server that does not count unpriced calls.
+  partial?: boolean;
+  // Those ops; null when user spend is withheld.
+  unpriced_ops?: number | null;
 }
 
 /** Current 24h LLM spend vs the effective daily cap for a namespace.
@@ -1459,10 +1431,6 @@ export interface SharingSummary {
   /** Per agent × namespace. */
   agent_namespaces: SharingAgentNamespaceRow[];
   namespaces: SharingNamespaceRow[];
-}
-
-export async function getMySharingSummary(opts: RequestOpts = {}): Promise<SharingSummary> {
-  return getJson<SharingSummary>("/v1/me/sharing-summary", opts);
 }
 
 export interface TokenEntry {
@@ -1644,10 +1612,6 @@ export async function codeRepos(
 
 export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promise<CodeRepoSummary[]> {
   return (await codeRepos(org, opts)).repos;
-}
-
-export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {
-  return post<CodeIndexStatus>("/v1/code.index_status", id, opts.signal);
 }
 
 // The planes the shell does not call live in api/*.ts; the barrel re-exports them for every importer.

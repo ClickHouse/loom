@@ -137,6 +137,31 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def configs(org: str, namespace: str) -> list[str]:
+    """The `config_json` of every row of the namespace, active or removed."""
+    if not _held(org, namespace):
+        return []
+    found = await pg.fetch(
+        f"SELECT config_json FROM {TABLE} WHERE org = $1 AND namespace = $2", org, namespace
+    )
+    return [str(r["config_json"]) for r in found]
+
+
+async def slack_follow_details(consumer: str, *, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most: each
+    source's head of `loom.cursors` by its name and source id, so a head written for an
+    earlier registration of the name is left out, as the sync worker leaves it."""
+    found = await pg.fetch(
+        f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
+        " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
+        " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = 'slack'"
+        " LIMIT $2",
+        consumer,
+        limit,
+    )
+    return [str(r["detail"]) for r in found]
+
+
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
     names = _names(namespaces)
     if not names or not _held(org):

@@ -42,6 +42,9 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
+  `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
+  (skipped where N-1 carries the egress gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -90,6 +93,9 @@ Then it writes from each build and reads from the other, and checks:
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
+- a long document each build adds is cut into that build's windows (N-1's by its own
+  settings, N's in the embedder's tokens), and a lexical `knowledge.search` on either
+  build finds the passage near the end of both;
 - a namespace whose `method` row says `ivf`, and that holds an `ivf` row of another
   class's slot, as a later build that serves `ivf` writes them, is searched by each
   build as a search that asks for brute force is; each build answers its status, N
@@ -109,6 +115,10 @@ Then it writes from each build and reads from the other, and checks:
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
   once in `total_ops`; a base build reads that row too and counts it once;
+- `cost.summary` grouped by `prompt_id` on N reads the row of an op N-1 served, which
+  declared no turn, as the undeclared group `''`, and N lists the turn values in
+  `group_by_values`; N-1 refuses the value with a 422 and its answers list none (skipped
+  where N-1 serves the turn groupings);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -580,6 +590,7 @@ class Scenario:
         self.held_capture_across()
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
+        self.egress_enforce_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -595,12 +606,14 @@ class Scenario:
         self.guarded_writes_across()
         self.publication_across()
         self.stored_length_across()
+        self.windows_across()
         self.vector_methods_across()
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
+        self.cost_turns_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -1261,6 +1274,32 @@ class Scenario:
             "while N-1 serves",
         )
 
+    def egress_enforce_waits_for_the_fleet(self) -> None:
+        """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
+        N-1, which runs no outbound host check, serves: it would keep sending to unlisted
+        hosts. Nothing is stored, so `ops.capabilities` still reports `egress: off`. A base
+        build that carries the gate migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_egress_gate.sql")):
+            print("  skip  outbound_hosts_mode=enforce: N-1 runs the outbound host check")
+            return
+        operator = mint(self.org, "*", role="platform_admin")
+        r = httpx.post(
+            f"{self.new.url}/v1/admin/settings.set",
+            json={"name": "outbound_hosts_mode", "value": "enforce"},
+            headers={"Authorization": f"Bearer {operator}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        reason = ""
+        with contextlib.suppress(ValueError, AttributeError, KeyError):
+            reason = r.json()["detail"].get("reason", "")
+        self.check(
+            (r.status_code, reason) == (409, "fleet_not_ready"),
+            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({r.status_code} {reason})",
+        )
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
+
     def workstream_briefs_across(self) -> None:
         """A workstream brief both builds save, each from its own branch. The revisions
         view fills a revision's repository and branch from the head row every build
@@ -1727,6 +1766,40 @@ class Scenario:
             out = {}
         served = [hit.get("source_uri") for hit in out.get("results") or []]
         self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
+
+    def windows_across(self) -> None:
+        """A long document N-1 adds and one N adds, each cut into its own build's windows,
+        in a namespace of their own: a lexical search on either build finds the passage at
+        the end of both, so neither build's windows hide text from the other's reads."""
+        scope = {"org": self.org, "namespace": "mixed-windows"}
+        token = mint(self.org, scope["namespace"])
+        filler = "The ferry timetable lists a departure for every pier on the harbour. " * 60
+        docs = {
+            "gate://windows-base": ("N-1", "The lantern room logs the fog signal."),
+            "gate://windows-head": ("N", "The beacon room logs the fog signal."),
+        }
+        search = {
+            **scope,
+            "query": "logs fog signal",
+            "search_mode": "lexical",
+            "namespace_scope": "this",
+            "top_k": 10,
+        }
+        found: dict[str, set[Any]] = {}
+        try:
+            for uri, (label, tail) in docs.items():
+                body = {**scope, "source_uri": uri, "content": filler + tail}
+                self.call(label, "knowledge.add", body, token)
+            for label in ("N-1", "N"):
+                out = self.call(label, "knowledge.search", search, token)
+                found[label] = {hit.get("source_uri") for hit in out.get("results") or []}
+        except AssertionError as e:
+            print(f"  {e}")
+        for label in ("N-1", "N"):
+            self.check(
+                found.get(label) == set(docs),
+                f"{label} finds the end of a long document each build windowed",
+            )
 
     def vector_methods_across(self) -> None:
         """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it, as
@@ -2428,7 +2501,10 @@ class Scenario:
     def cost_by_model_across(self) -> None:
         """A ledger row each build wrote reads in N's model breakdown, and a row that
         carries `cost_by_model` reads in both builds' breakdowns. The fake providers
-        report no usage, so the row with two models is inserted as N's writer stores it."""
+        report no usage, so the row with two models is inserted as N's writer stores it,
+        one of them unpriced: N counts the op in `total_unpriced_ops` and answers its
+        namespace's budget as `partial`, and N-1's budget answer has no `partial`, which
+        the dashboard reads as absent."""
         today = datetime.now(UTC).date()
 
         def by_model(reader: str, agent: str) -> dict[str, Any]:
@@ -2465,25 +2541,87 @@ class Scenario:
             self.ch_port,
             "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
             "operation, request_id, latency_ms, success, kind, model, llm_calls, input_tokens, "
-            "output_tokens, embedding_tokens, upstream_cost_usd, cost_by_model) VALUES "
-            "(now64(3), {org:String}, 'mixed', {agent:String}, '-', '-', 'memory.ask', "
-            "{request:String}, 10, true, 'request', 'model-large', 2, 1300, 120, 2000, 0.03, "
+            "output_tokens, embedding_tokens, upstream_cost_usd, unpriced_calls, cost_by_model) "
+            "VALUES (now64(3), {org:String}, 'mixed', {agent:String}, '-', '-', 'memory.ask', "
+            "{request:String}, 10, true, 'request', 'model-large', 3, 1700, 160, 2000, 0.03, 1, "
             "[('model-large', 'llm', 1, 900, 0, 0, 80, 0.024, 0), "
             "('embed-small', 'embedding', 1, 2000, 0, 0, 0, 0.004, 0), "
-            "('model-small', 'llm', 1, 400, 0, 0, 40, 0.002, 0)])",
+            "('model-small', 'llm', 1, 400, 0, 0, 40, 0.002, 0), "
+            "('model-unlisted', 'llm', 1, 400, 0, 0, 40, 0, 1)])",
             {"org": self.org, "agent": agent, "request": uuid.uuid4().hex},
         )
         out = by_model("N", agent)
         costs = {r["model"]: round(r["cost_usd"], 6) for r in out["rows"]}
+        unpriced = {r["model"] for r in out["rows"] if r.get("unpriced_ops")}
         self.check(
-            costs == {"model-large": 0.024, "embed-small": 0.004, "model-small": 0.002}
+            costs
+            == {
+                "model-large": 0.024,
+                "embed-small": 0.004,
+                "model-small": 0.002,
+                "model-unlisted": 0,
+            }
             and out["total_ops"] == 1,
-            f"N splits a row of three models into one row each, the op counted once ({costs})",
+            f"N splits a row of four models into one row each, the op counted once ({costs})",
+        )
+        self.check(
+            unpriced == {"model-unlisted"} and out.get("total_unpriced_ops") == 1,
+            f"N counts the op once as unpriced, under the model with no price ({out['rows']})",
         )
         out = by_model("N-1", agent)
         self.check(
             out["total_ops"] == 1 and round(out["total_cost_usd"], 6) == 0.03,
-            f"N-1 reads the row of three models as one op of its whole cost ({out['rows']})",
+            f"N-1 reads the row of four models as one op of its whole cost ({out['rows']})",
+        )
+        status = {"org": self.org, "namespace": "mixed"}
+        new_status = self.call("N", "cost.budget_status", status)
+        self.check(
+            new_status.get("partial") is True and (new_status.get("unpriced_ops") or 0) >= 1,
+            f"N answers the namespace's budget as partial ({new_status})",
+        )
+        old_status = self.call("N-1", "cost.budget_status", status)
+        self.check(
+            "partial" not in old_status and "over_cap" in old_status,
+            f"N-1 answers the budget without partial, read as absent ({old_status})",
+        )
+
+    def cost_turns_across(self) -> None:
+        """A turn grouping is N's: N reads the op N-1 served as the undeclared group and
+        lists the values it accepts; N-1 refuses the value and lists none, so the dashboard
+        N serves offers none against it."""
+        today = datetime.now(UTC).date()
+        agent = "turns_" + uuid.uuid4().hex
+        written = {**self.ident, "agent": agent, "memory_key": "turns/n1", "value": "v"}
+        self.call("N-1", "memory.set", written)
+        # The summaries' own rows carry the same agent and no turn: the operation filter
+        # leaves them out of the undeclared group.
+        body = {
+            **self.ident,
+            "agent": agent,
+            "operation": "memory.set",
+            "from_date": (today - timedelta(days=1)).isoformat(),
+            "to_date": today.isoformat(),
+        }
+        old = self.call("N-1", "cost.summary", {**body, "group_by": ["operation"]})
+        if "prompt_id" in old.get("group_by_values", []):
+            print("  skip  a turn grouping on N-1: N-1 serves it")
+        else:
+            self.check(
+                "group_by_values" not in old,
+                f"N-1's summary lists no group_by values ({sorted(old)})",
+            )
+            refused = self.refusal("N-1", "cost.summary", {**body, "group_by": ["prompt_id"]})
+            self.check(refused[0] == 422, f"N-1 refuses a turn grouping with a 422 ({refused})")
+        deadline = time.monotonic() + SETTLE_S
+        while True:
+            out = self.call("N", "cost.summary", {**body, "group_by": ["prompt_id"]})
+            if out["rows"] or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        groups = [(r["prompt_id"], r["calls"]) for r in out["rows"]]
+        self.check(
+            groups == [("", 1)] and "prompt_id" in out["group_by_values"],
+            f"N reads the op N-1 served as the undeclared turn and lists the values ({groups})",
         )
 
     def newer_ledger_warns(self) -> None:

@@ -180,7 +180,8 @@ async def test_pause_then_additive_recovery(
     store = upstream_budget._store()
     state, now = await store.read(key)
     assert await store.write(key, state, replace(state, learned_rps=8.0), durable=True)
-    await upstream_budget.report(key, 429, {"Retry-After": "3"}, declared=limit)
+    obs = gcra.parse_headers(429, {"Retry-After": "3"}, now=time.time())
+    await upstream_budget.report(key, obs, declared=limit)
     paused = await _state(key)
     assert paused.learned_rps == 4.0 and paused.paused_until is not None
     until = paused.paused_until.timestamp()

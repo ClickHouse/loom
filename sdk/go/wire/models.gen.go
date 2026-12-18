@@ -679,6 +679,8 @@ type BudgetStatusOutput struct {
 	NamespaceOverCap    Optional[bool]     `json:"namespace_over_cap,omitempty"`
 	PctOfCap            Optional[float64]  `json:"pct_of_cap,omitempty"`
 	NamespacesWithSpend *int64             `json:"namespaces_with_spend,omitempty"`
+	Partial             *bool              `json:"partial,omitempty"`
+	UnpricedOps         Optional[int64]    `json:"unpriced_ops,omitempty"`
 }
 
 // BulkSetEntry is a model used by Loom operations.
@@ -1102,17 +1104,17 @@ type ChunkModelCount struct {
 
 // ChunkStats is a model used by Loom operations.
 type ChunkStats struct {
-	Size           int64           `json:"size"`
-	Stride         int64           `json:"stride"`
-	Chunks         int64           `json:"chunks"`
-	MinChars       int64           `json:"min_chars"`
-	MedianChars    int64           `json:"median_chars"`
-	P90Chars       int64           `json:"p90_chars"`
-	MaxChars       int64           `json:"max_chars"`
-	Sections       int64           `json:"sections"`
-	SectionsCut    int64           `json:"sections_cut"`
-	MaxInputTokens int64           `json:"max_input_tokens"`
-	OverInputLimit Optional[int64] `json:"over_input_limit,omitempty"`
+	ContentClass   string  `json:"content_class"`
+	WindowTokens   int64   `json:"window_tokens"`
+	StrideShare    float64 `json:"stride_share"`
+	Chunks         int64   `json:"chunks"`
+	MinChars       int64   `json:"min_chars"`
+	MedianChars    int64   `json:"median_chars"`
+	P90Chars       int64   `json:"p90_chars"`
+	MaxChars       int64   `json:"max_chars"`
+	Sections       int64   `json:"sections"`
+	SectionsCut    int64   `json:"sections_cut"`
+	MaxInputTokens int64   `json:"max_input_tokens"`
 }
 
 // ChunkTotals is a model used by Loom operations.
@@ -1132,14 +1134,15 @@ type ChunkingPreview struct {
 
 // ChunkingSample is a model used by Loom operations.
 type ChunkingSample struct {
-	Cap             int64           `json:"cap"`
-	Population      Optional[int64] `json:"population,omitempty"`
-	Documents       int64           `json:"documents"`
-	Unread          int64           `json:"unread"`
-	LoadCap         int64           `json:"load_cap"`
-	EmbedderModel   string          `json:"embedder_model"`
-	InputTokenLimit Optional[int64] `json:"input_token_limit,omitempty"`
-	Current         ChunkStats      `json:"current"`
+	Cap             int64             `json:"cap"`
+	Population      Optional[int64]   `json:"population,omitempty"`
+	Documents       int64             `json:"documents"`
+	Unread          int64             `json:"unread"`
+	LoadCap         int64             `json:"load_cap"`
+	EmbedderModel   string            `json:"embedder_model"`
+	InputTokenLimit Optional[int64]   `json:"input_token_limit,omitempty"`
+	Classes         *map[string]int64 `json:"classes,omitempty"`
+	Current         ChunkStats        `json:"current"`
 }
 
 // Citation is a model used by Loom operations.
@@ -4283,6 +4286,7 @@ type ConflictRow struct {
 type ConflictSourceCounts struct {
 	PluginCaptured *int64 `json:"plugin_captured,omitempty"`
 	CallerWritten  *int64 `json:"caller_written,omitempty"`
+	AgentWritten   *int64 `json:"agent_written,omitempty"`
 	Unknown        *int64 `json:"unknown,omitempty"`
 }
 
@@ -5569,42 +5573,55 @@ type CostSummaryInput struct {
 
 // CostSummaryOutput is the response from cost.summary.
 type CostSummaryOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Rows          []CostSummaryRow   `json:"rows"`
-	TotalOps      int64              `json:"total_ops"`
-	TotalErrors   int64              `json:"total_errors"`
-	TotalCostUsd  float64            `json:"total_cost_usd"`
-	CacheHits     *int64             `json:"cache_hits,omitempty"`
-	CacheSavedUsd *float64           `json:"cache_saved_usd,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Rows             []CostSummaryRow   `json:"rows"`
+	TotalOps         int64              `json:"total_ops"`
+	TotalErrors      int64              `json:"total_errors"`
+	TotalUnpricedOps *int64             `json:"total_unpriced_ops,omitempty"`
+	TotalCostUsd     float64            `json:"total_cost_usd"`
+	CacheHits        *int64             `json:"cache_hits,omitempty"`
+	CacheSavedUsd    *float64           `json:"cache_saved_usd,omitempty"`
+	GroupByValues    *[]string          `json:"group_by_values,omitempty"`
 }
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow struct {
-	Namespace           Optional[string] `json:"namespace,omitempty"`
-	Agent               Optional[string] `json:"agent,omitempty"`
-	Day                 Optional[string] `json:"day,omitempty"`
-	Operation           Optional[string] `json:"operation,omitempty"`
-	MemoryKey           Optional[string] `json:"memory_key,omitempty"`
-	UserID              Optional[string] `json:"user_id,omitempty"`
-	Model               Optional[string] `json:"model,omitempty"`
-	TrafficClass        Optional[string] `json:"traffic_class,omitempty"`
-	InstanceLabel       Optional[string] `json:"instance_label,omitempty"`
-	BuildCommit         Optional[string] `json:"build_commit,omitempty"`
-	Ops                 int64            `json:"ops"`
-	Errors              int64            `json:"errors"`
-	Tokens              int64            `json:"tokens"`
-	EmbedTokens         int64            `json:"embed_tokens"`
-	CostUsd             float64          `json:"cost_usd"`
-	LatencyP50Ms        float64          `json:"latency_p50_ms"`
-	LatencyP95Ms        float64          `json:"latency_p95_ms"`
-	LatencyP99Ms        float64          `json:"latency_p99_ms"`
-	CacheHits           *int64           `json:"cache_hits,omitempty"`
-	CacheSavedUsd       *float64         `json:"cache_saved_usd,omitempty"`
-	ResponseTokens      Optional[int64]  `json:"response_tokens,omitempty"`
-	ResponseTokensBasis *string          `json:"response_tokens_basis,omitempty"`
+	Namespace           Optional[string]    `json:"namespace,omitempty"`
+	Agent               Optional[string]    `json:"agent,omitempty"`
+	Day                 Optional[string]    `json:"day,omitempty"`
+	Operation           Optional[string]    `json:"operation,omitempty"`
+	MemoryKey           Optional[string]    `json:"memory_key,omitempty"`
+	UserID              Optional[string]    `json:"user_id,omitempty"`
+	Model               Optional[string]    `json:"model,omitempty"`
+	TrafficClass        Optional[string]    `json:"traffic_class,omitempty"`
+	InstanceLabel       Optional[string]    `json:"instance_label,omitempty"`
+	BuildCommit         Optional[string]    `json:"build_commit,omitempty"`
+	Ops                 int64               `json:"ops"`
+	Errors              int64               `json:"errors"`
+	Tokens              int64               `json:"tokens"`
+	EmbedTokens         int64               `json:"embed_tokens"`
+	CostUsd             float64             `json:"cost_usd"`
+	LatencyP50Ms        float64             `json:"latency_p50_ms"`
+	LatencyP95Ms        float64             `json:"latency_p95_ms"`
+	LatencyP99Ms        float64             `json:"latency_p99_ms"`
+	CacheHits           *int64              `json:"cache_hits,omitempty"`
+	CacheSavedUsd       *float64            `json:"cache_saved_usd,omitempty"`
+	ResponseTokens      Optional[int64]     `json:"response_tokens,omitempty"`
+	ResponseTokensBasis *string             `json:"response_tokens_basis,omitempty"`
+	UnpricedOps         *int64              `json:"unpriced_ops,omitempty"`
+	PromptID            Optional[string]    `json:"prompt_id,omitempty"`
+	RunID               Optional[string]    `json:"run_id,omitempty"`
+	SessionID           Optional[string]    `json:"session_id,omitempty"`
+	StartedAt           Optional[string]    `json:"started_at,omitempty"`
+	Calls               Optional[int64]     `json:"calls,omitempty"`
+	CallsEmpty          Optional[int64]     `json:"calls_empty,omitempty"`
+	LoomMs              Optional[int64]     `json:"loom_ms,omitempty"`
+	ProviderWaitMs      Optional[int64]     `json:"provider_wait_ms,omitempty"`
+	FirstEvidenceMs     Optional[int64]     `json:"first_evidence_ms,omitempty"`
+	TopOps              Optional[[]OpCount] `json:"top_ops,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.
@@ -10775,6 +10792,7 @@ type KnowledgeSourceSync struct {
 	VerifiedGapSeconds            *int64                `json:"verified_gap_seconds,omitempty"`
 	OutsideBound                  *string               `json:"outside_bound,omitempty"`
 	NextDueAt                     *string               `json:"next_due_at,omitempty"`
+	PausedUntil                   *string               `json:"paused_until,omitempty"`
 	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
 	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
 	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
@@ -13140,6 +13158,7 @@ type MemoryGetInput struct {
 	Fields                 *[]string        `json:"fields,omitempty"`
 	Follow                 *bool            `json:"follow,omitempty"`
 	IncludeReviews         *bool            `json:"include_reviews,omitempty"`
+	IncludeShared          *bool            `json:"include_shared,omitempty"`
 }
 
 // MemoryGetOutput is the response from memory.get.
@@ -13232,6 +13251,7 @@ type MemoryGetOutput struct {
 	LockedBy            *string                     `json:"locked_by,omitempty"`
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
+	Shared              Optional[bool]              `json:"shared,omitempty"`
 }
 
 // MemoryHealthFootprint is a model used by Loom operations.
@@ -15610,6 +15630,7 @@ type ModelMemoryGetOutput struct {
 	LockedBy            *string                     `json:"locked_by,omitempty"`
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
+	Shared              Optional[bool]              `json:"shared,omitempty"`
 }
 
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
@@ -16656,6 +16677,12 @@ type OpCapability struct {
 	Toolsets           *[]string         `json:"toolsets,omitempty"`
 }
 
+// OpCount is a model used by Loom operations.
+type OpCount struct {
+	Op string `json:"op"`
+	N  int64  `json:"n"`
+}
+
 // OpenDraftOut is a model used by Loom operations.
 type OpenDraftOut struct {
 	DraftID      string    `json:"draft_id"`
@@ -16687,6 +16714,7 @@ type OpsCapabilitiesOutput struct {
 	ConsumerField       *string            `json:"consumer_field,omitempty"`
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
+	Egress              *string            `json:"egress,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.

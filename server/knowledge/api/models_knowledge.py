@@ -1,8 +1,8 @@
 """Knowledge plane operations.
 
-Chunking is configurable via `knowledge_chunk_size` /
-`knowledge_chunk_stride` settings; short payloads are one chunk per doc,
-sliding-window kicks in past the configured size threshold.
+A document is cut into windows sized in the serving embedder's tokens per content class
+(`knowledge_window_tokens_<class>`, `knowledge_window_stride_share`); a short one is one
+window.
 """
 
 from __future__ import annotations
@@ -588,7 +588,7 @@ class KnowledgeSearchInput(BaseModel):
     lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0)
     # Needle reads: also return, per hit, the two-sentence
     # window of the chunk nearest the query as `span`, so a caller after one
-    # fact reads a sentence instead of a 1,500-character section. One extra
+    # fact reads a sentence instead of the whole chunk. One extra
     # batched embed call over the returned hits' windows; the chunk is kept.
     narrow_spans: bool = False
     # List every cited turn of a meeting or chat hit, up to 20, instead of the first and
@@ -788,8 +788,8 @@ class KnowledgeSearchOutput(BaseModel):
     # when the request named none. It is not paged: a request that sends `cursor` and
     # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
-    # What an answer for a past record time covers and what it may leave out; only on an
-    # answer to a request that sent `known_as_of`.
+    # What an answer covers and may leave out; only on an answer to a request that sent
+    # `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`).
     coverage: Coverage | None = None
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
@@ -818,7 +818,7 @@ class KnowledgeSearchOutput(BaseModel):
         # carries the key.
         if "next_cursor" not in self.model_fields_set:
             data.pop("next_cursor", None)
-        # `coverage` only on an answer to a request that sent `known_as_of`.
+        # `coverage` only on an answer that sets it.
         if self.coverage is None:
             data.pop("coverage", None)
         if self.glossary is None:

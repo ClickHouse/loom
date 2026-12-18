@@ -420,6 +420,11 @@ module ClickHouse
       CODE = "DUPLICATE_FIELD"
     end
 
+    # `EGRESS_REFUSED`: HTTP 503. 503 — an outbound call named a host the outbound host allowlist does not list while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing was sent to it.
+    class EgressRefused < Error
+      CODE = "EGRESS_REFUSED"
+    end
+
     # `EMAIL_IN_USE`: Server code
     class EmailInUse < Error
       CODE = "EMAIL_IN_USE"
@@ -1460,6 +1465,7 @@ module ClickHouse
       "DRAFT_LIMIT" => DraftLimit,
       "DRAFT_OUTDATED" => DraftOutdated,
       "DUPLICATE_FIELD" => DuplicateField,
+      "EGRESS_REFUSED" => EgressRefused,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
       "EMBED_TIMEOUT" => EmbedTimeout,

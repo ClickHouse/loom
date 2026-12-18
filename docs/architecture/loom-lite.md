@@ -18,6 +18,12 @@ and from a checkout `loom lite` needs that chdb-core installed. `LOOM_STORAGE=ch
 the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that
 holds its data.
 
+`npx @clickhouse/loom-lite` starts the same supervisor. The launcher in
+`lite/npm` verifies the platform's uv archive against a pinned SHA-256 digest,
+then uses uv to install Python 3.13 and the Lite wheel at the npm package's
+version. It keeps the executable under `~/.loom/runtimes/<platform>/<version>`
+so clearing the npm cache leaves a login service working.
+
 ## One code path
 
 Lite changes the transport, not the statements. Every statement goes through
@@ -97,8 +103,8 @@ and a loopback ClickHouse HTTP endpoint over the same engine
 chDB lets one process open a data directory; a second one is refused by the engine
 (`Cannot lock file`). Lite is therefore one local daemon per data directory, not a
 library that each client loads. `loom lite` (`server/cli/lite.py`) supervises two
-children. Each runs in its own process group so that the supervisor can stop both
-when it receives Ctrl-C.
+children. In the foreground each runs in its own process group so that the supervisor
+can stop both when it receives Ctrl-C.
 
 - It loads the settings first, so a refused setting stops it before anything starts.
 - On Linux and macOS it makes the directory owner-only (`0700`). On Windows it checks
@@ -158,6 +164,42 @@ when it receives Ctrl-C.
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
 (`LOOM_WORKERS_PROCESS=child` with `auto` workers in a deployment).
+
+## User service
+
+For a solo coding agent, use `clickhouse-loom-lite service install` to keep Lite
+available across terminal sessions. It runs the same supervisor at login on macOS
+and Linux with a systemd user manager. `loom lite service` accepts the same commands.
+`npx @clickhouse/loom-lite service install` records the installed Python
+command. To upgrade the service, run `npx @clickhouse/loom-lite@latest service install`
+with the same path and port. All three entry points run in the foreground when
+called without a subcommand.
+
+`server/cli/lite_service.py` writes one service per user. Install records the absolute
+command and data directory and the loopback port. It refuses root, a directory held by
+a foreground supervisor and an occupied port. Stop that process first or pass
+`--path DIR --port PORT` to `service install`. Repeating the same install leaves a
+running supervisor in place. A changed definition replaces it. Settings and keys
+belong in the directory's `loom.env`. Install copies no shell variables into the
+definition.
+
+- On macOS, launchd loads `~/Library/LaunchAgents/com.clickhouse.loom-lite.plist`
+  in the user's graphical login session. It keeps the supervisor running and sends
+  both output streams to `logs/lite.log` under the data directory. The children stay
+  in the agent's process group so launchd can reap them if the supervisor dies.
+  A stop unloads the agent so launchd cannot immediately restart it.
+- On Linux, `systemctl --user` enables `loom-lite.service` for `default.target`.
+  The unit lives in `~/.config/systemd/user/` under the default configuration root.
+  It restarts on failure and logs to the user journal. `KillMode=mixed` sends
+  SIGTERM to the supervisor so it can drain both children itself.
+
+Install, start and restart wait for the supervisor PID from the service manager
+to match `lite.json`, the server PID to match `/v1/health` and `/v1/health/ready`
+to return 200. `service status` shows the manager state and server health.
+`service logs` prints recent output and `--follow` keeps it open.
+Both managers allow 35 seconds for the supervisor's 30-second shutdown.
+`service stop` leaves the login entry in place. `service uninstall` removes it and
+keeps the data directory, including `loom.env` and `loom.key`.
 
 ## Defaults
 
@@ -332,9 +374,11 @@ and so does a release's check when PyPI does not answer, which turns the run red
 a final, holds the Python SDK until its failed jobs are re-run.
 It builds both wheels, checks what the server wheel carries, scans the pinned set for a
 critical CVE with a fix, installs binaries only on each platform with Python 3.12 and
-3.13, and runs `scripts/gates/lite_smoke.py`. It publishes nothing itself: the release
-workflow calls it at the tag (`lite`), and `pypi-lite` publishes both wheels of a final
-release with trusted publishing once the release is out. It runs on a pull request that
+3.13, and runs `scripts/gates/lite_smoke.py`. It also packs the npx launcher and
+checks that it can invoke the Lite command from the built wheels on each platform.
+The release workflow calls it at the tag (`lite`). On a final release, `pypi-lite`
+publishes both wheels before `npm-lite` publishes the tested tarball.
+The Lite workflow runs on a pull request that
 touches anything the server wheel ships or the Python SDK the smoke drives, on every
 cell when Lite's own files change and on one cell (Linux x86_64, Python 3.12) otherwise,
 and on every cell on main and nightly. In the release workflow the preflight reports the

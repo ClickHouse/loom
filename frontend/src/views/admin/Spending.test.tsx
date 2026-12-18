@@ -1,7 +1,7 @@
 /** After a cap save the Usage page shows the server's budget for the namespace it is on:
  *  a removed cap reads the global one, and a save that lands after a namespace switch
  *  leaves the new namespace's bar alone. */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
@@ -557,6 +557,263 @@ describe("Spending totals", () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.25, 5, "namespace"));
     render(<Spending />);
     expect(await screen.findByText(COST_CAP_EFFECT, { exact: false })).toHaveTextContent(COST_CAP_EFFECT);
+  });
+});
+
+describe("Spending unpriced models", () => {
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.25, 5, "namespace"));
+  });
+
+  const unpricedAlert = () => screen.findByText(/called a model with no price\./);
+
+  it("says how many operations had no price, and offers the Model breakdown that names the models", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce({ ...read([{ ...cost("memory.ask", 0.25), unpriced_ops: 2 }]), total_unpriced_ops: 2 })
+      .mockResolvedValueOnce({
+        ...read(
+          [
+            { ...cost("memory.ask", 0.25), model: "model-priced", unpriced_ops: 0 },
+            { ...cost("memory.ask", 0), tokens: 900, model: "model-unpriced", unpriced_ops: 2 },
+            { ...cost("memory.ask", 0), tokens: 50, model: "embed-unpriced", unpriced_ops: 1 },
+          ],
+          3,
+        ),
+        total_unpriced_ops: 2,
+      });
+    render(<Spending />);
+    const alert = (await unpricedAlert()).closest("div") as HTMLElement;
+    expect(alert).toHaveTextContent("2 operations called a model with no price.");
+    expect(alert).toHaveTextContent("Their cost is missing from these totals.");
+    // It says what an operator can do, never to edit code.
+    expect(alert).toHaveTextContent("assistant_price_model");
+    expect(alert).toHaveTextContent("Any other model is priced by a Loom release that adds it.");
+    expect(alert.textContent).not.toMatch(/\.py\b|\/|PRICE_PER/);
+    fireEvent.click(screen.getByRole("button", { name: "Show by model" }));
+    await waitFor(() =>
+      expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({ groupBy: ["day", "model"] }),
+    );
+    expect(await screen.findByText(/Models with no price:/)).toHaveTextContent(
+      "Models with no price: model-unpriced, embed-unpriced.",
+    );
+    expect(screen.queryByRole("button", { name: "Show by model" })).toBeNull();
+    // Each unpriced model is marked in its $ cell, and the priced one is not.
+    const marked = (model: string) => screen.getByText(model).closest("tr")?.textContent ?? "";
+    expect(marked("model-unpriced")).toContain("no price");
+    expect(marked("embed-unpriced")).toContain("no price");
+    expect(marked("model-priced")).not.toContain("no price");
+  });
+
+  it("replaces the $0 alert when both would show", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({
+      ...read([{ ...cost("memory.set", 0), tokens: 0, embed_tokens: 1200, unpriced_ops: 3 }]),
+      total_unpriced_ops: 3,
+    });
+    render(<Spending />);
+    expect(await unpricedAlert()).toHaveTextContent("3 operations called a model with no price.");
+    expect(screen.queryByText(/embed tokens but \$0 cost/)).toBeNull();
+  });
+
+  it("renders an answer without the unpriced fields as before", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.25)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    expect(screen.queryByText(/with no price/)).toBeNull();
+    expect(screen.queryByText(/Spend is a lower bound/)).toBeNull();
+  });
+
+  it("says on the budget card and the org's spend that they are lower bounds", async () => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue({
+      ...budget("team-a", 0.25, 5, "namespace"),
+      partial: true,
+      unpriced_ops: 2,
+    });
+    vi.mocked(api.getOrgBudgetStatus).mockResolvedValue({
+      ...budget("", 0.5, 1, "org"),
+      namespaces_with_spend: 2,
+      partial: true,
+      unpriced_ops: 1,
+    });
+    render(<Spending />);
+    expect(await screen.findByText("Spend is a lower bound: 2 operations had no price")).toBeInTheDocument();
+    expect(screen.getByText("Spend is a lower bound: 1 operation had no price")).toBeInTheDocument();
+  });
+
+  it("shows the org's spend when every model call in the window had no price", async () => {
+    vi.mocked(api.getOrgBudgetStatus).mockResolvedValue({
+      ...budget("", 0, 1, "org"),
+      namespaces_with_spend: 0,
+      partial: true,
+      unpriced_ops: 4,
+    });
+    render(<Spending />);
+    expect(await screen.findByText("Org-wide 24h spend")).toBeInTheDocument();
+    expect(screen.getByText("Spend is a lower bound: 4 operations had no price")).toBeInTheDocument();
+  });
+
+  it("offers no Model breakdown under the org-wide one, whose ops can lie in another namespace", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce(read([cost("memory.ask", 0.25)]))
+      .mockResolvedValueOnce({
+        ...read([{ ...cost("memory.ask", 0.25), namespace: "team-b", unpriced_ops: 2 }]),
+        total_unpriced_ops: 2,
+      });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="namespace"]')).not.toBeNull());
+    fireEvent.click(document.querySelector('[cui-select-item][data-value="namespace"]') as HTMLElement);
+    expect(await unpricedAlert()).toHaveTextContent("2 operations called a model with no price.");
+    expect(screen.getByText("team-b")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show by model" })).toBeNull();
+  });
+});
+
+// A turn, run or session spans namespaces, so the page reads it org-wide and says so; it is
+// offered only when the server lists it, and its rows are never dropped for costing $0.
+describe("Spending by turn, run and session", () => {
+  const SERVED = ["operation", "prompt_id", "run_id", "session_id"];
+  const turn = (prompt_id: string, over: Partial<CostRow> = {}): CostRow => ({
+    ...cost("", 0),
+    day: null,
+    agent: null,
+    namespace: null,
+    user_id: null,
+    operation: null as unknown as string,
+    prompt_id,
+    started_at: "2026-09-20T10:00:00Z",
+    calls: 4,
+    calls_empty: 1,
+    response_tokens: 310,
+    response_tokens_basis: "estimated_bytes_by_class",
+    loom_ms: 120,
+    provider_wait_ms: 30,
+    first_evidence_ms: 450,
+    top_ops: [
+      { op: "memory.search", n: 3 },
+      { op: "memory.get", n: 1 },
+    ],
+    ...over,
+  });
+  const turns = [
+    turn("t-alpha", { cost_usd: 0.02, tokens: 50 }),
+    turn("t-beta", { first_evidence_ms: null }),
+    turn("", { calls: 9, first_evidence_ms: null }),
+  ];
+
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "uncapped"));
+  });
+
+  const pick = async (value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector(`[cui-select-item][data-value="${value}"]`)).not.toBeNull());
+    fireEvent.click(document.querySelector(`[cui-select-item][data-value="${value}"]`) as HTMLElement);
+  };
+
+  const byTurn = async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce({ ...read([cost("memory.ask", 0.25)]), group_by_values: SERVED })
+      .mockResolvedValueOnce({ ...read(turns), group_by_values: SERVED });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    await pick("turn");
+    return screen.findByRole("table", { name: "Usage by turn" });
+  };
+
+  it("offers none of them to a server that does not list them", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.25)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="model"]')).not.toBeNull());
+    for (const value of ["turn", "run", "session"])
+      expect(document.querySelector(`[cui-select-item][data-value="${value}"]`)).toBeNull();
+  });
+
+  it("reads by prompt id across the namespaces the caller reads, and says so", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({
+      ...read([cost("memory.ask", 0.25)]),
+      group_by_values: SERVED,
+    });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="turn"]')).not.toBeNull());
+    expect(document.querySelector('[cui-select-item][data-value="turn"]')).toHaveTextContent(
+      "By turn (all namespaces you read)",
+    );
+    expect(document.querySelector('[cui-select-item][data-value="session"]')).toHaveTextContent(
+      "By session (all namespaces you read)",
+    );
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...read(turns), group_by_values: SERVED });
+    fireEvent.click(document.querySelector('[cui-select-item][data-value="turn"]') as HTMLElement);
+    const table = await screen.findByRole("table", { name: "Usage by turn" });
+    expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({ groupBy: ["prompt_id"], orgWide: true });
+    // The badge over the figures names the org and the caller's reach, not the picked namespace.
+    const scope = screen.getByText("namespaces you read").parentElement as HTMLElement;
+    expect(scope).toHaveTextContent("organization devnamespaces you read");
+    expect(scope).not.toHaveTextContent("team-a");
+    expect(table).toBeInTheDocument();
+  });
+
+  it("shows every turn, the free one and the undeclared group included", async () => {
+    const table = await byTurn();
+    expect(within(table).getAllByRole("row")).toHaveLength(4);
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent),
+    ).toContain("Response tokens (estimated)");
+    const row = (text: string) => within(table).getByText(text).closest("tr") as HTMLElement;
+    expect(row("t-beta")).toHaveTextContent("—");
+    // A $0 turn still shows, with no amount.
+    expect(row("t-beta").textContent).not.toMatch(/\$\d/);
+    expect(row("undeclared")).toHaveTextContent("9");
+    expect(row("t-alpha")).toHaveTextContent("450");
+    expect(row("t-alpha")).toHaveTextContent("memory.search ×3, memory.get ×1");
+    expect(row("t-alpha")).toHaveTextContent("$0.0200");
+    // No zero-cost switch: a turn with free calls is still a turn.
+    expect(screen.queryByRole("checkbox", { name: /Show all operations/ })).toBeNull();
+  });
+
+  it("finds a turn by part of its id, and the undeclared group by its name", async () => {
+    const table = await byTurn();
+    const search = screen.getByRole("textbox", { name: "Find a turn" });
+    // The toolbar holding the field is a search landmark.
+    expect(document.querySelector("search")).toContainElement(search);
+    await userEvent.type(search, "ALP");
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByText("t-alpha")).toBeInTheDocument();
+    await userEvent.clear(search);
+    await userEvent.type(search, "undecl");
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByText("undeclared")).toBeInTheDocument();
+    await userEvent.clear(search);
+    await userEvent.type(search, "zzz");
+    expect(await screen.findByText(/No turns match/)).toHaveTextContent("No turns match zzz");
+    expect(screen.queryByRole("table", { name: "Usage by turn" })).toBeNull();
+  });
+
+  it("shows the id, Started, Calls and $ on a phone, the rest under the id", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 639px)",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    try {
+      const table = await byTurn();
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent);
+      expect(headers).toEqual(["Started", "Turn", "Calls", "$"]);
+      expect(within(table).getByText("t-alpha").closest("tr")).toHaveTextContent("1 empty · first evidence 450 ms");
+      // The search sits under the toolbar, which holds the breakdown alone and so is no search.
+      expect(screen.getByRole("textbox", { name: "Find a turn" })).toBeInTheDocument();
+      expect(document.querySelector("search")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

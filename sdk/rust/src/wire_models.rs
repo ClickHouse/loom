@@ -8201,6 +8201,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub sensitivity: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub shared: Option<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -8318,6 +8324,12 @@ pub struct MemoryGetInput {
         deserialize_with = "present_value"
     )]
     pub include_reviews: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_shared: Option<bool>,
 }
 impl MemoryGetInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -8338,6 +8350,7 @@ impl MemoryGetInput {
             fields: None,
             follow: None,
             include_reviews: None,
+            include_shared: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -8414,6 +8427,10 @@ impl MemoryGetInput {
     }
     pub fn include_reviews(mut self, include_reviews: bool) -> Self {
         self.include_reviews = Some(include_reviews);
+        self
+    }
+    pub fn include_shared(mut self, include_shared: bool) -> Self {
+        self.include_shared = Some(include_shared);
         self
     }
     pub async fn send(
@@ -10607,6 +10624,19 @@ pub struct ExtractorRoute {
     pub hidden_text: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputEgress {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -10622,6 +10652,8 @@ pub struct OpsCapabilitiesOutput {
     pub extractors: Vec<ExtractorRoute>,
     #[serde(default = "default_ops_capabilities_output_hidden_text_unchecked")]
     pub hidden_text_unchecked: Vec<String>,
+    #[serde(default = "default_ops_capabilities_output_egress")]
+    pub egress: OpsCapabilitiesOutputEgress,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26509,6 +26541,8 @@ pub struct ConflictSourceCounts {
     pub plugin_captured: Integer,
     #[serde(default = "default_conflict_source_counts_caller_written")]
     pub caller_written: Integer,
+    #[serde(default = "default_conflict_source_counts_agent_written")]
+    pub agent_written: Integer,
     #[serde(default = "default_conflict_source_counts_unknown")]
     pub unknown: Integer,
 }
@@ -29961,6 +29995,10 @@ pub struct BudgetStatusOutput {
     pub pct_of_cap: Option<f64>,
     #[serde(default = "default_budget_status_output_namespaces_with_spend")]
     pub namespaces_with_spend: Integer,
+    #[serde(default = "default_budget_status_output_partial")]
+    pub partial: bool,
+    #[serde(default = "default_budget_status_output_unpriced_ops")]
+    pub unpriced_ops: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30213,6 +30251,13 @@ pub enum CostSummaryRowResponseTokensBasis {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OpCount {
+    pub op: String,
+    pub n: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CostSummaryRow {
     #[serde(default = "default_cost_summary_row_namespace")]
     pub namespace: Option<String>,
@@ -30250,6 +30295,28 @@ pub struct CostSummaryRow {
     pub response_tokens: Option<Integer>,
     #[serde(default = "default_cost_summary_row_response_tokens_basis")]
     pub response_tokens_basis: CostSummaryRowResponseTokensBasis,
+    #[serde(default = "default_cost_summary_row_unpriced_ops")]
+    pub unpriced_ops: Integer,
+    #[serde(default = "default_cost_summary_row_prompt_id")]
+    pub prompt_id: Option<String>,
+    #[serde(default = "default_cost_summary_row_run_id")]
+    pub run_id: Option<String>,
+    #[serde(default = "default_cost_summary_row_session_id")]
+    pub session_id: Option<String>,
+    #[serde(default = "default_cost_summary_row_started_at")]
+    pub started_at: Option<String>,
+    #[serde(default = "default_cost_summary_row_calls")]
+    pub calls: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_calls_empty")]
+    pub calls_empty: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_loom_ms")]
+    pub loom_ms: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_provider_wait_ms")]
+    pub provider_wait_ms: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_first_evidence_ms")]
+    pub first_evidence_ms: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_top_ops")]
+    pub top_ops: Option<Vec<OpCount>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30258,11 +30325,15 @@ pub struct CostSummaryOutput {
     pub rows: Vec<CostSummaryRow>,
     pub total_ops: Integer,
     pub total_errors: Integer,
+    #[serde(default = "default_cost_summary_output_total_unpriced_ops")]
+    pub total_unpriced_ops: Integer,
     pub total_cost_usd: f64,
     #[serde(default = "default_cost_summary_output_cache_hits")]
     pub cache_hits: Integer,
     #[serde(default = "default_cost_summary_output_cache_saved_usd")]
     pub cache_saved_usd: f64,
+    #[serde(default = "default_cost_summary_output_group_by_values")]
+    pub group_by_values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30288,6 +30359,12 @@ pub enum CostSummaryInputGroupByItem {
     InstanceLabel,
     #[serde(rename = "build_commit")]
     BuildCommit,
+    #[serde(rename = "prompt_id")]
+    PromptId,
+    #[serde(rename = "run_id")]
+    RunId,
+    #[serde(rename = "session_id")]
+    SessionId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48365,6 +48442,8 @@ pub struct KnowledgeSourceSync {
     pub outside_bound: String,
     #[serde(default = "default_knowledge_source_sync_next_due_at")]
     pub next_due_at: String,
+    #[serde(default = "default_knowledge_source_sync_paused_until")]
+    pub paused_until: String,
     #[serde(default = "default_knowledge_source_sync_slack_changes_reflected_at")]
     pub slack_changes_reflected_at: String,
     #[serde(default = "default_knowledge_source_sync_slack_reply_edits_reflected_at")]
@@ -59085,6 +59164,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub sensitivity: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub shared: Option<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81633,8 +81718,9 @@ pub enum TuneProposalEffect {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChunkStats {
-    pub size: Integer,
-    pub stride: Integer,
+    pub content_class: String,
+    pub window_tokens: Integer,
+    pub stride_share: f64,
     pub chunks: Integer,
     pub min_chars: Integer,
     pub median_chars: Integer,
@@ -81643,8 +81729,6 @@ pub struct ChunkStats {
     pub sections: Integer,
     pub sections_cut: Integer,
     pub max_input_tokens: Integer,
-    #[serde(default = "default_chunk_stats_over_input_limit")]
-    pub over_input_limit: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81699,6 +81783,8 @@ pub struct ChunkingSample {
     pub embedder_model: String,
     #[serde(default = "default_chunking_sample_input_token_limit")]
     pub input_token_limit: Option<Integer>,
+    #[serde(default = "default_chunking_sample_classes")]
+    pub classes: std::collections::HashMap<String, Integer>,
     pub current: ChunkStats,
 }
 
@@ -103056,6 +103142,9 @@ fn default_ops_capabilities_output_extractors() -> Vec<ExtractorRoute> {
 fn default_ops_capabilities_output_hidden_text_unchecked() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -106296,20 +106385,29 @@ fn default_conflict_source_counts_plugin_captured() -> Integer {
 fn default_conflict_source_counts_caller_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_conflict_source_counts_agent_written() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_conflict_source_counts_unknown() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_conflict_backlog_pending_judgement() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflict_backlog_resolver_judged() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflict_backlog_cosine_only() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflicts_list_output_backlog() -> Option<ConflictBacklog> {
     serde_json::from_str("null").expect("schema default")
@@ -106552,6 +106650,12 @@ fn default_budget_status_output_pct_of_cap() -> Option<f64> {
 fn default_budget_status_output_namespaces_with_spend() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_budget_status_output_partial() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_budget_status_output_unpriced_ops() -> Option<Integer> {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_cost_record_turns_output_unpriced_models() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -106603,11 +106707,50 @@ fn default_cost_summary_row_response_tokens() -> Option<Integer> {
 fn default_cost_summary_row_response_tokens_basis() -> CostSummaryRowResponseTokensBasis {
     serde_json::from_str("\"estimated_bytes_by_class\"").expect("schema default")
 }
+fn default_cost_summary_row_unpriced_ops() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_cost_summary_row_prompt_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_run_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_session_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_started_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_calls() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_calls_empty() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_loom_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_provider_wait_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_first_evidence_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_top_ops() -> Option<Vec<OpCount>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_output_total_unpriced_ops() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_cost_summary_output_cache_hits() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_cost_summary_output_cache_saved_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_cost_summary_output_group_by_values() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_curator_opinions_request_output_asked() -> Vec<CuratorAsked> {
     serde_json::from_str("[]").expect("schema default")
@@ -109814,6 +109957,9 @@ fn default_knowledge_source_sync_outside_bound() -> String {
 fn default_knowledge_source_sync_next_due_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_paused_until() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_sync_slack_changes_reflected_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -109873,7 +110019,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -110172,7 +110318,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -115099,9 +115245,6 @@ fn default_tune_proposal_apply_also() -> Vec<TuneApply> {
 fn default_tune_proposal_reject() -> Option<TuneApply> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_chunk_stats_over_input_limit() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_tune_proposal_preview() -> Option<ChunkingPreview> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -115131,6 +115274,9 @@ fn default_chunking_sample_population() -> Option<Integer> {
 }
 fn default_chunking_sample_input_token_limit() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_chunking_sample_classes() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_namespace_tune_output_chunking() -> Option<ChunkingSample> {
     serde_json::from_str("null").expect("schema default")

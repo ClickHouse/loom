@@ -42,6 +42,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   scope_ceiling: "past the scope limit",
   not_configured: "not configured",
   sources_unread: "source states could not be read",
+  lexical_capped: "very common words ranked over a sample",
 };
 
 // A leg skipped for one of these reasons was narrowed away by the request.

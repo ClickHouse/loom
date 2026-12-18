@@ -672,19 +672,26 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 
 # The modules that still ask for a mirror's name alone, each because what it does is a
 # mirror's own work: its registry, its retirement queue, its private events and spend, the
-# erasure steps that pair a name with the mirrors the registry holds, and the helpers
-# themselves. Any other module that reads a name's form reads both forms.
+# erasure steps that pair a name with the mirrors the registry holds, the legal holds that
+# keep a mirror's copies through its namespace's, the model-call check that holds a
+# mirror's copies as restricted, and the helpers themselves. Any other module that reads
+# a name's form reads both forms.
 _MIRROR_ONLY = {
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # migration 097's check
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
     "server/erasure/app/saga_steps.py",
+    "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
+    "server/knowledge/app/legal_holds.py",
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    "server/knowledge/domain/legal_holds.py",
+    "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
+    "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/observability/events.py",  # `write_private_event`
 }
 

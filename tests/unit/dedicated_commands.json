@@ -1,0 +1,87 @@
+[
+  {
+    "cli": "sdk",
+    "words": ["docs", "cat"],
+    "ops": ["knowledge.get"],
+    "json": true,
+    "refusal_exit": 2,
+    "example": ["docs", "cat", "doc:census-a", "--namespace", "docs", "--json"],
+    "answers": "tests/unit/fixtures/parity/census/answers.json"
+  },
+  {
+    "cli": "sdk",
+    "words": ["docs", "search"],
+    "ops": ["knowledge.search"],
+    "json": true,
+    "refusal_exit": 2,
+    "example": ["docs", "search", "signing key rotation", "--namespace", "docs", "--json"],
+    "answers": "tests/unit/fixtures/parity/census/answers.json"
+  },
+  {
+    "cli": "sdk",
+    "words": ["parity", "run"],
+    "ops": ["/v1/whoami", "knowledge.get", "knowledge.search"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "parity",
+      "run",
+      "--recording",
+      "tests/unit/fixtures/parity/census/recording.jsonl",
+      "--map",
+      "tests/unit/fixtures/parity/census/idmap.csv",
+      "--out",
+      "{tmp}/parity",
+      "--json"
+    ],
+    "answers": "tests/unit/fixtures/parity/census/answers.json"
+  },
+  {
+    "cli": "sdk",
+    "words": ["sources", "retention"],
+    "ops": ["knowledge.source.set_retention", "knowledge.source.inspect"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "sources",
+      "retention",
+      "--namespace",
+      "legal",
+      "--name",
+      "board-calls",
+      "--retention-days",
+      "30",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.set_retention": {
+        "name": "board-calls",
+        "retention_days": 30,
+        "retention_scope": "discussions",
+        "changed": false
+      },
+      "knowledge.source.inspect": { "name": "board-calls", "kind": "recording" }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["worklist"],
+    "ops": ["namespace.worklist"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["worklist", "--namespace", "team", "--json"],
+    "answers": {
+      "namespace.worklist": {
+        "org": "acme",
+        "namespace": "team",
+        "computed_at": "2026-11-02T10:00:00Z",
+        "window_days": 30,
+        "kinds": [],
+        "items": [],
+        "served_recorded": true,
+        "served_covers": ""
+      }
+    }
+  }
+]

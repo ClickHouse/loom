@@ -33,6 +33,16 @@ CLIENT_CALL = (
     "not by a person"
 )
 NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
+AGENT_READ = (
+    "an agent's read inside its task; a person asks the same question through Ask AI or "
+    "the Library search"
+)
+WORKER_PROTOCOL = "a worker subject's protocol with the server"
+SERVER_PAGE = "a page the server renders, not a dashboard view"
+# Interim only: an op a later change gives a control. Its reason is
+# f"{NOT_YET_IN_DASHBOARD}: <the control that will call it>", and the change that adds the
+# call site deletes the entry.
+NOT_YET_IN_DASHBOARD = "not in the dashboard yet; a later change adds the control that calls it"
 
 
 def _named_once(*groups: dict[str, str]) -> dict[str, str]:
@@ -312,27 +322,27 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "it until the Assistant page's chat"
         ),
         "insights.query": (
-            "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
-            "page's chat"
+            f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
+            "until the Assistant page's chat"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
         "knowledge.source.worker.claim": (
-            "a worker subject's protocol with the server: no person opens a turn; the "
-            "Sources page shows each assigned source's sync state"
+            f"{WORKER_PROTOCOL}: no person opens a turn; the Sources page shows each "
+            "assigned source's sync state"
         ),
         "knowledge.source.worker.commit": (
-            "a worker subject's protocol with the server: no person ends a turn; the "
-            "Sources page shows each assigned source's sync state"
+            f"{WORKER_PROTOCOL}: no person ends a turn; the Sources page shows each "
+            "assigned source's sync state"
         ),
         "knowledge.source.worker.put": (
-            "a worker subject's protocol with the server: no person uploads a source's "
-            "document; the Documents page shows the copies as documents of the namespace"
+            f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
+            "shows the copies as documents of the namespace"
         ),
         "knowledge.source.worker.stored": (
-            "a worker subject's protocol with the server: it answers ids and hashes for "
-            "the worker to compare; the Documents page shows the copies as documents"
+            f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
+            "Documents page shows the copies as documents"
         ),
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"

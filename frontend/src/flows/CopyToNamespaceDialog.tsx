@@ -74,7 +74,7 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey, s
   };
 
   return (
-    <Modal open={open} onOpenChange={close} title="Copy to namespace" className="w-full max-w-[520px]">
+    <Modal open={open} onOpenChange={close} title="Copy live to namespace" className="w-full max-w-[520px]">
       <form
         onSubmit={(e) => {
           e.preventDefault();
