@@ -3371,8 +3371,11 @@ A proposal's review offers **Get an opinion** beside its decisions. It opens the
 dialog on that one proposal, over the review, which stays open. It is unavailable, with the
 reason, for a role that cannot file a request and for a sensitive proposal, which is not
 sent to a model. It and **Get opinions…** are also unavailable while a prerequisite of
-opinions does not hold, with that line; the tab reads the prerequisites (`setup` and
-`mode`) from the `curator.status` answer that carries the rows' opinions.
+opinions does not hold, with the line the dialog would show for it; the tab reads the
+prerequisites (`setup` and `mode`) from the `curator.status` answer that carries the rows'
+opinions. Until that read answers, both are offered and the dialog's plan says what does
+not hold; a read that fails keeps what the last answer said, and a prerequisite the answer
+could not read gates neither.
 
 Under the toolbar the tab says how the namespace's newest
 [request for opinions](memory/writing.md#a-models-opinion-on-a-proposal) stands, whoever

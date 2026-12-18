@@ -36,13 +36,16 @@ function unmetLine(gate: string, title: string, changedBy: string): string {
 
 /** Why the model cannot be asked for opinions now, from a `curator.status` answer: the
  *  first prerequisite of a pass or of its opinions that does not hold, in the server's
- *  order, with the mode met by assist alone, as a request would be refused; null when each
- *  holds or no answer was read. */
-export function opinionsGate(status: Pick<CuratorStatus, "setup" | "mode"> | null): string | null {
+ *  order, with the mode met by assist alone, as `first_unmet`
+ *  (server/memory/app/curator_gates.py) refuses a request; null when each holds or no
+ *  answer was read. A prerequisite the answer could not read (`degraded`) is passed over:
+ *  the dialog's plan says whether it holds. */
+export function opinionsGate(status: Pick<CuratorStatus, "setup" | "mode" | "degraded"> | null): string | null {
   const unmet = status?.setup?.find(
     (s) =>
       (s.needed_for === "pass" || s.needed_for === "opinions") &&
-      !(s.code === "mode" && status.mode !== undefined ? status.mode === "assist" : s.met),
+      !status.degraded?.includes(`curator.status: prerequisite_unread (${s.code})`) &&
+      !(s.code === "mode" ? status.mode === "assist" : s.met),
   );
   return unmet ? unmetLine(unmet.code, unmet.title, unmet.changed_by) : null;
 }

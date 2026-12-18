@@ -173,8 +173,9 @@ describe("The Get opinions dialog", () => {
   });
 
   it("reads from curator.status the first prerequisite of opinions that does not hold", () => {
-    // Fails when a prerequisite only a draft needs gates opinions, when a curator mode other
-    // than assist passes, or when an unread status gates anything.
+    // Fails when a prerequisite only a draft or a repeated question needs gates opinions,
+    // when a curator mode other than assist passes, when a prerequisite the answer could not
+    // read gates opinions, or when an unread status gates anything.
     const entry = (code: string, needed_for: string, met: boolean) => ({
       code,
       title: `${code} holds`,
@@ -183,21 +184,28 @@ describe("The Get opinions dialog", () => {
       changed_by: "namespace_admin",
     });
     expect(opinionsGate(null)).toBeNull();
-    expect(opinionsGate({ setup: undefined, mode: undefined })).toBeNull();
+    expect(opinionsGate({ setup: undefined, mode: "assist" })).toBeNull();
     const drafts = entry("shared_documents", "drafts", false);
-    expect(opinionsGate({ mode: "assist", setup: [entry("mode", "pass", true), drafts] })).toBeNull();
+    const asked = entry("capture_on", "repeated_questions", false);
+    expect(opinionsGate({ mode: "assist", setup: [entry("mode", "pass", true), drafts, asked] })).toBeNull();
     expect(
       opinionsGate({
         mode: "assist",
         setup: [entry("guide", "opinions", false), entry("provider", "opinions", false)],
       }),
     ).toBe("Opinions need this first: guide holds. A namespace admin can change this.");
-    // The mode met in another mode than assist does not hold for opinions.
-    expect(opinionsGate({ mode: "report", setup: [entry("mode", "pass", true)] })).toBe(
-      "Opinions are asked for in assist mode. A namespace admin can change the namespace's curator mode.",
-    );
-    // A server that answers no mode is read by the entry's own flag.
-    expect(opinionsGate({ setup: [entry("mode", "pass", true)] })).toBeNull();
+    // The mode met in another mode than assist does not hold for opinions, nor does off.
+    for (const mode of ["findings", "off"])
+      expect(opinionsGate({ mode, setup: [entry("mode", "pass", mode !== "off")] })).toBe(
+        "Opinions are asked for in assist mode. A namespace admin can change the namespace's curator mode.",
+      );
+    // A read that failed lists its prerequisite as not met and names it in `degraded`: the
+    // dialog's plan decides, and the next prerequisite that does not hold gates.
+    const unread = { mode: "assist", degraded: ["curator.status: prerequisite_unread (guide)"] };
+    expect(opinionsGate({ ...unread, setup: [entry("guide", "opinions", false)] })).toBeNull();
+    expect(
+      opinionsGate({ ...unread, setup: [entry("guide", "opinions", false), entry("model_on", "opinions", false)] }),
+    ).toBe("Opinions need this first: model_on holds. A namespace admin can change this.");
   });
 
   it("a namespace outside assist mode reads which mode opinions are asked for in", async () => {
