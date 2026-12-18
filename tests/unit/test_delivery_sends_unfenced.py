@@ -205,14 +205,9 @@ def _commits_a_content_row(stores: _Stores, opened: list[str], table: str) -> No
 
 
 def _keeps_its_fence(stores: _Stores) -> None:
-    """One fence, which took its stripes: `loom.leases` rows under Postgres, Keeper keys
-    under ClickHouse alone."""
+    """One fence, which took its stripes as Keeper keys."""
     assert len(stores.fences) == 1
-    if pg.enabled():
-        taken = [name for wave in stores.leases.waves for name in wave]
-        assert any(name.startswith("memory_refusal/") for name in taken)
-    else:
-        assert any("_migration_lock" in sql for sql in stores.keeper.sql)
+    assert any("_migration_lock" in sql for sql in stores.keeper.sql)
 
 
 async def test_the_publication_lanes_memory_rows_go_without_a_fence(
@@ -427,28 +422,18 @@ async def test_raw_content_commits_a_content_row_and_takes_no_fence(
     _commits_a_content_row(stores, opened, "loom.memory_chunks")
 
 
-def _queue_row() -> dict[str, Any]:
-    return {
-        **{c: "-" for c in ("agent", "user_id", "session_id")},
-        "org": "o",
-        "namespace": "ns",
-        "queue_id": "q",
-        "payload": json.dumps({"messages": [{"role": "user", "content": _VALUE}]}),
-        "last_error": "",
-    }
-
-
-async def test_under_postgres_a_send_neither_delivered_nor_content_raises_before_any_lock(
+async def test_under_postgres_a_send_that_would_take_a_stripe_raises_before_any_lock(
     stores: _Stores,
 ) -> None:
-    """The erasure's refusal step drains no fence under Postgres, so nothing may send under
-    one there: the extraction queue's ClickHouse send, which a job replaces under Postgres,
-    raises if it is reached."""
-    from server.memory.app import extraction_queue
-
-    with pytest.raises(RuntimeError, match="a delivery's or a content send"):
-        await extraction_queue._insert_rows(stores, [_queue_row()], skip_refused=False, create=True)
-    assert stores.events == [] and stores.inserted == {} and stores.unfenced()
+    """The erasure's refusal step drains no fence under Postgres, so no send may take a
+    stripe there: `fence_slots`, which every sender's stripes go through, raises, and so
+    does a publication that is neither a delivery's nor a content send."""
+    with pytest.raises(RuntimeError, match="no send takes a refusal fence"):
+        refusals.fence_slots([_head(stores)])
+    with pytest.raises(RuntimeError, match="no send takes a refusal fence"):
+        async with refusals.publication(stores, [_head(stores)]):
+            pytest.fail("a fenced send ran under Postgres")
+    assert stores.events == [] and stores.unfenced()
 
 
 async def test_under_clickhouse_alone_an_extraction_payload_keeps_its_fence(
@@ -456,8 +441,16 @@ async def test_under_clickhouse_alone_an_extraction_payload_keeps_its_fence(
 ) -> None:
     from server.memory.app import extraction_queue
 
+    raw = {
+        **{c: "-" for c in ("agent", "user_id", "session_id")},
+        "org": "o",
+        "namespace": "ns",
+        "queue_id": "q",
+        "payload": json.dumps({"messages": [{"role": "user", "content": _VALUE}]}),
+        "last_error": "",
+    }
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    await extraction_queue._insert_rows(stores, [_queue_row()], skip_refused=False, create=True)
+    await extraction_queue._insert_rows(stores, [raw], skip_refused=False, create=True)
     assert stores.inserted[extraction_queue.TABLE]
     _keeps_its_fence(stores)
 

@@ -171,10 +171,6 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
     if scope:
         with pytest.raises(ValidationError, match="refused"):
             await refusals.check_postgres(conn, rows)
-        with pytest.raises(ValidationError, match="refused"):
-            with pg_lease.leased(time.monotonic() + 30):
-                async with refusals.publication(CH(None), rows, delivered=True):
-                    pytest.fail("Uncommitted content bypassed its refusal")
         raw = {**rows[0], "content": "retired copper lark"}
         # A user correction holds the refused text in its claim alone.
         event = {**rows[0], "claim": "retired copper lark"}

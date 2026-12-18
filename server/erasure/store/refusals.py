@@ -185,7 +185,7 @@ _DELIVERED = (
 async def _drain(org: str, kind: str, value: str) -> None:
     """With ClickHouse alone, wait out the sends admitted under the scope's fences; the
     ledger already blocks new intake, and a capture can outlast a send lease. Under Postgres
-    no send takes these fences (`refusals.publication`), so no capture drains."""
+    no send takes these fences (`refusals.fence_slots` raises), so no capture drains."""
     policy = current_policy()
     fence = policy.fence(org, kind, value)
     async with lease_writes.fenced_many(
@@ -453,9 +453,9 @@ async def _by_namespace(
 
 
 async def capture_user(org: str, user_id: str) -> int:
-    """Refusals from the user's rows, once the sends admitted under the scope's fences
-    have ended; under Postgres, not from the tables a memory delivery or a content send
-    writes (`_DELIVERED`)."""
+    """Refusals from the user's rows: with ClickHouse alone once the sends admitted under
+    the scope's fences have ended (`_drain`); under Postgres with no drain, and not from
+    the tables a memory delivery or a content send writes (`_DELIVERED`)."""
     return await _capture(org, "user_id", user_id)
 
 
