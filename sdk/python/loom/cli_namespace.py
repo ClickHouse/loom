@@ -603,23 +603,29 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     if args.all:
         org, rows, answers = asyncio.run(_every(args, base_url))
         print(_json(rows) if args.json else render_all(org, rows))
-        sys.stdout.flush()
         cli_output.print_notes(*answers)
         return 0
     org, answer, claims = asyncio.run(_mine(args, base_url))
     rows = _served_rows(answer)
     # `--json` prints the rows alone, so the answer's notes are printed with it too.
     _say(_json(rows) if args.json else render(org, rows, session), answer)
-    if claims is not None and "*" in claims.namespaces:
+    # A flat `*` claim reaches every namespace of the org (`context.flat_star_claim`): a
+    # scoped token's role map, or a delegated token's creator's grants, list_mine lists.
+    if claims is not None and "*" in claims.namespaces and not (claims.ns_roles or claims.creator):
         print(_star_note(claims, org, session), file=sys.stderr)
     return 0
 
 
 def _star_note(claims: TokenClaims, org: str, session: Sequence[str]) -> str:
-    """What a list leaves out for a token that names `*`, and the step it can run: `--all`
-    where `namespace.list` admits it (a platform admin, or an org admin of a token of one
-    org), else reading one namespace by name."""
+    """What a list leaves out for a token with a flat `*` claim, and the step it can run:
+    `--all` where `namespace.list` admits it (a platform admin that wields the role, or an
+    org admin of a token of one org), else reading one namespace by name."""
     role = role_on(claims)
+    if role == "platform_admin" and (
+        claims.parents or (claims.session_id and not claims.first_party)
+    ):
+        # Held, not wielded: the server counts it as a sign-in's writer (`wielded_roles`).
+        role = "writer"
     lists = role_satisfies(role, "platform_admin") or (
         role_satisfies(role, "org_admin") and claims.org not in (None, "", "*")
     )

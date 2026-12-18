@@ -545,8 +545,24 @@ def _token(**claims: Any) -> str:
             {"org": "acme", "namespaces": ["*"], "roles": ["org_admin"]},
             "`loom namespace list --all --org acme` lists every namespace of the org.",
         ),
+        (
+            {"org": "*", "namespaces": ["*"], "roles": ["platform_admin"]},
+            "`loom namespace list --all --org acme` lists every namespace of the org.",
+        ),
+        (
+            # A third-party client's session: the server counts the role as writer.
+            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"], "sid": "s1"},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
     ],
-    ids=["star-admin", "star-org-org-admin", "tenant-org-admin"],
+    ids=[
+        "star-admin",
+        "star-org-org-admin",
+        "tenant-org-admin",
+        "platform-admin",
+        "platform-admin-held-in-a-session",
+    ],
 )
 def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run(
     monkeypatch: pytest.MonkeyPatch,
@@ -567,6 +583,30 @@ def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run
         assert code == 0 and err == f"{head}{said}\n"
         assert not any("Your token" in line for line in out)
     monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"]))
+    assert _list(capsys)[2] == ""
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"creator": "ada@acme.test"},
+        {"ns_roles": {"*": "writer", "personal-ada": "admin"}},
+    ],
+    ids=["delegated", "scoped"],
+)
+def test_a_delegated_or_scoped_star_token_is_told_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    claims: dict[str, Any],
+) -> None:
+    """Fails when the `*` note is printed for a token whose `*` the gate does not take as
+    the whole org: a delegated token (the one `loom token create` and Settings → Tokens
+    mint) reaches only where its creator holds a grant, and a scoped token only its role
+    map, which list_mine already lists."""
+    _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
+    star = {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"]}
+    monkeypatch.setenv("LOOM_API_KEY", _token(**star, **claims))
     assert _list(capsys)[2] == ""
 
 
