@@ -9494,8 +9494,9 @@ before.
      user or session axis open (`get_by_key`, `get_many_by_keys`, the history's
      `past_time.holders_at` for a read at a time field, and under the Postgres authority
      `pg_memory.head_by_key` and `heads_for_identity`) take a live served row (`active` or
-     `conflicted`) before a retired, proposed, duplicate or deleted one, and the newest
-     version within each, where N-1 takes the newest version whatever its status. While
+     `conflicted`, and at a time field not past its expiry) before a retired, proposed,
+     duplicate, expired or deleted one, and the newest version within each, where N-1
+     takes the newest version whatever its status. While
      both builds serve, a key whose newest row is another identity's retired one is
      answered by N with the live row and by N-1 with the retired one: `memory.get` and
      `memory.bulk_get` with no agent or `*`, with or without a time field, and the writes

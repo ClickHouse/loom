@@ -503,7 +503,7 @@ async def test_a_row_replaced_between_the_two_reads_answers_what_it_holds_now(
         ({"deleted": True}, ("changed", "proposed", _id(2))),
     ],
 )
-async def test_a_replaced_row_of_a_shared_key_is_answered_in_the_one_newest_row_read(
+async def test_a_replaced_row_of_a_shared_key_answers_the_row_that_still_waits(
     bench: _Bench,
     monkeypatch: pytest.MonkeyPatch,
     newer: dict[str, Any],
@@ -610,6 +610,26 @@ async def test_a_proposal_rewritten_before_its_whole_read_answers_changed(
         "proposed",
         _id(1),
     )
+
+
+@needs_clickhouse
+async def test_a_replaced_key_answers_as_the_same_decision_sent_afterwards(bench: _Bench) -> None:
+    """Two rows still wait at `twin` after the picked one was replaced, and neither is a
+    capture the deciding writer wrote. Fails when a decision limited to that writer's
+    captures answers anything but `not_writer`, or another decision names one of the two
+    rows that wait."""
+    await bench.seed(
+        _row(1, "twin", "one text", user="u1"), _row(2, "twin", "other text", user="u2")
+    )
+    for writer, code in (("human:writer", triage.NOT_WRITER), ("", triage.CHANGED)):
+        out = await p._not_pending(
+            "o", "n", ["twin"], want="proposed", ch=bench.ch, replaced=["twin"], writer=writer
+        )
+        assert (out["twin"].code, out["twin"].status, out["twin"].memory_id) == (
+            code,
+            "proposed",
+            "",
+        )
 
 
 @needs_clickhouse

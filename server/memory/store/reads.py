@@ -66,12 +66,13 @@ from server.memory.store.sql import (
 )
 from server.observability import degradations
 
+# A row a read serves: undeleted, and `active` or `conflicted`.
+SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
+
 # The order a read under the wildcard agent picks a key's row by (`get_by_key`,
 # `get_many_by_keys`; Postgres: `pg_memory.WILDCARD_KEY_ORDER`): a served row before
 # any other, then the newest.
-WILDCARD_KEY_ORDER = (
-    f"(tombstoned_at IS NULL AND {served_status_sql()}) DESC, version DESC, created_at DESC"
-)
+WILDCARD_KEY_ORDER = f"({SERVED_ROWS}) DESC, version DESC, created_at DESC"
 
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
@@ -135,10 +136,8 @@ async def get_by_key(
 
     Under the wildcard agent several agents may hold the key: a live served row
     (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
-    one, the newest first within each, so every op that names a key and no agent
-    (memory.get, delete, unpin, touch, lock, copy_to, promote, outcome, link, and
-    skill.check's `from_memories`) acts on the row a read serves, not on a namesake a
-    resolve retired after it.
+    one, the newest first within each, so an op that names a key and no agent acts on
+    the row a read serves, not on a namesake a resolve retired after it.
 
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
@@ -2416,19 +2415,16 @@ async def usage_totals_by_id(
 # (`served_status_sql`, as the search legs read it: not a duplicate, superseded,
 # proposed or rejected row). Expiry and validity follow `memory.list` and `memory.get`:
 # a row past `expires_at` or `valid_to` is served until the sweep, so it counts.
-_SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
-
-
 async def live_tally(
     org: str, namespace: str, *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """The namespace's memory rows inside `scope` (`_SERVED_ROWS`), and the newest write
+    """The namespace's memory rows inside `scope` (`SERVED_ROWS`), and the newest write
     among them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_SERVED_ROWS}"
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS}"
         + scope_and(scope, params),
         params,
     )
@@ -2473,7 +2469,7 @@ async def identity_tally(
     rows = await ch.query_all(
         f"SELECT {column} AS name, count() AS n, count() OVER () AS total "
         "FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_SERVED_ROWS} "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS} "
         f"AND {_NAMED[column]}{scope_and(scope, params)} "
         f"GROUP BY {column} ORDER BY n DESC, name LIMIT {{lim:UInt32}}",
         params,

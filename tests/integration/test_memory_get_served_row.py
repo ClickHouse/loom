@@ -11,6 +11,7 @@ tombstones that row, the one the get served.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from datetime import UTC, datetime
@@ -129,5 +130,43 @@ async def test_a_get_under_no_agent_serves_the_live_row_over_a_newer_retired_one
         assert deleted["tombstoned"] is True, deleted
         gone = await _post(a, "memory.get_by_id", {"org": ORG, "memory_id": live["memory_id"]})
         left = await _post(a, "memory.get", {**scope, "memory_key": "style"})
+        # Read at the record time, the deleted row does not hide the retired one either.
+        after = datetime.now(UTC).isoformat()
+        left_at = await _post(
+            a, "memory.get", {**scope, "memory_key": "style", "known_as_of": after}
+        )
     assert gone["found"] is False, gone
     assert left == retired
+    assert (left_at["agent"], left_at["value"]) == ("agent-2", retired["value"]), left_at
+
+
+@pytest.mark.asyncio
+async def test_an_expired_row_does_not_hide_another_agents_live_one_at_a_time_field(
+    control_plane_url, mint_test_token
+) -> None:
+    """agent-2's row of `zone` is newer than agent-1's and past its expiry. Fails when a
+    read of the key at the record time answers agent-2's expired row, which a read with no
+    time field does not serve, instead of agent-1's live one."""
+    from loom import Agent
+
+    ns = f"getserved-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    scope = {"org": ORG, "namespace": ns, "memory_key": "zone"}
+    async with Agent(
+        org=ORG, namespace=ns, agent="agent-1", base_url=control_plane_url, api_key=tok
+    ) as a:
+        await a.namespaces.register(owner_email="itest@loom")
+        live = await _post(
+            a, "memory.set", {**scope, "agent": "agent-1", "value": "The primary zone is west"}
+        )
+        expiring = await _post(
+            a,
+            "memory.set",
+            {**scope, "agent": "agent-2", "value": "The primary zone is east", "ttl_seconds": 1},
+        )
+        assert int(expiring["version"]) > int(live["version"])
+        await asyncio.sleep(2.5)
+        served = await _post(a, "memory.get", scope)
+        at = await _post(a, "memory.get", {**scope, "known_as_of": datetime.now(UTC).isoformat()})
+    assert (served["agent"], served["memory_id"]) == ("agent-1", live["memory_id"]), served
+    assert (at["agent"], at["value"]) == ("agent-1", "The primary zone is west"), at
