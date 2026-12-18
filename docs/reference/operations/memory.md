@@ -2083,7 +2083,7 @@ Resolve a memory's origin for user-facing provenance.
 | --- | --- | --- |
 | `found` | `bool` | False when no live row has the key under the caller's identity; the rest is then empty. |
 | `source_trace` | `str` | The row's raw `source_trace` as written; empty for a memory added manually. |
-| `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
+| `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| memory \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
 | `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
 | `source_label` | `str` | human-readable origin |
@@ -2096,6 +2096,9 @@ Resolve a memory's origin for user-facing provenance.
 | `written_at` | `str` | The live version's `created_at`, as a string. |
 | `source_resource_id` | `str` | Caller-supplied pointer to the primary cited source (file/doc/URL). |
 | `links` | `list[MemoryProvenanceLink]` | Authored "derived_from"/etc. edges (memory.link) touching this memory. |
+| `copied_from_namespace` | `str` | The namespace a copy wrote this key from (`memory.copy_to`, `memory.cross_promote`, a copy rule's run). |
+| `copied_from_memory_id` | `str` | The id of the memory the copy was made from; "" whenever `copied_from_namespace` is. |
+| `copied_from_key` | `str` | That memory's key while it is live there; "" otherwise. |
 
 ## `memory.recall`
 

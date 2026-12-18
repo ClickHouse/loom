@@ -197,6 +197,10 @@ async function installSkills(
       published_revision: held.revision,
     });
   });
+  // The namespace requires independent review: an author publishes no revision of their own.
+  await page.route("**/v1/namespace.get", (route) =>
+    json(route, { found: true, namespace: NAMESPACE, review_policy: "independent" }),
+  );
   await page.route("**/v1/skill.delete", (route) => {
     server.deletes.push(body(route));
     const deleted = server.held ? 1 : 0;
@@ -319,12 +323,20 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   await editor.getByRole("button", { name: "Send for review" }).click();
   await expect(editor).toBeHidden();
 
-  // On the draft's page the author's Publish is unavailable, with the reason, and a press
-  // of it sends nothing.
+  // On the draft's page the author's Publish is unavailable, with the reason and the rule
+  // that gives it, and a press of it sends nothing.
   await openSkill(author);
   const own = decision(author).getByRole("button", { name: "Publish", exact: true });
   await expect(own).toHaveAttribute("aria-disabled", "true");
-  await expect(own).toHaveAccessibleDescription("You wrote this revision. Another administrator publishes it.");
+  await expect(own).toHaveAccessibleDescription(
+    `You wrote this revision, and ${NAMESPACE} requires independent review: another administrator publishes it.`,
+  );
+  await expect(
+    decision(author).getByText(
+      `${NAMESPACE} requires independent review: an administrator who saved no part of a revision publishes it. Independent review is in the namespace's settings.`,
+    ),
+  ).toBeVisible();
+  await expect(decision(author).getByRole("button", { name: "Settings…" })).toBeVisible();
   await own.click({ force: true });
   expect(server.decisions).toEqual([]);
 

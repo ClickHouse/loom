@@ -56,7 +56,7 @@ ops = {}
 for op in ALL_OPERATIONS:
     ops[op.name] = {
         "path": "/v1/" + op.name,
-        "mcp_tool": "loom_" + op.name.replace(".", "_"),
+        "mcp_tool": getattr(op, "mcp_tool_name", "") or "loom_" + op.name.replace(".", "_"),
         "mcp_tier": tier(op.name),
         "required_role": op.required_role.name,
         "budget_p99_ms": int(op.budget_p99_ms),
@@ -114,9 +114,13 @@ def snapshot_at(rev: str, *, repo: Path, python: str | None = None) -> dict[str,
     return snap
 
 
+_COMPARED_ATTRS = ("required_role", "budget_p99_ms", "mcp_tier", "mcp_tool", "idempotent", "audit")
+
+
 def diff_snapshots(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Per-op changes a client can see: ops added/removed; request and
-    response fields added/removed; role, budget, tier, idempotency changes."""
+    response fields added/removed; role, budget, tier, tool name, idempotency
+    and audit changes."""
     ops_a, ops_b = a.get("ops", {}), b.get("ops", {})
     out: dict[str, Any] = {
         "from": a.get("build_commit", ""),
@@ -134,7 +138,7 @@ def diff_snapshots(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
                 ch[f"{side}_added"] = sorted(fb - fa)
             if fa - fb:
                 ch[f"{side}_removed"] = sorted(fa - fb)
-        for attr in ("required_role", "budget_p99_ms", "mcp_tier", "idempotent", "audit"):
+        for attr in _COMPARED_ATTRS:
             va, vb = oa.get(attr), ob.get(attr)
             if va != vb and va is not None and vb is not None:
                 ch[attr] = {"from": va, "to": vb}
@@ -196,7 +200,7 @@ def render_markdown(d: dict[str, Any], a: dict[str, Any], b: dict[str, Any]) -> 
                 parts.append("response +" + _names(ch["response_fields_added"]))
             if ch.get("response_fields_removed"):
                 parts.append("response −" + _names(ch["response_fields_removed"]))
-            for attr in ("required_role", "budget_p99_ms", "mcp_tier", "idempotent", "audit"):
+            for attr in _COMPARED_ATTRS:
                 if attr in ch:
                     parts.append(f"{attr} {ch[attr]['from']} → {ch[attr]['to']}")
             lines.append(f"- `{name}`: " + "; ".join(parts))

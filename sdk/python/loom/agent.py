@@ -144,7 +144,7 @@ class Agent:
             )
         self.auto_run: bool = bool(auto_run)
 
-        base_url, api_key, auth, _ = resolve_credential(base_url, api_key, profile)
+        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile)
 
         self.transport: Transport = Transport(
             base_url=base_url,
@@ -157,6 +157,7 @@ class Agent:
             auth=auth,
             session_protection=session_protection,
             declare_session_protection=declare_session_protection,
+            key_source=source,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer

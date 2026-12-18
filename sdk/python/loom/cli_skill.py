@@ -97,6 +97,7 @@ import httpx
 from loom import _checkout, cli_output
 from loom.cli_declaration import agent_options
 from loom.cli_output import print_notes
+from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
 from loom.skills import FolderError, FolderFiles, read_folder
 
@@ -435,7 +436,7 @@ def _caller_flags(p: Any) -> None:
     p.add_argument("--json", action="store_true", help="print the answer as JSON")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
@@ -795,8 +796,10 @@ _NO_PUBLISHER = {
     ),
     "no_other_admin": (
         "No other administrator of {namespace} holds a grant, so this draft may have "
-        "nobody to publish it. Grant the admin role to a second person; an administrator "
-        "whose token carries the role can publish it now."
+        "nobody to publish it. Grant the admin role to a second person; until then, an "
+        "org administrator, or a person whose token carries the admin role, can publish "
+        "it if they saved no part of it or the namespace does not require independent "
+        "review."
     ),
 }
 

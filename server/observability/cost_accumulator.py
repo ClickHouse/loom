@@ -266,6 +266,35 @@ def cache_read_price_per_1k(model: str, *, input_tokens: int = 0) -> float:
     return in_price * mult
 
 
+@dataclass(frozen=True, slots=True)
+class TokenRates:
+    """USD per 1k tokens of each share of one request, at the long-context tier its whole
+    input reaches."""
+
+    fresh: float
+    cache_read: float
+    cache_write_5m: float
+    cache_write_1h: float
+    output: float
+
+
+def token_rates_per_1k(model: str, *, input_tokens: int) -> TokenRates:
+    """The rate of each share of one request on `model`. `input_tokens` is the request's
+    whole input, cached tokens included: it picks the tier. A caller that prices a part
+    of a request (one region of its prompt) reads the rates here, so the parts sum to
+    what `turn_cost_usd` books for the whole request. Zeros for a model the table lacks,
+    and unlike `turn_cost_usd` nothing logs it: check `is_priced_for` first."""
+    model = _price_key(model)
+    in_price, out_price = _llm_rates(model, max(0, input_tokens))
+    return TokenRates(
+        fresh=in_price,
+        cache_read=cache_read_price_per_1k(model, input_tokens=input_tokens),
+        cache_write_5m=in_price * CACHE_WRITE_5M_MULT,
+        cache_write_1h=in_price * CACHE_WRITE_1H_MULT,
+        output=out_price,
+    )
+
+
 def turn_cost_usd(
     model: str,
     *,
@@ -282,23 +311,23 @@ def turn_cost_usd(
     unlisted model — callers check `is_priced` and record that separately."""
     model = _price_key(model)
     _note_unpriced(model)
-    total_input = sum(
+    fresh, read, write_5m, write_1h, output = (
         max(0, value)
         for value in (
             input_tokens,
             cache_read_tokens,
             cache_creation_5m_tokens,
             cache_creation_1h_tokens,
+            output_tokens,
         )
     )
-    in_price, out_price = _llm_rates(model, total_input)
-    read_price = cache_read_price_per_1k(model, input_tokens=total_input)
+    rates = token_rates_per_1k(model, input_tokens=fresh + read + write_5m + write_1h)
     return (
-        max(0, input_tokens) / 1000.0 * in_price
-        + max(0, cache_read_tokens) / 1000.0 * read_price
-        + max(0, cache_creation_5m_tokens) / 1000.0 * in_price * CACHE_WRITE_5M_MULT
-        + max(0, cache_creation_1h_tokens) / 1000.0 * in_price * CACHE_WRITE_1H_MULT
-        + max(0, output_tokens) / 1000.0 * out_price
+        fresh / 1000.0 * rates.fresh
+        + read / 1000.0 * rates.cache_read
+        + write_5m / 1000.0 * rates.cache_write_5m
+        + write_1h / 1000.0 * rates.cache_write_1h
+        + output / 1000.0 * rates.output
     )
 
 

@@ -39,13 +39,20 @@ def bearer_token(authorization: str | None) -> str | None:
     return token
 
 
+# What a request with no token is told: the header to send and where a token comes from.
+MISSING_BEARER = (
+    "missing bearer token: send `Authorization: Bearer <token>`; `loom login` signs a "
+    "terminal in, and the dashboard's Settings → Tokens makes a token"
+)
+
+
 def missing_bearer(*, surface: str = "other") -> HTTPException:
     """The 401 for a request that carries no bearer where one is required,
     counted in `loom.auth.refusals` as `missing`."""
     record_auth_refusal(None, transport="http", surface=surface)
     return HTTPException(
         status_code=401,
-        detail={"code": "AUTH_INVALID", "message": "missing bearer token"},
+        detail={"code": "AUTH_INVALID", "message": MISSING_BEARER},
     )
 
 

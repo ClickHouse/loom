@@ -154,7 +154,7 @@ describe("Library delete Undo", () => {
     await userEvent.click(await deleteRow());
     expect(
       await screen.findByText(
-        "Refund escalation was not restored: it was moved to archive; restore it from archive's Recently deleted, or move it back",
+        "Refund escalation was not restored: it was moved to archive; move it back from there, or, if it was deleted there, restore it from archive's Recently deleted",
       ),
     ).toBeInTheDocument();
   });

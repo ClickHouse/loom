@@ -16,7 +16,7 @@ because it reads no stored session: it signs in at `--server`, else `LOOM_BASE_U
 else localhost, and replaces the session its profile holds. A printed `loom login` of a
 run given no `--server` names the server of the stored session that run asked: the
 session of its `--profile`, or the default profile's for a run given neither option
-and no `LOOM_BASE_URL` (`login_words`).
+and no `LOOM_BASE_URL`, else the client config file's `url` it called (`login_words`).
 
 A word of a printed command has its characters that are not printable escaped, as the
 text of an answer has. The words a command prints back as its run was given them are
@@ -48,7 +48,7 @@ import httpx
 from loom._address import server_shown
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import _escaped, refused_lines
-from loom.credentials import held_elsewhere, signed_in_server
+from loom.credentials import config_value, held_elsewhere, signed_in_server
 from loom.errors import LoomError
 from loom.session_protection import SessionProtectionUnavailable
 
@@ -98,11 +98,16 @@ def login_words(args: argparse.Namespace) -> list[str]:
     session, the server is that one: the session of its `--profile`, or, for a run given
     neither option and with `LOOM_BASE_URL` unset, the default profile's. The profile
     is named only when the run named it, and no server when the profile holds no
-    session or the run read its server from `LOOM_BASE_URL`, as `loom login` does."""
+    session or the run read its server from `LOOM_BASE_URL`, as `loom login` does. A run
+    given neither option whose default profile holds no session called the client config
+    file's `url` (`call_server`), which `loom login` does not read: that url is named."""
     profile = getattr(args, "profile", None)
     asked_a_session = profile or not os.environ.get("LOOM_BASE_URL")
     if asked_a_session and not getattr(args, "server", None):
-        if stored := signed_in_server(str(profile) if profile else None):
+        stored = signed_in_server(str(profile) if profile else None)
+        if not stored and not profile:
+            stored = config_value("url").rstrip("/")
+        if stored:
             return [*option("--server", server_shown(stored)), *server_words(args)]
     return server_words(args)
 

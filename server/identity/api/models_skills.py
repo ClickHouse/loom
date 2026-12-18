@@ -460,10 +460,11 @@ class SkillGetOutput(BaseModel):
     # `no_other_admin` (you may not publish it, and no admin grant on the namespace other
     # than a service account's names someone else who may: other than `contributors`
     # where the namespace's review rule is on, other than you where it is off). Read
-    # from your role, the review rule and the grants: an org administrator, or a token
-    # that carries the admin role, can still publish. Empty when someone may publish it,
-    # when the rule could not be read and for a revision that is no draft; a later
-    # build may answer a code not named here.
+    # from your role, the review rule and the grants: an org administrator, or a person
+    # whose token carries the admin role, can still publish it if they saved no part of
+    # it or the rule is off. Empty when someone may publish it, when the rule could not
+    # be read and for a revision that is no draft; a later build may answer a code not
+    # named here.
     no_publisher: str = ""
     # True when you may publish the answered draft yourself, also if you contributed to
     # it: you administer the namespace as a person and its review rule is `off`, so you
@@ -588,9 +589,10 @@ class SkillSaveOutput(BaseModel):
     # than a service account's names someone else who may: other than the draft's
     # contributors where the namespace's review rule is on, other than you where it is
     # off). Read from your role, the review rule and the grants: an org administrator,
-    # or a token that carries the admin role, can still publish. Empty when someone may
-    # publish it, when the rule could not be read and when nothing was stored; a later
-    # build may answer a code not named here.
+    # or a person whose token carries the admin role, can still publish it if they saved
+    # no part of it or the rule is off. Empty when someone may publish it, when the rule
+    # could not be read and when nothing was stored; a later build may answer a code not
+    # named here.
     no_publisher: str = ""
     # True when you may publish the draft this call stored yourself: you administer the
     # namespace as a person and its review rule is `off`, or you are the one user of a

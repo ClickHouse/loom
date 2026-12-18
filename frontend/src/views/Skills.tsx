@@ -1196,7 +1196,7 @@ function SkillPage({ address }: { address: string }) {
                 setRefused(e);
                 readAgain();
               }}
-              onMembersClosed={() => {
+              onDialogClosed={() => {
                 setToDecision(true);
                 readAgain();
               }}

@@ -69117,6 +69117,12 @@ pub struct MemoryProvenanceOutput {
     pub source_resource_id: String,
     #[serde(default = "default_memory_provenance_output_links")]
     pub links: Vec<MemoryProvenanceLink>,
+    #[serde(default = "default_memory_provenance_output_copied_from_namespace")]
+    pub copied_from_namespace: String,
+    #[serde(default = "default_memory_provenance_output_copied_from_memory_id")]
+    pub copied_from_memory_id: String,
+    #[serde(default = "default_memory_provenance_output_copied_from_key")]
+    pub copied_from_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78752,9 +78758,9 @@ pub struct NamespaceRegisterInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub tags: Option<Vec<String>>,
+    pub tags: Option<Option<Vec<String>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -79037,7 +79043,11 @@ impl NamespaceRegisterInput {
         self
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self.tags = Some(Some(tags.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn tags_null(mut self) -> Self {
+        self.tags = Some(None);
         self
     }
     pub fn traffic_class(mut self, traffic_class: NamespaceRegisterInputTrafficClass) -> Self {
@@ -112880,6 +112890,15 @@ fn default_memory_provenance_link_run_id() -> String {
 }
 fn default_memory_provenance_output_links() -> Vec<MemoryProvenanceLink> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_recall_turn_role() -> String {
     serde_json::from_str("\"\"").expect("schema default")

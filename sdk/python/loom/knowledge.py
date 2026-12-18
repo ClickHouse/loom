@@ -345,19 +345,20 @@ class KnowledgeClient:
         whole: an upsert that omits the description, the link or the date stores a
         document with none.
 
-        `derived_from` names the documents this text was built from, each
-        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's): the
-        page is marked when one of them changes or is deleted. Omitted keeps the stored
-        list; `[]` ends every link. Sent with the text the document already holds, it
-        still applies: naming a source's live revision clears its mark. Without
-        `expected_revision`, such a rebuild that another write overtook fails with 409;
-        send it again.
+        `derived_from` names up to `knowledge_derived_from_max` documents (50 by
+        default) this text was built from, each `{"source_uri", "revision"}` (and
+        `"namespace"` for another namespace's): the page is marked when one of them
+        changes or is deleted. Omitted keeps the stored list; `[]` ends every link. Sent
+        with the text the document already holds, it still applies: naming a source's
+        live revision clears its mark. Without `expected_revision`, such a rebuild that
+        another write overtook fails with 409; send it again.
 
-        `replaces` names up to 10 documents this one replaces: a source_uri in this
-        namespace, or `knowledge:<namespace>/<source_uri>` in another you can write.
-        Their open marks close, and search and `get` point their readers here. Omitted
-        keeps the stored list; `[]` ends every link it declared. To rename a document,
-        write it at the new address with `replaces=[old]`, then delete the old one.
+        `replaces` names up to `knowledge_replaces_max` documents (10 by default) this
+        one replaces: a source_uri in this namespace, or
+        `knowledge:<namespace>/<source_uri>` in another you can write. Their open marks
+        close, and search and `get` point their readers here. Omitted keeps the stored
+        list; `[]` ends every link it declared. To rename a document, write it at the
+        new address with `replaces=[old]`, then delete the old one.
 
         `decisions` names up to 20 decisions this document rests on
         (`decision:<16 hex>` in this namespace, `<namespace>/decision:<16 hex>` or

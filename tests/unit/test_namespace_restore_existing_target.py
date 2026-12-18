@@ -399,6 +399,27 @@ async def test_the_auto_registered_owner_completes_a_registration_but_cannot_res
 
 
 @pytest.mark.asyncio
+async def test_the_auto_registered_owner_edits_the_registration_again_after_completing_it(
+    wire,
+) -> None:
+    # A completion that sends no tags keeps the `auto-registered` marker, so the owner
+    # changes the row again while nobody else holds a live grant, still granted nothing.
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+
+    install, _grants = wire
+    row = _deleted_row(active=True, owner_email="alice@x", tags=[AUTO_REGISTER_TAG])
+    ch = install(row, "alice@x", Role.VIEWER)
+    for policy in ("approval", "open"):
+        await h.handle_namespace_register(
+            NamespaceRegisterInput(org=ORG, namespace=NS, owner_email="alice@x", join_policy=policy)
+        )
+        written = ch.rows_for("loom.namespaces")[-1]
+        assert written["join_policy"] == policy and written["tags"] == [AUTO_REGISTER_TAG]
+        ch.namespace_row = written
+    assert ch.rows_for("loom.namespace_grants") == []
+
+
+@pytest.mark.asyncio
 async def test_the_auto_registered_owner_cannot_complete_a_name_another_holds(
     wire,
 ) -> None:
