@@ -479,9 +479,52 @@ test("buildList: the header says how many are shown", () => {
   );
   const hidden = buildList(page([]), NS, answer(items, { hidden: 3 })).out;
   assert.equal(hidden.hidden, "3 more suggestions name memories you cannot read.");
+});
+
+test("buildList: a list with only suggestions it cannot show says why, not just empty", () => {
+  // The Stop offer counts these too: the list names them rather than "nothing waits".
+  const unreadable = buildList(page([]), NS, answer([], { total: 1, hidden: 1, paused_reason: "off" })).out;
   assert.equal(
-    buildList(page([]), NS, answer([], { hidden: 1 })).out.empty,
-    "No Loom memories are waiting for review.",
+    unreadable.empty,
+    "No Loom memories are waiting for review. 1 suggestion names a memory you cannot read. " + PAUSED_LINES.off,
+  );
+  assert.deepEqual([unreadable.header, unreadable.hidden, unreadable.paused], ["", "", ""], "said once, in empty");
+  assert.equal(buildList(page([]), NS, answer([])).out.empty, "No Loom memories are waiting for review.");
+});
+
+test("buildList: a held memory's suggestion is listed only under its shown row", () => {
+  // 11 held memories: the 11th is not shown, so its suggestion is not listed,
+  // and an accept is never sent for a memory still held (row_held).
+  const proposals = Array.from({ length: 11 }, (_, i) => proposal(i + 1));
+  const items = [
+    suggestion(1, { memory_key: "k/11", held: true }),
+    suggestion(2, { memory_key: "k/12", held: true }),
+    suggestion(3, { memory_key: "k/2", held: true }),
+    // At a shown row's key but on another memory, which is not held: its own row.
+    suggestion(4, { memory_key: "k/3" }),
+  ];
+  const { out, saved: list } = buildList(page(proposals), NS, answer(items, { hidden: 1 }));
+  assert.deepEqual(
+    list.suggestions.map((s) => [s.ref, s.id, s.held_ref]),
+    [
+      ["2.1", wireId(3), "k/2"],
+      ["11.1", wireId(4), null],
+    ],
+  );
+  assert.equal(out.rows[2].suggestions, undefined);
+  assert.equal(
+    out.header,
+    "11 memories from your recent sessions are waiting for review (oldest first, showing 10) and 4 suggestions (showing 2):",
+  );
+  assert.equal(
+    out.hidden,
+    "1 more suggestion names a memory you cannot read. 2 more suggestions are on memories that wait for review " +
+      "and are not listed here; they can be decided once those memories are kept.",
+  );
+  const alone = buildList(page([proposal(1, { content_sha256: "" })]), NS, answer([items[0]])).out;
+  assert.equal(
+    alone.hidden,
+    "1 suggestion is on a memory that waits for review and is not listed here; it can be decided once that memory is kept.",
   );
 });
 
@@ -496,7 +539,10 @@ test("buildList: paused copy per value", () => {
   assert.equal(paused("off"), "Suggestions are off here, for this namespace or for this deployment.");
   assert.equal(paused("a_new_reason"), "Suggestions are paused.");
   assert.equal(paused(null), "");
-  assert.equal(buildList(page([]), NS, answer([], { paused_reason: "off" })).out.paused, PAUSED_LINES.off);
+  assert.equal(
+    buildList(page([]), NS, answer([], { paused_reason: "off" })).out.empty,
+    `No Loom memories are waiting for review. ${PAUSED_LINES.off}`,
+  );
 });
 
 /** A saved list with held rows k/1 and k/2 and the suggestions `items`. */

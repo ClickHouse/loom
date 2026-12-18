@@ -1889,8 +1889,9 @@ pair. Dropping or editing a held memory drops its suggestions, as does keeping o
 text is saved over a pinned, locked or definition memory it replaces. A link that needs a
 suggested kind is accepted with that kind or not at all. "undo" does not reverse a decided
 suggestion; remove an accepted link with `memory.link` and `tombstone=true`. The list says
-when more suggestions name memories you cannot read, when suggestions are paused or off
-for the namespace, and when they could not be read.
+when more suggestions name memories you cannot read, when a suggestion is on a held
+memory the list does not show (it can be decided once that memory is kept), when
+suggestions are paused or off for the namespace, and when they could not be read.
 
 Suggestions need a server that makes them; with an older one nothing is counted or
 offered.

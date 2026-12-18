@@ -57,6 +57,15 @@ test("countDue: reads at most every 10 minutes", () => {
   assert.equal(countDue({ asked_at: NOW - MIN }, handedOff, NOW), false);
 });
 
+test("countDue: an ask with no answer is asked again 10 minutes on, hand-off or not", () => {
+  const failed = (ago) => ({ asked_at: NOW - ago, failed_at: NOW - ago });
+  assert.equal(countDue(failed(COUNT_EVERY_MS - 1), null, NOW), false);
+  assert.equal(countDue(failed(COUNT_EVERY_MS), null, NOW), true, "no count yet: no hand-off to wait for");
+  // After an answer, a later ask that got none is asked again as well.
+  const after = { asked_at: NOW - COUNT_EVERY_MS, failed_at: NOW - COUNT_EVERY_MS, read_at: NOW - 30 * MIN };
+  assert.equal(countDue(after, null, NOW), true);
+});
+
 test("countDue: stops after unsupported", () => {
   const state = { asked_at: NOW - 60 * MIN, read_at: NOW - 60 * MIN, waiting: 0, unsupported: true };
   assert.equal(countDue(state, NOW - 5 * MIN, NOW), false);
@@ -137,21 +146,35 @@ test("countAtStop: an ask still at work is not asked over; one that died is", as
   }
 });
 
-test("countAtStop: an ask that ended with no answer is not asked again at every Stop", async () => {
+test("countAtStop: an ask that ended with no answer is asked again 10 minutes on, not at every Stop", async () => {
   const sid = sessionId();
-  const { calls, post } = fakePost({ status: 0, body: null });
+  let res = { status: 0, body: null };
+  const calls = [];
+  const post = async (op, body) => {
+    calls.push(body);
+    return res;
+  };
   const stop = (now) =>
     countAtStop({ sessionId: sid, scopeOf: () => scope, token: "t", serverUrl, post, now, overdueMs: 6000 });
   try {
     assert.deepEqual(await stop(NOW), { waiting: 0, read_at: 0 });
     assert.equal(calls.length, 1);
     assert.deepEqual(readSuggestState(sid), { asked_at: NOW, failed_at: NOW });
-    assert.deepEqual(await stop(NOW + MIN), { waiting: 0, read_at: 0 });
-    assert.equal(calls.length, 1, "the ask ended: only countDue asks again");
-    // A copy that asked later and died is asked over once more.
-    writeSuggestState(sid, { asked_at: NOW + 2 * MIN });
-    await stop(NOW + 3 * MIN);
+    assert.deepEqual(await stop(NOW + COUNT_EVERY_MS - 1), { waiting: 0, read_at: 0 });
+    assert.equal(calls.length, 1, "within 10 minutes of the ask that got no answer");
+    // A wiring with no prompt copy (Codex) recovers at a Stop.
+    res = { status: 200, body: { total: 2 } };
+    const later = NOW + COUNT_EVERY_MS;
+    assert.deepEqual(await stop(later), { waiting: 2, read_at: later });
     assert.equal(calls.length, 2);
+    // The answer stands: no ask at the next Stops.
+    assert.deepEqual(await stop(later + 2 * COUNT_EVERY_MS), { waiting: 2, read_at: later });
+    assert.equal(calls.length, 2);
+    // A later ask that died, then got no answer here: the last answer stands.
+    res = { status: 503, body: {} };
+    writeSuggestState(sid, { asked_at: later + 3 * COUNT_EVERY_MS });
+    assert.deepEqual(await stop(later + 3 * COUNT_EVERY_MS + MIN), { waiting: 2, read_at: later });
+    assert.equal(calls.length, 3);
   } finally {
     fs.rmSync(sessionStatePath(SUGGEST_STATE, sid), { force: true });
   }

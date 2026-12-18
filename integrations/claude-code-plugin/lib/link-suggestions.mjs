@@ -4,11 +4,13 @@
 // The count is one `memory.suggestions {count_only, mine, since}`, asked by the
 // prompt hook's detached copy (loom-namespace-health) at the session's first
 // prompt, then at most every 10 minutes and only once a hand-off is 2 minutes
-// old, so the suggestion pass of that capture has had time to run. A wiring
-// that starts the hook at Stop only (Codex), or a Stop that finds an ask that
-// died, asks at Stop. `since` is the person's last list in this namespace that
-// read the suggestions: what they saw is not offered again. The session's
-// state ("suggest"):
+// old, so the suggestion pass of that capture has had time to run. An ask
+// that got no answer is asked again 10 minutes on, hand-off or not. A wiring
+// that starts the hook at Stop only (Codex) asks at Stop: at the first one,
+// and 10 minutes after an ask that got no answer. So does a Stop that finds an
+// ask that died. `since` is the person's last list in this namespace that read
+// the suggestions: what they saw is not offered again. The session's state
+// ("suggest"):
 //   {asked_at}                     an ask is at work, or died
 //   {asked_at, read_at, waiting}   its answer
 //   {asked_at, failed_at}          it ended with no answer: the last answer,
@@ -32,15 +34,17 @@ export const readSuggestState = (sessionId) => readSessionState(SUGGEST_STATE, s
 export const writeSuggestState = (sessionId, patch) =>
   writeSessionState(SUGGEST_STATE, sessionId, { ...readSuggestState(sessionId), ...patch });
 
+/** Whether the last ask ended with no answer. */
+const unanswered = (state) => state.failed_at >= state.asked_at;
+
 /** Whether this prompt's detached copy should read the count: no ask this
- *  session, or a hand-off at least 2 minutes old with the last ask at least
- *  10 minutes old. The last ask, not the last read: a server that does not
- *  answer is asked at most every 10 minutes too. */
+ *  session; or, with the last ask at least 10 minutes old, that ask got no
+ *  answer or a hand-off is at least 2 minutes old. The last ask, not the last
+ *  read: a server that does not answer is asked at most every 10 minutes too. */
 export function countDue(state, handedOff, now = Date.now()) {
-  if (!state.read_at && !state.asked_at) return true;
-  if (state.unsupported) return false;
-  const last = Math.max(state.read_at || 0, state.asked_at || 0);
-  return Boolean(handedOff) && now - handedOff >= AFTER_HANDOFF_MS && now - last >= COUNT_EVERY_MS;
+  if (!state.asked_at) return true;
+  if (state.unsupported || now - state.asked_at < COUNT_EVERY_MS) return false;
+  return unanswered(state) || (Boolean(handedOff) && now - handedOff >= AFTER_HANDOFF_MS);
 }
 
 /** One `memory.suggestions` count of the person's own suggestions made since
@@ -83,11 +87,13 @@ export async function countIfDue({ sessionId, scopeOf, token, serverUrl, post, n
   }
 }
 
-/** The count for this Stop, {waiting, read_at}: the stored one; or, when no
- *  ask was ever stamped (a wiring with no prompt copy) or the last ask is
- *  older than `overdueMs` and never ended (its copy died), a read made here.
- *  Twice the request bound: a live copy stamps its ask, looks the checkout up
- *  and then answers or gives up inside one bound. */
+/** The count for this Stop, {waiting, read_at}: a read made here when no ask
+ *  was ever stamped (a wiring with no prompt copy), when the last ask is older
+ *  than `overdueMs` and never ended (its copy died), or when it got no answer
+ *  at least 10 minutes ago, as `countDue` asks again at a prompt; else, or
+ *  when that read gets no answer, the last answer stored. Twice the request
+ *  bound: a live copy stamps its ask, looks the checkout up and then answers
+ *  or gives up inside one bound. */
 export async function countAtStop({
   sessionId,
   scopeOf,
@@ -98,10 +104,11 @@ export async function countAtStop({
   overdueMs = 2 * requestTimeoutMs(),
 }) {
   const state = readSuggestState(sessionId);
-  const ended = Math.max(state.read_at || 0, state.failed_at || 0);
-  const died = state.asked_at > ended && now - state.asked_at > overdueMs;
-  if (state.asked_at && !died) return { waiting: Number(state.waiting) || 0, read_at: state.read_at || 0 };
-  return (await askCount({ sessionId, scopeOf, token, serverUrl, post, now })) || { waiting: 0, read_at: 0 };
+  const age = now - (state.asked_at || 0);
+  const ended = Math.max(state.read_at || 0, state.failed_at || 0) >= state.asked_at;
+  const ask = !state.asked_at || (ended ? unanswered(state) && age >= COUNT_EVERY_MS : age > overdueMs);
+  const read = ask && (await askCount({ sessionId, scopeOf, token, serverUrl, post, now }));
+  return read || { waiting: Number(state.waiting) || 0, read_at: state.read_at || 0 };
 }
 
 // --- words --------------------------------------------------------------------------

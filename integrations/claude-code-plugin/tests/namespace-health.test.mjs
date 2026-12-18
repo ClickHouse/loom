@@ -326,7 +326,11 @@ test("off the record reads nothing", async () => {
 test("a run with no one to offer to reads no count", async () => {
   for (const event of ["UserPromptSubmit", "Stop"]) {
     const { calls, state } = await countRun(event, { prompt: "fix the bug" }, { CI: "true" });
-    assert.deepEqual(calls.map(({ op }) => op), ["namespace.audit"], event);
+    assert.deepEqual(
+      calls.map(({ op }) => op),
+      ["namespace.audit"],
+      event,
+    );
     assert.deepEqual(state, {}, event);
   }
 });

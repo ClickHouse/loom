@@ -310,7 +310,9 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         'from your recent sessions. Say "',
         'waiting for your review. Say "',
         # The review list's headers, as the script builds them
-        " from your recent sessions${showing}:",
+        'Loom has ${count(total, "suggestion")} from your recent sessions${showing}:',
+        "1 memory from your recent sessions is waiting for review:",
+        "memories from your recent sessions are waiting for review (oldest first${showing}):",
         ' and ${count(total, "suggestion")}${showing}:',
     ):
         assert marker in corpus, marker
@@ -350,8 +352,20 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
             "(oldest first) and 1 suggestion:",
             True,
         ),
+        (
+            "[assistant] 12 memories from your recent sessions are waiting for review "
+            "(oldest first, showing 10) and 60 suggestions (showing 50):",
+            True,
+        ),
+        (
+            "[assistant] 1 memory from your recent sessions is waiting for review and 2 suggestions:",
+            True,
+        ),
         ("[user] two suggestions from your recent sessions look wrong", False),
+        ("[user] here are my suggestions from your recent sessions: rename the flag", False),
         ("[user] I have 3 comments and 2 suggestions: rename the flag first", False),
+        ("[user] the PR is ready for review and 2 suggestions: drop the shim, rename it", False),
+        ("[user] PR 12 (the ledger move) waits for review and 3 suggestions: see below", False),
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(

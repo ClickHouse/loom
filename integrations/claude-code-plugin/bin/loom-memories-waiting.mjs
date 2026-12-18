@@ -221,16 +221,17 @@ const dataLine = (s, ref) =>
 
 /** The suggestions placed in the list: a held row's under it, numbered
  *  `n.m`; each other under a row numbered after the held ones, grouped by
- *  workstream (none last), then by row in first-seen order. `saved` is what
- *  `apply` decides them by: each one's id, the hash an accept binds, its held
- *  row's ref, the refs of the kinds it needs accepted with it, and its kind. */
+ *  workstream (none last), then by row in first-seen order. `listed` holds
+ *  no held memory's suggestion but a shown row's. `saved` is what `apply`
+ *  decides them by: each one's id, the hash an accept binds, its held row's
+ *  ref, the refs of the kinds it needs accepted with it, and its kind. */
 function placeSuggestions(listed, rows) {
   const heldByKey = new Map();
   for (const row of rows) if (!heldByKey.has(row.key)) heldByKey.set(row.key, row);
   const under = new Map();
   const groups = new Map();
   for (const s of listed) {
-    const row = heldByKey.get(s.memory_key);
+    const row = s.held && heldByKey.get(s.memory_key);
     if (row) {
       under.set(row, [...(under.get(row) || []), s]);
       continue;
@@ -288,19 +289,31 @@ function suggestionsHeader(total, shown, heldHeader) {
     : `Loom has ${count(total, "suggestion")} from your recent sessions${showing}:`;
 }
 
-const hiddenLine = (n) =>
-  n === 1
-    ? "1 more suggestion names a memory you cannot read."
-    : n > 1
-      ? `${n} more suggestions name memories you cannot read.`
-      : "";
+/** The line for the suggestions the list does not show: those naming a
+ *  memory the caller cannot read (the server's `hidden`), and those on a held
+ *  memory the list does not show, whose accept Loom refuses while it is held.
+ *  "more" only after a listed suggestion; "" for none. */
+function unshownLine(unreadable, onHeld, more) {
+  const n = (count) => `${count}${more ? " more" : ""} ${plural(count, "suggestion", "suggestions")}`;
+  return [
+    unreadable ? `${n(unreadable)} ${plural(unreadable, "names a memory", "name memories")} you cannot read.` : "",
+    onHeld
+      ? `${n(onHeld)} ${plural(onHeld, "is on a memory that waits", "are on memories that wait")} for review and ` +
+        `${plural(onHeld, "is", "are")} not listed here; ${plural(onHeld, "it", "they")} can be decided once ` +
+        `${plural(onHeld, "that memory is", "those memories are")} kept.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /** `list --json`'s answer and the list it saves, from a `memory.proposals`
  *  page of `namespace` and a `memory.suggestions` answer (`{}` for none). A
  *  row's `content_sha256` is the stored hash of its whole value, which an
  *  accept binds, however much of it the preview shows; likewise a
  *  suggestion's. Suggestion text sits inside a recalled-data block, one a row;
- *  only refs and fixed words are outside it. */
+ *  only refs and fixed words are outside it. With nothing to decide, `empty`
+ *  says so and why the suggestions counted are not listed. */
 export function buildList(page, namespace, answer = {}) {
   const out = {
     header: "",
@@ -321,16 +334,23 @@ export function buildList(page, namespace, answer = {}) {
   const shown = proposals.filter((p) => p.content_sha256).slice(0, ROWS_SHOWN);
   const sensitive = proposals.filter((p) => !p.content_sha256).map((p) => p.memory_key);
   const waiting = Number(page.total) || 0;
-  const listed = Array.isArray(answer.suggestions) ? answer.suggestions : [];
-  out.hidden = hiddenLine(Number(answer.hidden) || 0);
-  out.paused = answer.paused_reason ? (PAUSED_LINES[answer.paused_reason] ?? "Suggestions are paused.") : "";
-  if (!shown.length && !sensitive.length && !listed.length) return { out: { ...out, empty: EMPTY }, saved: null };
   const keyCounts = new Map();
   for (const p of shown) keyCounts.set(p.memory_key, (keyCounts.get(p.memory_key) || 0) + 1);
   const rows = shown.map((p, i) => {
     const ref = keyCounts.get(p.memory_key) > 1 ? `${p.memory_key}#${p.content_sha256.slice(0, 8)}` : p.memory_key;
     return savedRow(p, i + 1, ref);
   });
+  // A held memory's suggestions are listed only under its row, so an accept
+  // goes after its keep: Loom refuses one on a memory still held (row_held).
+  const answered = Array.isArray(answer.suggestions) ? answer.suggestions : [];
+  const heldKeys = new Set(rows.map((row) => row.key));
+  const listed = answered.filter((s) => !s.held || heldKeys.has(s.memory_key));
+  const unshown = unshownLine(Number(answer.hidden) || 0, answered.length - listed.length, listed.length > 0);
+  const paused = answer.paused_reason ? (PAUSED_LINES[answer.paused_reason] ?? "Suggestions are paused.") : "";
+  if (!shown.length && !sensitive.length && !listed.length) {
+    return { out: { ...out, empty: [EMPTY, unshown, paused].filter(Boolean).join(" ") }, saved: null };
+  }
+  Object.assign(out, { hidden: unshown, paused });
   const placed = placeSuggestions(listed, rows);
   out.rows = shown.map((p, i) => {
     const said = note(p, rows[i], rows);
@@ -799,7 +819,9 @@ export function relayLine(round, { replacing, leftServedKept, leftServedEdited, 
     ? `${accepted.length || rejected.length ? notDone.length : count(notDone.length, "suggestion")} not applied ` +
       `(${[...new Set(notDone.map(({ why }) => why))].join("; ")})`
     : "";
-  const went = Object.values(WENT).filter((word) => droppedWith.includes(word)).join(" or ");
+  const went = Object.values(WENT)
+    .filter((word) => droppedWith.includes(word))
+    .join(" or ");
   const withHeld = droppedWith.length
     ? `${count(droppedWith.length, "suggestion")} dropped with the memories you ${went}`
     : "";
