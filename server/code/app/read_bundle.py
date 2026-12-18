@@ -139,7 +139,7 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         "stamp": stamp,
         "read_cap": cap,  # which files a bundle reads, and so whether a count fits
         "indexed": list(scope_build.indexed),  # which files the scope holds
-        # a complete snapshot of the head's own commit leaves the head where it was
+        # the shipment applied last, beside the head (`ShipmentWatch`)
         "shipment": across.applied or "",
     }
     if count:  # `fits` answers for this server's bundle, noted when it has no mirror

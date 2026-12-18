@@ -25,7 +25,7 @@ from server.code.app.common import (
 )
 from server.code.app.index_status import _s, _ts_or_empty
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.app.stable_head import indexed_head
+from server.code.app.stable_head import marked_head
 from server.code.store.index import CodeRepo
 from server.core.ch import current_query_tag, set_query_tag
 from server.core.errors import OverloadedError
@@ -267,29 +267,27 @@ async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
 
 def _drop_maps(org: str, ns: str, head: str) -> None:
     """Drop every map kept for the namespace at `head`, whatever its prefix and budget.
-    A render that finds a shipment unfinished does: the maps kept under that head are
-    of the index before the shipment, and a complete snapshot of the same commit ends
-    with the head where it was. That the repaired index holds the rows those maps were
-    rendered from is not relied on: the first render after it reads the rows."""
+    A render that finds a shipment unfinished does: the maps kept under that head are of the
+    index before the shipment, which can end at that same head (`ShipmentWatch`). That the
+    repaired index holds the rows those maps were rendered from is not relied on: the first
+    render after it reads the rows."""
     _MAP_CACHE.pop_where(lambda key, _: (key[0], key[1], key[4]) == (org, ns, head))
 
 
 async def _render_map(
     repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
 ) -> _MapArtifact:
-    """The map at the indexed head, from the cache when it holds one for that head that
-    was rendered under the shipment applied last. A render over the rows of a
-    half-applied shipment is neither taken from that cache nor put in it: kept under
-    the head, it would be served for the index a later shipment repaired. It also drops
-    what the cache holds for that head (`_drop_maps`). A shipment that reaches its end
-    while the map is rendered is an index advance as a moved head is, also when it is a
-    complete snapshot of the head's own commit, which names no shipment before the
-    render nor after it: the map is rendered again. A map rendered while a shipment is
-    unfinished, as the read before the render or the one after it finds, names no
-    commit: its rows are not the head's alone, and `commit_sha` is ''."""
+    """The map at the indexed head, from the cache when it holds one for that head that was
+    rendered under the shipment applied last. A render over the rows of a half-applied
+    shipment is neither taken from that cache nor put in it: kept under the head, it would
+    be served for the index a later shipment repaired. It also drops what the cache holds
+    for that head (`_drop_maps`). A shipment that reaches its end while the map is rendered
+    is an index advance as a moved head is (`marked_head`): the map is rendered again. A map
+    rendered while a shipment is unfinished, as the read before the render or the one after
+    it finds, names no commit: its rows are not the head's alone, and `commit_sha` is ''."""
     set_query_tag(current_query_tag() or "code.map")
     for _ in range(settings.code_map_render_attempts):
-        at, mixed = await indexed_head(repo, org, ns)
+        at, mixed = await marked_head(repo, org, ns)
         head = at[0]
         key = (org, ns, module_prefix, token_budget, head)
         if mixed:
@@ -302,7 +300,7 @@ async def _render_map(
             text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
             kept = degradations.keepable()
         # Detect a completed index advance, not a snapshot of its progressive writes.
-        after, mixed_after = await indexed_head(repo, org, ns)
+        after, mixed_after = await marked_head(repo, org, ns)
         if after != at:
             continue
         commit = "" if mixed or mixed_after else head

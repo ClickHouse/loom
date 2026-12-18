@@ -96,9 +96,8 @@ async def _compare(
     from server.core.errors import PreconditionFailedError
 
     repo = CodeRepo()
-    (head_commit, base_commit), shipments, publishing = await _published_heads(
-        repo, org, [ns, against]
-    )
+    before = await _published_heads(repo, org, [ns, against])
+    head_commit, base_commit = before.heads
     missing = [n for n, c in ((ns, head_commit), (against, base_commit)) if not c]
     if missing:
         raise PreconditionFailedError(
@@ -155,14 +154,14 @@ async def _compare(
             input.limit,
         )
     stable = (
-        not publishing
+        not before.busy
         and overlaps_stable
         and await _settled(
             repo,
             org,
             {ns: head_commit, against: base_commit},
             input.path_prefix,
-            shipments=shipments,
+            applied=before.applied,
             manifests={ns: head_files, against: base_files},
             captures={
                 ns: _Captured(head_capture[0], head_capture[1], tuple(read_paths), reads[ns]),
@@ -207,13 +206,19 @@ async def _compare(
     return out
 
 
-async def _published_heads(
-    repo: CodeRepo, org: str, namespaces: list[str]
-) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
-    """Each namespace's `git_head`, the shipment each applied last ('' for an entry this
-    deployment indexes itself), and whether any is partway through publishing a commit:
-    an incremental pass writing a commit on top of `git_head` (its slice cursor names
-    that base), or a bootstrap between its slices (its index cursor set). The
+@dataclass(frozen=True, slots=True)
+class _Published:
+    """What one read of the namespaces' state rows says, by namespace in order."""
+
+    heads: tuple[str, ...]  # each `git_head`
+    applied: tuple[str, ...]  # each shipment applied last, '' for an entry indexed here
+    busy: bool  # whether any is partway through publishing a commit
+
+
+async def _published_heads(repo: CodeRepo, org: str, namespaces: list[str]) -> _Published:
+    """Each namespace's `git_head`, and whether any is partway through publishing a
+    commit: an incremental pass writing a commit on top of `git_head` (its slice cursor
+    names that base), or a bootstrap between its slices (its index cursor set). The
     writer sets the slice cursor before the commit's first row and clears it only after
     `git_head` moves, so while it names the current head the rows may hold files that
     head does not; a cursor naming another base is one a pass left behind after moving
@@ -224,11 +229,10 @@ async def _published_heads(
     before `git_head` moves, so a missing cursor proves nothing alone: `_settled` reads
     the rows too.
 
-    An entry another Loom instance indexes publishes shipments instead: it is partway
-    through one while its state names a shipment not applied to its end
-    (`shipment_unfinished`). A shipment applied between two reads changes the shipment
-    applied last, also a complete snapshot of the head's own commit, which leaves
-    `git_head` where it was. One read of the namespaces' state rows."""
+    An entry another Loom instance indexes publishes shipments instead (`ShipmentWatch`):
+    its state names the shipment it applied last, and it is partway through one while its
+    state names a shipment not applied to its end. One read of the namespaces' state
+    rows."""
     from server.code.app.index.bootstrap import CURSOR_KEY
     from server.code.app.index.pass_stream import SLICE_KEY
     from server.code.domain.index.state import SHIPMENT_KEY, shipment_unfinished
@@ -249,10 +253,10 @@ async def _published_heads(
             or shipment_unfinished(state, external=shipped)
         )
 
-    return (
-        tuple(value(s, "git_head") for s, _ in sides),
-        tuple(value(s, SHIPMENT_KEY) if shipped else "" for s, shipped in sides),
-        any(busy(s, shipped) for s, shipped in sides),
+    return _Published(
+        heads=tuple(value(s, "git_head") for s, _ in sides),
+        applied=tuple(value(s, SHIPMENT_KEY) if shipped else "" for s, shipped in sides),
+        busy=any(busy(s, shipped) for s, shipped in sides),
     )
 
 
@@ -432,7 +436,7 @@ async def _settled(
     heads: dict[str, str],
     prefix: str,
     *,
-    shipments: tuple[str, ...],
+    applied: tuple[str, ...],
     manifests: dict[str, Manifest] | None = None,
     paths: set[str] | None = None,
     captures: dict[str, _Captured] | None = None,
@@ -450,14 +454,13 @@ async def _settled(
     still run. An older publication without a cursor, evidence in the checked
     rows or a usable mirror can be invisible to this fence.
 
-    An entry another Loom instance indexes is fenced by its shipment marks instead of
-    the row versions: `shipments` is what the first state read found applied last, and
-    a shipment that ended since leaves another. A complete snapshot of the head's own
-    commit writes rows after the `git_head` row and does not rewrite it, so those rows
-    would read as unpublished until the next shipment moves the head.
+    An entry another Loom instance indexes is fenced by its shipment marks instead of the
+    row versions (`applied`, as the first state read found them): a snapshot of the head's
+    own commit writes rows after a `git_head` row it leaves as it was, which would read as
+    unpublished.
     """
-    after, applied, publishing = await _published_heads(repo, org, list(heads))
-    if publishing or after != tuple(heads.values()) or applied != shipments:
+    after = await _published_heads(repo, org, list(heads))
+    if after.busy or after.heads != tuple(heads.values()) or after.applied != applied:
         return False
     unnamed = await asyncio.gather(
         *(
@@ -807,7 +810,8 @@ async def _overlap_with(
     """(the sibling's head, the definitions it shares with `here`, whether its rows held
     still at that head through the read), None without an index. The sibling is fenced
     as the pair is: its state before the reads, `_settled` after them."""
-    (head,), shipments, publishing = await _published_heads(repo, org, [sibling])
+    before = await _published_heads(repo, org, [sibling])
+    (head,) = before.heads
     if not head:
         return None
     wanted = paths[: settings.code_branch_diff_max_definition_paths]
@@ -826,12 +830,12 @@ async def _overlap_with(
     there, _moved = diff_definitions(
         symbols, {p: base.symbols.get(p, []) for p in differing}, fps, base.fingerprints
     )
-    held = not publishing and await _settled(
+    held = not before.busy and await _settled(
         repo,
         org,
         {sibling: head},
         base.prefix,
-        shipments=shipments,
+        applied=before.applied,
         manifests={sibling: theirs},
         paths=set(wanted),
         captures={

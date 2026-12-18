@@ -13,16 +13,10 @@ from server.observability import degradations
 from server.settings import settings
 
 
-async def indexed_head(repo: CodeRepo, org: str, ns: str) -> tuple[tuple[str, str], bool]:
-    """((the namespace's indexed head, the shipment it applied last), whether its rows
-    are not that commit's alone). The rows are of two commits while the state of an
-    entry another Loom instance indexes names a shipment that is not applied to its end
-    (`shipment_unfinished`): that shipment's rounds are live, and the head moves only at
-    its end, or never, when a complete snapshot of the same commit repairs the index.
-    The shipment last applied is what such a snapshot leaves different. For such an
-    entry the three are one sequentially consistent read (`shipment_marks`), since
-    another process applies its shipments; any other entry's head is the point read it
-    was, and it names no shipment."""
+async def marked_head(repo: CodeRepo, org: str, ns: str) -> tuple[tuple[str, str], bool]:
+    """((the indexed head, the shipment applied last), whether a shipment is half applied):
+    for an entry another Loom instance indexes, its shipment marks as one read
+    (`shipment_marks`); for any other, the head's point read, no shipment and False."""
     if not externally_indexed(repo_for_namespace(org, ns)):
         return (await repo.get_state(org, ns, "git_head"), ""), False
     marks = await shipment_marks(repo, org, ns)
@@ -47,13 +41,11 @@ async def at_stable_head[T](
     degraded, which also makes it not keepable. Raises a retryable OverloadedError naming
     `what` when the head never held still.
 
-    `shipments` is for a result written down under its head (a drafted document), and
-    takes no `head`. The head of an entry another Loom instance indexes is then read
-    with its shipment marks (`indexed_head`), so a shipment applied during the build
-    is an index advance as a moved head is, also a complete snapshot of the head's own
-    commit, which leaves the head where it was. While a shipment is half applied the
-    rows are not the head's alone: the result is not returned, and a retryable
-    OverloadedError says why."""
+    `shipments` is for a result written down under its head (a drafted document), and takes
+    no `head`: the head is read with its shipment marks (`marked_head`), and a shipment
+    applied during the build is an index advance as a moved head is. While a shipment is
+    half applied the rows are not the head's alone: the result is not returned, and a
+    retryable OverloadedError says why."""
     for _ in range(settings.code_map_render_attempts):
         at = (head, "") if head is not None else await _head(repo, org, ns, what, shipments)
         with degradations.scoped() as noted:
@@ -73,11 +65,14 @@ async def _head(repo: CodeRepo, org: str, ns: str, what: str, shipments: bool) -
     """(the indexed head, the shipment applied last when `shipments`, '' otherwise)."""
     if not shipments:
         return await repo.get_state(org, ns, "git_head"), ""
-    at, mixed = await indexed_head(repo, org, ns)
+    at, mixed = await marked_head(repo, org, ns)
     if mixed:
+        # An apply runs in passes 60 s apart, and the mark of one that failed stays until a
+        # complete snapshot is applied.
         raise OverloadedError(
-            f"A shipped index is half applied to the repository; retry {what} once it is applied.",
-            retry_after_s=5,
+            f"A shipped index is half applied to the repository; retry {what} once the "
+            "shipment is applied, or once a complete snapshot is shipped if it failed.",
+            retry_after_s=60,
             reason="shipment_unfinished",
         )
     return at

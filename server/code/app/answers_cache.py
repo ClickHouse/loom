@@ -186,11 +186,10 @@ async def _semantic(
 
 
 def _abstain_under(ctx: _AskCtx) -> str:
-    """What a cached abstain is kept under, in its row's `indexed_commit`: the index
-    head, and for an entry another Loom instance indexes one digest of that head and the
-    shipment the entry had applied last (`ShipmentWatch.applied`). A complete snapshot of
-    the head's own commit ends with the head where it was, and the abstain of the index
-    before it is not the answer of the index after it."""
+    """What a cached abstain is kept under, in its row's `indexed_commit`: the index head,
+    and for an entry another Loom instance indexes one digest of that head and the shipment
+    the entry had applied last (`ShipmentWatch`): the abstain of the index before a shipment
+    is not the answer of the index after it."""
     applied = ctx.watch.applied if ctx.watch is not None else ""
     if not applied:
         return ctx.index_head

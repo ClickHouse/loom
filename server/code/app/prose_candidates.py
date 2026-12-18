@@ -181,8 +181,7 @@ def _settled_head(state: IndexState, cfg: RepoConfig) -> str:
 def _settled(state: IndexState, cfg: RepoConfig) -> tuple[str, str]:
     """(`_settled_head`, the shipment the entry applied last), which a discovery compares
     before its reads and after them. A shipment that begins and ends in between is not
-    unfinished at either read. It names itself as the last one applied, and a complete
-    snapshot of the head's own commit leaves the head where it was."""
+    unfinished at either read but leaves another one applied last (`ShipmentWatch`)."""
     return _settled_head(state, cfg), str((state.get(SHIPMENT_KEY) or {}).get("value") or "")
 
 

@@ -249,12 +249,15 @@ class ShipmentWatch:
     read them: whether its state names a shipment that is not applied to its end, its
     head, and the shipment it last applied.
 
-    An answer takes them before it reads index rows (`shipment_watch`) and again when
-    it makes its freshness block. A shipment writes its rows between naming itself and
-    moving the head, and it records itself as the last one applied at its end, so one
-    that wrote any row between the two reads shows in one of them (`moved`). `unread`
-    is the marks that could not be read: nothing is known of the rows read after.
-    `later` keeps the marks of each block made from these, the last one last."""
+    An answer takes them before it reads index rows (`shipment_watch`) and again when it
+    makes its freshness block. A shipment writes its rows between naming itself and moving
+    the head, and it records itself as the last one applied at its end, so one that wrote
+    any row between the two reads shows in one of them (`moved`). A complete snapshot of the
+    head's own commit ends with the head where it was: the shipment applied last is then the
+    one mark that changed, which is why whatever is kept for a later read is kept under it
+    as well as the head. `unread` is the marks that could not be read: nothing is known of
+    the rows read after. `later` keeps the marks of each block made from these, the last one
+    last."""
 
     unfinished: bool = False
     head: str = ""
@@ -263,10 +266,9 @@ class ShipmentWatch:
     later: list[ShipmentWatch] = field(default_factory=list, compare=False, repr=False)
 
     def moved(self, later: ShipmentWatch) -> bool:
-        """Whether a shipment was being applied at this read or at `later`, or was
-        applied whole between them: one that begins and ends in between names no
-        shipment at either read, and leaves another last shipment, and another head
-        unless it is a snapshot of the head's own commit."""
+        """Whether a shipment was being applied at this read or at `later`, or was applied
+        whole between them: one that begins and ends in between names no shipment at either
+        read but leaves another one applied last."""
         named = self.unfinished or later.unfinished
         return named or (self.head, self.applied) != (later.head, later.applied)
 
@@ -547,10 +549,8 @@ class AsOfAcross:
     @property
     def applied(self) -> str | None:
         """The shipment the entry had applied last when the marks were taken; None for an
-        entry this deployment indexes itself. What an answer keeps for a later call (a
-        memo, a ranked pool) is kept under it, since the commit alone does not tell a
-        later call that a shipment was applied in between: a complete snapshot of the
-        head's own commit ends with the head where it was."""
+        entry this deployment indexes itself. What an answer keeps for a later call (a memo,
+        a ranked pool) is kept under it and the commit (`ShipmentWatch`)."""
         return self.watch.applied if self.watch is not None else None
 
     @property

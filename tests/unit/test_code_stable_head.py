@@ -229,9 +229,9 @@ def test_nothing_is_returned_while_a_shipment_is_half_applied(shipped, begins: s
         _written(shipped, build)
     assert caught.value.message == (
         "A shipped index is half applied to the repository; retry drafting a document once "
-        "it is applied."
+        "the shipment is applied, or once a complete snapshot is shipped if it failed."
     )
-    assert caught.value.extra == {"retry_after_s": 5, "reason": "shipment_unfinished"}
+    assert caught.value.extra == {"retry_after_s": 60, "reason": "shipment_unfinished"}
     assert builds == ([] if begins == "before" else ["h0"])
 
 

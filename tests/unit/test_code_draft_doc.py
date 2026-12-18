@@ -916,9 +916,9 @@ async def test_no_draft_is_written_while_a_shipment_is_half_applied(
         await _call(path="svc")
     assert half.value.message == (
         "A shipped index is half applied to the repository; retry drafting a document once "
-        "it is applied."
+        "the shipment is applied, or once a complete snapshot is shipped if it failed."
     )
-    assert half.value.extra == {"retry_after_s": 5, "reason": "shipment_unfinished"}
+    assert half.value.extra == {"retry_after_s": 60, "reason": "shipment_unfinished"}
     assert world.index.gathered == [] and world.drafts.writes == []
 
     shipped.unfinished, shipped.applied = "", "batch-2"
@@ -948,6 +948,34 @@ async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
     watch = world.blocks[0]
     assert watch is not None and world.blocks == [watch, watch]
     assert answer.as_of == {"commit": HEAD, "made": 2}
+
+
+async def test_a_shipment_applied_while_the_scope_is_read_has_it_read_again(
+    world: World, shipped: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document's files are read at the head its facts are gathered at, inside the window
+    the shipment marks bound: a shipment that ends while they are read has them read again
+    with the facts, and the draft is gathered from the files it left."""
+    read: list[str] = []
+    gathered: list[list[str]] = []
+
+    async def resolve(_repo: Any, _org: str, _ns: str, path: str) -> Any:
+        before = shipped.applied
+        read.append(before)
+        shipped.applied = "batch-2"  # the shipment ends during the first read
+        files = ({"path": f"{path}/{before}.py", "lang": "python", "blob_sha": "b"},)
+        return draft_doc_facts.ScopeFiles(Scope(path, is_dir=True), files, False)
+
+    async def gather(*args: Any, **kwargs: Any) -> Facts:
+        gathered.append([f["path"] for f in args[3].files])
+        return await world.index.gather(*args, **kwargs)
+
+    monkeypatch.setattr(draft_doc_facts, "resolve_scope", resolve)
+    monkeypatch.setattr(draft_doc_facts, "gather", gather)
+    (row,) = (await _call(path="svc")).documents
+    assert read == ["batch-1", "batch-2"]
+    assert gathered == [["svc/batch-1.py"], ["svc/batch-2.py"]]
+    assert row.outcome == "draft" and len(world.drafts.writes) == 1
 
 
 async def test_a_tree_writes_no_index_page_while_a_shipment_is_half_applied(

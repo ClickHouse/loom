@@ -192,27 +192,39 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
             reason="index_not_ready",
         )
     head = str(as_of.get("commit") or "")
+    if not input.tree:
+        sf, row = await _one(call, path, tree_root="")  # DraftLimitError propagates: 409
+        if row is None:
+            raise await _refusal(call, path, sf, head)
+        return _answer(call, [row], await _after(call, as_of))
+    # Read only to refuse the path: each module reads its own scope where it is drafted.
     sf = await draft_doc_facts.resolve_scope(repo, org, call.trunk, path)
     if sf is None:
-        near = await draft_doc_facts.closest_paths(repo, org, call.trunk, path)
+        raise await _refusal(call, path, sf, head)
+    if not sf.scope.is_dir:
+        raise ValidationError(f"tree drafts a directory's modules; {path} is a file")
+    if dd.paths_entry_fault(sf.scope):
+        raise await _refusal(call, path, sf, head)
+    note_budget_shape("tree")
+    return await _tree(call, sf.scope, as_of)
+
+
+async def _refusal(call: _Call, path: str, sf: ScopeFiles | None, head: str) -> Exception:
+    """Why `path` is not drafted: no file at or under it is indexed (`sf` None), or the
+    anchor grammar refuses its scope's paths entry."""
+    if sf is None:
+        near = await draft_doc_facts.closest_paths(call.repo, call.org, call.trunk, path)
         tail = f" Closest indexed paths: {', '.join(near)}." if near else ""
-        raise NotFoundError(
+        return NotFoundError(
             f"{path or '.'} is not in the index of {call.repo_label} at {head[:12]}.{tail}",
             reason="path_not_indexed",
             head=head[:12],
             closest=near,
         )
-    if input.tree and not sf.scope.is_dir:
-        raise ValidationError(f"tree drafts a directory's modules; {path} is a file")
-    if fault := dd.paths_entry_fault(sf.scope):
-        raise ValidationError(
-            f"{path} cannot be drafted: a document's paths entry for it is refused ({fault})."
-        )
-    if not input.tree:
-        row = await _one(call, sf, tree_root="")  # DraftLimitError propagates: 409
-        return _answer(call, [row], await _after(call, as_of))
-    note_budget_shape("tree")
-    return await _tree(call, sf, as_of)
+    fault = dd.paths_entry_fault(sf.scope)
+    return ValidationError(
+        f"{path} cannot be drafted: a document's paths entry for it is refused ({fault})."
+    )
 
 
 async def _require_gate() -> None:
@@ -273,24 +285,40 @@ def _model() -> LLMClient | None:
 
 # ---- One document ----
 
+# What a document's facts gather to at a stable head: the facts, their cut without the
+# failing citations, the purpose sentences kept, and the citations checked and dropped.
+_Gathered = tuple[dd.Facts, dd.Cut, tuple[Fact, ...], int, int]
 
-async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
-    """The per-document pipeline: gather and verify at a stable head, read the decisions,
-    plan the purpose, compare the digest, refuse a protected address, and only then ask
-    a model and write."""
-    uri = dd.address(scope=sf.scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
 
-    async def build(head: str) -> tuple[dd.Facts, dd.Cut, tuple[Fact, ...], int, int]:
+async def _one(
+    call: _Call, path: str, *, tree_root: str
+) -> tuple[ScopeFiles | None, DraftDocRow | None]:
+    """The per-document pipeline: read the scope `path` names and gather and verify its
+    facts at a stable head, read the decisions, plan the purpose, compare the digest, refuse
+    a protected address, and only then ask a model and write. Returns the scope, None when
+    the index holds no file at or under `path` at that head, and the row, None also when the
+    anchor grammar refuses the scope's paths entry. The scope is read at the head its facts
+    are gathered at: a file list read before could be another head's, or a half-applied
+    shipment's."""
+
+    async def build(head: str) -> tuple[ScopeFiles | None, _Gathered | None]:
+        sf = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, path)
+        if sf is None or dd.paths_entry_fault(sf.scope):
+            return sf, None
         facts = await draft_doc_facts.gather(call.repo, call.org, call.trunk, sf, commit=head)
         cut = dd.cut(facts.facts)
         lines = [*facts.purpose, *chain.from_iterable(cut.listed.values())]
         failing = await _verify(call, lines)
         purpose = tuple(f for f in facts.purpose if f not in failing)
-        return facts, dd.without(cut, failing), purpose, len(lines), len(failing)
+        return sf, (facts, dd.without(cut, failing), purpose, len(lines), len(failing))
 
-    (facts, cut, purpose, checked, dropped), head, _keepable = await at_stable_head(
+    (sf, gathered), head, _keepable = await at_stable_head(
         call.repo, call.org, call.trunk, build, what="drafting a document", shipments=True
     )
+    if sf is None or gathered is None:
+        return sf, None
+    facts, cut, purpose, checked, dropped = gathered
+    uri = dd.address(scope=sf.scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
     for section in sorted(facts.unread):
         call.degrade(f"{section}_unread")
     if facts.files_truncated:
@@ -316,7 +344,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
     if step != "write":
         # Decided at the uncapped plan: no cap read and no model call, so a rerun over a
         # model-written draft stays unchanged while the namespace is capped.
-        return _row_without_write(call, sf.scope, uri, st, step, tree=False)
+        return sf, _row_without_write(call, sf.scope, uri, st, step, tree=False)
 
     cost = 0.0
     if purpose_from == "model":
@@ -339,7 +367,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
             plan, purpose_from = "none", "none"
             dg = digest_at(plan)
             if (step := _step(call, dg, st)) != "write":
-                return _row_without_write(call, sf.scope, uri, st, step, tree=False)
+                return sf, _row_without_write(call, sf.scope, uri, st, step, tree=False)
         else:
             purpose = asked.sentences
             if not purpose:
@@ -386,7 +414,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         files_truncated=facts.files_truncated,
     )
     res = await _write(call, uri, title, content, meta, note, st)
-    return _written_row(
+    return sf, _written_row(
         call,
         sf.scope,
         uri,
@@ -728,21 +756,21 @@ def _answer(
 # ---- A tree ----
 
 
-async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraftDocOutput:
+async def _tree(call: _Call, scope: Scope, as_of: dict[str, Any]) -> CodeDraftDocOutput:
     """One document per module under the scope, in path order after the cursor, at most
     `max_documents` and none started past START_CUTOFF_S but the call's first, so each
     resume moves the cursor on; then the index page once every module was considered. A
     drafts cap stops it after the last completed module. A document a person protected
     against agents' writes is passed over: every rerun would be refused the same way, and
     a 423 would lose the rows and the cursor of the call."""
-    scope_key = sf.scope.key
+    scope_key = scope.key
     cursor_scope = ("code.draft_doc", call.org, call.rr.repository.repo_id, call.target, scope_key)
     after = cursors.decode_bound_key(call.input.cursor, cursor_scope) if call.input.cursor else ""
     groups = await call.repo.scope_groups(
         call.org,
         call.trunk,
-        prefix=sf.scope.prefix,
-        root_group=sf.scope.path,
+        prefix=scope.prefix,
+        root_group=scope.path,
         non_code=sorted(dd.NON_CODE_LANGS),
         after=after,
         limit=TREE_GROUPS_READ,
@@ -754,19 +782,20 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         if len(rows) >= call.input.max_documents or (done and call.elapsed() > START_CUTOFF_S):
             break
         group_path = str(g["group_path"])
-        sg = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, group_path)
-        # A module whose files went away since the groups read is passed over; so is one
-        # whose paths entry the anchor grammar refuses, as a one-path call refuses it.
-        if sg is not None and dd.paths_entry_fault(sg.scope):
-            call.degrade("paths_refused_skipped")
-        elif sg is not None:
-            try:
-                rows.append(await _one(call, sg, tree_root=scope_key))
-            except DraftLimitError as e:
-                stopped = _stopped(e)
-                break
-            except DocumentLockedError:
-                call.degrade("protected_skipped")
+        try:
+            sg, row = await _one(call, group_path, tree_root=scope_key)
+        except DraftLimitError as e:
+            stopped = _stopped(e)
+            break
+        except DocumentLockedError:
+            call.degrade("protected_skipped")
+        else:
+            # A module whose files went away since the groups read is passed over; so is one
+            # whose paths entry the anchor grammar refuses, as a one-path call refuses it.
+            if row is not None:
+                rows.append(row)
+            elif sg is not None:
+                call.degrade("paths_refused_skipped")
         last, done = group_path, done + 1
     remaining = len(groups) - done
     index_done = False
@@ -777,7 +806,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         and (not done or call.elapsed() <= START_CUTOFF_S)
     ):
         try:
-            rows.append(await _index(call, sf))
+            rows.append(await _index(call, scope))
             index_done = True
         except DraftLimitError as e:
             stopped = _stopped(e)
@@ -804,11 +833,10 @@ def _stopped(e: DraftLimitError) -> Stopped:
     )
 
 
-async def _index(call: _Call, sf: ScopeFiles) -> DraftDocRow:
+async def _index(call: _Call, scope: Scope) -> DraftDocRow:
     """The tree's index page at the indexed head its modules were read at: its first
     INDEX_MODULES_MAX modules with their link and first purpose sentence, or `not drafted
     yet`, and how many more, compared and written as a module's document is."""
-    scope = sf.scope
 
     async def modules(_head: str) -> list[dict[str, Any]]:
         return await call.repo.scope_groups(
