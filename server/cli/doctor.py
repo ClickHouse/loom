@@ -220,6 +220,27 @@ def _doctor_preflight_check() -> tuple[str, str, str]:
     return ("clickhouse_preflight", WARN, f"ClickHouse {server.version}: " + "; ".join(warnings))
 
 
+def _doctor_clickhouse_version() -> tuple[str, str, str]:
+    """The `clickhouse_version` line: the oldest replica's version against Loom's floor.
+    Below the floor `clickhouse_preflight` fails with the same sentence; this line is
+    the one the upgrade notes name."""
+    from server.core.schema import preflight
+
+    try:
+        version = preflight.read_oldest_version()
+    except preflight.PreflightError as e:
+        return ("clickhouse_version", FAIL, str(e))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("clickhouse_version", FAIL, f"{type(e).__name__}: {e}")
+    if refusal := preflight.floor_refusal(version):
+        return ("clickhouse_version", FAIL, refusal)
+    return (
+        "clickhouse_version",
+        PASS,
+        f"ClickHouse {version} on every replica; floor {preflight.floor_of(version)}",
+    )
+
+
 def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     """The `signing_keyring` doctor line, read with this host's root secret:
     the kid that signs, kids that do not unseal here, and whether the
@@ -918,6 +939,11 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
         _doctor_preflight_check()
         if settings_ok and ch_ok
         else ("clickhouse_preflight", WARN, "skipped (ClickHouse not reachable)")
+    )
+    checks.append(
+        _doctor_clickhouse_version()
+        if settings_ok and ch_ok
+        else ("clickhouse_version", WARN, "skipped (ClickHouse not reachable)")
     )
 
     # 4b. The OTel erasure index and the signing keyring: only once ClickHouse answered.

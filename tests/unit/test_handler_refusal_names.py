@@ -623,20 +623,18 @@ def test_a_copy_rule_save_refusal_names_the_source_through_the_rule(
 
 
 @_EACH
-def test_a_copy_rule_run_refusal_names_the_source_through_the_rule(
-    preview: Any, name_id: str
-) -> None:
+def test_a_copy_rule_run_refusal_does_not_name_the_source(preview: Any, name_id: str) -> None:
     """Fails when the refusal of a run of a copy rule whose source the caller cannot read
-    writes the source's scope another way than the rule does."""
+    names that source: it is named only to a reader of it."""
     name = _NAMES[name_id]
-    scope = quoted_scope(rule_ops.ORG, name)
     preview.rules["runbooks"] = rule_preview._rule(from_namespace=name)
     with pytest.raises(AuthInsufficientError) as ran:
         asyncio.run(rule_preview.run(rule_preview.OUTSIDER))
-    assert str(ran.value) == f"the caller cannot read {scope}, the source of copy rule 'runbooks'"
-    line = _names_it(str(ran.value), scope, name)
-    placeholder = NAME_NOT_SHOWN if name_id in _UNLISTED else _SPAN
-    assert line == f"the caller cannot read {placeholder}, the source of copy rule {_SPAN}"
+    written = "the caller cannot read the source of copy rule 'runbooks'"
+    assert str(ran.value) == written
+    assert _names_it(str(ran.value), written, name) == (
+        f"the caller cannot read the source of copy rule {_SPAN}"
+    )
 
 
 @_EACH

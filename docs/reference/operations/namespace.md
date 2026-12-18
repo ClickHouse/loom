@@ -374,6 +374,7 @@ List namespaces the caller is a member of (own + granted).
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_MineEntry]` | The caller's grant rows (newest first), then namespaces named only by the token (role `jwt`), then those a client token reads through its creator. |
+| `token_roles_read` | `bool` | True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and every row but a pending one of a token scoped per namespace or delegated): a null there is no role. |
 
 ## `namespace.list_ontology`
 

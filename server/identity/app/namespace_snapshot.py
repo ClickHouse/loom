@@ -26,10 +26,12 @@ from server.identity.api.models import (
     _SnapshotTypeRow,
 )
 from server.identity.app import namespace as _registry
+from server.identity.app.restricted_access import named_namespaces
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
+from server.memory.app.copy_rule_audit import audit_source
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.observability import audit
@@ -82,7 +84,7 @@ async def handle_namespace_snapshot(
     ]
 
     # Audit tail. Bounded by include_audit_tail_n.
-    audit_tail: list[_SnapshotAuditRow] = []
+    audit_rows: list[dict[str, Any]] = []
     if input.include_audit_tail_n > 0:
         audit_rows = await ch.query_all(
             """
@@ -98,21 +100,35 @@ async def handle_namespace_snapshot(
                 "n": input.include_audit_tail_n,
             },
         )
-        audit_tail = [
-            _SnapshotAuditRow(
-                ts=a["ts"],
-                event_type=a["event_type"],
-                actor=a.get("actor") or "",
-                # An erasure failure an older build wrote with the driver's text is cut.
-                # A copy rule run's source counts and a repository group edit's member
-                # names are withheld for every caller: the tail leaves the server inside
-                # the snapshot, a file read later by people no scope check saw.
-                subject_json=caller_audit_subject(
-                    str(a["event_type"]), str(a.get("subject_json") or "")
-                ),
-            )
-            for a in audit_rows
-        ]
+    events = [(str(a["event_type"]), str(a.get("subject_json") or "")) for a in audit_rows]
+    # A copy's source is named only to a reader of it, in a row's lineage and in the audit
+    # tail alike, with one check per source: for any other caller the row carries no
+    # lineage, and a restore stores it as an uncopied row.
+    named = await named_namespaces(
+        input.org,
+        [
+            *(m.cross_promoted_from_namespace for m in memories),
+            *(audit_source(event, subject) for event, subject in events),
+        ],
+        op="namespace.snapshot",
+        transport="copy_lineage",
+    )
+    for m in memories:
+        if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
+            m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
+    audit_tail = [
+        _SnapshotAuditRow(
+            ts=a["ts"],
+            event_type=event,
+            actor=a.get("actor") or "",
+            # An erasure failure an older build wrote with the driver's text is cut. A
+            # repository group edit's member names are withheld for every caller: the
+            # tail leaves the server inside the snapshot, a file read later by people no
+            # scope check saw.
+            subject_json=caller_audit_subject(event, subject, readable_sources=named),
+        )
+        for a, (event, subject) in zip(audit_rows, events, strict=True)
+    ]
 
     caller = _registry.resolve_subject()
     await ch.insert(

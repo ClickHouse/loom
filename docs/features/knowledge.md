@@ -5553,7 +5553,7 @@ python dev/loom_ingest.py https://example.com/page.html --dry-run
 | `https://…`                                | Fetched with a 30 s timeout and a 10 MB cap; a path with no extension names the format by the response's media type. |
 
 It reads the token from `--token`, `LOOM_API_KEY`, `~/.loom/config.json` or `~/.loom/token`, the
-server from `--base-url` or `LOOM_BASE_URL`, and defaults `--namespace` to the token's first
+server from `--base-url` or `LOOM_BASE_URL`, and defaults `--namespace` to the token's default
 namespace, `--title` to the file name less its extension (for a `.transcript.json` file, to the
 file's own `title`, else its name) and `--source-uri` to `file://<absolute path>`.
 Each ingest publishes the source's next revision. The CLI waits for each job (`--timeout`,

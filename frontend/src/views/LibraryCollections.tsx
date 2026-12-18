@@ -375,6 +375,8 @@ export function LibraryCollections({
   const rowsDrawn = !!(besideTree ? collections.kept : rows);
   // The collection shown, not My files: it has a path, members and a menu.
   const collection = current && !current.personal ? current : null;
+  // A shut item names `collection.role`: the server's answer for this token, capped as the
+  // gate caps it, so a scoped or delegated token reads the role it acts as (`needsRole`).
   const items: RowMenuItem[] = [];
   if (collection) {
     if (onTakeUp && collection.in_sessions === false && !takenUp?.has(collection.namespace)) {
@@ -383,7 +385,8 @@ export function LibraryCollections({
     items.push({
       label: "Budget…",
       icon: "pie-chart",
-      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami),
+      reason:
+        collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami, collection.role),
       onSelect: () => setBudgeting(collection),
     });
     // A shared collection's suites open from here: the sidebar's entry opens the picked
@@ -393,7 +396,7 @@ export function LibraryCollections({
       icon: "double-check",
       reason:
         collection.role !== "admin"
-          ? needsRole("admin", collectionTitle(collection), whoami)
+          ? needsRole("admin", collectionTitle(collection), whoami, collection.role)
           : picked
             ? null
             : NO_NAMESPACE_PICKED,
@@ -404,7 +407,8 @@ export function LibraryCollections({
     items.push({
       label: docsText("ui.review.menu_protect_all"),
       icon: "lock",
-      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami),
+      reason:
+        collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami, collection.role),
       onSelect: () => setProtecting(collection),
     });
     if (collection.role === "admin") {

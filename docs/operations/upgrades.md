@@ -106,6 +106,20 @@ loom migrate --target N            # apply through file number N only
 `make migrate`, `make migrate-status` and `make migrate-dry` run the same module from a
 checkout.
 
+## The ClickHouse floor
+
+Loom runs on ClickHouse 26.8.66.20 or later: the 26.8 line from that patch, and any later
+line from its first patch ([ClickHouse requirements](./deployment.md#clickhouse-requirements)).
+Upgrade ClickHouse on every replica first, then roll Loom. While any replica is below the
+floor, a server refuses to start and `loom migrate` and `loom ch-setup` refuse to run, each
+naming the version and the floor; the build already running keeps serving meanwhile.
+`loom doctor` compares the oldest replica's version with the floor on its
+`clickhouse_version` line, and the dashboard's Deployment settings page shows both. A
+replica that falls below the floor after a server started, a downgraded one or one that
+joined later, turns that server's `clickhouse_floor` readiness check unready within five
+minutes. A managed service on line 26.8 below the floor's patch is refused even where it
+carries the fixes: move it to a later line.
+
 ## Memory writer fence cutover
 
 For the ClickHouse authority, moving from a build without memory insertion fences to
@@ -943,9 +957,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue and the conversation threads among them; a boot would do both under the
-   startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
-   naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
+   learnings queue, the conversation threads and the messages' saved state among them; a
+   boot would do both under the startup probe's budget, and refuses to copy more than
+   1,000,000 conversation thread rows or saved messages, naming `loom migrate`. No sync
+   state is read before their copy ends (rules 322 and 370 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
    size the sync states and the learnings queue). The copy of the working-memory blocks and
    the conflict allowlist pairs takes about five minutes for a million live rows, and that
@@ -957,12 +972,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    for a million rows, which `SELECT count() FROM loom.shared FINAL` counts. The thread copy
    prints a line per million rows, `SELECT count() FROM loom.conversation_threads` gives
    their number, and with both stores on one host it copied 1,000,000 rows in 34 seconds; a
-   network between them slows it, and its first lines give the rate. A boot runs a step
-   still open, as after a `--target` migrate, before it is ready, and resumes one stopped by
-   its startup probe or a timeout from the last page it recorded ([how a table
-   moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
-   If a step fails, `loom migrate`'s error names it. The step that copies the originals'
-   catalog rows and upload records ([rolling
+   network between them slows it, and its first lines give the rate. The copy of the saved
+   messages prints a line per million too, and
+   `SELECT count() FROM loom.conversations WHERE is_saved AND tombstoned_at IS NULL` gives
+   their number. A boot runs a step still open, as after a `--target` migrate, before it is
+   ready, and resumes one stopped by its startup probe or a timeout from the last page it
+   recorded ([how a table moves](../architecture/storage-layout.md#how-a-table-moves) says
+   which steps record one). If a step fails, `loom migrate`'s error names it. The step that
+   copies the originals' catalog rows and upload records ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
    namespace and original and one per uploader of each, at about 25,000 rows a second. The
    steps that copy the document sources' registry, their push setups and the mirrors
@@ -997,8 +1014,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
    so the startup budget covers the copy at the rate of one process.
 
-   Until the one-time steps that copy the service-account tokens, bots and token
-   revocations have passed, a command that reads or writes them refuses and names
+   Until the one-time steps that copy the service-account tokens, bots, token revocations
+   and SCIM users have passed, a command that reads or writes them refuses and names
    `loom migrate`, rather than miss a row not yet copied.
 
    The largest copy is usually the live session refresh grants of `loom.oauth_state`. Count
@@ -1012,7 +1029,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The copy reads them 5,000 a page and checks each page landed in Postgres: 400,000 took 24
    seconds, about a minute a million, on one RAM-backed Postgres and ClickHouse, so allow
    several times that on disks under load. Once Postgres holds them the boot drops their
-   ClickHouse partition, so they are not left there.
+   ClickHouse partition, so they are not left there. The SCIM users are copied whole,
+   deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
+   on the same stores.
 
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
@@ -1675,6 +1694,22 @@ extractor revive a decision a person marked wrong, or delete it, while it serves
 Once the newer build serves again, its review worker rejects a revived decision again
 within six hours, and a deleted one stays deleted with its quote refused. Nothing is done
 by hand ([rolling upgrades](../architecture/rolling-upgrades.md), rule 332).
+
+Before rolling back to a build that does not enforce an end-user issuer's required claims,
+take them out of service: a previous build ignores them and would accept a token they
+refuse ([rolling upgrades](../architecture/rolling-upgrades.md), rule 473). List the org
+issuers that name any, under the Postgres memory authority, and disable each with
+`org.issuers.set enabled=false` (or clear its conditions with `required_claims:='{}'` when
+accepting every token of the issuer is acceptable):
+
+```sql
+SELECT org, issuer FROM loom.org_token_issuers WHERE required_claims <> '{}'::jsonb
+```
+
+Remove the `required_claims` key from every entry of `LOOM_JWT_END_USER_ISSUERS_JSON` too,
+or the entry itself when the issuer's tokens for other applications must stay refused: a
+previous build refuses to start with the key. Set the conditions again once the newer build
+serves alone.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

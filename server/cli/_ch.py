@@ -35,6 +35,7 @@ from server.cli._proc import run_interruptible
 if TYPE_CHECKING:
     from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
+    from server.knowledge.app import saved_boot
     from server.knowledge.app.threads_boot import Copied
 
 
@@ -361,6 +362,11 @@ async def check_acceptance(
         await check_orgs(named)
 
 
+class ClickHouseUnreachable(SystemExit):
+    """An operator command found no ClickHouse at the configured address: it exits with
+    the address and the reason, not with the driver's traceback."""
+
+
 class ModeStepsOpen(SystemExit):
     """A command would run an erasure saga before the first boot under the Postgres
     authority passed its one-time steps: it exits with the message."""
@@ -368,9 +374,10 @@ class ModeStepsOpen(SystemExit):
 
 async def check_mode_steps() -> None:
     """Under the Postgres authority, refuse an erasure saga while a one-time step of the
-    first boot (`boot.MODE_STEPS`) or its copy of the conversation threads
-    (`threads_boot`) has not passed, or its record cannot be read; a command calls this
-    before its first saga (docs/architecture/storage-layout.md, "How a table moves")."""
+    first boot (`boot.MODE_STEPS`) or its copy of the conversation threads (`threads_boot`)
+    or of the saved messages (`saved_boot`) has not passed, or its record cannot be read; a
+    command calls this before its first saga (docs/architecture/storage-layout.md, "How a
+    table moves")."""
     from server.core import pg
 
     if not pg.enabled():
@@ -390,16 +397,18 @@ async def check_mode_steps() -> None:
 
 
 async def _open_mode_steps() -> list[str]:
-    """The first boot's one-time steps that have not passed, then the thread copy's name
-    while it has not ended."""
+    """The first boot's one-time steps that have not passed, then the thread copy's and the
+    saved-message copy's names while each has not ended."""
     from server import boot
     from server.core import mode_steps
-    from server.knowledge.app import threads_boot
-    from server.knowledge.store import pg_threads
+    from server.knowledge.app import saved_boot, threads_boot
+    from server.knowledge.store import pg_conversation_states, pg_threads
 
     pending = await mode_steps.open_steps(list(boot.MODE_STEPS))
     if not await pg_threads.copy_ended():
         pending.append(threads_boot.STEP)
+    if not await pg_conversation_states.copy_ended():
+        pending.append(saved_boot.STEP)
     return pending
 
 
@@ -412,7 +421,15 @@ async def connect_verified(ch: CHClient) -> None:
     from server.core.pg_profile import check_configured
 
     if not ch.connected:
-        await ch.connect()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure is one line, not a traceback
+            from server.settings import settings
+
+            raise ClickHouseUnreachable(
+                f"  ✗ could not connect to ClickHouse at {settings.ch_host}:{settings.ch_port} "
+                f"({e}): run this where the deployment's LOOM_CH_* settings are set"
+            ) from None
     try:
         await check_configured(ch)
     except BaseException:  # Keep the pairing failure while closing its clients.
@@ -540,15 +557,15 @@ def run_postgres_migrations() -> int:
 def run_postgres_copies(*, one_time_steps: bool) -> int:
     """Under Postgres, `loom migrate`'s last step once its files applied, on one client: the
     copy of the document sources' sync rows (`source_states_boot`), then, with
-    `one_time_steps`, the copy of the conversation threads (`threads_boot.walk`, with no
-    row bound) and the one-time steps of the first Postgres boot that have not passed
-    (`boot.carry_moved_queues`), which carry the tables this release moves to Postgres. Here
-    with no startup probe to outlast and before any server starts, so the next boot has
-    none of them to run."""
+    `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and of
+    the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of the
+    first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry the
+    tables this release moves to Postgres. Here with no startup probe to outlast and before
+    any server starts, so the next boot has none of them to run."""
     from server import boot
     from server.core import pg, pg_profile
     from server.core.ch import get_client
-    from server.knowledge.app import source_states_boot, threads_boot
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     async def _go() -> int:
         ch = get_client()
@@ -568,6 +585,13 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
                 print(
                     f"  ✓ Postgres: {threads.rows} conversation thread row(s) copied, "
                     f"{threads.skipped} left in ClickHouse that Postgres cannot store"
+                )
+                doing = "the copy of the saved conversation messages"
+                saved = await saved_boot.walk(ch, say=_saved_progress)
+                print(
+                    f"  ✓ Postgres: {saved.heads} saved conversation message(s) copied, "
+                    f"{saved.headless} kept in ClickHouse alone with a head Postgres cannot "
+                    f"store, {saved.left_out} left out for an erasure not completed"
                 )
                 doing = "the first Postgres boot's one-time steps"
                 ran = await boot.carry_moved_queues(ch)
@@ -593,6 +617,16 @@ def _threads_progress(copied: Copied) -> None:
     # A long history copies for minutes: a line per million rows shows it moving.
     if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
         print(f"  · Postgres: {copied.rows} conversation thread row(s) copied so far", flush=True)
+
+
+def _saved_progress(copied: saved_boot.Copied) -> None:
+    from server.knowledge.app.saved_boot import PAGE_ROWS
+
+    if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
+        print(
+            f"  · Postgres: {copied.heads} saved conversation message(s) copied so far",
+            flush=True,
+        )
 
 
 def run_fenced_migrations(

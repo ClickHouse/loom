@@ -354,6 +354,8 @@ def test_a_refused_field_is_named(wired: Wire, capsys: pytest.CaptureFixture[str
             "errors": [
                 {"loc": ["context"], "msg": "Input should be less than or equal to 3"},
                 {"loc": ["uri_prefix", 0], "msg": "red \x1b[31m"},
+                # A refusal of the whole call names no field: its sentence alone.
+                {"loc": [], "msg": "pick one"},
             ],
         }
     }
@@ -363,7 +365,8 @@ def test_a_refused_field_is_named(wired: Wire, capsys: pytest.CaptureFixture[str
         "",
         "loom docs grep: Input validation failed (VALIDATION_FAILED)\n"
         "  context: Input should be less than or equal to 3\n"
-        "  uri_prefix.0: red \\x1b[31m\n",
+        "  uri_prefix.0: red \\x1b[31m\n"
+        "  pick one\n",
     )
 
 

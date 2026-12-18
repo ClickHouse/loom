@@ -33,7 +33,6 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 BASELINE = {
     # the model provider's HTTP status code, an integer: none of the response's text
     "server/assistant/app/runtime.py": 1,
-    "server/auth/bearer.py": 2,
     "server/auth/jwt.py": 6,
     "server/auth/login.py": 1,
     "server/auth/machines.py": 3,

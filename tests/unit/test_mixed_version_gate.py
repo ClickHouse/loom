@@ -629,7 +629,7 @@ def test_a_call_that_fails_in_the_build_carries_what_the_build_logged(
     when an ordinary refusal prints the log."""
     from types import SimpleNamespace
 
-    from server.transport._common import request_id_from
+    from server.core.request_ids import request_id_from
 
     build = _build(tmp_path)
     sent: dict[str, str] = {}

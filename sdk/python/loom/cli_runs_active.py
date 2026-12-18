@@ -320,10 +320,10 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 async def _run(args: argparse.Namespace, base_url: str | None, ask: _Ask) -> int:
-    # The session's namespace is the token's first: `--namespace` names what is read.
+    # The session's namespace is the token's default: `--namespace` names what is read.
     session = argparse.Namespace(**{**vars(args), "namespace": None})
     try:
-        async with person_session(session, base_url) as agent:
+        async with person_session(session, base_url, quiet=True) as agent:
             poll = _Poll(agent, ask, args.namespace or ())
             if args.watch:
                 return await _watch(args, poll)
