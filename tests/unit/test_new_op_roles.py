@@ -1,12 +1,13 @@
 """The surface census of the ops being added and of the existing ops whose surface changes.
 
-`tests/unit/new_op_roles.json` holds one row for every op of `EFFORT_OPS` the registry
+`tests/unit/new_op_roles.json` holds one row for every op of `CENSUS_OPS` the registry
 serves, sorted by op: its role, the scope of the callers its handler admits, whether it
 reads, whether an org-wide id alone addresses it, its MCP placement (a curated roster,
 `loom_op`, or hidden), its dashboard placement (a call site, the name of a reason constant
 of `server/operations/dashboard.py`, or `named` for an existing op's literal reason), its
 feature page and whether it is new. These tests hold each column equal to what the server
-declares, and a new op that reads or that an id alone addresses to its out-of-reach case; `tests/integration/test_new_op_roles.py` sends each row a call from below its
+declares and require an out-of-reach case for a new op that reads or that an id alone
+addresses. `tests/integration/test_new_op_roles.py` sends each row a call from below its
 role and from outside its scope, and `tests/unit/test_where_to_use_it.py` reads each row's
 feature page.
 
@@ -55,7 +56,7 @@ ROWS: list[dict[str, Any]] = json.loads(CENSUS.read_text(encoding="utf-8"))
 # placement or meaning change (`changed`). A registered op of this table needs a row, and a
 # row needs an op of it. A change to another op of a group (a memory read, a tracker read,
 # a content write) adds the op here with its row.
-EFFORT_OPS: dict[str, Literal["new", "changed"]] = {
+CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
     **dict.fromkeys(
         (
             "assistant.feedback.close",
@@ -324,15 +325,15 @@ def test_each_row_has_the_census_columns_in_op_order() -> None:
         assert row["doc_page"] is None or isinstance(row["doc_page"], str), row
 
 
-def test_every_present_effort_op_has_one_row_and_no_row_is_a_stray() -> None:
+def test_every_present_census_op_has_one_row_and_no_row_is_a_stray() -> None:
     names = _ids(ROWS)
     assert not sorted({n for n in names if names.count(n) > 1}), "an op has two rows"
-    missing = sorted(n for n in EFFORT_OPS if n in OPERATIONS_BY_NAME and n not in names)
+    missing = sorted(n for n in CENSUS_OPS if n in OPERATIONS_BY_NAME and n not in names)
     assert not missing, f"add each op's row to {CENSUS.name}: {missing}"
-    strays = sorted(n for n in names if n not in EFFORT_OPS or n not in OPERATIONS_BY_NAME)
-    assert not strays, f"a row names an op that is not registered or not in EFFORT_OPS: {strays}"
-    kinds = sorted(r["op"] for r in ROWS if r["kind"] != EFFORT_OPS[r["op"]])
-    assert not kinds, f"the kind column differs from EFFORT_OPS: {kinds}"
+    strays = sorted(n for n in names if n not in CENSUS_OPS or n not in OPERATIONS_BY_NAME)
+    assert not strays, f"a row names an op that is not registered or not in CENSUS_OPS: {strays}"
+    kinds = sorted(r["op"] for r in ROWS if r["kind"] != CENSUS_OPS[r["op"]])
+    assert not kinds, f"the kind column differs from CENSUS_OPS: {kinds}"
 
 
 @pytest.mark.parametrize("row", _registered(), ids=_ids(_registered()))

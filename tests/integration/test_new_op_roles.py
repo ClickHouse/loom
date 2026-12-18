@@ -7,8 +7,8 @@ not reach: another namespace of the org (`namespace`), another org (`org`), no b
 all (`deployment`), or a person's token where a worker subject's claim is asked for
 (`worker`). Each answers `_REFUSAL[...]`, unless `_REFUSES_AS` names the op with the
 answer it gives and why. A row addressed only by an org-wide id answers the outside caller
-for a real row of the namespace as it answers a random id: the same status, code and body
-keys, the missing-row answer.
+for a real row of the namespace as it answers a random id: the same status, code and
+answer, but for the fields the caller sent.
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), or taken
 from `_PAYLOADS`; a body the server refuses as invalid fails the case, since validation
@@ -32,7 +32,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from tests.integration._payloads import _post, _synth_payload, phantom_seed
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
 ROWS: list[dict[str, Any]] = json.loads((ROOT / "tests/unit/new_op_roles.json").read_text())
@@ -96,7 +96,6 @@ class Ctx:
         )
 
 
-# Op → a body naming a real row of namespace A, for a row addressed only by an org-wide id.
 def _erasure_of_a_session(ctx: Ctx) -> dict[str, Any]:
     """An erasure of one session of namespace A, asked by its admin."""
     admin = ctx.token("admin", namespaces=[ctx.ns_a], person=True)
@@ -107,6 +106,7 @@ def _erasure_of_a_session(ctx: Ctx) -> dict[str, Any]:
     return {"erasure_id": r.json()["erasure_id"]}
 
 
+# Op → a body naming a real row of namespace A, for a row addressed only by an org-wide id.
 _SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {"erasure.status": _erasure_of_a_session}
 
 
@@ -114,8 +114,7 @@ _SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {"erasure.status": _erasure
 def _server_requires_a_bearer(control_plane_url: str) -> None:
     """The census checks refusals: a server that admits a call with no bearer refuses
     nothing, so the file skips there (the numbered integration parts run with auth off)."""
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    if r.status_code != 401:
+    if not auth_on_sync(control_plane_url):
         pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
@@ -155,6 +154,11 @@ def _send(ctx: Ctx, token: str | None, op: str, body: dict[str, Any]) -> httpx.R
         return _post(ctx.base, token, op, body)
     with httpx.Client(base_url=ctx.base, timeout=30.0) as c:
         return c.post(f"/v1/{op}", json=body)
+
+
+def _unsent(r: httpx.Response, sent: dict[str, Any]) -> dict[str, Any]:
+    """The answer without the fields the caller sent, which it may echo, or `ignored_args`."""
+    return {k: v for k, v in r.json().items() if k not in sent and k != "ignored_args"}
 
 
 def _checked(op: str, caller: str, r: httpx.Response) -> tuple[int, str]:
@@ -203,7 +207,7 @@ def test_a_caller_below_the_role_or_outside_the_scope_is_refused(
         missing = {**real, **{k: str(uuid.uuid4()) for k in seeded}}
         seen, random = _send(ctx, token, op, real), _send(ctx, token, op, missing)
         assert _checked(op, caller, seen) == _checked(op, caller, random), op
-        assert sorted(seen.json()) == sorted(random.json()), op
+        assert _unsent(seen, seeded) == _unsent(random, seeded), op
         return
     r = _send(ctx, token, op, body)
     if op in _REFUSES_AS:
@@ -212,3 +216,13 @@ def test_a_caller_below_the_role_or_outside_the_scope_is_refused(
         assert fields.items() <= r.json().items(), (op, r.text[:300])
         return
     assert _checked(op, caller, r) == _REFUSAL[caller], op
+
+
+def test_an_answer_that_shows_the_row_differs_from_the_missing_row_answer() -> None:
+    """The id-addressed comparison drops only the fields the caller sent, so a leak shows."""
+    sent = {"erasure_id": "e-real"}
+    missing = httpx.Response(200, json={"found": False, "erasure_id": "e-random", "status": None})
+    echoed = httpx.Response(200, json={"found": False, "erasure_id": "e-real", "status": None})
+    leaked = httpx.Response(200, json={"found": True, "erasure_id": "e-real", "status": "failed"})
+    assert _unsent(echoed, sent) == _unsent(missing, sent)
+    assert _unsent(leaked, sent) != _unsent(missing, sent)

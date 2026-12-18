@@ -20,23 +20,37 @@ ROWS: list[dict[str, Any]] = json.loads((ROOT / "tests/unit/new_op_roles.json").
 COMMANDS: list[dict[str, Any]] = json.loads(
     (ROOT / "tests/unit/dedicated_commands.json").read_text()
 )
-HEADING = re.compile(r"^(#{2,3}) (.+?)\s*$")
+HEADING = re.compile(r"^(#{1,6}) (.+?)\s*$")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def headings(lines: list[str]) -> dict[int, tuple[int, str]]:
+    """Line index → (level, title) of each heading outside a fenced code block, where a
+    `# comment` is text."""
+    out: dict[int, tuple[int, str]] = {}
+    fence = ""
+    for i, line in enumerate(lines):
+        if m := FENCE.match(line):
+            if not fence:
+                fence = m[1]
+            elif m[1][0] == fence[0] and len(m[1]) >= len(fence):
+                fence = ""
+        elif not fence and (m := HEADING.match(line)):
+            out[i] = len(m[1]), m[2]
+    return out
 
 
 def section(text: str, title: str = "Where to use it") -> list[str] | None:
     """The lines of the one `##` or `###` section named `title`, up to the next heading of
     its level or above; None when the page has none or several."""
     lines = text.splitlines()
-    starts = [i for i, ln in enumerate(lines) if (m := HEADING.match(ln)) and m[2] == title]
+    heads = headings(lines)
+    starts = [i for i, (level, name) in heads.items() if name == title and level in (2, 3)]
     if len(starts) != 1:
         return None
-    level = len(HEADING.match(lines[starts[0]])[1])  # type: ignore[index]
-    out: list[str] = []
-    for line in lines[starts[0] + 1 :]:
-        if (m := re.match(r"^(#+) ", line)) and len(m[1]) <= level:
-            break
-        out.append(line)
-    return out
+    start, level = starts[0], heads[starts[0]][0]
+    end = next((i for i, (lv, _) in heads.items() if i > start and lv <= level), len(lines))
+    return lines[start + 1 : end]
 
 
 def bullets(lines: list[str]) -> list[str]:
@@ -95,3 +109,11 @@ def test_a_page_without_the_section_or_with_a_wrong_anchor_fails(tmp_path: Path)
     assert problems(page, row) == [f"the bullet links {target}#knowledgesourceset_rules"]
     page.write_text(page.read_text().replace("#knowledgesource)", "#knowledgesourceset_rules)"))
     assert problems(page, row) == []
+
+
+def test_a_heading_inside_a_code_fence_is_text() -> None:
+    page = (
+        "# Probe\n\n## Where to use it\n\n```bash\n# a shell comment\n## Where to use it\n```\n\n"
+        "- `a.op`: after the fence\n\n## Next\n\n- `b.op`\n"
+    )
+    assert bullets(section(page) or []) == ["`a.op`: after the fence"]

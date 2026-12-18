@@ -10,7 +10,7 @@ it: one per op or route the example calls, each op's validated against the op's 
 model, or the path of a JSON file holding them. In an example, `{tmp}` is the test's
 temporary directory and a path under `tests/` resolves from the repository root.
 
-`EFFORT_COMMANDS` names each command with the flag that brings it into the census; a
+`CENSUS_COMMANDS` names each command with the flag that brings it into the census; a
 command needs a row once that flag (or, with none, the command) is in its parser.
 """
 
@@ -36,7 +36,7 @@ SERVER = "https://loom.example"
 
 # Each command that calls an op of the surface census, with the flag that brings it into the
 # census (None: the command itself).
-EFFORT_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
+CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("server", ("knowledge", "source", "add"), "--json"),
     ("server", ("knowledge", "source", "update"), "--json"),
     ("server", ("knowledge", "source", "list"), "--progress"),
@@ -167,7 +167,7 @@ def test_each_row_has_the_census_fields() -> None:
 
 
 @pytest.mark.parametrize(
-    ("cli", "words", "marker"), EFFORT_COMMANDS, ids=[" ".join(c[1]) for c in EFFORT_COMMANDS]
+    ("cli", "words", "marker"), CENSUS_COMMANDS, ids=[" ".join(c[1]) for c in CENSUS_COMMANDS]
 )
 def test_a_command_with_its_marker_has_a_row(cli: str, words: tuple[str, ...], marker) -> None:
     parser = command(cli, words)
@@ -179,8 +179,8 @@ def test_a_command_with_its_marker_has_a_row(cli: str, words: tuple[str, ...], m
 @pytest.mark.parametrize("row", ROWS, ids=_id)
 def test_a_rows_command_exists(row: dict[str, Any]) -> None:
     assert command(row["cli"], row["words"]) is not None
-    assert _key(row) in {(cli, words) for cli, words, _ in EFFORT_COMMANDS}, (
-        "name the command in EFFORT_COMMANDS"
+    assert _key(row) in {(cli, words) for cli, words, _ in CENSUS_COMMANDS}, (
+        "name the command in CENSUS_COMMANDS"
     )
 
 

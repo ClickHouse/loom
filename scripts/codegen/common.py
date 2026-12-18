@@ -77,7 +77,7 @@ class OpFacts:
             and "memory_key" not in fields
             and agent is not None
             and agent.default == "*",
-            contract=int(op.contract),
+            contract=op.contract,
         )
 
 
