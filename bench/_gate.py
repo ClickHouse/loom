@@ -50,6 +50,9 @@ verdict:
   `J = TPR − FPR`; the corrected delta is `Δ/J` and its interval carries the
   calibration set's own sampling variance (delta method), so the gate uses a
   variance-corrected threshold.
+* `parity_thresholds` — the parity replay's coverage and retrieval thresholds,
+  which live in the SDK package (`loom.parity.thresholds`) so the harness and
+  the SDK gate on the same numbers.
 * `judged_set_size` — the questions a gate at a margin needs under a judge of
   Youden's J, `ceil(12250 / (margin_pp² · J²))`: 250 at a 7-point margin and
   490 at 5 with a perfect judge. No gate runs under a judge below
@@ -64,11 +67,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
+from types import ModuleType
 from typing import Any, ClassVar, Final, Literal
 
 try:
@@ -579,6 +584,18 @@ def verdict_for(
         "unresolved",
         f"{stated}, outside the measured ±{band_pp:.1f} pp null band — under-powered; raise n",
     )
+
+
+def parity_thresholds() -> ModuleType:
+    """The parity replay's coverage and retrieval thresholds, which live in the SDK package
+    (`loom.parity.thresholds`), so the harness and the SDK gate on the same numbers.
+    Imported on first use, so a bench that never asks imports no SDK."""
+    try:
+        from loom.parity import thresholds
+    except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+        from loom.parity import thresholds
+    return thresholds
 
 
 def paired_gate(
@@ -1111,6 +1128,7 @@ __all__ = [
     "normalize_label",
     "paired_gate",
     "paired_score_gate",
+    "parity_thresholds",
     "parse_calibration",
     "printed_lines",
     "split_labels",

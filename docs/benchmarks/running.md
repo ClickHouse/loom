@@ -1293,6 +1293,115 @@ the variable `--token-env` names.
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
 
+### Parity replay
+
+`bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
+system, from a recording of the baseline's queries and the documents it ranked for each,
+and an id map that gives each of those documents its Loom address. It only reads: it writes
+nothing to the server, calls no model and opens no ClickHouse connection. The SDK package
+`loom.parity` holds the implementation and its thresholds.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" \
+  --principal-token bot=env:BOT_TOKEN --principal-token person=env:PERSON_TOKEN \
+  --principal-token reference=env:REFERENCE_TOKEN --out /tmp/parity
+```
+
+| Phase       | Calls                                                                                   | Reports                                                                                            |
+| ----------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time     | per principal and class: present, missing by reason, unmapped, deleted upstream, stale map rows    |
+| 2 retrieval | `knowledge.search` of each query, once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss |
+
+**Recording.** JSONL, one recorded query a line; unknown keys are ignored. At most 100,000
+queries, and 1 MiB a line.
+
+| Field                       | Meaning                                                                                                 | Limit                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `query_id`                  | unique id                                                                                               | 1-128 of letters, digits, `.`, `_`, `:`, `-`  |
+| `class`                     | `semantic`, `identifier_only`, `identifier_with_meaning`, `all_words`, `filter_heavy` or `chat_history` | required                                      |
+| `query`                     | the query text                                                                                          | 1-8,000 characters                            |
+| `namespace` or `namespaces` | where it ran                                                                                            | one name, or 1-16 distinct names              |
+| `principal`                 | the label of the token it replays under; empty for the default token                                    | 0-64 characters, not `default` or `reference` |
+| `recorded_at`               | when it ran, ISO 8601 with an offset                                                                    | required                                      |
+| `filters`                   | `knowledge.search` filter fields as recorded                                                            | an object                                     |
+| `identifiers`               | the identifiers the query asks for                                                                      | 0-16, each 1-200 characters                   |
+| `ranked`                    | `{id, link, exists}` of each document, in rank order; `exists: false` for one deleted upstream since    | 0-1,000                                       |
+| `waived`                    | baseline ids whose absence is accepted                                                                  | 0-1,000                                       |
+
+**Id map.** CSV with the header `baseline_id,address,namespace,state,reason`. `state` is
+`mapped` (the default when `address` is set), `deleted_upstream`, `excluded`,
+`pending_notice`, `out_of_scope` or `filtered`; any state but `mapped` may leave `address`
+empty. An empty `namespace` looks the address up in the query's namespaces, in order.
+`reason` is a code of at most 64 characters. A refusal of either file names the line and
+the field, never the text.
+
+**Tokens.** Every token must be a viewer: `/v1/whoami` must accept it, and every role it
+holds, flat or on a namespace, must be `viewer`, else the run stops before any query with
+the command that makes one (`loom token create --namespace-role <namespace>=viewer`).
+Mint a dedicated viewer service-account token: a person's viewer token can act on grants a
+client cannot see. `--principal-token LABEL=env:VAR` names the variable that holds the
+token of a recording's principal, never the token itself; a label it does not map replays
+under the default token, which `default=env:VAR` names, else `--token-env`
+(`LOOM_API_KEY`). The `reference` label names a token that reads everything the
+principals should: a document the reference token reads and the query's principal does
+not is a reach loss, unless the recording waives it.
+
+**Time.** Every call sends `known_as_of`, the query's `recorded_at` unless `--as-of`
+names one time for all, so a document written after the recording does not count for
+Loom. A search at a past time reads one namespace, so a query over several sends one
+search per namespace with `namespace_scope: "this"` and merges the answers by rank. A
+server that does not apply `known_as_of`, or any other field every search sends, stops the
+run.
+
+**What it never sends.** Every search sends `rerank: "none"`, whatever the deployment's
+default reranker, and none of `narrow_spans`, `glossary`, `live_sources` or a synthesis
+option; an answer that names a reranker stops the run. A recorded filter outside the
+replay's list (`tags`, `tags_every`, `since`, `until`, `uri_prefix`, `contains`,
+`contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one the server
+names in `ignored_args`, makes its query not comparable: the query is left out of the
+measures and counted.
+
+**Measures.** k is `--k` (default 10). E is the recording's first k documents, less those
+deleted upstream, unmapped, withheld by a map state or waived; L is Loom's first k
+documents, its hits folded by `source_uri`. recall@k is `|E ∩ L| / |E|`, overlap@k is
+`|E ∩ L[:|E|]| / |E|`, and RBO is extrapolated rank-biased overlap at p = 0.9. An
+identifier-class query also lists each expected document Loom missed and each document
+whose text holds the identifier only inside a longer one (a decoy: `x-ab-123` for
+`x-ab-12`). An unmapped baseline document whose link equals a Loom hit's `source_link` is
+counted as found by link.
+
+| Gate                | Cell                                | Passes when                                          |
+| ------------------- | ----------------------------------- | ---------------------------------------------------- |
+| `identifier_recall` | each principal and identifier class | the mean recall@k is 1.0                             |
+| `literal_overlap`   | each principal and literal class    | the mean overlap@k is at least 0.95                  |
+| `unmapped`          | all                                 | no baseline document lacks an address                |
+| `not_found`         | all                                 | no document still upstream is missing with no reason |
+| `reach_loss`        | all, with a `reference` token       | no reach loss                                        |
+| `not_comparable`    | all                                 | no query was left out                                |
+| `decoys`            | all, with `--identifier-gate`       | no decoy                                             |
+
+The identifier classes are `identifier_only` and `identifier_with_meaning`; the literal
+classes add `all_words`. A cell that measured no query has no gate.
+
+**Report and exit codes.** `--out` (default `parity-report`) receives
+`parity-report.json` and `parity-report.md`, each readable by its owner alone. They hold
+addresses, baseline ids, counts and request ids; `--show-queries` adds the query text, and
+document text is never written. `--json` prints the JSON report in place of the summary;
+progress goes to standard error. The exit code is 0 when every gate passes; 1 when a gate
+fails, or when the run was refused or not answered, which writes no report; 2 for bad flags
+or input; and 130 on an interrupt, which writes the report so far marked incomplete, with no
+gate judged.
+
+**Determinism.** No clock is read. `--sample N --seed S` draws N queries per class with a
+generator seeded by S and the class. Each request's `X-Request-Id` is derived from the
+inputs, so a second run of the same inputs sends the same ids: join the ledger's rows on
+request id and the consumer `parity-replay` within the run's time window. The same inputs
+and answers give the same report bytes.
+
+**Private inputs.** A real recording and id map describe a deployment's own documents and
+queries: keep them, and the report of a `--show-queries` run, outside the repository.
+
 ### The corrections study (Harbor)
 
 The study spends real provider money and runs for days, so each paid stage needs the
