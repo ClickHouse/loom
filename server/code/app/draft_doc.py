@@ -193,26 +193,27 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         )
     head = str(as_of.get("commit") or "")
     if not input.tree:
-        sf, row = await _one(call, path, tree_root="")  # DraftLimitError propagates: 409
-        if row is None:
-            raise await _refusal(call, path, sf, head)
+        row = await _one(call, path, tree_root="")  # DraftLimitError propagates: 409
+        if isinstance(row, _Skipped):
+            raise await _refusal(call, path, row.fault, head)
         return _answer(call, [row], await _after(call, as_of))
-    # Read only to refuse the path: each module reads its own scope where it is drafted.
+    # Read to refuse the path and to name the tree's scope; each module reads its own
+    # files where it is drafted.
     sf = await draft_doc_facts.resolve_scope(repo, org, call.trunk, path)
     if sf is None:
-        raise await _refusal(call, path, sf, head)
+        raise await _refusal(call, path, "", head)
     if not sf.scope.is_dir:
         raise ValidationError(f"tree drafts a directory's modules; {path} is a file")
-    if dd.paths_entry_fault(sf.scope):
-        raise await _refusal(call, path, sf, head)
+    if fault := dd.paths_entry_fault(sf.scope):
+        raise await _refusal(call, path, fault, head)
     note_budget_shape("tree")
     return await _tree(call, sf.scope, as_of)
 
 
-async def _refusal(call: _Call, path: str, sf: ScopeFiles | None, head: str) -> Exception:
-    """Why `path` is not drafted: no file at or under it is indexed (`sf` None), or the
-    anchor grammar refuses its scope's paths entry."""
-    if sf is None:
+async def _refusal(call: _Call, path: str, fault: str, head: str) -> Exception:
+    """Why `path` is not drafted: the anchor grammar refuses its scope's paths entry
+    (`fault`), or no file at or under it is indexed (`fault` '')."""
+    if not fault:
         near = await draft_doc_facts.closest_paths(call.repo, call.org, call.trunk, path)
         tail = f" Closest indexed paths: {', '.join(near)}." if near else ""
         return NotFoundError(
@@ -221,7 +222,6 @@ async def _refusal(call: _Call, path: str, sf: ScopeFiles | None, head: str) -> 
             head=head[:12],
             closest=near,
         )
-    fault = dd.paths_entry_fault(sf.scope)
     return ValidationError(
         f"{path} cannot be drafted: a document's paths entry for it is refused ({fault})."
     )
@@ -285,39 +285,53 @@ def _model() -> LLMClient | None:
 
 # ---- One document ----
 
-# What a document's facts gather to at a stable head: the facts, their cut without the
-# failing citations, the purpose sentences kept, and the citations checked and dropped.
-_Gathered = tuple[dd.Facts, dd.Cut, tuple[Fact, ...], int, int]
+# What a document's facts gather to at a stable head: its scope, the facts, their cut
+# without the failing citations, the purpose sentences kept, and the citations checked
+# and dropped.
+_Gathered = tuple[ScopeFiles, dd.Facts, dd.Cut, tuple[Fact, ...], int, int]
 
 
-async def _one(
-    call: _Call, path: str, *, tree_root: str
-) -> tuple[ScopeFiles | None, DraftDocRow | None]:
+@dataclass(frozen=True, slots=True)
+class _Skipped:
+    """A path `_one` drafts nothing for."""
+
+    fault: str  # why the anchor grammar refuses its paths entry; '' when nothing is indexed
+
+
+async def _scope(call: _Call, path: str) -> ScopeFiles | _Skipped:
+    """The files the trunk's index holds at or under `path`, or why it is not drafted."""
+    sf = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, path)
+    if sf is None:
+        return _Skipped(fault="")
+    if fault := dd.paths_entry_fault(sf.scope):
+        return _Skipped(fault)
+    return sf
+
+
+async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skipped:
     """The per-document pipeline: read the scope `path` names and gather and verify its
     facts at a stable head, read the decisions, plan the purpose, compare the digest, refuse
-    a protected address, and only then ask a model and write. Returns the scope, None when
-    the index holds no file at or under `path` at that head, and the row, None also when the
-    anchor grammar refuses the scope's paths entry. The scope is read at the head its facts
-    are gathered at: a file list read before could be another head's, or a half-applied
-    shipment's."""
+    a protected address, and only then ask a model and write. The scope is read at the head
+    its facts are gathered at: a file list read before could be another head's, or a
+    half-applied shipment's."""
 
-    async def build(head: str) -> tuple[ScopeFiles | None, _Gathered | None]:
-        sf = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, path)
-        if sf is None or dd.paths_entry_fault(sf.scope):
-            return sf, None
+    async def build(head: str) -> _Gathered | _Skipped:
+        sf = await _scope(call, path)
+        if isinstance(sf, _Skipped):
+            return sf
         facts = await draft_doc_facts.gather(call.repo, call.org, call.trunk, sf, commit=head)
         cut = dd.cut(facts.facts)
         lines = [*facts.purpose, *chain.from_iterable(cut.listed.values())]
         failing = await _verify(call, lines)
         purpose = tuple(f for f in facts.purpose if f not in failing)
-        return sf, (facts, dd.without(cut, failing), purpose, len(lines), len(failing))
+        return sf, facts, dd.without(cut, failing), purpose, len(lines), len(failing)
 
-    (sf, gathered), head, _keepable = await at_stable_head(
+    gathered, head, _keepable = await at_stable_head(
         call.repo, call.org, call.trunk, build, what="drafting a document", shipments=True
     )
-    if sf is None or gathered is None:
-        return sf, None
-    facts, cut, purpose, checked, dropped = gathered
+    if isinstance(gathered, _Skipped):
+        return gathered
+    sf, facts, cut, purpose, checked, dropped = gathered
     uri = dd.address(scope=sf.scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
     for section in sorted(facts.unread):
         call.degrade(f"{section}_unread")
@@ -344,7 +358,7 @@ async def _one(
     if step != "write":
         # Decided at the uncapped plan: no cap read and no model call, so a rerun over a
         # model-written draft stays unchanged while the namespace is capped.
-        return sf, _row_without_write(call, sf.scope, uri, st, step, tree=False)
+        return _row_without_write(call, sf.scope, uri, st, step, tree=False)
 
     cost = 0.0
     if purpose_from == "model":
@@ -367,7 +381,7 @@ async def _one(
             plan, purpose_from = "none", "none"
             dg = digest_at(plan)
             if (step := _step(call, dg, st)) != "write":
-                return sf, _row_without_write(call, sf.scope, uri, st, step, tree=False)
+                return _row_without_write(call, sf.scope, uri, st, step, tree=False)
         else:
             purpose = asked.sentences
             if not purpose:
@@ -414,7 +428,7 @@ async def _one(
         files_truncated=facts.files_truncated,
     )
     res = await _write(call, uri, title, content, meta, note, st)
-    return sf, _written_row(
+    return _written_row(
         call,
         sf.scope,
         uri,
@@ -783,7 +797,7 @@ async def _tree(call: _Call, scope: Scope, as_of: dict[str, Any]) -> CodeDraftDo
             break
         group_path = str(g["group_path"])
         try:
-            sg, row = await _one(call, group_path, tree_root=scope_key)
+            row = await _one(call, group_path, tree_root=scope_key)
         except DraftLimitError as e:
             stopped = _stopped(e)
             break
@@ -792,9 +806,9 @@ async def _tree(call: _Call, scope: Scope, as_of: dict[str, Any]) -> CodeDraftDo
         else:
             # A module whose files went away since the groups read is passed over; so is one
             # whose paths entry the anchor grammar refuses, as a one-path call refuses it.
-            if row is not None:
+            if not isinstance(row, _Skipped):
                 rows.append(row)
-            elif sg is not None:
+            elif row.fault:
                 call.degrade("paths_refused_skipped")
         last, done = group_path, done + 1
     remaining = len(groups) - done

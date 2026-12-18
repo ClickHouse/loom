@@ -296,7 +296,7 @@ async def test_index_status_carries_the_entry_coverage(monkeypatch: pytest.Monke
     async def _status(cfg: Any, **_: Any) -> CodeIndexStatusOutput:
         return cached
 
-    async def _state(org: str, ns: str) -> dict[str, Any]:
+    async def _state(org: str, ns: str, **_: Any) -> dict[str, Any]:
         return {"git_head": {"value": "a" * 40}}
 
     async def _summary(org: str, ns: str, **_: Any) -> tuple[int, str]:

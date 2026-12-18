@@ -766,7 +766,7 @@ async def _index_status(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
     async def status_cached(cfg: Any, **kw: Any) -> CodeIndexStatusOutput:
         return cached
 
-    async def no_state(org: str, ns: str) -> dict[str, Any]:
+    async def no_state(org: str, ns: str, *, external: bool) -> dict[str, Any]:
         return {}
 
     async def no_summary(org: str, ns: str, *, published: Any) -> tuple[int, str]:
