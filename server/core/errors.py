@@ -545,6 +545,9 @@ class PreconditionFailedError(LoomServerError):
     document changed since the preview: show the person's documents again and preview
     again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
     erased people out of later syncs: remove entries no longer needed, then erase again.
+    `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
+    for a value that waits for every live process to run the release that applies it
+    (`outbound_hosts_mode=enforce`): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1248,6 +1251,17 @@ class GatewayRequiredError(LoomServerError):
     status_code = 503
 
 
+class EgressRefused(LoomServerError):
+    """503 — an outbound call named a host the outbound host allowlist does not list
+    while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing
+    was sent to it. A setting to fix, not an outage: never retried, and no provider is
+    marked failing for it. A webhook or tracker host check answers the same sentence
+    through its own refusal."""
+
+    code = "EGRESS_REFUSED"
+    status_code = 503
+
+
 class ModelCallRefused(LoomServerError):
     """403 — the inference gateway refused the call for the identity it was made
     for: that identity's refusal, not the provider's failure. The answer is one
@@ -1726,6 +1740,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
     "MODEL_ENDPOINT_INSECURE": ("configuration", False),
+    "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),

@@ -10644,6 +10644,19 @@ pub struct ExtractorRoute {
     pub hidden_text: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputEgress {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -10659,6 +10672,8 @@ pub struct OpsCapabilitiesOutput {
     pub extractors: Vec<ExtractorRoute>,
     #[serde(default = "default_ops_capabilities_output_hidden_text_unchecked")]
     pub hidden_text_unchecked: Vec<String>,
+    #[serde(default = "default_ops_capabilities_output_egress")]
+    pub egress: OpsCapabilitiesOutputEgress,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26546,6 +26561,8 @@ pub struct ConflictSourceCounts {
     pub plugin_captured: Integer,
     #[serde(default = "default_conflict_source_counts_caller_written")]
     pub caller_written: Integer,
+    #[serde(default = "default_conflict_source_counts_agent_written")]
+    pub agent_written: Integer,
     #[serde(default = "default_conflict_source_counts_unknown")]
     pub unknown: Integer,
 }
@@ -29998,6 +30015,10 @@ pub struct BudgetStatusOutput {
     pub pct_of_cap: Option<f64>,
     #[serde(default = "default_budget_status_output_namespaces_with_spend")]
     pub namespaces_with_spend: Integer,
+    #[serde(default = "default_budget_status_output_partial")]
+    pub partial: bool,
+    #[serde(default = "default_budget_status_output_unpriced_ops")]
+    pub unpriced_ops: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30287,6 +30308,8 @@ pub struct CostSummaryRow {
     pub response_tokens: Option<Integer>,
     #[serde(default = "default_cost_summary_row_response_tokens_basis")]
     pub response_tokens_basis: CostSummaryRowResponseTokensBasis,
+    #[serde(default = "default_cost_summary_row_unpriced_ops")]
+    pub unpriced_ops: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30295,6 +30318,8 @@ pub struct CostSummaryOutput {
     pub rows: Vec<CostSummaryRow>,
     pub total_ops: Integer,
     pub total_errors: Integer,
+    #[serde(default = "default_cost_summary_output_total_unpriced_ops")]
+    pub total_unpriced_ops: Integer,
     pub total_cost_usd: f64,
     #[serde(default = "default_cost_summary_output_cache_hits")]
     pub cache_hits: Integer,
@@ -103118,6 +103143,9 @@ fn default_ops_capabilities_output_extractors() -> Vec<ExtractorRoute> {
 fn default_ops_capabilities_output_hidden_text_unchecked() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -106358,20 +106386,29 @@ fn default_conflict_source_counts_plugin_captured() -> Integer {
 fn default_conflict_source_counts_caller_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_conflict_source_counts_agent_written() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_conflict_source_counts_unknown() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_conflict_backlog_pending_judgement() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflict_backlog_resolver_judged() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflict_backlog_cosine_only() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflicts_list_output_backlog() -> Option<ConflictBacklog> {
     serde_json::from_str("null").expect("schema default")
@@ -106614,6 +106651,12 @@ fn default_budget_status_output_pct_of_cap() -> Option<f64> {
 fn default_budget_status_output_namespaces_with_spend() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_budget_status_output_partial() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_budget_status_output_unpriced_ops() -> Option<Integer> {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_cost_record_turns_output_unpriced_models() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -106664,6 +106707,12 @@ fn default_cost_summary_row_response_tokens() -> Option<Integer> {
 }
 fn default_cost_summary_row_response_tokens_basis() -> CostSummaryRowResponseTokensBasis {
     serde_json::from_str("\"estimated_bytes_by_class\"").expect("schema default")
+}
+fn default_cost_summary_row_unpriced_ops() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_cost_summary_output_total_unpriced_ops() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_cost_summary_output_cache_hits() -> Integer {
     serde_json::from_str("0").expect("schema default")

@@ -785,13 +785,46 @@ def _read_code_registry() -> None:
         return
 
 
+def _doctor_egress() -> tuple[tuple[Any, ...], bool]:
+    """The last hour's calls to unlisted hosts and whether enforce waits for a process
+    without the check, read once from ClickHouse as `/v1/health` reads them; neither
+    when ClickHouse cannot be read within 5 s."""
+    import asyncio
+
+    from server.core.ch import get_client
+    from server.observability import egress
+    from server.settings import settings
+
+    if not settings.ch_host:
+        return (), False
+
+    async def read() -> tuple[tuple[Any, ...], bool]:
+        client = get_client()
+        try:
+            await connect_declared(client, org_free=reads("loom doctor reads outbound hosts"))
+            return await egress.refusals_for_health(), await egress.egress_state() == "pending"
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        return asyncio.run(asyncio.wait_for(read(), timeout=5))
+    except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (), False
+
+
 def _doctor_problems() -> list[Any]:
     """The shared problem list as the doctor sees it: settings, and the failing
-    code-index tiers and out-of-date coverage gaps read once from ClickHouse, with
-    their repositories and forge hosts named — no probed dim, breaker, lease or ledger
-    before boot. When that read runs (code intelligence on, ClickHouse and the
-    registry read) it first adopts the deployment's runtime setting overrides, so every
-    problem is graded as the server grades it; otherwise the environment's values.
+    code-index tiers, out-of-date coverage gaps and calls to unlisted outbound hosts read
+    once from ClickHouse, with their repositories, forge hosts and outbound hosts named —
+    no probed dim, breaker or lease before boot. When the code-index read runs (code
+    intelligence on, ClickHouse and the registry read) it first adopts the deployment's
+    runtime setting overrides, so every problem is graded as the server grades it;
+    otherwise the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
@@ -802,6 +835,7 @@ def _doctor_problems() -> list[Any]:
 
         tiers = _doctor_tier_failures()  # first: it adopts the runtime overrides
         status, detail = _doctor_reader_probe(settings)
+        egress_refusals, egress_pending = _doctor_egress()
         # Probed on every host: the probe's warning, printed above the checks, is where a
         # refused add sends the operator. A problem only where a repository job is owed.
         sandboxed = sandbox_available()
@@ -818,6 +852,9 @@ def _doctor_problems() -> list[Any]:
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
                 endpoint_names="hosts",
+                egress_refusals=egress_refusals,
+                egress_names="hosts",
+                egress_pending=egress_pending,
             ),
         )
         if status == "not_probed" and detail:

@@ -223,7 +223,10 @@ async def count_conflict_backlog(
     """Count conflicted rows by resolver mark and conservative source evidence.
 
     Counts are rows, not independent pairs: links can be reciprocal and a cluster can
-    connect more than two rows. Unknown provenance stays visible as its own bucket.
+    connect more than two rows. The source is a coding plugin's capture, a person's own
+    write (`human:` actor, `asserted`), or an agent's or a service's write (a `process:`
+    actor: a service account's token or one of Loom's own jobs); any other row stays
+    visible as `unknown`.
     Without a current embedding mark, an unresolved memory still needs review. Both sides
     read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     """
@@ -255,6 +258,7 @@ async def count_conflict_backlog(
                     m.capture_origin IN ('claude-code', 'codex'), 'plugin_captured',
                     m.source_class = 'asserted' AND startsWith(m.actor, 'human:'),
                         'caller_written',
+                    startsWith(m.actor, 'process:'), 'agent_written',
                     'unknown'
                 ) AS provenance
             FROM (
@@ -282,7 +286,10 @@ async def count_conflict_backlog(
         params=params,
     )
     result = {
-        judgement: {source: 0 for source in ("plugin_captured", "caller_written", "unknown")}
+        judgement: {
+            source: 0
+            for source in ("plugin_captured", "caller_written", "agent_written", "unknown")
+        }
         for judgement in ("pending_judgement", "resolver_judged", "cosine_only")
     }
     for row in rows:

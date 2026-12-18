@@ -8937,6 +8937,11 @@ fn cost_summary() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["total_unpriced_ops"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "cost.summary:total_unpriced_ops"
+    );
+    assert_eq!(
         encoded["cache_hits"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "cost.summary:cache_hits"
@@ -8975,6 +8980,16 @@ fn cost_budget_status() {
         encoded["namespaces_with_spend"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "cost.budget_status:namespaces_with_spend"
+    );
+    assert_eq!(
+        encoded["partial"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "cost.budget_status:partial"
+    );
+    assert_eq!(
+        encoded["unpriced_ops"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "cost.budget_status:unpriced_ops"
     );
 }
 #[test]
@@ -10830,6 +10845,11 @@ fn ops_capabilities() {
         encoded["hidden_text_unchecked"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.capabilities:hidden_text_unchecked"
+    );
+    assert_eq!(
+        encoded["egress"],
+        serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
+        "ops.capabilities:egress"
     );
 }
 #[test]

@@ -12834,6 +12834,7 @@ class ConflictSourceCounts(TypedDict, total=False):
 
     plugin_captured: NotRequired[int]
     caller_written: NotRequired[int]
+    agent_written: NotRequired[int]
     unknown: NotRequired[int]
 
 
@@ -14044,6 +14045,8 @@ class CostBudgetStatusOutput(TypedDict, total=False):
     namespace_over_cap: NotRequired[Optional[bool]]
     pct_of_cap: NotRequired[Optional[float]]
     namespaces_with_spend: NotRequired[int]
+    partial: NotRequired[bool]
+    unpriced_ops: NotRequired[Optional[int]]
 
 
 class CostRecordTurnsInput(TypedDict, total=False):
@@ -14157,6 +14160,7 @@ class CostSummaryOutput(TypedDict, total=False):
     rows: Required[list["CostSummaryRow"]]
     total_ops: Required[int]
     total_errors: Required[int]
+    total_unpriced_ops: NotRequired[int]
     total_cost_usd: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
@@ -14187,6 +14191,7 @@ class CostSummaryRow(TypedDict, total=False):
     cache_saved_usd: NotRequired[float]
     response_tokens: NotRequired[Optional[int]]
     response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
+    unpriced_ops: NotRequired[int]
 
 
 class CuratorOpinionsRequestInput(TypedDict, total=False):
@@ -31217,6 +31222,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     consumer_field: NotRequired[str]
     extractors: NotRequired[list["ExtractorRoute"]]
     hidden_text_unchecked: NotRequired[list[str]]
+    egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
 
 
 class OpCapability(TypedDict, total=False):

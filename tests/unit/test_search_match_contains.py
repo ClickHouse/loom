@@ -389,19 +389,25 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
     assert {"match", "contains"} <= set(ks._STORED_CHUNK_FILTERS)
 
 
-async def test_a_statement_without_a_text_term_carries_no_setting() -> None:
-    """A search that sets neither filter sends its statements as before: fails when the
-    text-index setting rides a statement that names no text-index function."""
+async def test_without_a_filter_only_the_lexical_ranking_names_a_text_index() -> None:
+    """A search that sets neither filter: the vector and exact-key statements name no
+    text-index function and carry no setting, and the lexical ranking carries its token
+    guard with direct read off. Fails when the setting rides a statement that names no
+    text-index function, or the guard's statement reads the index directly."""
     ch = _Recorder()
     q = _q(tokens=["harbour"], idfs=[1.0], avgdl=8.0, keys=["deploys"])
     await hybrid_search(q, ch=ch)
     await keys_search(q, ch=ch)
     await lexical_leg.rank(q, ch=ch)
-    assert len(ch.calls) == 3
-    for sql, params, sent in ch.calls:
-        assert sent is None
+    *plain, (ranking, ranked, sent) = ch.calls
+    assert len(plain) == 2
+    for sql, params, plain_sent in plain:
+        assert plain_sent is None
         assert "Tokens(" not in sql and "position(" not in sql
         assert "needle" not in params and "inner" not in params
+    assert sent == DIRECT_READ_OFF and ranked["itoks"] == ["harbour"]
+    assert "hasAllTokens(" not in ranking and "position(" not in ranking
+    assert "needle" not in ranked and "inner" not in ranked
 
 
 def test_a_literal_of_one_hyphen_is_a_filter_like_any_other(

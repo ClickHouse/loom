@@ -2263,7 +2263,13 @@ and [configuration: context](../reference/configuration.md#context).
 
 ## Limits
 
-- A namespace name is 1–128 characters; kebab-case is recommended.
+- A namespace name is 1–128 characters. A new one takes lowercase letters, digits and
+  hyphens, starting with a letter or digit (`team-alpha`): a registration, a restore into
+  a fresh target, a first write that registers the name, a grant, a copy into it and a
+  saved default answer `422 VALIDATION_FAILED` for another name with no rows or live grant
+  under it ([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)).
+  A namespace of another name that already holds rows or a grant is still read, written,
+  shared, erased and kept as a default.
 - `*` names every namespace a token reaches, never one namespace. A call that files
   something new under `*` is refused; rows already under `*` can be read, settled,
   finished, removed or moved out. An op that needs the `writer` role or above, below

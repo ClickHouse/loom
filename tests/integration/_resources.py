@@ -500,8 +500,8 @@ def decides_as_single_user(base_url: str) -> bool:
     another environment the answer can be wrong."""
     from urllib.parse import urlsplit
 
-    from server.auth.public_url import is_loopback_host
     from server.auth.single_user import reachable_only_locally
+    from server.core.hosts import is_loopback_host
     from server.settings import settings
 
     return (

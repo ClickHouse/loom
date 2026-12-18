@@ -305,7 +305,7 @@ does not know the `repository` kind reads the hold as unreadable. So `place`, an
 `update` adding such a target, answer 503 `OVERLOADED`, `detail.reason`
 `rollout_incomplete`, until every server is at `HOLD_TARGETS_MIGRATION` (migration
 `273_legal_hold_targets.sql`, which changes no table;
-[rule 473](rolling-upgrades.md#the-rules)). A dry run is answered at once. A target a
+[rule 488](rolling-upgrades.md#the-rules)). A dry run is answered at once. A target a
 server can already keep, a served source or a document, is not gated.
 
 ## Rolling upgrades

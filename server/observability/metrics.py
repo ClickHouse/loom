@@ -64,6 +64,7 @@ _meter_unmetered: Any = None
 _org_usage_drift: Any = None
 _org_usage_timeouts: Any = None
 _process_refusals: Any = None
+_egress_refused: Any = None
 _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
@@ -185,6 +186,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_embed_input_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
+        _init_egress_instruments(meter)
         _init_assistant_instruments(meter)
         _init_usage_meter_instruments(meter)
         _init_org_usage_instruments(meter)
@@ -783,6 +785,23 @@ def _init_auth_instruments(meter: Any) -> None:
     )
 
 
+def _init_egress_instruments(meter: Any) -> None:
+    """The outbound host check's instrument."""
+    global _egress_refused
+    # Each outbound call to a host the outbound host allowlist does not list, reported or
+    # refused. `host` is the host for the first 50 a process sees, then `other`: the
+    # ledger rows Health reads keep the real host.
+    _egress_refused = meter.create_counter(
+        name="loom.egress.refused",
+        description=(
+            "Outbound calls to a host the outbound host allowlist does not list, by host"
+            " (the first 50 a process sees, then other), mode (report: sent, enforce:"
+            " refused) and component (web, workers, cli)"
+        ),
+        unit="1",
+    )
+
+
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals
@@ -879,6 +898,17 @@ def record_process_refusal(code: str, *, transport: str, surface: str) -> None:
                 "loom.surface": surface if surface in SURFACES else "other",
             },
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_egress_refused(host: str, *, mode: str, component: str) -> None:
+    """One tick of `loom.egress.refused`; `host` is already bounded. Never raises."""
+    if _egress_refused is None:
+        return
+    try:
+        _egress_refused.add(1, attributes={"host": host, "mode": mode, "component": component})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

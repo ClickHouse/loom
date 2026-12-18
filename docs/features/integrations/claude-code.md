@@ -1338,7 +1338,16 @@ destination.
 **Project scoping.** The project is the basename of the git toplevel
 (`LOOM_PROJECT_NAME` overrides it). With the default `LOOM_PROJECT_SCOPE=tag`, every
 project writes to one namespace and each row carries a `project:<name>` tag.
-`LOOM_PROJECT_SCOPE=namespace` makes the project name the namespace instead. Rows also
+`LOOM_PROJECT_SCOPE=namespace` makes the project the namespace instead: `LOOM_PROJECT_NAME`
+as given, else the project folder's name as a namespace name takes it, lowercase with every
+run of other characters one hyphen (`My_App` writes to `my-app`), or `p-` and a hash of the
+name when no ASCII letter or digit is left. Folders whose names slug alike (`My_App`,
+`my-app`, `My App`) share one namespace. A project whose rows sit under its folder's own
+name keeps them in reach by setting `LOOM_PROJECT_NAME` to that name, or moves them with
+`namespace.snapshot` and then `namespace.restore` into the new name. A `LOOM_PROJECT_NAME`
+that names a namespace that does not exist yet must be lowercase letters, digits and
+hyphens: the server refuses to start a namespace under any other name, and the hooks drop
+the refused writes without a word. Rows also
 carry `repo:<id>`, a hash of a remote's normalised URL, read as
 [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference):
 the remote the checkout's index
@@ -1865,10 +1874,10 @@ the line reads `unavailable: capture review — the server does not support it y
 ### Suggestions
 
 After a session's memories are saved, Loom can suggest how they relate: a link to another
-memory (rests on, comes from, supports, refutes, tests) or a kind for one (a requirement,
-a hypothesis, an experiment, a decision). A suggestion changes nothing until you accept
-it, whether capture review is on or off. How suggestions are made, and what they cost, is in
-[link and kind suggestions](../memory/link-suggestions.md).
+memory (rests on, comes from, supports, refutes, tests, replaces) or a kind for one (a
+requirement, a hypothesis, an experiment, a decision). A suggestion changes nothing until
+you accept it, whether capture review is on or off. How suggestions are made, and what
+they cost, is in [link and kind suggestions](../memory/link-suggestions.md).
 
 **The offer.** The plugin counts the suggestions from your sessions, ended ones included,
 with one `memory.suggestions` call: at the first prompt, then at most every 10 minutes and

@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions`:
+runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -104,6 +104,8 @@ SDK_COMMANDS = {
     "there, with the runs behind each pull request (`loom catch-up --help`).",
     "questions": "List the agent questions for you, read one, answer it or dismiss it "
     "(`loom questions --help`).",
+    "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
+    "coverage, recall and identifier parity (`loom parity --help`).",
 }
 
 

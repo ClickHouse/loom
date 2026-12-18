@@ -577,26 +577,34 @@ every `memory_id` the key ever held, and every derived copy (`DECISION_PURGE_TAB
 namespace, in groups of at most 500 keys:
 
 1. Every id the key ever held is read from its history and its head, before any delete
-   and on every call.
+   and on every call, and every record id from the record history; under Postgres also
+   the record ids of the extractor's decision heads in `records` and of its rows in the
+   namespace's pending `record.publish` jobs, since a record whose send is pending is in
+   no ClickHouse table yet.
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
-   usage counters and content keys of every id, in one transaction with the commit's lock order (heads,
-   generations, deliveries), each id kept as evidence, and the wait for the removed
-   deliveries' leases (a delivery's send holds no stripe); then, under Postgres, the
-   namespace's content delivery rows are read and waited for, within half the fence's time
-   left (a content send holds no stripe either, and one admitted under a key's head lock
-   before the purge's opened its row before that commit); then the embeddings and the
-   memory index's purge request, records, conflicts, chunks, statistics, the entity rows,
-   the graph rows no other key links, the key links, entity vectors, by-id references,
-   cached answers and precedents, the history and the heads last.
+   usage counters and content keys of every id, in one transaction with the commit's lock
+   order (heads, generations, deliveries), each id kept as evidence, and the wait for the
+   removed deliveries' leases (a delivery's send holds no stripe); then, in a second
+   transaction under each key's record lock, the extractor's decision heads of the keys
+   (their `record_fields` with them) and every record id's rows in the record jobs, and
+   the wait for those jobs' sends; then, under Postgres, the namespace's content delivery
+   rows are read and waited for, within half the fence's time left (a content send holds
+   no stripe either, and one admitted under a key's head lock before the purge's opened
+   its row before that commit); then the embeddings and the memory index's purge request,
+   records, conflicts, chunks, statistics, the entity rows, the graph rows no other key
+   links, the key links, entity vectors, by-id references, cached answers and precedents,
+   the history and the heads last.
 3. Outside the fence: the consolidated summaries that cited a key are downgraded, a
    `memory.tombstoned` webhook for each live head, then the residue check, bound a part
    of the group at a time as the deletes are, so its keys and ids fit one form field.
-   Under Postgres it also reads the keys' heads in the authority: a delivery's send holds
-   no stripe, so a key committed again during the deletes, or under an id step 1 missed,
-   can land between them, and its head keeps the key unconfirmed. A content delivery row
-   still there after step 2's wait keeps the whole group unconfirmed, with no residue
-   check: the next call deletes by key what that send landed, then confirms.
+   Under Postgres it also reads the keys' memory and record heads in the authority: a
+   delivery's send holds no stripe, so a key committed again during the deletes, or under
+   an id step 1 missed, can land between them, and its head keeps the key unconfirmed. A
+   record head the second transaction deleted names its record id to the ClickHouse
+   deletes, though step 1 did not read it. A content delivery row still there after step
+   2's wait keeps the whole group unconfirmed, with no residue check: the next call
+   deletes by key what that send landed, then confirms.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`).
@@ -687,12 +695,17 @@ authority bounds what retires.
   session, is answered `not_permitted` and stays live; its writer supersedes it. A pin
   or a lock holds as it does against every retirement across keys
   (`lock.refuses_cross_key_retirement`), and a row that outranks the new decision goes to
-  review beside it. The rows that may retire do even when another writer's row keeps the
-  key live; the key is then answered `not_permitted`. A new decision the namespace's
-  review rule stored as a proposal reads and retires nothing and answers every decision
-  key it names other than its own `not_permitted`: no read serves it until a person
-  accepts it, and a decision it named would otherwise stop being served with no
-  successor served in its place.
+  review beside it, unless a person who read both accepted a suggestion that the new
+  decision replaces it (`chosen`,
+  [link suggestions](memory-architecture.md#link-suggestions)). The rows that may retire
+  do even when another writer's row keeps the key live; the key is then answered
+  `not_permitted`. An accepted suggestion retires only the rows its acceptor was shown,
+  and nothing at a key that holds any other live decision; the suggestion pass suggests
+  no decision at such a key (`shared_keys`). A new decision the namespace's review rule
+  stored as a proposal reads and retires nothing and answers every decision key it names
+  other than its own `not_permitted`: no read serves it until a person accepts it, and a
+  decision it named would otherwise stop being served with no successor served in its
+  place.
 - **The record**: once no row of a key stands, its record closes `superseded`
   (`tombstone_kind_records(status="superseded")`), not deleted. That close counts
   only rows in a live status as writers; a delete's close counts a superseded row as

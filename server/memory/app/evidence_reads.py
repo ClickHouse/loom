@@ -80,7 +80,9 @@ async def _copy_source(
             org, namespace, op="memory.provenance", transport="provenance"
         ):
             return False, ""
-        source = await memory_repo.get_by_id(memory_id, scope=scope, org=org, namespace=namespace)
+        source = await memory_repo.get_by_id(
+            memory_id, scope=scope, org=org, namespace=namespace, fresh=True
+        )
     except Exception as e:  # noqa: BLE001 — a copy's source is a hint; the rest of the answer is served
         log.warning("memory.provenance: copy source unread: %s: %s", type(e).__name__, e)
         degradations.partial("memory.provenance", "copied_unread", e)

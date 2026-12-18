@@ -1,8 +1,7 @@
 """`loom lite`: Loom Lite, the server on embedded chDB for one user on this machine
 (docs/architecture/loom-lite.md).
 
-This process supervises two children, each in a process group of its own so that
-it alone signals them: the server (`loom serve` on loopback with
+This process supervises two children: the server (`loom serve` on loopback with
 `LOOM_STORAGE=chdb`) and, unless the settings name an extractor, the reference
 extractor (`python -m loom_extractor`) on a free loopback port with a token made for
 this start, restarted if it exits. It holds `LOCK_FILE` for its life, so one start at
@@ -42,6 +41,7 @@ RUNNING_FILE = "lite.json"
 LOCK_FILE = "lite.lock"
 # The data directory's settings, read in place of a `.env` in the start directory.
 SETTINGS_FILE = "loom.env"
+LAUNCH_AGENT_LABEL = "com.clickhouse.loom-lite"
 _WINDOWS = sys.platform == "win32"
 _TERMINATION: tuple[signal.Signals, ...] = (signal.SIGTERM,)
 if sys.platform != "win32":
@@ -189,7 +189,7 @@ def _fetch_model(settings: Any, env: dict[str, str]) -> bool:
 def _child(
     module: str, args: list[str], env: dict[str, str], **kwargs: Any
 ) -> subprocess.Popen[bytes]:
-    """Each child has its own process group. Windows uses a pipe to request a clean stop."""
+    """Isolate children from the terminal. Windows uses a pipe to request a clean stop."""
     command = [sys.executable, "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
@@ -197,7 +197,10 @@ def _child(
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         env["PYTHONIOENCODING"] = "utf-8"
     else:
-        kwargs["start_new_session"] = True
+        # launchd reaps the job's process group if the supervisor dies before _stop.
+        kwargs["start_new_session"] = not (
+            sys.platform == "darwin" and os.environ.get("XPC_SERVICE_NAME") == LAUNCH_AGENT_LABEL
+        )
     return subprocess.Popen([*command, module, *args], env=env, **kwargs)
 
 
@@ -340,14 +343,20 @@ def _env_file(data: Path) -> str | None:
     return (named or None) if named is not None else str(data / SETTINGS_FILE)
 
 
-def _already_running(data: Path) -> str | None:
-    """The URL of the Loom Lite serving `data`: the server `RUNNING_FILE` names,
-    when the process answering at its URL is that server."""
+def _running_file(data: Path) -> dict[str, Any] | None:
     try:
         known = json.loads((data / RUNNING_FILE).read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(known, dict) or not isinstance(known.get("server_pid"), int):
+        return None
+    return known
+
+
+def _already_running(data: Path) -> str | None:
+    """The URL of the Loom Lite serving `data`: the server `RUNNING_FILE` names,
+    when the process answering at its URL is that server."""
+    if (known := _running_file(data)) is None:
         return None
     url = str(known.get("url", ""))
     body = _running(url) if url else None
@@ -443,6 +452,12 @@ def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extra
     return extractor
 
 
+def _prepare_data(data: Path) -> None:
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not _WINDOWS:
+        os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
+
+
 def run(args: argparse.Namespace) -> int:
     if _WINDOWS:
         # Piped output from an SDK launch can have a legacy Windows encoding.
@@ -454,9 +469,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
     url = f"http://127.0.0.1:{args.port}"
     data = Path(settings.chdb_path).expanduser().resolve()
-    data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not _WINDOWS:
-        os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
+    _prepare_data(data)
     try:
         lock, known = _held_by_another_start(data)
     except KeyboardInterrupt:  # Ctrl-C while another start held the directory
