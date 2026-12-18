@@ -10,6 +10,8 @@ from typing import Any
 import pytest
 
 import server.transport.mcp as mcp
+from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.core import diagnostics
 from server.observability import metrics
 from server.observability.token_estimate import estimate_value
 from server.settings import settings
@@ -42,7 +44,7 @@ def test_one_listing_records_one_point_of_its_estimated_size(points) -> None:
     assert points == [
         (
             estimate_value(tools, item_kind="tool_definition"),
-            {"toolset": "core", "profile": "standard"},
+            {"toolset": "core", "profile": "standard", "plane": ""},
         )
     ]
     assert points[0][0] > 0
@@ -60,19 +62,48 @@ def test_an_unknown_toolset_or_profile_reads_as_the_configured_one(
     monkeypatch.setattr(settings, "mcp_toolset", "atomic")
     monkeypatch.setattr(settings, "mcp_schema_profile", "compact")
     _listed("tools/list", "no-such-toolset", "no-such-profile")
-    assert points[0][1] == {"toolset": "atomic", "profile": "compact"}
+    assert points[0][1] == {"toolset": "atomic", "profile": "compact", "plane": ""}
 
 
 def test_the_profile_is_the_resolved_one(points) -> None:
     _listed("tools/list", "coding", "full")
     _listed("tools/list", "all", "compact")
     assert [attrs for _, attrs in points] == [
-        {"toolset": "coding", "profile": "full"},
-        {"toolset": "all", "profile": "compact"},
+        {"toolset": "coding", "profile": "full", "plane": ""},
+        {"toolset": "all", "profile": "compact", "plane": ""},
     ]
     # A compact listing is smaller than the full one of the same roster.
     _listed("tools/list", "all", "full")
     assert points[1][0] < points[2][0]
+
+
+def test_a_compact_coding_listing_is_labelled_by_its_plane(points) -> None:
+    _listed("tools/list", "coding", "compact")
+    token = set_code_scope("acme/widgets")
+    try:
+        _listed("tools/list", "coding", "compact")
+    finally:
+        reset_code_scope(token)
+    assert [attrs["plane"] for _, attrs in points] == ["", "code"]
+    # Bound to a repository, the listing holds the code tools alone.
+    assert points[1][0] < points[0][0]
+
+
+def test_a_dropped_point_walks_no_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    walks: list[Any] = []
+    monkeypatch.setattr(metrics, "estimate_value", lambda *args, **_: walks.append(args) or 0)
+
+    def record() -> None:
+        metrics.record_listing_tokens(toolset="core", profile="standard", plane="", tools=[])
+
+    monkeypatch.setattr(metrics, "_listing_tokens", None)
+    record()
+    monkeypatch.setattr(metrics, "_listing_tokens", _Recorder())
+    with diagnostics.private_work():
+        record()
+    assert walks == []
+    record()
+    assert len(walks) == 1
 
 
 def test_prompt_and_resource_listings_record_nothing(points) -> None:

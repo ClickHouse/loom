@@ -24,6 +24,14 @@ KIB10 = 10 * 1024
 PROSE = ("Each release names its changes in plain words for the people who run it. " * 200)[:KIB10]
 TABLE = "\n".join(f"{i}\t{i * 37}\t{i * 1009}" for i in range(20))
 CHAT = "\n".join(f"[09:{i:02d}] alice: the deploy finished on the second try" for i in range(6))
+DIALOGUE = "\n".join(
+    [
+        "alice: the deploy finished on the second try",
+        "bob: was the first try the cache again",
+        "alice: yes, it timed out while warming",
+        "bob: then the next release raises its timeout",
+    ]
+)
 ISO_CHAT = "\n".join(
     f"2026-03-0{i}T10:15:00Z bob: please look at the failing check again" for i in range(1, 5)
 )
@@ -88,6 +96,7 @@ def test_non_ascii_text_counts_bytes_not_characters() -> None:
         (TABLE, "table"),
         ("\n".join(f"| 2026-01-0{i} | {i * 1200} | {i * 3400} |" for i in range(1, 6)), "table"),
         (CHAT, "chat"),
+        (DIALOGUE, "chat"),
         (ISO_CHAT, "chat"),
         (SHELL, "shell"),
         (TRACEBACK, "shell"),
@@ -107,8 +116,19 @@ def test_each_line_rule_names_its_class(text: str, cls: str) -> None:
         "alice: the deploy finished on the second try\nbob: thanks for checking it",
         # A colon past the speaker's 32 characters.
         "\n".join("a" * 40 + ": the line goes on with plain words" for _ in range(4)),
+        # A `Key: value` block names each key once.
+        "Decision: keep one cache per session\nReason: reads repeat\nStatus: accepted",
+        # Line numbers and URL schemes name no speaker.
+        "\n".join(f"{i}: the line the search matched" for i in (12, 40, 88)),
+        "\n".join(f"https://docs.example.com/page/{i}" for i in range(4)),
+        # An indented key is no speaker.
+        "- name: alpha\n  image: registry.example.com/alpha\n"
+        "- name: beta\n  image: registry.example.com/beta",
         # One prompt in five lines.
         "$ make\n" + "\n".join("the build went on to the next step" for _ in range(4)),
+        # An indented comment is no prompt.
+        "def run(job):\n    # read the input first\n    rows = job.read()\n"
+        "    # then write what is left\n    job.write(rows)",
         "{ an opening brace that never closes, followed by plain words about it",
     ],
 )
@@ -152,12 +172,13 @@ def test_a_deep_nest_counts_without_raising() -> None:
     assert estimate_value(root) == math.ceil(50_001 * 2 / 4 * 1.15)
 
 
-def test_a_cycle_ends_and_a_shared_container_counts_once() -> None:
+def test_a_cycle_ends_and_a_shared_container_counts_where_json_writes_it() -> None:
     loop: list[Any] = []
     loop.append(loop)
     assert estimate_value(loop) == math.ceil(2 / 4 * 1.15)
     shared = {"k": "v"}
-    assert estimate_value([shared, shared]) < estimate_value([shared, {"k": "v"}])
+    assert estimate_value([shared, shared]) == estimate_value([shared, {"k": "v"}])
+    assert estimate_value([shared, shared]) == math.ceil(_json_len([shared, shared]) / 4 * 1.15)
 
 
 def test_unreadable_values_and_none_are_zero() -> None:

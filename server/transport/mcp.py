@@ -136,6 +136,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     code_only_listing,
     forget_reading_rule,
+    listing_plane,
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
@@ -434,16 +435,18 @@ def _record_listing_size(
 ) -> None:
     """Record the estimated size of a listing a client receives, labelled as the listing
     resolves its URL: `resolve_toolset` admits only a roster or a union of curated
-    rosters, so the label set stays closed whatever the query string holds."""
+    rosters, so the label set stays closed whatever the query string holds. The plane
+    tells apart the two listings of a compact `coding` connection, bound to a
+    repository or not (`listing_plane`)."""
     from server.observability.metrics import record_listing_tokens
-    from server.observability.token_estimate import estimate_value
     from server.settings import settings
 
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
     record_listing_tokens(
         toolset="+".join(sorted(toolset_parts(resolved))),
         profile=resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
-        tokens=estimate_value(tools, item_kind="tool_definition"),
+        plane=listing_plane(toolset, schema_profile),
+        tools=tools,
     )
 
 

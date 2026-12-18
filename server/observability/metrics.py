@@ -40,6 +40,7 @@ from itertools import product
 from typing import Any
 
 from server.core.diagnostics import public_only
+from server.observability.token_estimate import estimate_value
 from server.settings import settings as _settings
 
 log = logging.getLogger(__name__)
@@ -117,9 +118,9 @@ _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
 _listing_tokens: Any = None
 
-# The buckets of `loom.mcp.listing_tokens`, in thousands of tokens: a curated roster lists
-# a few thousand, the whole surface tens of thousands.
-LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
+# The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
+# lists a few thousand, the whole surface tens of thousands.
+_LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 
 _initialized = False
 
@@ -647,9 +648,9 @@ def _init_cost_instruments(meter: Any) -> None:
     # default boundaries stop at 10,000, below the larger listings.
     _listing_tokens = meter.create_histogram(
         name="loom.mcp.listing_tokens",
-        description="Estimated tokens of one tools/list answer, by toolset and schema profile",
+        description="Estimated tokens of one tools/list answer, by toolset, profile and plane",
         unit="{token}",
-        explicit_bucket_boundaries_advisory=LISTING_TOKEN_BOUNDS,
+        explicit_bucket_boundaries_advisory=_LISTING_TOKEN_BOUNDS,
     )
 
 
@@ -1310,14 +1311,21 @@ def record_llm_response_cache(*, model: str, outcome: str) -> None:
 
 
 @public_only
-def record_listing_tokens(*, toolset: str, profile: str, tokens: int) -> None:
-    """One point per `tools/list`. `toolset` is the resolved listing, a roster or the
-    sorted parts of a union of curated rosters joined by `+`; `profile` is the resolved
-    schema profile. Both are closed sets."""
+def record_listing_tokens(
+    *, toolset: str, profile: str, plane: str, tools: list[dict[str, Any]]
+) -> None:
+    """One point per `tools/list`: the estimated tokens of `tools`, walked only when the
+    point is kept. `toolset` is the resolved listing, a roster or the sorted parts of a
+    union of curated rosters joined by `+`; `profile` is the resolved schema profile;
+    `plane` is the one plane the listing holds, `code` or `memory`, or '' for every tool
+    of its toolset. All three are closed sets."""
     if _listing_tokens is None:
         return
     try:
-        _listing_tokens.record(int(tokens), attributes={"toolset": toolset, "profile": profile})
+        _listing_tokens.record(
+            estimate_value(tools, item_kind="tool_definition"),
+            attributes={"toolset": toolset, "profile": profile, "plane": plane},
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
