@@ -359,7 +359,7 @@ fn a_chain_reads_an_unknown_side_assessment_and_suggestion_as_unknown() {
     assert_eq!(assessment.source, KindAssessmentSource::Experiment);
     assert_eq!(assessment.outcome, KindAssessmentOutcome::Refuted);
     assert_eq!(known.suggested[0].what, ChainSuggestionWhat::Kind);
-    assert_eq!(known.not_shown, 0);
+    assert_eq!(known.not_shown.to_string(), "0");
     assert!(!known.cut);
     let newer: MemoryChainOutput = serde_json::from_value(chain(
         "a_side_this_build_does_not_know",
