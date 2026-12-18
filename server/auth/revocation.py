@@ -954,5 +954,5 @@ async def require_copied() -> None:
     from server.auth import oauth_store
 
     if pg.enabled():
-        for step in (STEP, oauth_store.STEP):
-            await mode_steps.require_passed(step)
+        await mode_steps.require_passed(STEP)
+        await mode_steps.require_passed(oauth_store.STEP)
