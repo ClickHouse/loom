@@ -60,6 +60,10 @@ class WorklistKind(BaseModel):
     # Under `upstream_changed`, the changed upstream keys with an open note, a floor when
     # `capped`; None under every other kind.
     groups_total: int | None = None
+    # Under `conflict`, the open conflicts, what a person decides: two conflicted rows that
+    # name each other are one, and a conflicted row that none names back is one on its own.
+    # None under every other kind.
+    open_conflicts: int | None = None
 
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):

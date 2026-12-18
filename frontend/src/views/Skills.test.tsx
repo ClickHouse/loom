@@ -1472,9 +1472,10 @@ describe("Skills", () => {
     await waitFor(() => expect(vi.mocked(listSkills).mock.calls.length).toBe(before + 1));
   });
 
-  // Fails if a server without sign-in, where nothing is published, lets a writer expect a
-  // review: the empty state and the editor say a saved skill stays a draft.
-  it("says skills stay drafts on a server without sign-in", async () => {
+  // Fails if a server without sign-in, where a call without a token publishes nothing,
+  // lets a writer expect a review: the empty state and the editor say a saved skill stays
+  // a draft until an administrator publishes it with a token.
+  it("says a skill stays a draft until an administrator's token publishes it on a server without sign-in", async () => {
     useStore.setState({ whoami: { authenticated: false } });
     vi.mocked(checkSkill).mockResolvedValue({
       ok: true,

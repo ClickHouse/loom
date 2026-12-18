@@ -899,7 +899,7 @@ to agents, never its value.
 
 ```console
 $ loom worklist --namespace support
-conflict: 12 waiting, settled by admin (conflicts.resolve)
+conflict: 12 waiting in 7 conflicts, settled by admin (conflicts.resolve)
   The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
   settle one with `loom call conflicts.resolve --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
@@ -923,9 +923,18 @@ report: 2 waiting, settled by admin (knowledge.reports.update)
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
+discussion_decision: 2 waiting, settled by writer (decision.review)
+  A decision mined from a meeting or a chat conversation in the last 30 days waits for a person: readers are served it as unconfirmed. A writer of the namespace confirms it, corrects it or marks it wrong, and a person who took part in the conversation confirms it with read access. The count can hold a decision a review confirmed moments ago.
+  read one with `loom review show REF --namespace support` (REF: a row's first cell, listed with `--kind discussion_decision`)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
-  The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+  The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
   read one with `loom proposals show REF --namespace support` (REF: a row's first cell, listed with `--kind proposal`)
+duplicate: 1 waiting, settled by admin (memory.dedup_resolve)
+  The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place. An admin keeps one of the two, which deletes the other (it can be restored for 14 days), or keeps both. A duplicate whose other row was deleted is made active again by memory.resolve_orphan_duplicates.
+  read one with `loom call memory.dedup_list --namespace support` (it lists each duplicate under its canonical, with the ids and the canonical key `memory.dedup_resolve` takes)
+learning: 3 waiting, settled by admin (learnings.review)
+  A seeder proposed a candidate for promotion: a fact several memories support, a rule people told an assistant, or a definition drafted from the query history or a knowledge gap, which only an admin is shown. It is not a fact, and no reader is served it until an admin promotes or rejects it.
+  read one with `loom learnings show REF --source-kind SEEDER --namespace support` (REF: a row's first cell, listed with `--kind learning`; SEEDER: its producer, the cell after REF)
 curator_draft: 2 waiting, settled by admin (learnings.review)
   The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
   read one with `loom learnings show REF --source-kind curator_draft --namespace support` (REF: a row's first cell, listed with `--kind curator_draft`)

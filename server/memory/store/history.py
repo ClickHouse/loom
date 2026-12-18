@@ -12,6 +12,7 @@ from typing import Any
 from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
+from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
@@ -203,12 +204,18 @@ async def list_history(
     loom.memory alone is ReplacingMergeTree(version): a background merge
     keeps only the head, so it cannot serve as the history."""
     ch = ch or _default_client()
-    # Agent "*" reads the key's history namespace-wide (every writer's rows,
-    # like get_by_key's wildcard) — a key another client wrote
-    # has a history too; each row names its writer.
+    # Agent "*" reads the key's history under every writer, of a named user and
+    # session, as get_by_key's wildcard does ('-' and '*' name none): a key another
+    # client wrote has a history too; each row names its writer.
     if identity.agent == "*":
         ident_where = """org = {org:String} AND namespace = {ns:String}
           AND memory_key = {k:String}"""
+        for column, param, value in (
+            ("user_id", "u", identity.user_id),
+            ("session_id", "s", identity.session_id),
+        ):
+            if named(value, wildcard=True):
+                ident_where += f" AND {column} = {{{param}:String}}"
     else:
         ident_where = """org = {org:String} AND namespace = {ns:String}
           AND agent = {a:String} AND user_id = {u:String}
@@ -500,29 +507,34 @@ async def fetch_version_rows(
     return [_hydrate(r) for r in rows]
 
 
-async def status_before(row: MemoryRow, *, ch: _CHClient | None = None) -> str:
-    """The status of `row`'s key before `row.version`, skipping `superseded` versions: what
-    an Undo of its retirement starts from; empty when none. The key is matched with the
-    memory id: a namespace restored into itself under another agent holds the id under
-    another key. Under Postgres it is read from the journal, since ClickHouse's history may
-    still lack a revision whose publication is owed, and from ClickHouse's history without
-    a sequential read when the journal's answer may have older revisions dropped above it
-    (`pg_memory.status_before`): the newer of the two answers."""
+async def status_before(
+    row: MemoryRow, *, skipping: tuple[str, ...], ch: _CHClient | None = None
+) -> str:
+    """The status of `row`'s key before `row.version`, skipping versions whose status is in
+    `skipping`: an Undo of a retirement passes over `superseded` and a by-id tombstone's
+    `tombstoned`, a restore of a by-id tombstone over `tombstoned` alone; empty when none.
+    The key is matched with the memory id: a namespace restored into itself under another
+    agent holds the id under another key. Under Postgres it is read from the journal, since
+    ClickHouse's history may still lack a revision whose publication is owed, and from
+    ClickHouse's history without a sequential read when the journal's answer may have older
+    revisions dropped above it (`pg_memory.status_before`): the newer of the two answers."""
     key = identity_key(row)
     ch = ch or _default_client()
     if not pg.enabled():
-        found = await _status_before(key, row, _SEQUENTIAL, ch)
+        found = await _status_before(key, row, skipping, _SEQUENTIAL, ch)
         return found[1] if found else ""
-    journal = await pg_memory.status_before(key, str(row.memory_id), int(row.version))
+    journal = await pg_memory.status_before(
+        key, str(row.memory_id), int(row.version), skipping=skipping
+    )
     if journal is not None and journal[2]:
         return journal[1]
-    delivered = await _status_before(key, row, "", ch)
+    delivered = await _status_before(key, row, skipping, "", ch)
     newest = max((f[:2] for f in (journal, delivered) if f), default=None)
     return newest[1] if newest else ""
 
 
 async def _status_before(
-    key: IdentityKey, row: MemoryRow, settings: str, ch: _CHClient
+    key: IdentityKey, row: MemoryRow, skipping: tuple[str, ...], settings: str, ch: _CHClient
 ) -> tuple[int, str] | None:
     """`status_before` over ClickHouse's history: the version and status found."""
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -532,7 +544,7 @@ async def _status_before(
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
           AND user_id = {{u:String}} AND session_id = {{s:String}}
           AND memory_key = {{k:String}} AND memory_id = {{id:UUID}}
-          AND version < {{version:UInt64}} AND status != 'superseded'
+          AND version < {{version:UInt64}} AND status NOT IN {{skipping:Array(String)}}
         ORDER BY version DESC LIMIT 1
         {settings}
         """,
@@ -545,6 +557,7 @@ async def _status_before(
             "k": memory_key,
             "id": str(row.memory_id),
             "version": int(row.version),
+            "skipping": list(skipping),
         },
     )
     return (int(found["version"]), str(found["was"])) if found else None

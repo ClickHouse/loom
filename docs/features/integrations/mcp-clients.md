@@ -129,7 +129,13 @@ Get a token from the dashboard's **Settings → Tokens** tab (`<server>/settings
 also prints the per-client blocks below, or with
 `loom mint-token --subject you --org <org> --namespaces <ns> --roles writer`. A client
 that only reads can use a `viewer` token; see
-[tokens and grants](../../guides/tokens-and-grants.md).
+[tokens and grants](../../guides/tokens-and-grants.md). Over MCP the sessions of the tokens
+a person makes on that tab and the own sessions of the person count toward one
+[share of the kept session agents](../../reference/mcp.md#sessions-and-identity). The
+share is counted for the root of a token's chain: the person at the root of a token, or
+the workload trust of an agent. The agents of one workload trust keep one share between
+them in each server process, a sixty-fourth of the cap `LOOM_PROCESS_CACHE_ENTRIES` sets
+for `transport.mcp_agents`, and a session under an id the server assigned loses nothing.
 
 ### What it writes per client
 

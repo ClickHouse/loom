@@ -57,6 +57,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import hash_text, served_row_value
+from server.core.naming import named
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
@@ -3062,8 +3063,8 @@ async def head_by_key(
     include_tombstoned: bool = False,
     include_expired: bool = True,
 ) -> dict[str, Any] | None:
-    """The head of one key, or None. An agent of '*' reads the namespace's newest
-    head of the key under any agent, as `memory_repo.get_by_key` does."""
+    """The head of one key, or None. An agent of '*' reads the newest head of the key
+    under any agent, of a named user and session, as `memory_repo.get_by_key` does."""
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
     org, ns, agent, uid, sid, memory_key = key
@@ -3072,6 +3073,11 @@ async def head_by_key(
     if agent != "*":
         args += [agent, uid, sid]
         where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
+    else:
+        for column, value in (("user_id", uid), ("session_id", sid)):
+            if named(value, wildcard=True):
+                args.append(value)
+                where += f" AND {column} = ${len(args)}"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
@@ -4066,10 +4072,10 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
 
 
 async def status_before(
-    key: IdentityKey, memory_id: str, version: int
+    key: IdentityKey, memory_id: str, version: int, *, skipping: tuple[str, ...]
 ) -> tuple[int, str, bool] | None:
     """The journal's newest revision of `key` holding `memory_id` below `version` whose
-    status is not `superseded`: its version, its status, and whether it answers
+    status is not in `skipping`: its version, its status, and whether it answers
     `history.status_before` alone, which a revision above its namespace's journal floor
     does (every later revision of the key is in the journal too). None for none."""
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -4078,7 +4084,7 @@ async def status_before(
         f"SELECT version, {status} AS status, seq > {_floor('$1', '$2')} AS whole "
         "FROM loom.memory_journal WHERE org = $1 AND memory_id = $7 AND namespace = $2 "
         "AND agent = $3 AND user_id = $4 AND session_id = $5 AND memory_key = $6 "
-        f"AND version < $8 AND {status} <> 'superseded' ORDER BY version DESC LIMIT 1",
+        f"AND version < $8 AND {status} <> ALL($9::text[]) ORDER BY version DESC LIMIT 1",
         org,
         namespace,
         agent,
@@ -4087,6 +4093,7 @@ async def status_before(
         memory_key,
         UUID(memory_id),
         version,
+        list(skipping),
     )
     return None if r is None else (int(r["version"]), r["status"], bool(r["whole"]))
 

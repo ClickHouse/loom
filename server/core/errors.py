@@ -293,6 +293,14 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class NamespaceNotFoundError(LoomServerError):
+    """404 — the namespace is not one the caller may name here: a missing one, or one an
+    org-wide read hides from it, answered alike, with no reason."""
+
+    code = "NAMESPACE_NOT_FOUND"
+    status_code = 404
+
+
 class UnknownBranchError(LoomServerError):
     """404 — a code call named `<repository>@<branch>` and the repository indexes no such
     branch the caller can read. `branches` lists the ones the caller can read; retry
@@ -1071,9 +1079,9 @@ class LegalHoldError(LoomServerError):
 
 class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
-    nothing was changed, unless a move met it under one document's claims: that document
-    stays, and every other document the call moved stays moved (`moved` names them).
-    Retry after `retry_after_s`."""
+    nothing was changed, unless a move met it for one document, under its claims or when
+    the erasures waiting on it could not be read: that document stays, and every other
+    document the call moved stays moved (`moved` names them). Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503

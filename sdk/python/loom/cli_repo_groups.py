@@ -260,8 +260,8 @@ async def _delete(args: argparse.Namespace, agent: Any) -> int:
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     async with _agent(args, base_url) as agent:
         if not args.org and not agent.transport.has_credential:
-            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
-            print(f"loom repo-group: not signed in; run `{login}`, or pass --org", file=sys.stderr)
+            hint = cli_output.sign_in(args)
+            print(f"loom repo-group: not signed in; {hint}, or pass --org", file=sys.stderr)
             return 2
         if args.action == "list":
             body = {"member": args.namespace} if args.namespace else {}

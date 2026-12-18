@@ -100,6 +100,7 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
                 listing_role=c.kind.listing_role,
                 capped=c.capped,
                 groups_total=c.groups,
+                open_conflicts=c.open_conflicts,
             )
             for c in found.kinds
         ],

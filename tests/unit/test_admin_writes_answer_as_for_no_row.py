@@ -15,7 +15,10 @@ the org of the row it finds, an org that admits the subject and that the cell re
 and a decision that cannot be read, answer as they do for a call naming the org. The
 trust or the account a 422 would name is in an org the route does not act in, so only
 the subject's decision is asked there: one in a suspended org is still named, and a
-decision that cannot be read answers 503."""
+decision that cannot be read answers 503. An `sso.adopt` that applies without
+`keep_tokens` cuts off the tokens of each owner it links by a cutoff that names no org, so
+it is applied only for a caller every org admits; any other caller answers one 403, the
+same for every body, before the plan is read."""
 
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ import pytest
 from server.auth import agents, machines, revocation, sso_links
 from server.auth.jwt import mint_token
 from server.core import leases, org_registry
+from server.core.ch import current_query_tag
 from server.identity.app import account_admin, admin_account_routes
 from server.identity.app import password_link as links
 from server.identity.store import namespaces
@@ -87,13 +91,23 @@ _LINKED = {
 
 class _World:
     """Stand-ins for what the seven routes read, and `writes`, what they would write.
-    `on_sso` holds the addresses that already sign in with SSO, in whichever org."""
+    `on_sso` holds the addresses that already sign in with SSO, in whichever org. The
+    namespace directory holds the orgs of the accounts above; `tags` is the query tag of
+    each read of it, and `directory_down` makes the read fail."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.writes: list[tuple[Any, ...]] = []
         self.suspended: dict[str, str] = {}
         self.on_sso: set[str] = set()
+        self.tags: list[str] = []
+        self.directory_down = False
         patch = monkeypatch.setattr
+
+        async def directory_orgs(**_: Any) -> list[str]:
+            self.tags.append(current_query_tag())
+            if self.directory_down:
+                raise OSError("the statement failed")
+            return sorted({org for _, org, _ in (*_SSO, *_PASSWORD)})
 
         async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Any:
             return dict(_BOTS[name]) if name in _BOTS else None
@@ -153,6 +167,7 @@ class _World:
         async def not_revoked(subject: str) -> bool:
             return False
 
+        patch(admin_routes.admin_repo, "directory_orgs", directory_orgs)
         patch(machines, "get", get)
         patch(machines, "listed", listed)
         patch(machines, "save", self._write("save"))
@@ -343,11 +358,12 @@ def test_sso_adopt_plans_as_a_call_naming_each_admitting_org(world: _World, appl
     """Fails when a plan naming no org differs from the plan of the one admitting org: a
     row of a refusing org listed, a skip reason that counts its accounts, or a `skip`
     email only it holds accepted."""
-    body = {"domain": "old.example", "apply": apply}
+    # An org refuses the caller, so the plan is applied with the tokens kept.
+    body = {"domain": "old.example", "apply": apply, "keep_tokens": apply}
     spanning = _post("sso.adopt", body)
     assert spanning.status_code == 200, spanning.text
     # Applied, the one account of the admitting org is linked and nothing else is.
-    assert [w[0] for w in world.writes] == (["cut_off", "link", "audit"] if apply else [])
+    assert [w[0] for w in world.writes] == (["link", "audit"] if apply else [])
     assert [w[1:] for w in world.writes if w[0] == "link"] == (
         [("pat@old.example", [("acme", "pat")])] if apply else []
     )
@@ -462,7 +478,8 @@ def test_sso_adopt_reads_an_sso_sign_in_across_the_deployment_and_names_no_org(
     which is read across every org, names an org or a namespace, or when such an
     account is adopted. The account of the refusing org is not listed."""
     world.on_sso = {"pat@old.example"}
-    answer = _post("sso.adopt", {"domain": "old.example", "apply": apply})
+    body = {"domain": "old.example", "apply": apply, "keep_tokens": apply}
+    answer = _post("sso.adopt", body)
     assert answer.status_code == 200, answer.text
     (account,) = answer.json()["accounts"]
     assert (account["org"], account["namespace"]) == ("acme", "pat")
@@ -479,7 +496,7 @@ def test_sso_adopt_reads_an_sso_sign_in_across_the_deployment_and_names_no_org(
         ("bots.create", {"name": "paused-bot", **_CREATE, "replace": True}),
         ("sso.unlink", {"email": "sue@corp.example"}),
         ("sso.password_link", {"email": "sue@corp.example"}),
-        ("sso.adopt", {"domain": "paused.example", "apply": True}),
+        ("sso.adopt", {"domain": "paused.example", "apply": True, "keep_tokens": True}),
     ],
 )
 def test_a_cells_refusal_and_an_unread_decision_still_answer(
@@ -516,4 +533,74 @@ def test_a_call_naming_the_org_answers_its_403(
     assert answers[0].json() == answers[1].json()
     assert _refusal(answers[0])["code"] == "AUTH_INSUFFICIENT"
     assert f"org {_REFUSING!r}" in _refusal(answers[0])["message"]
+    assert world.writes == []
+
+
+_ADOPT_REFUSED = (
+    "an adopt cuts off the tokens of the accounts' owners in every org, and an org refuses "
+    "the subject this token acts for: send it with `keep_tokens`, as a caller every org "
+    "admits, or run `loom sso adopt` on the host"
+)
+
+
+def test_an_adopt_that_cuts_tokens_off_is_applied_only_for_a_caller_every_org_admits(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An adopt that applies without `keep_tokens` cuts off each owner it links by a
+    cutoff that names no org and holds in every org. Fails when a caller one org refuses
+    applies one, when the refusal differs by the body, names an org, a domain or an
+    account, or when a refused call writes; when the same call with `keep_tokens` does
+    not link or writes a cutoff; when the plan is not answered; when a caller every org
+    admits is refused; or when the directory is read under another query tag."""
+    bodies: list[dict[str, Any]] = [
+        {"domain": "old.example", "apply": True},
+        {"domain": "old.example", "org": "acme", "apply": True},
+        {"domain": "empty.example", "apply": True},
+        {"domain": "old.example", "apply": True, "skip": ["nobody@old.example"]},
+    ]
+    refused = [_post("sso.adopt", body) for body in bodies]
+    assert [r.status_code for r in refused] == [403] * 4
+    assert len({r.text for r in refused}) == 1  # one message, whatever the body
+    detail = _refusal(refused[0])
+    assert (detail["code"], detail["message"]) == ("AUTH_INSUFFICIENT", _ADOPT_REFUSED)
+    assert not [n for n in (_REFUSING, "acme", "pat", ".example") if n in refused[0].text]
+    assert world.writes == []
+    assert world.tags == ["admin.sso_adopt"] * 4
+
+    kept = _post("sso.adopt", {"domain": "old.example", "apply": True, "keep_tokens": True})
+    assert kept.status_code == 200, kept.text
+    assert (kept.json()["linked"], kept.json()["revokes_tokens"]) == (1, False)
+    assert [w[0] for w in world.writes] == ["link", "audit"]
+    world.writes.clear()
+
+    plan = _post("sso.adopt", {"domain": "old.example"})
+    assert plan.status_code == 200, plan.text
+    assert [a["namespace"] for a in plan.json()["accounts"]] == ["pat"]
+    assert plan.json()["applied"] is False and world.writes == []
+    assert len(world.tags) == 4  # neither asks every org
+
+    _refusing(monkeypatch)
+    admitted = _post("sso.adopt", {"domain": "old.example", "org": "acme", "apply": True})
+    assert admitted.status_code == 200, admitted.text
+    assert (admitted.json()["linked"], admitted.json()["revokes_tokens"]) == (1, True)
+    assert [w[:2] for w in world.writes[:2]] == [
+        ("cut_off", "pat@old.example"),
+        ("link", "pat@old.example"),
+    ]
+    assert [w[0] for w in world.writes] == ["cut_off", "link", "audit"]
+
+
+@pytest.mark.parametrize("unread", ["one decision", "the orgs"])
+def test_an_adopt_that_cuts_tokens_off_answers_503_while_it_cannot_tell(
+    world: _World, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when an org's decision or the orgs to ask cannot be read and an adopt that
+    cuts tokens off is applied, is answered anything but 503 `BACKEND_UNAVAILABLE`, or
+    carries the text of what failed."""
+    _refusing(monkeypatch, unreadable="initech" if unread == "one decision" else "")
+    world.directory_down = unread == "the orgs"
+    answer = _post("sso.adopt", {"domain": "old.example", "org": "acme", "apply": True})
+    assert (answer.status_code, _refusal(answer)["code"]) == (503, "BACKEND_UNAVAILABLE")
+    assert "statement failed" not in answer.text
+    assert "provisioning is unavailable" not in answer.text
     assert world.writes == []

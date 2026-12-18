@@ -218,6 +218,64 @@ async def test_list_hides_session_sagas_of_hidden_restricted_namespaces(monkeypa
     assert listed == sorted(["u1", "mine", _session("mine", "s1"), _session("mine", "s2")])
 
 
+def _named(*namespaces: str) -> str:
+    """A namespace-list scope as the ledger holds it."""
+    return json.dumps({"namespaces": list(namespaces), "external": False})
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_list_hides_namespace_list_sagas_naming_a_hidden_namespace(monkeypatch):
+    """A namespace-list saga, a platform admin's say, that names a namespace hidden from
+    the org admin is not listed to it: its scope would name the namespace. A platform
+    admin without the namespace's grant is decided the same way, its own saga included,
+    as for a namespace saga."""
+    sagas = [
+        ("namespace_list", _named("mine"), "human:ops"),
+        ("namespace_list", _named("mine", "vault"), "human:root"),
+    ]
+    for caller in (
+        _auth("ops", ("*",), (Role.ORG_ADMIN,)),
+        _auth("root", ("*",), (Role.PLATFORM_ADMIN,)),
+    ):
+        listed = await _listed(monkeypatch, caller, hidden=["vault"], sagas=sagas)
+        assert listed == [_named("mine")], caller.subject
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_id(monkeypatch):
+    """erasure.status serves a namespace-list saga to an org admin, a platform admin or a
+    member's flat token only where it names no namespace an org-wide read hides from the
+    caller, none while that cannot be told, and none whose scope does not parse."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.erasure.app import handlers as h
+
+    def row(*namespaces: str) -> dict[str, str]:
+        return {
+            "org": "dev",
+            "scope_type": "namespace_list",
+            "scope_value": _named(*namespaces),
+            "requester": "human:root",
+        }
+
+    hidden = AsyncMock(return_value=["vault"])
+    monkeypatch.setattr(ctx, "org_wide_read_hidden", hidden)
+    for auth in (
+        _auth("ops", ("*",), (Role.ORG_ADMIN,)),
+        _auth("root", ("*",), (Role.PLATFORM_ADMIN,)),
+        _auth("bob", ("mine",), (Role.VIEWER,)),
+    ):
+        monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
+        assert await h._authorize_status_read(row("mine"))
+        assert not await h._authorize_status_read(row("mine", "vault"))
+    hidden.return_value = ["*"]
+    assert not await h._authorize_status_read(row("mine"))
+    hidden.return_value = []
+    assert not await h._authorize_status_read({**row("mine"), "scope_value": "not json"})
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_requester_lists_own_session_deletes(monkeypatch):
@@ -447,6 +505,28 @@ async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection
     _speaker_world(monkeypatch, "platform_admin")
     where, params = await h._list_scope("dev")
     assert params["sp_hidden"] == ["R"] and "sp_col_readable" not in params
+
+
+@pytest.mark.asyncio
+async def test_an_org_admins_user_and_speaker_sagas_keep_their_reads(monkeypatch) -> None:
+    """A user or speaker erasure reaches a repository outside the org admin's reach, where
+    a namespace erasure there is refused at the request: the user saga names no namespace
+    and is read, and a speaker saga naming that repository stays hidden in
+    erasure.status and erasure.list, as every read of the repository is."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.erasure.app import handlers as h
+
+    _speaker_world(monkeypatch, "org_admin")
+    own = _auth("ops", ("ops",), (Role.ORG_ADMIN,))
+    monkeypatch.setattr(ctx, "current_auth", lambda: own)
+    monkeypatch.setattr(ctx, "repositories_hidden", AsyncMock(return_value=["code-closed"]))
+    user = {"org": "dev", "scope_type": "user_id", "scope_value": "u-1"}
+    assert await h._authorize_status_read(user)
+    assert await _served(["A"]) and not await _served(["A", "code-closed"])
+    where, params = await h._list_scope("dev")
+    assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == ["R", "code-closed"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

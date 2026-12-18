@@ -528,6 +528,12 @@ _AGENT_MARKS_SQL = f"""
         GROUP BY org, mark
         SETTINGS {integrity_census.FINAL_SINGLE_PASS}
 """
+# An org owing a delivery has these columns read from the head, filtered as the statement
+# filters, so only its live machine-tagged rows are bound.
+_AGENT_MARK_COLUMNS = ("org", "tags", "active", "created_at")
+_AGENT_MARK_WHERE = (
+    "active AND EXISTS (SELECT 1 FROM unnest(tags) AS mark WHERE starts_with(mark, 'machine:'))"
+)
 # not a setting: the agent trust gauges' cache period (metrics_gauges), which it matches
 AGENT_TRUSTS_PERIOD_S = 300.0
 _Series = dict[str, list[tuple[float, dict[str, str]]]]
@@ -564,11 +570,22 @@ async def read_agent_trusts(ch: Any) -> None:
         (str(t["org"]), str(t["name"]), int(t["max_agents"]))
         for t in await pg_machines.agent_trusts()
     ]
-    rows = await ch.query_all(
-        _AGENT_MARKS_SQL, params={"window": settings.otel_trust_surge_window_s}
-    )
-    marks = {(str(r["org"]), str(r["mark"])): (int(r["made"]), int(r["recent"])) for r in rows}
-    _agent_trusts = (_agent_trust_series(trusts, marks), time.monotonic())
+    _agent_trusts = (_agent_trust_series(trusts, await _agent_marks(ch)), time.monotonic())
+
+
+async def _agent_marks(ch: Any) -> dict[tuple[str, str], tuple[int, int]]:
+    """The live namespaces (made, recent) each (org, mark) tags, recent within the surge
+    window as it is set at this read."""
+    from server.core import pg_registry
+
+    # An org owing the registry a delivery, such as one provisioning agents now, is counted
+    # from the head: left out, the gauges would read its trusts as empty.
+    params: dict[str, Any] = {"window": settings.otel_trust_surge_window_s}
+    with pg_registry.patching(_AGENT_MARK_COLUMNS, _AGENT_MARK_WHERE) as registry:
+        source = await registry.source(params)
+        sql = _AGENT_MARKS_SQL.replace("loom.namespaces FINAL", source)
+        rows = await ch.query_all(sql, params=params)
+    return {(str(r["org"]), str(r["mark"])): (int(r["made"]), int(r["recent"])) for r in rows}
 
 
 def _agent_trusts_fresh() -> bool:

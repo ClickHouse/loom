@@ -2996,9 +2996,9 @@ test("a primer whose pack text prints past the host's limit loses whole trailing
   assert.ok(best < 500, `${Math.round(best)} ms`);
 });
 
-/** A pack past the limit: the home sections at the default 1,200-token budget, the
- *  pins of the namespaces the user took up, three guides of 2,000 characters each and
- *  the taken-up namespaces' rows. */
+/** Pack text past PRIMER_TEXT_MAX: rows of 160 characters in the memories, other
+ *  namespaces and taken-up sections, and three guides of 2,000 characters, more than
+ *  the server's caps give those sections at any budget. */
 function packPastTheLimit() {
   const rows = (name, chars) =>
     Array.from({ length: chars / 160 }, (_, i) => `- [${name}:${i}] ${"word ".repeat(40)}`.slice(0, 160)).join("\n");

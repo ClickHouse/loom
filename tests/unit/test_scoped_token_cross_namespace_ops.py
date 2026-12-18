@@ -382,7 +382,7 @@ def test_a_new_name_takes_writer_by_the_gate_s_check(
 
 
 # `registration.not_admin_error`'s words: the answer to a name in use.
-_NOT_ADMIN = f"{SUBJECT!r} is not an admin of '{ORG}/{{ns}}'; cannot update an existing namespace"
+_NOT_ADMIN = f"'{SUBJECT}' is not an admin of '{ORG}/{{ns}}'; cannot update an existing namespace"
 
 
 def test_a_free_and_a_registered_single_sign_on_name_are_refused_alike(

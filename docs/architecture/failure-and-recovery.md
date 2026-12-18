@@ -18,7 +18,7 @@ are in [troubleshooting](../operations/troubleshooting.md).
 | Unsupported settings | A replica that rejects the quantized-codes read setting makes the client drop it for the process and retry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Point reads          | Reads after the caller's own write use sequential consistency; a miss right after a write re-reads once (`LOOM_CH_READ_YOUR_WRITES`); a search on a namespace written within 20 s reads sequentially.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Schema skew          | A statement naming a table a pending migration would create is refused with 503 `SCHEMA_PENDING` (below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Op idempotency       | Ops declared `idempotent` accept `Idempotency-Key` (HTTP) or `_idempotency_key` (MCP). The answer is kept in `loom.idempotency` for 24 hours, keyed on org, subject, the end user the token is pinned to, op and key. The answer of a call addressed by a row's id is served once the caller holds the op's role on the namespace that held the row; otherwise the call runs. A duplicate while the first runs gets a 503 `IDEMPOTENT_IN_PROGRESS`.                                                                                                                                                                                                         |
+| Op idempotency       | Ops declared `idempotent` accept `Idempotency-Key` (HTTP) or `_idempotency_key` (MCP). The answer is kept in `loom.idempotency` for 24 hours, keyed on org, subject, the end user the token is pinned to, op and key. The answer is served once the caller holds each role its handler was admitted at on a namespace and, for a call addressed by a row's id, the op's role on the namespace that held the row; otherwise the call runs. A duplicate while the first runs gets a 503 `IDEMPOTENT_IN_PROGRESS`.                                                                                                                                             |
 | Primary write        | The fact row and its vector row are awaited committed inserts. A failure fails the request.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Postgres authority   | Under `LOOM_STORAGE_AUTHORITY=postgres` the write is the Postgres commit; its ClickHouse rows are published from it and repaired by the `pg_delivery` worker. Postgres down fails writes and point reads closed (503 `POSTGRES_UNAVAILABLE`) ([storage authority](storage-authority.md#failure)).                                                                                                                                                                                                                                                                                                                                                           |
 | Projections          | Graph, chunks, evidence and supersession side tables fail open and are repaired by workers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -412,8 +412,14 @@ namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worke
 (`source.worker.poll`, `source.worker.write`) a trust-domain tier per (org, trust of the
 calling agent, op class) divides the org's limit among the trust domains active in the
 last minute; it is drawn and given back with the org bucket
-([many sources in one org](document-sources.md#many-sources-in-one-org)). A call must pass
-every bucket, and a refusal decrements none.
+([many sources in one org](document-sources.md#many-sources-in-one-org)). A draw that
+names no namespace (a session end, a handshake, the poll of a worker subject that is no
+agent's, a refusal's lookup, and the
+[capacity observation](cells.md#capacity-observations), whose one slot names no caller
+and no org and draws no org's bucket) draws a slot where the namespace's bucket would
+be: a tier of its own per (org, kind of call, the token's org and subject, op class), at
+the namespace limit of the class, which no call that names a namespace draws and no
+override sizes. A call must pass every bucket, and a refusal decrements none.
 
 A call draws its buckets in two charges:
 
@@ -1137,7 +1143,13 @@ registered since: one may have passed the copy, this move's or an earlier move's
 takes back a copy this move wrote, leaves an earlier move's copy to the erasure, and answers
 `erased` without deleting the source, so an `erased` document always stays where it was.
 Under the Postgres authority a delete over a document an erasure removed meanwhile answers
-`erased` too. The first read comes just before the original is stored in the new place, so
+`erased` too. At both reads the move also reads the erasures that wait on a legal hold at
+either address (`legal_holds.erasure_owed`, the `waiting` rows of
+`loom.erasure_hold_waits`) and answers `erased` for one, since the release leg runs such
+an erasure at the waiting address alone
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)); waiting rows it
+cannot read refuse that document with 503 `HOLDS_UNREADABLE`. The first read comes just
+before the original is stored in the new place, so
 an erasure whose originals step could miss it must register in the moment between that read
 and the store; the re-read before the delete then answers `erased`, and that original, named
 by no row, is the sweep's after `document_blob_min_age_seconds`, as any original whose row

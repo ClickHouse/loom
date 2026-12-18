@@ -1049,10 +1049,9 @@ def _run(args: argparse.Namespace) -> int:
     # A declared command's capsule withholds an answer it cannot observe.
     except cli_output.FAILURES as e:
         if args.cmd == "connect":
-            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
             print(
                 "loom connect: could not read your provider dashboard link. "
-                f"Check your server and sign-in with `{login}`.",
+                f"Check your server and sign-in: {cli_output.sign_in(args)}.",
                 file=sys.stderr,
             )
         else:

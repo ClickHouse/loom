@@ -118,6 +118,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/grant_cache.py::_running": _IN_FLIGHT,
     "server/core/grant_cache.py::_seen": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
+    "server/core/mode_steps.py::_passed": _CODE_KEYED,
     "server/core/namespace_write_marks.py::_pending": _OWED,
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
     "server/core/org_quota.py::_unusable": _CODE_KEYED,

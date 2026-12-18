@@ -217,7 +217,7 @@ that moves it.
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity: a row for each version a redaction scrubs in Postgres, and for the redacted version and its later copies, which only ClickHouse's history may hold                                                                                                                                                                               |
 | `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, hash-partitioned by `org` into 64 ([content keys](#content-keys)); written by no build yet                                                                                                                                                                                                                                       |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                           |
-| `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                          |
+| `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the roles the answer records its handler was admitted at on a namespace, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                 |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                |
 | `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                                               |
 | `loom.audit_outbox`                     | `(org, namespace, row_hash)`                               | the audit rows an erasure removed before ClickHouse had them, and those a claim deferred because the holder it replaced may still insert them, until the delivery pass publishes them; keys and ids, no values                                                                                                                                                                                                       |
@@ -244,6 +244,7 @@ that moves it.
 | `loom.signing_keys`                     | `kid`                                                      | the token signing keys, each sealed under the root secret, and the root secret's own record (kid `default`), on the Postgres clock; copied from ClickHouse at the upgrade's boot, which then deletes the rows it copied there ([security](security.md))                                                                                                                                                              |
 | `loom.service_accounts`                 | `(org, name)`                                              | service-account tokens: who made each, the namespaces and roles it names, the subjects above it (`lineage`) and whether it reads through its creator's grants, updated in place; copied from ClickHouse at the upgrade's boot, revoked and expired rows too ([security](security.md))                                                                                                                                |
 | `loom.machine_identities`               | `(org, name)`                                              | bots and workload trusts with their public keys or trusted issuer, a name held in one org at a time; copied from ClickHouse at the upgrade's boot                                                                                                                                                                                                                                                                    |
+| `loom.namespace_invites`                | `(org, namespace, invite_id)`                              | invitations to a namespace: the email each was made for, the role it gives, who made and who accepted it, keyed by the SHA-256 of the link's secret and rewritten in place; copied from ClickHouse at the upgrade's boot; deleted a week past expiry ([retention sweeps](#retention-sweeps))                                                                                                                         |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -1863,8 +1864,9 @@ unchanged for longer than its namespace's conversation retention window whose th
 no live turn (`server/knowledge/app/thread_retention.py`); `auth_pg_retention_sweep`
 deletes sign-in and sign-up attempt counts once past the longest window their kind counts
 over, a day for the kinds that count over a day and an hour for every other, and sign-in
-state keys once expired; `code_pg_retention_sweep` deletes compiler-tier uploads
-(`code_scip` jobs) 30 days after their enqueue, whatever their state. They run whatever
+state keys once expired; `identity_pg_retention_sweep` deletes namespace invitations a week
+past their expiry; `code_pg_retention_sweep` deletes compiler-tier uploads (`code_scip`
+jobs) 30 days after their enqueue, whatever their state. They run whatever
 `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop retention, on the
 delivery passes' busy and idle intervals, and run only under the Postgres authority. One
 worker per plane, because each plane's sweeps live in its own store.
@@ -1926,15 +1928,21 @@ daily partitions.
 ## Idempotency
 
 Under this authority an `Idempotency-Key` is a row of `loom.idempotency`, keyed by
-`(org, sha256(v3, org, subject, op, key))` as on the ClickHouse authority, and it fails
-closed (Postgres down is 503). For a token pinned to an end user the hash holds that user
-as a sixth part, so the row and its claim are that end user's.
+`(org, sha256(v3, org, subject, op, key))`, and it fails closed (Postgres down is 503).
+The hash is the ClickHouse authority's row key and holds the caller's own org. The row's
+`org` is the org the call acted in: an erasure of that org removes the row and fences
+its claim. The two orgs differ for a token of every org and for a platform admin acting
+outside its own org. One key such a caller sends in two orgs is a row in each, so the
+call runs in each, where the ClickHouse authority finds the row by its hash alone and
+answers 409 `IDEMPOTENT_CONFLICT` for the body that names the other org. For a token
+pinned to an end user the hash holds that user as a sixth part, so the row and its claim
+are that end user's.
 
 | The key's row                               | A request with the key gets                                                                                                                                                                                                                                  |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | none, or expired                            | it runs, holding the row (`running`, a 60 s lease, a token)                                                                                                                                                                                                  |
 | another request digest                      | 409 `IDEMPOTENT_CONFLICT`                                                                                                                                                                                                                                    |
-| `done`                                      | the stored answer; for an op addressed by a row's id, once the caller holds the op's role on the namespace the row records (`row_namespace`), and otherwise it runs as a request with no key                                                                 |
+| `done`                                      | the stored answer, once the caller holds each role the row records (`handler_checks`) and, for an op addressed by a row's id, the op's role on the namespace it records (`row_namespace`); else it runs as a request with no key                             |
 | `running` or `committed` under a live lease | 503 `IDEMPOTENT_IN_PROGRESS`, retryable                                                                                                                                                                                                                      |
 | `committed`, lease over                     | 200 with the committed revisions' identity (`memory_id`, `version`, `content_sha256`, `memory_key`) and `idempotent_replay: committed`; for `memory.bulk_set`, `written` names the rows the batch committed, in their commit order, not one result per entry |
 | `committed`, an erasure removed a revision  | 404 `RESOURCE_NOT_FOUND`, for the whole request                                                                                                                                                                                                              |
@@ -2382,8 +2390,10 @@ version of the key: a later redaction of the old one does not reach it, so delet
 then redact that version.
 
 A `memory.restore` that undoes a retirement starts from the status of the key's newest
-earlier version that is not `superseded` (`memory_repo.status_before`), matched by the
-key as well as the memory id. It brings back `conflicted` only while a peer is still
+earlier version that is not `superseded` or `tombstoned` (`memory_repo.status_before`),
+matched by the key as well as the memory id. A restore of a tombstone that recorded
+`tombstoned` reads the status below it the same way, passing over `tombstoned` alone.
+Either brings back `conflicted` only while a peer is still
 conflicted and lists the row, and `duplicate` only while the original it repeats is
 still served. Under Postgres that status is read from the authority's journal, since
 ClickHouse's history may still lack one whose publication is owed, and from ClickHouse's

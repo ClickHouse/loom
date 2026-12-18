@@ -119,6 +119,19 @@ def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`reconcile` copies the registry to its head if it must and rebuilds its mirror; no
+    Postgres or ClickHouse here."""
+    from server.core import mode_steps, pg_registry
+
+    async def nothing(*args: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(mode_steps, "run_once", nothing)
+    monkeypatch.setattr(pg_registry, "rebuild_mirror", nothing)
+
+
+@pytest.fixture(autouse=True)
 def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """`reconcile` reads the code registry first; these cases read it."""
     from server.code.app.index import repo_registry
@@ -153,9 +166,14 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
     # Every Postgres-only step but the namespace's own, which have no user axis: the
-    # suites', the vector index state's, and the unsent task events', each of which names
-    # user '-' (`steps_pg.PG_NAMESPACE_ONLY`).
-    namespace_only = {"pg_suites.delete", "pg_vector_state.delete", "pg_task_outbox.delete"}
+    # suites', the vector index state's, the unsent task events' and the allowlist's, each
+    # of which names user '-' (`steps_pg.PG_NAMESPACE_ONLY`).
+    namespace_only = {
+        "pg_suites.delete",
+        "pg_vector_state.delete",
+        "pg_task_outbox.delete",
+        "pg_curation.delete",
+    }
     assert PG_ONLY_STEPS - namespace_only <= ran and "idempotency.delete" in ran
     assert ("pg_vector_state.delete" in ran) == (scope_type == "namespace")
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
@@ -277,6 +295,88 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
     ]  # fmt: skip
     events.clear()
     assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u\x00")) == 0
+    assert events == []
+
+
+def test_each_restore_replays_its_own_half_of_the_allowlist_erasure() -> None:
+    """The allowlist's Postgres rows go by a Postgres step of the namespace scope before
+    every ClickHouse step: a Postgres restore runs it alone, and a ClickHouse restore runs
+    `curation.tombstone` alone, never deleting a pair allowed after the erasure. A user
+    scope has neither: the pairs have no user."""
+    from server.erasure.store import steps_pg
+
+    names = [n for n, _ in NAMESPACE_STEPS]
+    at = names.index("pg_curation.delete")
+    assert "pg_curation.delete" in PG_ONLY_STEPS
+    assert at == names.index("pg_working_memory.delete") + 1
+    assert names.index("curation.tombstone") > at
+    assert "pg_curation.delete" not in _names(USER_STEPS)
+    assert steps_pg.PG_CENSUS["pg:loom.conflict_allowlist"] == "pg_curation.delete"
+    assert "pg:loom.conflict_allowlist" in steps_pg.pg_census("namespace")
+    assert "pg:loom.conflict_allowlist" not in steps_pg.pg_census("user_id")
+    on_postgres = _names(replay._replayed("namespace", "postgres"))
+    on_clickhouse = _names(replay._replayed("namespace", "clickhouse"))
+    assert "pg_curation.delete" in on_postgres and "curation.tombstone" not in on_postgres
+    assert "curation.tombstone" in on_clickhouse and "pg_curation.delete" not in on_clickhouse
+
+
+def test_the_allowlist_step_deletes_in_pages_and_marks_its_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page is its own transaction under the erasure's locks and the namespace's own,
+    and only the page that found the last pairs marks the step."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+    left = {"ns-a": 3, "ns-b": 1}
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            events.append(("begin",))
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, arg: str, limit: int) -> int:
+            assert "DELETE FROM loom.conflict_allowlist" in sql and org == "o"
+            assert "namespace = $2" in sql
+            deleted = min(left[arg], limit)
+            left[arg] -= deleted
+            events.append(("delete", arg, deleted))
+            return deleted
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        assert k == {"session_class": "long"}
+        yield _Conn()
+
+    async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
+        events.append(("lock_erasure", user_id))
+
+    async def lock_namespaces(conn: Any, org: str, names: Any) -> None:
+        events.append(("lock_namespaces", list(names)))
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock_erasure, "lock_namespaces": lock_namespaces})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    removed = asyncio.run(steps_pg.delete_pg_curation_by_namespace("o", ["ns-b", "ns-a", "x\x00"]))
+    assert removed == 4
+    page_a = [("lock_erasure", None), ("lock_namespaces", ["ns-a"])]
+    assert events == [
+        ("begin",), *page_a, ("delete", "ns-a", 2), ("commit",),
+        ("begin",), *page_a, ("delete", "ns-a", 1), ("commit",),
+        ("begin",), ("lock_erasure", None), ("lock_namespaces", ["ns-b"]),
+        ("delete", "ns-b", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_curation_by_namespace("o\x00", "ns-a")) == 0
     assert events == []
 
 
@@ -538,7 +638,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "loom.knowledge_uploads t WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
     assert "loom.knowledge_datasets t WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
-    assert "loom.working_memory" not in sql
+    assert "loom.working_memory" not in sql and "loom.conflict_allowlist" not in sql
     # A commit writes the journal alone; a copy of a revision with an older row is no write.
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) == 2
     sql, _ = asked.pop()
@@ -578,6 +678,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.learning_candidates": "greatest(proposed_at, decided_at)",
         "loom.learning_supporters": "created_at",
         "loom.working_memory": "updated_at",
+        "loom.conflict_allowlist": "allowed_at",
     }
     for table, at in namespace_rows.items():
         assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
@@ -788,6 +889,7 @@ def test_refusals_not_copied_back_run_no_erasure(
         "mirror_latch",
         "link_cursors",
         "list",
+        "namespaces_mirror",
         "source_cleanup",
         "source_requests",
         "refusals",
@@ -1036,6 +1138,7 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
     assert rc == 0
     assert capsys.readouterr().out.split("step times:\n")[1].splitlines() == [
         "  list: 1.000 s, rows: 3",
+        "  namespaces_mirror: 0.000 s, rows: 0",
         # No rows: one knowledge head can be held twice.
         "  hold: 2.000 s",
         "  source_cleanup: 3.000 s",
@@ -1072,6 +1175,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "mirror_latch",
                 "link_cursors",
                 "list",
+                "namespaces_mirror",
                 "source_cleanup",
                 "source_requests",
                 "refusals",
@@ -1139,6 +1243,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
         "mirror_latch",
         "link_cursors",
         "list",
+        "namespaces_mirror",
         "source_cleanup",
     ]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
@@ -1297,6 +1402,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     steps = json.loads(capsys.readouterr().out)["steps"]
     assert [s["step"] for s in steps] == [
         "list",
+        "namespaces_mirror",
         "hold",
         "source_cleanup",
         "erasures",
