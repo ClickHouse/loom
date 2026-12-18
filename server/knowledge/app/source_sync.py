@@ -550,9 +550,10 @@ class Pass:
     formats: dict[str, bool | None] = field(default_factory=dict)
     # Names the removal records the pass's retirements a legal hold keeps back write.
     pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
-    # The speaker suppressors ungated turns read, one per source a pass
-    # (`discussion_writes.pass_suppressors`).
+    # The speaker suppressors and the held sets ungated turns read, one of each per source
+    # a pass (`discussion_writes.pass_reads`).
     suppressors: dict[tuple[str, str, str], suppression.Suppressor] = field(default_factory=dict)
+    holds: dict[tuple[str, str, str], HeldSet] = field(default_factory=dict)
     # The source workers that gave a watch call no answer in this pass, by the channel's
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
@@ -971,7 +972,10 @@ async def _sync_turn(
                     await ensure_current(src)
                 if served(src):  # retention and holds read first: unread, nothing is listed
                     gate = await source_gate.open_gate(src, state)
-                with source_gate.bound(gate), discussion_writes.pass_suppressors(run.suppressors):
+                with (
+                    source_gate.bound(gate),
+                    discussion_writes.pass_reads(run.suppressors, run.holds),
+                ):
                     turn = await _turn_of(src)(src, await _read_held(src, state), run)
                 if src.credential_mode == "connected":
                     await ensure_current(src)

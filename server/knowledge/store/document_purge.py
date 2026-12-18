@@ -43,7 +43,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import blobs, chunks, documents, legal_holds, pg_documents
+from server.knowledge.store import blobs, chunks, documents, pg_documents
 
 _S = "String"
 # the enum columns' types, as the tables declare them, so a keyed delete matches
@@ -94,22 +94,23 @@ async def purge_page(
     table: str,
     after: tuple[Any, ...] | None,
     *,
-    held_ns: Sequence[str] = (),
+    holds: Mapping[str, Any] | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[tuple[Any, ...] | None, int]:
     """Purge one page of `org`'s keys of `table` holding a tombstone older than
     TOMBSTONE_DAYS, after `after` (the key below org; None from the start): the next
-    page's start (None once a page came back short) and the keys purged. In the
-    namespaces `held_ns` (those with an active legal hold) a held document's keys stay;
+    page's start (None once a page came back short) and the keys purged. With `holds`,
+    the hold parameters of the namespaces with an active legal hold
+    (`legal_holds.held_params_of`, read once for the walk), a held document's keys stay;
     a hold target of a kind this build does not know fails the statement."""
     ch = ch or _default_client()
     key = DOCUMENT_KEYS[table]
     names = [c for c, _ in key]
     params: dict[str, Any] = {"days": TOMBSTONE_DAYS, "lim": PAGE_KEYS}
     since = key_range_where(names[1:], org, after, None, params, types=[t for _, t in key[1:]])
-    if held_ns:
+    if holds:
         since += f" AND (namespace, source_uri) NOT IN ({HELD_DOCUMENTS_SQL})"
-        params |= await legal_holds.held_params_of(org, list(held_ns), ch=ch)
+        params |= holds
     rows = await ch.query_all(
         f"SELECT {', '.join(names)} FROM {table}"
         f" WHERE tombstoned_at < now64(3) - INTERVAL {{days:UInt32}} DAY{since}"

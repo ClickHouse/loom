@@ -8,14 +8,15 @@
 
 A legal hold keeps a source's documents, a repository's document set, or named documents,
 from being deleted or moved until a namespace admin releases it. A hold on a source synced
-into the namespace's mirror keeps its copies there too; those are not counted. Releasing it, or removing a target, lets deletions and
-erasures that waited start within 15 minutes, and they cannot be undone. When something
-waits, --dry-run prints what would run and the exact command that applies it, with the hold
-id and the preview's hash; at a terminal the command previews and asks for the hold id
-instead. When nothing waits, update and release apply at once. show --waiting lists the
-documents whose deletion or erasure waits on a hold, and with --if-removed-source,
---if-removed-repository or --if-removed-document, those that removing these targets lets
-go. A repository is named by its repo:<id> tag, its id or its git remote.
+into the namespace's mirror keeps its copies there too; those are not counted. Releasing
+it, or removing a target, lets deletions and erasures that waited start within 15 minutes,
+and they cannot be undone. When something waits, --dry-run prints what would run and the
+exact command that applies it, with the hold id and the preview's hash; at a terminal the
+command previews and asks for the hold id instead. When nothing waits, update and release
+apply at once. show --waiting lists the documents whose deletion or erasure waits on a
+hold, and with --if-removed-source, --if-removed-repository or --if-removed-document,
+those that removing these targets lets go. A repository is named by its repo:<id> tag,
+its id or its git remote.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
 --json prints the operation's answer on stdout and every other line (a preview, the

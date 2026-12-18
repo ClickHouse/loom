@@ -22,8 +22,9 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from server.code.domain.index.remote import repo_id_of
-from server.code.domain.index.repo_documents import ADDRESS_ROOT
+from server.code.domain.index.repo_documents import ADDRESS_ROOT, rid_of
 from server.core.errors import ValidationError
+from server.core.naming import is_mirror_name
 from server.knowledge.domain.sources import normalize_name, source_tag
 from server.memory.domain import trust
 
@@ -209,9 +210,7 @@ def repo_of(source_uri: str) -> str:
     for any other address. Coverage goes by the address: a source's document that only
     links the repository carries its `repo:<id>` tag too, and no repository target holds
     it."""
-    if not source_uri.startswith(ADDRESS_ROOT):
-        return ""
-    return source_uri.removeprefix(ADDRESS_ROOT).partition(":")[0]
+    return rid_of(source_uri)
 
 
 def repository_record_name(rid: str) -> str:
@@ -264,10 +263,17 @@ def held_set_of(holds: Iterable[Hold], *, documents: bool = True) -> HeldSet:
         for t in h.targets:
             if documents or t.kind == "source":
                 by_kind[t.kind].setdefault(t.value, set()).add(h.hold_no)
-    sources, docs, repos = (
-        {k: tuple(sorted(v)) for k, v in by_kind[kind].items()} for kind in TARGET_KINDS
-    )
-    return HeldSet(sources, docs, repos)
+
+    def numbers(kind: str) -> dict[str, tuple[int, ...]]:
+        return {k: tuple(sorted(v)) for k, v in by_kind[kind].items()}
+
+    return HeldSet(numbers("source"), numbers("document"), numbers("repository"))
+
+
+def held_set_in(namespace: str, holds: Iterable[Hold]) -> HeldSet:
+    """What `holds` cover in `namespace`: in a mirror, which holds none of its own and is
+    read through its namespace's holds, their source targets alone."""
+    return held_set_of(holds, documents=not is_mirror_name(namespace))
 
 
 def _repository_id(value: str) -> str:
@@ -291,8 +297,8 @@ def normalized_targets(raw: Sequence[tuple[str, str]]) -> tuple[Target, ...]:
             raise ValidationError(f"target {kind}:{value}: kind is source, document or repository")
         if kind == "source":
             value = normalize_name(value)
-        elif value.strip() and kind == "repository":
-            value = _repository_id(value)
+        elif kind == "repository":
+            value = _repository_id(value) if value.strip() else ""
         else:
             value = value.strip()
         if not value:
@@ -315,13 +321,12 @@ REPO_ID_SQL = "splitByChar(':', source_uri)[2]"
 ACTIVE = "state = 'active'"
 
 
-def held_params(
-    org: str, held_ns: Iterable[str], owners: Mapping[str, str] = MappingProxyType({})
-) -> dict[str, Any]:
+def held_params(org: str, held_ns: Iterable[str], *, owners: Mapping[str, str]) -> dict[str, Any]:
     """`{org:String}`, `{held_ns:Array(String)}` and `{held_mirrors:Array(Tuple(String,
     String))}`: the (mirror, namespace) pair of each mirror of `held_ns` that `owners`
     (mirror -> namespace, from the mirror registry) names. A mirror holds no holds of its
-    own; its namespace's source targets keep its copies."""
+    own; its namespace's source targets keep its copies, so a mirror `owners` leaves out
+    reads no hold: `owners` is `{}` only where `held_ns` holds no mirror."""
     names = list(held_ns)
     return {
         "org": org,

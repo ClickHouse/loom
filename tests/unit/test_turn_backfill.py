@@ -1057,14 +1057,14 @@ class _Suppression:
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.docs: dict[str, Any] = {}
         self.holds: dict[str, tuple[int, ...]] = {}
-        self.hold_reads = 0
+        self.hold_reads: list[str] = []  # the namespaces whose held set was read
         self.doc_reads: list[list[str]] = []
 
         async def active_entries(org: str, ns: str) -> tuple[Any, ...]:
             return (self.entry,)
 
         async def held_set(org: str, ns: str) -> HeldSet:
-            self.hold_reads += 1
+            self.hold_reads.append(ns)
             return HeldSet({}, self.holds)
 
         async def held_documents(
@@ -1145,14 +1145,33 @@ async def test_a_document_written_again_since_its_map_was_built_stays_pending(
     assert s.doc_reads == [["zoom://m/1"]]
 
 
-async def test_a_mirrored_source_reads_no_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_mirrored_sources_held_copy_keeps_its_map_and_its_turns_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mirrored source's copies are judged by the holds of its mirror, which reads its
+    namespace's source targets: a held copy keeps its map as built."""
+    from tests.unit import speaker_world as sw
+
+    s = _Suppression(monkeypatch)
+    spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR))
+    s.holds = {"zoom://m/1": (6,)}
+    src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
+    out = await bf._suppressed_maps(src, MIRROR, [spoke])
+    assert s.hold_reads == [MIRROR] and out.maps == [spoke]
+    [(uri, _result, hold_ids)] = out.held
+    assert (uri, hold_ids) == ("zoom://m/1", (6,))
+
+
+async def test_a_mirrored_sources_unheld_copy_reads_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tests.unit import speaker_world as sw
 
     s = _Suppression(monkeypatch)
     spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR))
     src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
     out = await bf._suppressed_maps(src, MIRROR, [spoke])
-    assert s.hold_reads == 0 and out.maps[0][1].time_precision == "section"
+    assert s.hold_reads == [MIRROR] and out.maps[0][1].time_precision == "section"
 
 
 def test_an_erasure_registered_after_the_maps_were_built_writes_nothing_this_pass(

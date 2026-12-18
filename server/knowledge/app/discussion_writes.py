@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
 from contextvars import ContextVar
 from typing import Any
 
@@ -21,6 +21,8 @@ from server.core.error_summary import error_summary
 from server.knowledge.app import legal_holds, suppression
 from server.knowledge.domain import access_list
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
+from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -33,37 +35,61 @@ from server.observability.metrics import record_turn_map_write
 
 log = logging.getLogger(__name__)
 
-# The suppressors an ungated turn of a pass has read, by (org, namespace, source name):
-# one read per source turn (`source_sync.Pass.suppressors`).
+# What the ungated turns of a pass have read, by (org, namespace, source name): one read
+# of each per source turn (`source_sync.Pass.suppressors` and `Pass.holds`).
 _PASS_SUPPRESSORS: ContextVar[
     MutableMapping[tuple[str, str, str], suppression.Suppressor] | None
 ] = ContextVar("pass_suppressors", default=None)
+_PASS_HOLDS: ContextVar[MutableMapping[tuple[str, str, str], HeldSet] | None] = ContextVar(
+    "pass_holds", default=None
+)
 
 
 @contextlib.contextmanager
-def pass_suppressors(
-    memo: MutableMapping[tuple[str, str, str], suppression.Suppressor],
+def pass_reads(
+    suppressors: MutableMapping[tuple[str, str, str], suppression.Suppressor],
+    holds: MutableMapping[tuple[str, str, str], HeldSet],
 ) -> Iterator[None]:
     """The block's ungated `write_item` calls read each source's suppressor once, into
-    `memo`."""
-    token = _PASS_SUPPRESSORS.set(memo)
+    `suppressors`, and its held set once, into `holds`."""
+    suppressors_token = _PASS_SUPPRESSORS.set(suppressors)
+    holds_token = _PASS_HOLDS.set(holds)
     try:
         yield
     finally:
-        _PASS_SUPPRESSORS.reset(token)
+        _PASS_HOLDS.reset(holds_token)
+        _PASS_SUPPRESSORS.reset(suppressors_token)
+
+
+async def _once[T](
+    memo: MutableMapping[tuple[str, str, str], T] | None,
+    src: KnowledgeSource,
+    read: Callable[[], Awaitable[T]],
+) -> T:
+    """`read()` for `src`, kept in `memo` (the pass's, when one is bound) for its next turn."""
+    key = (src.org, src.namespace, src.name)
+    if memo is not None and key in memo:
+        return memo[key]
+    found = await read()
+    if memo is not None:
+        memo[key] = found
+    return found
 
 
 async def _turn_suppressor(src: KnowledgeSource) -> suppression.Suppressor:
     """An ungated turn's suppressor of `src.namespace`, read once per source a pass.
     SuppressionUnreadable fails the turn."""
-    memo = _PASS_SUPPRESSORS.get()
-    key = (src.org, src.namespace, src.name)
-    if memo is not None and key in memo:
-        return memo[key]
-    found = await suppression.suppressor(src.org, src.namespace)
-    if memo is not None:
-        memo[key] = found
-    return found
+    return await _once(
+        _PASS_SUPPRESSORS.get(), src, lambda: suppression.suppressor(src.org, src.namespace)
+    )
+
+
+async def _turn_held(src: KnowledgeSource) -> HeldSet:
+    """An ungated turn's held set of where `src`'s documents live (a mirrored source's
+    mirror, which reads its namespace's source targets), read once per source a pass.
+    HoldsUnreadable fails the item's write: nothing is stored without the person's turns
+    while a hold may keep them."""
+    return await _once(_PASS_HOLDS.get(), src, lambda: legal_holds.held_set(src.org, home(src)[0]))
 
 
 class TurnMapDeferred(Exception):
@@ -89,7 +115,7 @@ async def write_item(
     listing's `modifiedTime` when the item has none) and carrying `item.metadata`. `f`
     stays the listing item, so its revision key is kept byte for byte. `description`, when
     given, is stored instead of one taken from the text. False, writing nothing, as
-    `write_document` answers; its exceptions go on."""
+    `write_document` answers; its exceptions go on, and HoldsUnreadable as `_turn_held`."""
     # source_sync imports writes, which imports this module; source_gate reaches writes
     from server.knowledge.app import source_gate, source_sync
 
@@ -102,11 +128,12 @@ async def write_item(
     address = item.meta.address
     result = suppress.apply(item, held=False)
     hold_ids: list[int] = []
-    # The gate's held set is that of where the source's documents live: a mirrored
-    # source's mirror reads its namespace's source targets.
-    if result.entries and gate is not None and not gate.held.empty():
-        stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=gate.held)
-        hold_ids = sorted({*gate.held.covers({src.name}, address), *stored.get(address, ())})
+    held = EMPTY_HOLDS
+    if result.entries:  # the holds of where the document lives, read once a turn drops
+        held = gate.held if gate is not None else await _turn_held(src)
+    if not held.empty():
+        stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)
+        hold_ids = sorted({*held.covers({src.name}, address), *stored.get(address, ())})
         if hold_ids:
             result = suppress.apply(item, held=True)
     item = result.item

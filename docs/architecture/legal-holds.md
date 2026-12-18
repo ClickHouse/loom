@@ -78,9 +78,13 @@ otherwise, so it is read first and each statement built on the fragments binds t
 the registry does not name reads no hold. A mirror written `deleted` keeps its pair,
 since its copies may wait for an erasure. A document or repository target names an
 address of the namespace, and the same address in the mirror is another document, so
-neither applies there (`held_set_of(..., documents=False)`). Every SQL statement built on
-these fragments, the release leg's and the purges' among them, reads a mirror the same
-way. A refusal in a mirror names no hold, since nobody administers a mirror.
+neither applies there (`held_set_in`). Every SQL statement built on these fragments, the
+release leg's and the purges' among them, reads a mirror the same way. A refusal in a
+mirror names no hold, since nobody administers a mirror. A sync write of a mirrored
+source's meeting or chat item, and the turn backfill of its transcripts, read the
+mirror's holds too: a copy a hold on its source covers keeps a suppressed speaker's
+turns, and its wait row in the mirror has the release erase them
+([speaker erasure](speaker-erasure.md#legal-holds-and-release)).
 
 A hold's coverage counts the namespace's own copies of a mirrored source (none) and
 answers `mirrored: true` on that target: the copies in the mirror are kept and not

@@ -19,7 +19,7 @@ import { errorLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isWorkerSource, type KnowledgeSource } from "../lib/knowledgeSources";
-import { conflictsLine, MIRROR_KEPT } from "../lib/legalHolds";
+import { conflictsLine, MIRROR_KEPT, MIRROR_SYNCED_MODES } from "../lib/legalHolds";
 
 const REASON_MAX = 500;
 
@@ -79,10 +79,7 @@ export function placeErrorCopy(err: unknown): { text: string; blocks: boolean } 
  *  page or project source. */
 function mirrorSynced(s: KnowledgeSource): boolean {
   if (isWorkerSource(s) || s.access !== "mirrored") return false;
-  return (
-    (s.kind === "gdrive" && ["shared", "connected", "crawl"].includes(s.credential_mode)) ||
-    (s.credential_mode === "connected" && ["notion", "linear"].includes(s.kind))
-  );
+  return (MIRROR_SYNCED_MODES[s.kind] ?? []).includes(s.credential_mode);
 }
 
 /** Whether a hold can name `s`, as the server's `holdable` reads it (it refuses any other

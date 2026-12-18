@@ -91,8 +91,8 @@ def _pairs(rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
 
 async def _observe(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
     """Every coverage read over the fixture's rows."""
-    held_ns = d.held_params(ORG, ["team", "other"])
-    team = d.held_params(ORG, ["team"])
+    held_ns = d.held_params(ORG, ["team", "other"], owners={})
+    team = d.held_params(ORG, ["team"], owners={})
     covered_only_by_let_go = (
         f"SELECT namespace, source_uri FROM loom.records WHERE {d.covered_sql(d.LET_GO)} "
         f"AND NOT {d.covered_sql(d.AFTER)}"
@@ -172,7 +172,7 @@ def test_a_target_of_an_unknown_kind_fails_the_statement(ch: clickhouse_local.Ke
         )
     )
     with pytest.raises(AssertionError, match="legal hold target of an unknown kind"):
-        asyncio.run(ch.query_all(d.HELD_DOCUMENTS_SQL, d.held_params(ORG, ["team"])))
+        asyncio.run(ch.query_all(d.HELD_DOCUMENTS_SQL, d.held_params(ORG, ["team"], owners={})))
 
 
 # team's mirror, and other's, written deleted: its copies still wait for erasure. In the
@@ -230,7 +230,7 @@ async def _elsewhere(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
     """The reads of a mirror through its namespace's holds, and of a repository target."""
 
     def only(ns: list[str]) -> dict[str, Any]:
-        return d.held_params(ORG, ns, OWNERS)
+        return d.held_params(ORG, ns, owners=OWNERS)
 
     let_go_a = only([MIRROR]) | _LET_GO_A
     let_go_repo = only(["team"]) | {"h": 13, "gone": [target_key(Target("repository", RID))]}
@@ -244,7 +244,9 @@ async def _elsewhere(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
         "targets": {(r["namespace"], r["hold_no"], r["kind"], r["value"]) for r in targets},
         # A mirror the registry names no namespace for reads no hold.
         "unpaired": _pairs(
-            await ch.query_all(d.HELD_DOCUMENTS_SQL, d.held_params(ORG, [MIRROR, GONE_MIRROR]))
+            await ch.query_all(
+                d.HELD_DOCUMENTS_SQL, d.held_params(ORG, [MIRROR, GONE_MIRROR], owners={})
+            )
         ),
         "params": await store.held_params_of(
             ORG, ["team", MIRROR, GONE_MIRROR, UNKNOWN_MIRROR], ch=c
@@ -266,10 +268,6 @@ async def _elsewhere(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
         "namespaces": await store.active_namespaces(ORG, None, ch=c),  # type: ignore[arg-type]
         "named": await store.active_namespaces(ORG, [MIRROR, "nowhere"], ch=c),  # type: ignore[arg-type]
         "versions": await store.holds_versions([(ORG, MIRROR), (ORG, "team")], ch=c),  # type: ignore[arg-type]
-        "has": [
-            await store.has_repository_documents(ORG, "team", r, ch=c)  # type: ignore[arg-type]
-            for r in (RID, "9999999999")
-        ],
         "counts": await store.repository_counts(ORG, "team", [RID, OTHER_RID], ch=c),  # type: ignore[arg-type]
         "page": await store.page_repository_counts(ORG, [("team", 13)], ch=c),  # type: ignore[arg-type]
     }
@@ -280,7 +278,7 @@ ELSEWHERE = {
     # target or H-13's repository target, which name addresses of team.
     "targets": {(MIRROR, 7, "source", "a"), (MIRROR, 9, "source", "b")},
     "unpaired": set(),
-    "params": d.held_params(ORG, ["team", MIRROR, GONE_MIRROR, UNKNOWN_MIRROR], OWNERS),
+    "params": d.held_params(ORG, ["team", MIRROR, GONE_MIRROR, UNKNOWN_MIRROR], owners=OWNERS),
     # A deleted mirror still takes its namespace's holds (other's H-1 on source b), and a
     # copy at the address of team's document target is not held.
     "mirror_held": {(MIRROR, "drive://a"), (MIRROR, "drive://b"), (GONE_MIRROR, "drive://o")},
@@ -292,7 +290,6 @@ ELSEWHERE = {
     "namespaces": {"team", "other", MIRROR, GONE_MIRROR},
     "named": {MIRROR},
     "versions": {(ORG, MIRROR): 2, (ORG, "team"): 2},
-    "has": [True, False],
     "counts": {RID: 2, OTHER_RID: 1},
     "page": {("team", RID): 2},
 }
@@ -323,7 +320,7 @@ def test_an_unknown_kind_on_a_namespaces_hold_fails_its_mirrors_read(
         )
     )
     with pytest.raises(AssertionError, match="legal hold target of an unknown kind"):
-        asyncio.run(ch.query_all(d.HELD_DOCUMENTS_SQL, d.held_params(ORG, [MIRROR], OWNERS)))
+        asyncio.run(ch.query_all(d.HELD_DOCUMENTS_SQL, d.held_params(ORG, [MIRROR], owners=OWNERS)))
 
 
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins

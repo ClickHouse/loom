@@ -23,7 +23,6 @@ from server.core.errors import BackendUnavailableError, HoldsUnreadableError, Le
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -33,7 +32,7 @@ from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HoldsUnreadable,
-    held_set_of,
+    held_set_in,
     hold_from_row,
     source_names_of,
     unreadable_message,
@@ -1987,7 +1986,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
             active = await holds_store.active_rows(org, ns)
             if len(active) > MAX_ACTIVE_HOLDS:
                 raise HoldsUnreadable("more active holds than this build takes")
-            held = held_set_of((hold_from_row(r) for r in active), documents=not is_mirror_name(ns))
+            held = held_set_in(ns, (hold_from_row(r) for r in active))
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e

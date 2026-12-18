@@ -25,7 +25,6 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import covered_sql
 from server.knowledge.domain.removals import Removal, record_doc_id
-from server.knowledge.store import legal_holds as holds_store
 
 TABLE: Final = "loom.document_removals"
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
@@ -277,6 +276,7 @@ async def free_deferred(
     org: str,
     namespace: str,
     *,
+    holds: Mapping[str, Any],
     after: Key,
     upto: str,
     limit: int,
@@ -284,7 +284,9 @@ async def free_deferred(
 ) -> list[Removal]:
     """One page of the namespace's deferred records no active hold covers, in key order
     after `after` and below the address hash `upto` ("g" sorts above every hash): what a
-    hold release may run. Read past every cache, as the holds are."""
+    hold release may run. `holds`: the namespace's hold parameters
+    (`legal_holds.held_params_of`), read once for its pages. Read past every cache, as
+    the holds are."""
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
@@ -292,7 +294,7 @@ async def free_deferred(
             f" AND address_sha256 < {{upto:String}} AND {_FREE}"
             " ORDER BY address_sha256, removal_id LIMIT {lim:UInt32}",
             {
-                **await holds_store.held_params_of(org, [namespace], ch=ch),
+                **holds,
                 "ns": namespace,
                 "a_hash": after[0],
                 "a_id": after[1],

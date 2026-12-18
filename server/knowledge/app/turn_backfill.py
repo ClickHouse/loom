@@ -44,7 +44,6 @@ from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
-from server.knowledge.domain.legal_holds import EMPTY as NO_HOLDS
 from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -330,17 +329,17 @@ async def _suppressed_maps(
     (docs/architecture/speaker-erasure.md). The backfill never changes a stored text, so a
     map an entry changes is kept only when the text is the same without the person's turns
     (their participant entry dropped); else it reads `section` and names no one. A held
-    document keeps its map as built, and a wait row has the release erase the turns. A
-    mirrored source (`namespace` its mirror) reads no hold. A document gone or written
-    again since its map was built stays pending. SuppressionUnreadable, HoldsUnreadable:
-    the source fails the pass and its maps stay pending."""
+    document keeps its map as built, and a wait row has the release erase the turns. The
+    holds are those of `namespace`, for a mirrored source its mirror, which reads its
+    namespace's source targets. A document gone or written again since its map was built
+    stays pending. SuppressionUnreadable, HoldsUnreadable: the source fails the pass and
+    its maps stay pending."""
     # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
     out = _Suppressed(maps, suppression.applied_ids(suppress), [])
     if not suppress.entries:
         return out
-    mirrored = namespace != src.namespace
-    held = NO_HOLDS if mirrored else await legal_holds.held_set(src.org, src.namespace)
+    held = await legal_holds.held_set(src.org, namespace)
     out.maps = []
     for start in range(0, len(maps), TEXT_BATCH):
         pass_context.check_stop()

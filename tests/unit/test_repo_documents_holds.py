@@ -150,14 +150,35 @@ async def test_a_held_retirement_is_recorded_once_and_retired_after_the_release(
     assert not world.calls  # nothing kept: the head row's short cut again
 
 
-async def test_holds_unread_keep_the_document_and_record_nothing(
-    world: World, writes_counted: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+async def test_a_comparison_reads_the_holds_and_the_records_once_for_every_kept_document(
+    world: World, writes_counted: list[dict[str, Any]]
 ) -> None:
-    """Fails when holds that cannot be read let the delete through, or when a record is
-    written with no hold numbers to name."""
+    """Fails when each kept document reads the namespace's held set or the repository's
+    recorded addresses again, or when one of them goes unrecorded."""
     world.commit(_TREE)
     world.option()
     await world.run()
+    world.holds = _Covered(_repository_hold())
+    world.holds_version = 3
+    world.commit(
+        {path: None for path in ("README.md", "docs/runbook.md", "docs/design/storage.md")}
+    )
+    result = await world.run()
+    assert result.repo_documents_deferred == 3 and len(world.deferrals) == 3
+    assert world.held_set_reads == 1 and world.deferral_reads == 1
+    assert len({c["pass_id"] for c in writes_counted}) == 1  # one pass names the records
+
+
+async def test_holds_unread_keep_the_document_record_nothing_and_compare_again(
+    world: World, writes_counted: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when holds that cannot be read let the delete through, when a record is
+    written with no hold numbers to name, or when the head row moves on, so that the
+    document waits for another commit once the holds read again."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    before = world.brought
     gone = _uri("docs/runbook.md")
     world.holds_unread = True
     world.commit({"docs/runbook.md": None})
@@ -166,7 +187,11 @@ async def test_holds_unread_keep_the_document_and_record_nothing(
     assert gone in world.docs and not world.retired
     assert f"repo document {gone} kept: holds unread" in caplog.text
     assert not writes_counted and not world.deferrals
-    assert result.repo_documents_deferred == 0
+    assert result.repo_documents_deferred == 0 and world.brought == before
+
+    world.holds_unread = False  # readable, and no hold covers it: retired at the same head
+    await world.run()
+    assert world.retired == [gone] and world.brought.head == world.head
 
 
 async def test_holds_read_unreadable_after_the_refusal_record_nothing(
@@ -183,10 +208,17 @@ async def test_holds_read_unreadable_after_the_refusal_record_nothing(
     async def unread(*_: Any, **__: Any) -> dict[str, tuple[int, ...]]:
         raise HoldsUnreadable("down")
 
+    read = legal_holds.held_documents
     monkeypatch.setattr(legal_holds, "held_documents", unread)
     result = await world.run()
     assert _uri("docs/runbook.md") in world.docs
     assert result.repo_documents_deferred == 1 and not writes_counted
+
+    # The head row stayed: the next pass compares again and records it.
+    monkeypatch.setattr(legal_holds, "held_documents", read)
+    await world.run()
+    assert [c["held"] for c in writes_counted] == [{_uri("docs/runbook.md"): (HOLD_NO,)}]
+    assert world.brought.head == world.head and world.brought.holds_version == 2
 
 
 def test_the_release_leg_cancels_the_record_once_no_hold_covers_it(leg: Leg) -> None:

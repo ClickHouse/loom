@@ -245,6 +245,11 @@ def path_of(source_uri: str) -> str:
     return _split(source_uri)[1]
 
 
+def rid_of(source_uri: str) -> str:
+    """The repository id of an address `repo-doc:<id>:<path>`; '' for any other address."""
+    return _split(source_uri)[0] if source_uri.startswith(ADDRESS_ROOT) else ""
+
+
 def glob_problem(paths: Sequence[str]) -> str:
     """Why a glob of `paths` is not one the option stores; '' when each is."""
     for glob in paths:

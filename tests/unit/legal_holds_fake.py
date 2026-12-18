@@ -460,9 +460,6 @@ class HoldsWorld:
                     out.append(dict(r))
         return out[: limit + 1]
 
-    async def has_repository_documents(self, org: str, ns: str, rid: str) -> bool:
-        return any(repo_of(u) == rid for u in self.docs.get((ORG, ns), {}))
-
     async def repository_counts(self, org: str, ns: str, rids: list[str]) -> dict[str, int]:
         out: dict[str, int] = {}
         for uri in self.docs.get((ORG, ns), {}):
@@ -575,7 +572,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "deferred_on_document_targets",
         "deferred_causes",
         "held_count_of_source",
-        "has_repository_documents",
         "repository_counts",
         "page_repository_counts",
     ):

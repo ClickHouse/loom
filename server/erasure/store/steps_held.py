@@ -33,7 +33,7 @@ from server.knowledge.domain.legal_holds import (
     HeldSet,
     HoldsUnreadable,
     held_params,
-    held_set_of,
+    held_set_in,
     hold_from_row,
     source_name_of,
     source_names_of,
@@ -103,15 +103,14 @@ def _scope_namespaces(scope: str | Sequence[str]) -> list[str]:
     return [scope] if isinstance(scope, str) else sorted({str(x) for x in scope})
 
 
-async def _params(
+def _params(
     org: str,
     scope_type: str,
     held_ns: Sequence[str],
     spellings: Sequence[str],
-    *,
-    ch: _CHClient | None = None,
+    owners: Mapping[str, str],
 ) -> dict[str, Any]:
-    params = await held_params_of(org, held_ns, ch=ch)
+    params = held_params(org, held_ns, owners=owners)
     if _user(scope_type):
         if not spellings:
             # Without them a user's held documents would be read under one spelling only.
@@ -146,18 +145,25 @@ _CH_MIRRORS = (
 )
 
 
-async def _holders(org: str, *, ch: _CHClient | None = None) -> tuple[set[str], dict[str, str]]:
-    """The org's namespaces with an active hold, and every mirror of theirs with the
-    namespace it belongs to. HoldsUnreadable when either read fails."""
+async def _holders(
+    org: str, names: Sequence[str] | None, *, ch: _CHClient | None = None
+) -> tuple[set[str], dict[str, str]]:
+    """The namespaces of `names` (any of the org's for None) with an active hold, and the
+    mirrors of `names` (every one for None) whose namespace has one, with that namespace.
+    `names` that hold no mirror's name are one statement filtered by them; otherwise the
+    org's held namespaces and the mirror registry are read. HoldsUnreadable when a read
+    fails."""
+    scoped = names is not None and not any(map(is_mirror_name, names))
+    where = f" AND namespace IN {_HELD_NS}" if scoped else ""
     rows = await _read(
         "SELECT DISTINCT namespace FROM loom.legal_holds FINAL "
-        "WHERE org = {org:String} AND state = 'active'",
-        {"org": org},
+        f"WHERE org = {{org:String}}{where} AND state = 'active'",
+        {"org": org, "held_ns": list(names or ())},
         ch=ch,
     )
     held = sorted({str(r["namespace"]) for r in rows})
-    if not held:
-        return set(), {}
+    if scoped or not held:
+        return set(held), {}
     if not pg.enabled():
         found = await _read(_CH_MIRRORS, {"org": org, "held_ns": held}, ch=ch)
     elif pg.unstorable(org):
@@ -167,7 +173,35 @@ async def _holders(org: str, *, ch: _CHClient | None = None) -> tuple[set[str], 
             found = await pg.fetch(_PG_MIRRORS, org, [n for n in held if not pg.unstorable(n)])
         except Exception as e:  # an unread registry means every mirror copy is held
             raise HoldsUnreadable(type(e).__name__) from e
-    return set(held), {str(r["mirror"]): str(r["namespace"]) for r in found}
+    owners = {str(r["mirror"]): str(r["namespace"]) for r in found}
+    if names is None:
+        return set(held), owners
+    wanted = set(names)
+    return wanted.intersection(held), {m: ns for m, ns in owners.items() if m in wanted}
+
+
+async def _owners_of(
+    org: str, held_ns: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The namespace of each mirror of `held_ns` whose namespace has an active hold; no
+    read when none has a mirror's name."""
+    if not any(map(is_mirror_name, held_ns)):
+        return {}
+    return (await _holders(org, held_ns, ch=ch))[1]
+
+
+async def _scope_holders(
+    org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
+) -> tuple[list[str], dict[str, str]]:
+    """The scope's held namespaces (`held_namespaces`), and the namespace each held mirror
+    among them belongs to."""
+    if scope_type == "session":
+        return [], {}
+    names = None if _user(scope_type) else _scope_namespaces(scope)
+    if names is not None and not names:
+        return [], {}
+    held, owners = await _holders(org, names, ch=ch)
+    return sorted(held | set(owners)), owners
 
 
 async def held_params_of(
@@ -176,8 +210,7 @@ async def held_params_of(
     """`held_params` of `held_ns`, each mirror among them whose namespace has an active
     hold paired with that namespace: the holds a statement reads are active ones, so a
     mirror of a namespace with none has no pair to bind."""
-    owners = (await _holders(org, ch=ch))[1] if any(map(is_mirror_name, held_ns)) else {}
-    return held_params(org, held_ns, owners)
+    return held_params(org, held_ns, owners=await _owners_of(org, held_ns, ch=ch))
 
 
 async def held_namespaces(
@@ -186,14 +219,7 @@ async def held_namespaces(
     """The namespaces of the scope with an active hold (any of the org's for a user), and
     the mirrors of the scope (every mirror of a held namespace for a user) whose
     namespace has one."""
-    if scope_type == "session":
-        return []
-    names = None if _user(scope_type) else _scope_namespaces(scope)
-    if names is not None and not names:
-        return []
-    held, owners = await _holders(org, ch=ch)
-    found = held | set(owners)
-    return sorted(found if names is None else found & set(names))
+    return (await _scope_holders(org, scope_type, scope, ch=ch))[0]
 
 
 async def bind_held(
@@ -206,18 +232,24 @@ async def bind_held(
 ) -> None:
     """Binds the hold parameters of the scope's held namespaces, when it has any, for
     `held_exclusion`: the count of a scope no hold reaches keeps its statement."""
-    held = await held_namespaces(org, scope_type, scope, ch=ch)
+    held, owners = await _scope_holders(org, scope_type, scope, ch=ch)
     if held:
-        params |= await held_params_of(org, held, ch=ch)
+        params |= held_params(org, held, owners=owners)
 
 
 async def held_sets(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    owners: Mapping[str, str] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, HeldSet]:
     """What the active holds of each of `namespaces` cover, a mirror's by the source
-    targets of its namespace's holds."""
+    targets of its namespace's holds. `owners`: the namespace of each held mirror among
+    them, when the caller read it."""
     try:
-        owners = (await _holders(org, ch=ch))[1] if any(map(is_mirror_name, namespaces)) else {}
+        if owners is None:
+            owners = await _owners_of(org, namespaces, ch=ch)
         of = {ns: owners.get(ns, ns) for ns in namespaces}
         rows = await _read(
             "SELECT org, namespace, hold_no, state, reason, targets, placed_by, placed_at, "
@@ -228,10 +260,7 @@ async def held_sets(
             ch=ch,
         )
         return {
-            ns: held_set_of(
-                (hold_from_row(r) for r in rows if str(r["namespace"]) == owner),
-                documents=not is_mirror_name(ns),
-            )
+            ns: held_set_in(ns, (hold_from_row(r) for r in rows if str(r["namespace"]) == owner))
             for ns, owner in of.items()
         }
     except HoldsUnreadable:
@@ -252,22 +281,21 @@ async def scope_has_held_documents(
     """Whether the erasure of the scope would skip a held document: a namespace scope
     with an active hold, a user with a row of a held document. HoldsUnreadable when a
     hold of the scope cannot be read, which would hold every document of its namespace."""
-    held_ns = await held_namespaces(org, scope_type, scope, ch=ch)
+    held_ns, owners = await _scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
         return False
-    await held_sets(org, held_ns, ch=ch)
+    await held_sets(org, held_ns, owners=owners, ch=ch)
     if not _user(scope_type):
         return True
-    params = await _params(org, scope_type, held_ns, spellings, ch=ch)
     rows = await _read(
         f"SELECT 1 FROM ({scope_addresses_sql(user=True)}) "
         f"WHERE (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) LIMIT 1",
-        params,
+        _params(org, scope_type, held_ns, spellings, owners),
         ch=ch,
     )
     if rows:
         return True
-    return bool(await _unpublished(org, held_ns, spellings, ch=ch))
+    return bool(await _unpublished(org, held_ns, spellings, owners=owners, ch=ch))
 
 
 def _in_user_scope(user: bool) -> str:
@@ -291,6 +319,7 @@ async def _unpublished(
     held_ns: Sequence[str],
     spellings: Sequence[str],
     *,
+    owners: Mapping[str, str],
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str, str]]:
     """Under the Postgres authority, the heads committed in Postgres whose loom.documents
@@ -301,7 +330,7 @@ async def _unpublished(
         return []
     from server.erasure.store import steps_pg
 
-    sets = await held_sets(org, held_ns, ch=ch)
+    sets = await held_sets(org, held_ns, owners=owners, ch=ch)
     tags = sorted({t for s in sets.values() for t in s.source_tags()})
     uris = sorted({u for s in sets.values() for u in s.docs})
     if not tags and not uris:
@@ -373,16 +402,17 @@ async def held_addresses(
 ) -> tuple[list[str], list[tuple[str, str]]]:
     """The held namespaces of the scope and every document their holds cover, those a
     Postgres head holds before its row is published too: what a census leaves out."""
-    held_ns = await held_namespaces(org, scope_type, scope, ch=ch)
+    held_ns, owners = await _scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
         return [], []
     rows = await _read(
         f"SELECT namespace, source_uri FROM ({HELD_DOCUMENTS_SQL})",
-        await held_params_of(org, held_ns, ch=ch),
+        held_params(org, held_ns, owners=owners),
         ch=ch,
     )
     pairs = {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
-    unpublished = await _unpublished(org, held_ns, spellings if _user(scope_type) else (), ch=ch)
+    spelled = spellings if _user(scope_type) else ()
+    unpublished = await _unpublished(org, held_ns, spelled, owners=owners, ch=ch)
     pairs |= {(ns, uri) for ns, uri, *_ in unpublished}
     return held_ns, sorted(pairs)
 
@@ -402,11 +432,13 @@ async def held_scope(
     tiny read when nothing is held, four bounded ones when something is. `held_ns`: the
     scope's held namespaces, when the caller already read them."""
     if held_ns is None:
-        held_ns = await held_namespaces(org, scope_type, scope, ch=ch)
+        held_ns, owners = await _scope_holders(org, scope_type, scope, ch=ch)
+    else:
+        owners = await _owners_of(org, held_ns, ch=ch)
     if not held_ns:
         return HeldScope(namespaces=())
     user = _user(scope_type)
-    params = await _params(org, scope_type, held_ns, spellings, ch=ch)
+    params = _params(org, scope_type, held_ns, spellings, owners)
     mine = _in_user_scope(user)
     docs = await _read(
         "SELECT namespace, source_uri, cityHash64(namespace, source_uri) AS k, "
@@ -437,7 +469,7 @@ async def held_scope(
     keys = [int(r["k"]) for r in docs]
     version_ids = [int(r["version_id"]) for r in versions]
     kept = {(str(r["namespace"]), str(r["sha"])) for r in blobs}
-    unpublished = await _unpublished(org, held_ns, spellings if user else (), ch=ch)
+    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
     if unpublished:
         known = {(ns, uri) for ns, uri, _ in found}
         fresh = [u for u in unpublished if (u[0], u[1]) not in known]
@@ -457,6 +489,7 @@ async def held_scope(
             keys += await _keys_of(org, pairs, ch=ch)
     return HeldScope(
         namespaces=tuple(held_ns),
+        mirrors=tuple(sorted(owners.items())),
         docs=tuple(found),
         doc_keys=tuple(sorted(set(keys))),
         version_ids=tuple(sorted(set(version_ids))),
@@ -601,7 +634,7 @@ async def erasable_pages(
     an address whose only rows left are anchors, marks, turn maps or chunk rows is in a
     page. A page whose lists overflow one filter is halved."""
     user = _user(scope_type)
-    params = await _params(org, scope_type, held.namespaces, spellings, ch=ch)
+    params = _params(org, scope_type, held.namespaces, spellings, dict(held.mirrors))
     page = ERASABLE_PAGE
     after = ("", "")
     while True:

@@ -524,8 +524,10 @@ def test_a_repository_with_no_documents_in_the_namespace_is_refused(
     held_elsewhere: HoldsWorld,
 ) -> None:
     with pytest.raises(BadConfigError) as e:
-        place(_repo("repo:0123456789"), dry_run=True)
+        place(_repo(REMOTE), _repo("repo:0123456789"), dry_run=True)
     assert e.value.extra["reason"] == "unknown_repository"
+    assert "repo:0123456789" in e.value.message
+    assert held_elsewhere.statements.count("repository_counts") == 1  # one read for all
     with pytest.raises(ValidationError):
         place(_repo("repo:xyz"), dry_run=True)
 

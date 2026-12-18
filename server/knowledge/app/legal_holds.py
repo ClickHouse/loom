@@ -79,6 +79,7 @@ from server.knowledge.domain.legal_holds import (
     Hold,
     HoldsUnreadable,
     Target,
+    held_set_in,
     held_set_of,
     hold_from_row,
     hold_label,
@@ -187,16 +188,10 @@ def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
     return [hold_from_row(r) for r in rows]
 
 
-def _held_set_in(namespace: str, holds: Iterable[Hold]) -> HeldSet:
-    """What `holds` cover in `namespace`: in a mirror, which holds none of its own, the
-    source targets of its namespace's holds alone."""
-    return held_set_of(holds, documents=not is_mirror_name(namespace))
-
-
 async def held_set(org: str, namespace: str) -> HeldSet:
     """What the namespace's active holds cover, or in a mirror what its namespace's
     holds cover there. HoldsUnreadable as `_active_holds`."""
-    return _held_set_in(namespace, await _active_holds(org, namespace))
+    return held_set_in(namespace, await _active_holds(org, namespace))
 
 
 async def _presence(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
@@ -269,7 +264,7 @@ async def assert_not_held(
         return
     try:
         holds = await _active_holds(org, namespace)
-        held = _held_set_in(namespace, holds)
+        held = held_set_in(namespace, holds)
         if held.empty():
             return
         presence = (
@@ -494,6 +489,16 @@ async def active_hold_count(org: str, namespace: str) -> int:
         raise HoldsUnreadable(type(e).__name__) from e
 
 
+async def held_params_of(org: str, namespaces: Sequence[str]) -> dict[str, Any]:
+    """The parameters a statement over the held documents of `namespaces` binds, each
+    mirror among them paired with its namespace (`store.held_params_of`): read once for a
+    walk of many pages. HoldsUnreadable when the mirror registry cannot be read."""
+    try:
+        return await store.held_params_of(org, namespaces)
+    except Exception as e:  # an unread registry means every mirror copy is held
+        raise HoldsUnreadable(type(e).__name__) from e
+
+
 async def holds_version(org: str, namespace: str) -> int:
     """The newest version of any of the namespace's legal holds, 0 with none: it moves
     when a hold is placed, changed or released."""
@@ -546,6 +551,21 @@ class Coverage:
     mirrored: frozenset[str] = frozenset()
 
 
+def _target_count(
+    t: Target,
+    combos: Mapping[frozenset[str], int],
+    presence: Mapping[str, tuple[frozenset[str], str]],
+    repos: Mapping[str, int],
+) -> int:
+    """The addresses one target covers: a source's heads by tag, a repository's document
+    set, or a document's row."""
+    if t.kind == "source":
+        return sum(n for combo, n in combos.items() if t.value in combo)
+    if t.kind == "repository":
+        return repos.get(t.value, 0)
+    return int(t.value in presence)
+
+
 def _coverage_of(
     hold: Hold,
     combos: Mapping[frozenset[str], int],
@@ -562,16 +582,7 @@ def _coverage_of(
     names = {t.value for t in hold.targets if t.kind == "source"}
     docs = [t.value for t in hold.targets if t.kind == "document"]
     rids = {t.value for t in hold.targets if t.kind == "repository"}
-    per_target = {
-        t.key(): (
-            sum(n for combo, n in combos.items() if t.value in combo)
-            if t.kind == "source"
-            else repos.get(t.value, 0)
-            if t.kind == "repository"
-            else int(t.value in presence)
-        )
-        for t in hold.targets
-    }
+    per_target = {t.key(): _target_count(t, combos, presence, repos) for t in hold.targets}
     by_source = sum(n for combo, n in combos.items() if combo & names)
     by_address = sum(
         1 for u in docs if u in presence and not presence[u][0] & names and repo_of(u) not in rids
@@ -911,11 +922,14 @@ async def _validated(
     document's address, taken as that address. A `write` naming a mirrored source or a
     repository waits until every server of the fleet keeps what such a hold covers."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
+    repos = await store.repository_counts(
+        org, namespace, [t.value for t in targets if t.kind == "repository"]
+    )
     out: list[Target] = []
     gated = False
     for t in targets:
         if t.kind == "repository":
-            if not await store.has_repository_documents(org, namespace, t.value):
+            if t.value not in repos:
                 raise BadConfigError(
                     f"no documents of repository repo:{t.value} in {quoted_name(namespace)}",
                     reason="unknown_repository",
@@ -1570,7 +1584,8 @@ def _target_of(hold: Hold, tags: Sequence[str], uri: str) -> str:
         if tag.startswith("source:") and tag.removeprefix("source:") in names:
             return tag
     named = {t.key() for t in hold.targets}
-    if f"document:{uri}" not in named and f"repository:{(rid := repo_of(uri))}" in named:
+    rid = repo_of(uri)
+    if f"document:{uri}" not in named and f"repository:{rid}" in named:
         return f"repository:{rid}"
     return f"document:{uri}"
 

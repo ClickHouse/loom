@@ -16,6 +16,7 @@ from server.knowledge.domain.legal_holds import (
     Hold,
     HoldsUnreadable,
     Target,
+    held_set_in,
     held_set_of,
     hold_from_row,
     hold_label,
@@ -117,8 +118,9 @@ def test_a_repository_target_covers_its_document_set_by_address() -> None:
 
 def test_a_mirrors_held_set_keeps_the_source_targets_alone() -> None:
     holds = [_hold(4, ("source", "a"), ("document", "u"), ("repository", RID))]
-    mirror = held_set_of(holds, documents=False)
+    mirror = held_set_in("acl-" + "a1" * 12, holds)
     assert mirror.sources == {"a": (4,)} and not mirror.docs and not mirror.repos
+    assert held_set_in("team", holds) == held_set_of(holds)
     assert held_set_of(holds).repos == {RID: (4,)}
 
 

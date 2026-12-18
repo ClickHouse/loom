@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.code.domain.index.repo_documents import ADDRESS_ROOT, address_prefix
+from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import ch_params, pg, pg_registry
 from server.core.ch import sequential_reads
 from server.core.naming import is_mirror_name
@@ -69,7 +69,7 @@ async def held_params_of(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """`held_params` of `namespaces`, each mirror among them paired with its namespace."""
-    return held_params(org, namespaces, await mirror_owners(org, namespaces, ch=ch))
+    return held_params(org, namespaces, owners=await mirror_owners(org, namespaces, ch=ch))
 
 
 async def active_rows(
@@ -252,19 +252,6 @@ async def source_combos(
     return {_combo(r["held"]): int(r["n"]) for r in rows}
 
 
-async def has_repository_documents(
-    org: str, namespace: str, rid: str, *, ch: _CHClient | None = None
-) -> bool:
-    """Whether the namespace holds a row at a document address of the repository `rid`
-    (`repo-doc:<rid>:`), live or deleted."""
-    row = await _ch(ch).query_one(
-        "SELECT 1 AS found FROM loom.documents WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND startsWith(source_uri, {prefix:String}) LIMIT 1",
-        params={"org": org, "ns": namespace, "prefix": address_prefix(rid)},
-    )
-    return row is not None
-
-
 # The rows at a repository document address of the namespaces bound as `{held_ns}`.
 _REPO_ROWS = (
     "FROM loom.documents WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
@@ -303,7 +290,7 @@ async def document_rows(
 
 def _page_params(org: str, holds: Sequence[tuple[str, int]]) -> dict[str, Any]:
     return {
-        **held_params(org, sorted({ns for ns, _ in holds})),
+        **held_params(org, sorted({ns for ns, _ in holds}), owners={}),
         "holds": [(ns, no) for ns, no in holds],
     }
 
@@ -384,7 +371,7 @@ async def let_go(
     """The documents the removal of the targets `gone` (their `target_key`s) stops the
     hold preserving, and per other active hold how many of those it still preserves."""
     client = _ch(ch)
-    params = {**held_params(org, [namespace]), "h": hold_no, "gone": gone}
+    params = {**held_params(org, [namespace], owners={}), "h": hold_no, "gone": gone}
     released = released_sql()
     others = held_targets_sql(OTHER_HOLDS)
     with sequential_reads():
@@ -444,7 +431,7 @@ async def documents_page(
             f"AND (namespace, source_uri) IN ({covered})"
             f"{_WAITING if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
             params={
-                **held_params(org, [namespace]),
+                **held_params(org, [namespace], owners={}),
                 "ns": namespace,
                 "h": hold_no,
                 "gone": list(gone or ()),
@@ -467,7 +454,7 @@ async def on_hold_by_source(
             f"ARRAY JOIN {_STAGS} AS stag WHERE org = {{org:String}} "
             "AND namespace IN {held_ns:Array(String)} "
             f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) GROUP BY namespace, tag",
-            params=held_params(org, namespaces),
+            params=held_params(org, namespaces, owners={}),
         )
     return {(str(r["namespace"]), str(r["tag"])): int(r["n"]) for r in rows}
 
@@ -503,7 +490,12 @@ _DEFERRED = (
 
 
 def _let_go_params(org: str, namespace: str, hold_no: int, gone: Sequence[str]) -> dict[str, Any]:
-    return {**held_params(org, [namespace]), "ns": namespace, "h": hold_no, "gone": list(gone)}
+    return {
+        **held_params(org, [namespace], owners={}),
+        "ns": namespace,
+        "h": hold_no,
+        "gone": list(gone),
+    }
 
 
 async def would_run_counts(
@@ -637,7 +629,7 @@ async def waiting_erasure_counts(
             "FROM loom.erasure_hold_waits FINAL "
             "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
             "AND state = 'waiting') GROUP BY namespace, erasure_id, source_name, document_uri",
-            params=held_params(org, sorted(set(namespaces))),
+            params=held_params(org, sorted(set(namespaces)), owners={}),
         )
     return [
         (
@@ -704,7 +696,7 @@ async def deferred_on_document_targets(
             "FINAL WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
             "AND state = 'deferred' AND (namespace, source_uri) IN (SELECT namespace, value "
             f"FROM ({HELD_TARGETS_SQL}) WHERE kind = 'document')",
-            params=held_params(org, sorted(set(namespaces))),
+            params=held_params(org, sorted(set(namespaces)), owners={}),
         )
     return [
         (str(r["namespace"]), str(r["source_uri"]), str(r["source_name"]), str(r["cause"]))
@@ -740,7 +732,11 @@ async def held_count_of_source(
             "SELECT count() AS n FROM loom.documents FINAL WHERE org = {org:String} "
             "AND namespace = {ns:String} AND has(tags, {tag:String}) AND superseded_at IS NULL "
             f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL})",
-            params={**held_params(org, [namespace]), "ns": namespace, "tag": f"source:{name}"},
+            params={
+                **held_params(org, [namespace], owners={}),
+                "ns": namespace,
+                "tag": f"source:{name}",
+            },
         )
     return int((row or {}).get("n") or 0)
 

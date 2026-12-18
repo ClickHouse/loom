@@ -145,9 +145,9 @@ def test_a_users_addresses_reach_the_documents_and_drafts_that_name_them() -> No
     assert "target_user_id" in branch("loom.document_links")
     assert DOCUMENT_PERSON not in branch("loom.chunks")
     assert DOCUMENT_PERSON not in steps_held.scope_addresses_sql(user=False)
-    params = asyncio.run(steps_held._params(ORG, "user_id", [NS], ["Ana", "ana@acme.com"]))
+    params = steps_held._params(ORG, "user_id", [NS], ["Ana", "ana@acme.com"], {})
     assert params["uids"] == params["spellings"] == ["ana", "ana@acme.com"]
-    assert "spellings" not in asyncio.run(steps_held._params(ORG, "namespace", [NS], []))
+    assert "spellings" not in steps_held._params(ORG, "namespace", [NS], [], {})
 
 
 MIRROR = "acl-" + "a1" * 12
@@ -196,3 +196,44 @@ def test_an_unread_postgres_registry_is_unreadable_holds(monkeypatch: pytest.Mon
         asyncio.run(
             steps_held.held_namespaces(ORG, "user_id", "ana", ch=_Recording(_holds_of_legal))
         )  # type: ignore[arg-type]
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_scope_that_names_no_mirror_reads_its_holds_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace scope with no mirror's name reads its held namespaces filtered by the
+    scope and no registry, so an unread registry stops no erasure of it."""
+    from server.core import pg
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("pool closed")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = _Recording(_holds_of_legal)
+    held = asyncio.run(steps_held.held_namespaces(ORG, "namespace_list", [NS, "open"], ch=ch))  # type: ignore[arg-type]
+    assert held == [NS]
+    [(sql, params)] = ch.statements
+    assert "namespace IN {held_ns:Array(String)}" in sql and params["held_ns"] == [NS, "open"]
+
+
+@pytest.mark.legal_holds
+def test_a_users_held_scope_reads_the_registry_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The held namespaces of a user's scope and the pairs its statement binds come from
+    one read of the holds and one of the registry."""
+    from server.core import pg
+
+    fetched: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        fetched.append(args)
+        return [{"mirror": MIRROR, "namespace": NS}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = _Recording(_holds_of_legal)
+    params: dict[str, Any] = {}
+    asyncio.run(steps_held.bind_held(params, ORG, "user_id", "ana", ch=ch))  # type: ignore[arg-type]
+    assert params["held_ns"] == [MIRROR, NS] and params["held_mirrors"] == [(MIRROR, NS)]
+    assert len(fetched) == 1 and len(ch.statements) == 1
