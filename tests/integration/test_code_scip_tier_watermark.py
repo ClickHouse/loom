@@ -2790,3 +2790,90 @@ async def test_a_batch_whose_base_the_watermark_has_not_reached_leaves_the_windo
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
     assert await _names(repo, org, ns, TS) == {"app.a"}
     assert await repo.scip_stale_paths(org, ns, [TS, other]) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_batch_after_a_late_move_back_reads_the_kept_build_s_files_against_its_commit(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` changes `web/x.ts`, `b` changes `web/y.ts` and `c` changes `web/z.ts`. The batch of
+    `b`, built from `a`, applies first; the late batch of `a` then applies `web/x.ts` and
+    moves the watermark back to `a`, keeping `b`. The batch of `c`, built from `b`, finds
+    `web/y.ts` changed between the watermark's commit and its base, but `b`'s build wrote
+    the file's rows for the bytes `c` keeps: it marks none of the window."""
+    paths = {"a": "web/x.ts", "b": "web/y.ts", "c": "web/z.ts"}
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    c: dict[str, str] = {}
+    for name in ("base", "a", "b", "c"):
+        for at, path in paths.items():
+            if name in ("base", at):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(f"// {name}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", name)
+        c[name] = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-kept"), "code-ts-kept"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    files = list(paths.values())
+    blobs = {p: _git(root, "rev-parse", f"{c['c']}:{p}") for p in files}
+    _fast_tier_writes(ch_client, org, ns, files, _ago(180), c["c"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, "base") for p in files])
+    await _stage(repo, org, ns, seeded, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(170))
+    for name, base, at in (("b", "a", 150), ("a", "base", 120), ("c", "b", 90)):
+        delta = ScipDelta(commit=c[name], base=c[base], files=[_symbol_file(paths[name], name)])
+        await _stage(repo, org, ns, delta, producer="scip-typescript")
+        await _apply_uploads(org, monkeypatch, _ago(at))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["c"]
+    assert {p: await _names(repo, org, ns, p) for p in files} == {
+        paths["a"]: {"a"},
+        paths["b"]: {"b"},
+        paths["c"]: {"c"},
+    }
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    assert await repo.scip_stale_paths(org, ns, files) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_batch_names_its_commit_and_base_in_any_case_and_an_abbreviated_base_waits_on_none(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The record holds the commit as `code.scip_ingest` writes it, lower-cased, and the
+    delta as its producer sent it: an upper-case commit is the same commit, and the batch
+    applies and moves the watermark to it. A base given as an abbreviated id, which the
+    mirror's reads do not take, marks no window and leaves the batch to apply."""
+    git_dir, c, _blobs = _history(tmp_path, [TS])
+    org, ns = unique_org("scip-ts-cased"), "code-ts-cased"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
+    await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=c["base"], files=[_symbol_file(TS, "base")]),
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    delta = ScipDelta(commit=c["b"].upper(), base=c["a"][:7], files=[_symbol_file(TS, "b")])
+    payload = delta.model_dump_json()
+    batch = uuid.uuid4().hex
+    await repo.insert_scip_part(
+        org, ns, batch, 0, payload, hashlib.sha256(payload.encode()).hexdigest()
+    )
+    await repo.upsert_scip_batch(
+        org,
+        ns,
+        batch,
+        commit_sha=c["b"],
+        base_sha=c["a"][:7],
+        total_parts=1,
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await _names(repo, org, ns, TS) == {"b"}

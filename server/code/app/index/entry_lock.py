@@ -127,11 +127,13 @@ class EntryLockLost(Exception):
 
 
 class OrderUnread(Exception):
-    """The mirror holds an uploaded batch's commit and a later one its tier's watermark
-    names, and the read of their order failed (a git call that timed out, a mirror git
-    could not read): the batch stays pending for a pass whose read works, as applied
-    unordered it could rewrite what a late batch of its commit left
-    (`scip_delta.watermark_past`)."""
+    """A read of the entry's mirror an uploaded batch needs before it applies failed (a git
+    call that timed out, a mirror git could not read): the mirror's probe for its commit,
+    its order against the later commit its tier's watermark names
+    (`scip_delta.watermark_past`), or the window between the watermark and its base
+    (`scip_delta.window_unbuilt`). The batch stays pending for a pass whose read works, as
+    applied unread it could rewrite what a late batch of its commit left, or vouch for
+    files its build did not compile."""
 
 
 def current_holder() -> str:

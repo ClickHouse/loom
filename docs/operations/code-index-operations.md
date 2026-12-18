@@ -2824,7 +2824,8 @@ tier applies it. A batch's move writes the watermark's detail as a JSON object o
 batch's ID (`batch`), the digest of the parts it applied (`digest`) and, for a late batch,
 that later commit (`past`). Where no mirror here holds both commits,
 nothing orders them, and batches apply in upload order; where a read of the mirror fails,
-the batch stays pending (`waits for its tier` in the log) for a pass whose read works.
+the batch stays pending (`waits for its tier` in the log) for a pass whose read works, and
+under the Postgres authority its job runs again (`runs again later`), up to its cap.
 
 A batch's build ran from its base, so its move would vouch for the files its window does
 not hold. When the commit its tier's watermark holds is not that base, as when a batch of
@@ -2833,7 +2834,9 @@ its commit each file of its tier with compiler rows that it does not list and wh
 differ between the watermark's commit and its base, before it moves; the batch of the
 window between, late then, applies them and ends the marks. A batch with no base or a full
 one marks none, and so does one where no mirror here holds the three commits (logged at
-info); one whose read of that window fails stays pending. A batch writes, retires and marks
+info); one whose read of that window fails waits as above. Where a late batch's move kept
+a later commit, a file that commit's build wrote is read against that commit's bytes. A
+batch writes, retires and marks
 only the files of the tier it applies for, the one its producer names, or the C++ tier for
 a producer that names none. On a host whose mirror holds the batch's commit, a deletion of
 a file whose fast-tier row that commit did not compile, as when a later commit restored

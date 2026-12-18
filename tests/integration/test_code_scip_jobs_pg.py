@@ -758,6 +758,46 @@ async def test_two_appliers_apply_a_batch_once_and_read_the_recorded_part(
     assert (await _status(batch)).status == "applied"
 
 
+async def test_parts_of_another_commit_than_the_job_names_fail_the_batch_applying_nothing(
+    ch: _ClickHouse,
+) -> None:
+    """A part sent again while the batch's run holds it is recorded, and the job's fields
+    stay the run's: parts that are a delta of another commit than the job names apply
+    nothing and fail the batch, naming both."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA, commit="b" * 40)
+    assert (await _apply_pass()).batches_failed == 1
+    assert ch.states == []
+    status = await _status(batch)
+    assert status.status == "failed" and "aaaaaaaaaaaa" in status.error, status.error
+    assert "bbbbbbbbbbbb" in status.error
+
+
+async def test_a_batch_whose_order_cannot_be_read_runs_again_until_the_cap(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of the mirror the batch needs before it applies that fails is not the batch's
+    fault, as a store that does not answer is not: its job runs again later, and the run
+    that reaches the cap fails it."""
+    from server.code.app.index import scip_delta
+    from server.code.app.index.entry_lock import OrderUnread
+
+    async def unread(*_args: Any, **_kw: Any) -> str:
+        raise OrderUnread("no ancestry read for aaaaaaaaaaaa and bbbbbbbbbbbb: timed out")
+
+    monkeypatch.setattr(scip_delta, "watermark_past", unread)
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA)
+    for run in range(1, scip_apply._ATTEMPTS + 1):
+        result = await _apply_pass()
+        assert result.batches_applied == 0 and ch.states == []
+        job = await _job(batch)
+        if run < scip_apply._ATTEMPTS:
+            assert (job["state"], result.batches_failed) == ("running", 0)
+            await _lease_passed(batch)
+    assert (job["state"], result.batches_failed) == ("failed", 1)
+
+
 async def test_a_missing_part_fails_the_batch_naming_it(ch: _ClickHouse) -> None:
     batch = _batch()
     await _upload(batch, 0, total=1, payload=DELTA)
@@ -794,8 +834,8 @@ async def test_a_store_that_does_not_answer_runs_the_batch_again(
     under a lease of its own, so the namespace's newer batch, though due, waits for it, and
     once that lease passes the two apply in the order they were uploaded."""
     older, newer = _batch(), _batch()
-    await _upload(older, 0, total=1, payload=DELTA, commit="1" * 40)
-    await _upload(newer, 0, total=1, payload=DELTA, commit="2" * 40)
+    for batch, commit in ((older, "1" * 40), (newer, "2" * 40)):
+        await _upload(batch, 0, total=1, payload=DELTA.replace(SHA, commit), commit=commit)
     renew, leases = jobs.renew, []
 
     async def busy_once(job: jobs.Job, lease_s: float, **kw: Any) -> jobs.Job:

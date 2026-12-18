@@ -108,8 +108,9 @@ class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
     # a batch left pending: a native pass of its tier held its rows, or their lease could
-    # not be taken or was lost (`batch_held`), it could not take its fence, or its work in
-    # the fence ran past the fence's deadline (`_publish`)
+    # not be taken or was lost (`batch_held`), a read of the mirror it needs failed
+    # (`OrderUnread`), its record moved on past its parts (`_record_moved_on`), it could not
+    # take its fence, or its work in the fence ran past the fence's deadline (`_publish`)
     batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
@@ -275,11 +276,12 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
         raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-    if delta.commit != commit:
+    if delta.commit.strip().lower() != commit:  # the record's, as `_git_sha` wrote it
         raise PartsOfAnotherCommit(
             f"the batch's parts are a delta of {delta.commit[:12]}, not of its commit"
             f" {commit[:12]}: parts sent again under its ID name another commit"
         )
+    delta.commit = commit  # its marks name the commit its watermark moves to
     if watermark_key_for(producer) == "scip_commit_jvm" and not delta.indexed_at:
         # Dated at the apply, the JVM watermark would read a file the fast tier
         # rewrote while the build ran as current against the older commit's rows.
@@ -537,7 +539,10 @@ async def _apply_held(
     its tier's rows lease (`batch_held`), so no native pass of the tier, of any process,
     writes the entry's compiler rows between the two. None, the batch left pending, when a
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
-    is recorded applied, or the move is held. A batch of a commit its tier's watermark
+    is recorded applied, a read of the mirror it needs fails (`OrderUnread`), or the move
+    is held. A batch whose base is not the commit its tier's watermark holds marks the
+    files of the window between that it does not list stale (`window_unbuilt`). A batch
+    of a commit its tier's watermark
     follows, or the later commit a late batch's move kept in it, by the entry's mirror
     (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
     stale (`apply_delta`'s `late`), and its move takes the watermark back to its commit,

@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import sys
 import time
 from collections.abc import Callable, Generator
@@ -54,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 # a tier's watermark key, by the tier `apply_delta` names
 _WATERMARKS = {t.producer: t.watermark_key for t in TIERS}
+# a full commit id, as the mirror's reads take one (`gitrepo.missing_commits`)
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 DELTA_VERSION = 1
@@ -693,43 +696,64 @@ async def window_unbuilt(
     repo: CodeRepo, org: str, ns: str, tier: str, delta: ScipDelta
 ) -> list[str]:
     """The files of `tier` an uploaded batch's move would vouch for though its build did
-    not compile them: those it does not list whose bytes differ between the commit the
-    tier's watermark holds and the batch's base, the commit its build ran from. Their
-    compiler rows are the watermark's build's, of other bytes, when a batch of a later
-    window applies before the batch of the window between, as a producer's jobs can
-    finish out of order. Empty for a tier dated by indexed_at, a batch with no base or a
-    full one, one built from the watermark's commit, while the watermark is unset, and,
-    logged, where no mirror here holds the batch's commit, the watermark's and the base.
-    `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
+    not compile them: those it does not list whose bytes at the batch's base, the commit
+    its build ran from, differ from the bytes the file's compiler rows were built from.
+    Those are the bytes at the commit the tier's watermark holds, or, for a file the build
+    of the later commit a late batch's move kept beside it wrote (`moved_detail`,
+    `scip_row_commits`), at that later commit. They differ when a batch of a later window
+    applies before the batch of the window between, as a producer's jobs can finish out of
+    order. Empty for a tier dated by indexed_at, a batch with no base or a full one, one
+    built from the commit its rows stand for, while the watermark is unset, and, logged,
+    where no mirror here holds the batch's commit, the watermark's and the base, or the
+    base is no full commit id. `OrderUnread` when a read of the mirror fails: the batch
+    waits for one that works."""
     from server.code.app.index import gitrepo
+    from server.code.domain.index.compiler_tiers import moved_detail_of
 
-    if tier in INDEXED_AT_TIERS or not delta.base or FEATURE_FULL in delta.features:
+    base = delta.base.strip().lower()
+    if tier in INDEXED_AT_TIERS or not base or FEATURE_FULL in delta.features:
         return []
     with own_write_reads():
-        held = await repo.get_state(org, ns, _WATERMARKS[tier])
-    if not held or held == delta.base:
+        entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
+    held = str(entry.get("value") or "")
+    kept = moved_detail_of(entry.get("detail"))[2]
+    if not held or (held == base and not kept):
         return []
     try:
         git_dir = await _mirror_here(org, ns, delta.commit)
         if git_dir is None:
             return []
-        if not git_dir or await gitrepo.missing_commits(git_dir, [held, delta.base]):
+        if (
+            not git_dir
+            or not _FULL_SHA.fullmatch(base)
+            or await gitrepo.missing_commits(git_dir, [held, base])
+        ):
             logger.info(
                 "compiler tier: %s: no mirror here holds %s, %s and %s; the window between"
                 " the watermark and the batch's base is not marked",
                 ns,
                 delta.commit[:12],
                 held[:12],
-                delta.base[:12],
+                base[:12],
             )
             return []
-        changed = await gitrepo.diff_name_only(git_dir, held, delta.base, limit=sys.maxsize)
+        if kept and await gitrepo.missing_commits(git_dir, [kept]):
+            kept = ""  # the files read against the watermark's commit alone, as before it
+        changed = set(await gitrepo.diff_name_only(git_dir, held, base, limit=sys.maxsize))
+        since_kept: set[str] = set()
+        if kept and kept != base:
+            since_kept = set(await gitrepo.diff_name_only(git_dir, kept, base, limit=sys.maxsize))
     except Exception as e:
         raise OrderUnread(
-            f"no read of the window {held[:12]}..{delta.base[:12]}: {caller_text(e)}"
+            f"no read of the window {held[:12]}..{base[:12]}: {caller_text(e)}"
         ) from e
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
-    return sorted(p for p in changed if owns_path(tier, p) and p not in listed)
+    asked = sorted(p for p in changed | since_kept if owns_path(tier, p) and p not in listed)
+    if not kept or not asked:
+        return asked
+    with own_write_reads():
+        at = await repo.scip_row_commits(org, ns, asked)
+    return [p for p in asked if (p in since_kept if kept in at.get(p, ()) else p in changed)]
 
 
 async def mark_window_unbuilt(
@@ -1053,14 +1077,26 @@ async def _agreeing(
 ) -> set[str]:
     """Of `files`, a late delta's that a later build wrote (`_written_past`), the paths whose
     rows the delta would leave as they are: the two builds agree on them, so the delta
-    applies them, writing nothing, as any delta applies a file, and leaves the rest. Each is
-    read on its own, as late files are few."""
+    applies them, writing nothing, as any delta applies a file, and leaves the rest. The
+    files are read in one round's reads where the store has them."""
     await _settle_held_edges(repo, org, ns, files, stats)
+    with own_write_reads():
+        reads = await _round_reads(repo, org, ns, files) if _has_round_reads(repo) else {}
     same: set[str] = set()
     for f in files:
         sink = _RoundSink()
         with own_write_reads():
-            await _apply_file(repo, org, ns, commit, f, ScipApplyStats(), sink=sink, restamp=False)
+            await _apply_file(
+                repo,
+                org,
+                ns,
+                commit,
+                f,
+                ScipApplyStats(),
+                **reads.get(f.path, {}),
+                sink=sink,
+                restamp=False,
+            )
         if not (sink.symbols or sink.edges):
             same.add(f.path)
     return same
@@ -1095,6 +1131,31 @@ async def _publish(repo: Any, table: str, rows: list[dict[str, Any]]) -> None:
     await repo.insert_rows(table, rows)
 
 
+async def _round_reads(
+    repo: Any, org: str, ns: str, files: list[ScipFile]
+) -> dict[str, dict[str, Any]]:
+    """Each path's live rows and spans for `_apply_file`, from one read per kind for every
+    path of `files`."""
+    paths = sorted({f.path for f in files})
+    symbols = await repo.live_symbols_for_paths(org, ns, paths, "scip")
+    edges = await repo.live_edges_for_paths(org, ns, paths, "scip")
+    spans_by_path = await repo.chunk_spans_for_paths(org, ns, paths)
+    # The parser tier's function spans, one more read a round
+    fast_symbols = await repo.live_symbols_for_paths(org, ns, paths, "treesitter")
+    return {
+        p: {
+            "existing": symbols.get(p, []),
+            "existing_edges": edges.get(p, []),
+            "spans": [
+                (str(r["kind"]), int(r["start_line"]), int(r["end_line"]))
+                for r in spans_by_path.get(p, [])
+            ],
+            "fn_symbol_spans": _function_symbol_spans(fast_symbols.get(p, [])),
+        }
+        for p in paths
+    }
+
+
 async def _apply_round(
     repo: Any,
     org: str,
@@ -1107,31 +1168,11 @@ async def _apply_round(
 ) -> None:
     """One round: the three reads once for every path, the per-file
     key-diff unchanged, the rows of the round in one insert per table."""
-    paths = sorted({f.path for f in files})
-    symbols = await repo.live_symbols_for_paths(org, ns, paths, "scip")
-    edges = await repo.live_edges_for_paths(org, ns, paths, "scip")
-    spans_by_path = await repo.chunk_spans_for_paths(org, ns, paths)
-    # The parser tier's function spans, one more read a round
-    fast_symbols = await repo.live_symbols_for_paths(org, ns, paths, "treesitter")
+    reads = await _round_reads(repo, org, ns, files)
     sink = _RoundSink()
     for f in files:
-        spans = [
-            (str(r["kind"]), int(r["start_line"]), int(r["end_line"]))
-            for r in spans_by_path.get(f.path, [])
-        ]
         await _apply_file(
-            repo,
-            org,
-            ns,
-            commit,
-            f,
-            stats,
-            existing=symbols.get(f.path, []),
-            existing_edges=edges.get(f.path, []),
-            spans=spans,
-            fn_symbol_spans=_function_symbol_spans(fast_symbols.get(f.path, [])),
-            sink=sink,
-            restamp=restamp,
+            repo, org, ns, commit, f, stats, **reads[f.path], sink=sink, restamp=restamp
         )
         stats.files += 1
     if sink.symbols:
@@ -1176,7 +1217,8 @@ async def _apply_file(
     existing_keys = {(str(r["qualified_name"]), str(r["symbol_id"])): r for r in existing}
     new_keys: set[tuple[str, str]] = set()
     sym_rows = []
-    unchanged: dict[str, Any] | None = None  # the first symbol whose row the build keeps
+    # the first symbol whose row, of another commit, the build keeps, and its id
+    kept: tuple[ScipSymbol, str] | None = None
     if not f.deleted:
         for s in f.symbols:
             sid = symbol_id(s.qualified_name, s.signature)
@@ -1186,33 +1228,19 @@ async def _apply_file(
             new_keys.add(key)
             live = existing_keys.get(key)
             metadata = _symbol_metadata(s)
-            row = build_row(
-                "code_symbols",
-                org=org,
-                namespace=ns,
-                tier="scip",
-                qualified_name=s.qualified_name,
-                symbol_id=sid,
-                **metadata,
-                path=f.path,
-                start_line=s.line_start,
-                end_line=s.line_end,
-                scip_symbol=s.scip_symbol,
-                indexed_commit=commit,
-            )
             if live is not None and (
                 int(live.get("start_line") or 0) == int(s.line_start)
                 and int(live.get("end_line") or 0) == int(s.line_end)
                 and all(live.get(field) == value for field, value in metadata.items())
             ):
-                if sha_text(live.get("indexed_commit")) != commit:
-                    unchanged = unchanged or row
+                if kept is None and sha_text(live.get("indexed_commit")) != commit:
+                    kept = (s, sid)
                 continue
             # new symbol, the same symbol at a new line (an edit above it), or the same
             # symbol under a new kind (the id is name|signature, so a converter that
             # re-reads `const` as `function` changes nothing the key sees): write the
             # fresh row; same key + higher version replaces under FINAL
-            sym_rows.append(row)
+            sym_rows.append(_symbol_row(org, ns, commit, f.path, s, sid))
     # a retirement is this build's row of the key, at its commit: a late delta reads it as
     # a later build's (`_written_past`)
     tombstones = [
@@ -1222,7 +1250,7 @@ async def _apply_file(
     ]
     stats.symbols_new += len(sym_rows)
     stats.symbols_tombstoned += len(tombstones)
-    edge_rows = await _diff_edges(
+    edge_rows, kept_edge = await _diff_edges(
         repo,
         org,
         ns,
@@ -1232,19 +1260,60 @@ async def _apply_file(
         existing_edges,
         spans,
         fn_symbol_spans=fn_symbol_spans,
-        restamp=restamp and unchanged is None and not (sym_rows or tombstones),
     )
-    if restamp and unchanged is not None and not (sym_rows or tombstones or edge_rows):
+    if restamp and not (sym_rows or tombstones or edge_rows):
         # A file the build found unchanged gets one of its rows again at the build's commit:
         # a late delta of an older commit then reads the file as this build's
         # (`_written_past`), and its answers, which may differ, do not replace this one's.
-        sym_rows.append(unchanged)
+        if kept is not None:
+            sym_rows.append(_symbol_row(org, ns, commit, f.path, *kept))
+        elif kept_edge is not None:
+            edge_rows.append(_edge_row(org, ns, commit, f.path, *kept_edge))
     if sink is not None:
         sink.symbols.extend(sym_rows + tombstones)
         sink.edges.extend(edge_rows)
     else:
         await _publish(repo, "code_symbols", sym_rows + tombstones)
         await _publish(repo, "code_edges", edge_rows)
+
+
+def _symbol_row(
+    org: str, ns: str, commit: str, path: str, s: ScipSymbol, sid: str
+) -> dict[str, Any]:
+    return build_row(
+        "code_symbols",
+        org=org,
+        namespace=ns,
+        tier="scip",
+        qualified_name=s.qualified_name,
+        symbol_id=sid,
+        **_symbol_metadata(s),
+        path=path,
+        start_line=s.line_start,
+        end_line=s.line_end,
+        scip_symbol=s.scip_symbol,
+        indexed_commit=commit,
+    )
+
+
+def _edge_row(
+    org: str, ns: str, commit: str, path: str, e: ScipEdge, fid: str, tid: str
+) -> dict[str, Any]:
+    return build_row(
+        "code_edges",
+        org=org,
+        namespace=ns,
+        tier="scip",
+        edge_kind=e.edge_kind,
+        to_symbol_id=tid,
+        from_symbol_id=fid,
+        path=path,
+        line=e.line,
+        from_qualified_name=e.from_qualified_name,
+        to_qualified_name=e.to_qualified_name,
+        confidence=float(e.confidence),
+        indexed_commit=commit,
+    )
 
 
 async def _diff_edges(
@@ -1257,13 +1326,11 @@ async def _diff_edges(
     existing_edges: list[dict[str, Any]] | None,
     spans: list[tuple[str, int, int]] | None,
     fn_symbol_spans: list[tuple[int, int]] | None = None,
-    *,
-    restamp: bool = False,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], tuple[ScipEdge, str, str] | None]:
     """The edge rows a file writes — fresh edges, declaration lines dropped —
-    plus the tombstones of live edges the delta no longer holds. Reads the
-    live edges and chunk spans itself unless the round handed them in. With `restamp`,
-    a file whose edges are all unchanged writes its first one again (`_apply_file`)."""
+    plus the tombstones of live edges the delta no longer holds, and the first edge whose
+    live row, of another commit, it keeps (`_apply_file`). Reads the live edges and chunk
+    spans itself unless the round handed them in."""
     if existing_edges is None:
         existing_edges = await repo.live_edges_for_path(org, ns, f.path, "scip")
     existing_edge_keys: dict[tuple[str, str, str, str, int], dict[str, Any]] = {
@@ -1278,7 +1345,7 @@ async def _diff_edges(
     }
     new_edge_keys: set[tuple[str, str, str, str, int]] = set()
     edge_rows = []
-    unchanged: dict[str, Any] | None = None  # the first edge whose row the build keeps
+    kept: tuple[ScipEdge, str, str] | None = None
     is_declaration_line = None
     if not f.deleted and f.edges:
         is_declaration_line = (
@@ -1304,26 +1371,12 @@ async def _diff_edges(
             if ekey in new_edge_keys:
                 continue
             new_edge_keys.add(ekey)
-            row = build_row(
-                "code_edges",
-                org=org,
-                namespace=ns,
-                tier="scip",
-                edge_kind=e.edge_kind,
-                to_symbol_id=tid,
-                from_symbol_id=fid,
-                path=f.path,
-                line=e.line,
-                from_qualified_name=e.from_qualified_name,
-                to_qualified_name=e.to_qualified_name,
-                confidence=float(e.confidence),
-                indexed_commit=commit,
-            )
             if ekey in existing_edge_keys:
-                if sha_text(existing_edge_keys[ekey].get("indexed_commit")) != commit:
-                    unchanged = unchanged or row
+                live = existing_edge_keys[ekey]
+                if kept is None and sha_text(live.get("indexed_commit")) != commit:
+                    kept = (e, fid, tid)
                 continue
-            edge_rows.append(row)
+            edge_rows.append(_edge_row(org, ns, commit, f.path, e, fid, tid))
     edge_tombstones = [
         CodeRepo.tombstone_of("code_edges", row) | {"indexed_commit": commit}
         for ekey, row in existing_edge_keys.items()
@@ -1331,6 +1384,4 @@ async def _diff_edges(
     ]
     stats.edges_new += len(edge_rows)
     stats.edges_tombstoned += len(edge_tombstones)
-    if restamp and unchanged is not None and not (edge_rows or edge_tombstones):
-        return [unchanged]
-    return edge_rows + edge_tombstones
+    return edge_rows + edge_tombstones, kept
