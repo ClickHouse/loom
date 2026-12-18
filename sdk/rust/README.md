@@ -25,7 +25,7 @@ cargo add clickhouse-loom
 Cargo records the selected version in your application's `Cargo.toml` and
 resolves its dependencies automatically.
 
-To test a checkout before its version is published, add the SDK by path:
+To install from source, clone this repository and add the SDK by path:
 
 ```bash
 cargo add clickhouse-loom --path ../loom/sdk/rust
