@@ -7844,6 +7844,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    "cost.summary": {"measures": ""},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": ""},
@@ -14283,6 +14284,9 @@ class CostSummaryInput(TypedDict, total=False):
                 "prompt_id",
                 "run_id",
                 "session_id",
+                "bot",
+                "source",
+                "idp_group",
             ]
         ]
     ]
@@ -14292,6 +14296,7 @@ class CostSummaryInput(TypedDict, total=False):
     traffic_class: NotRequired[Optional[str]]
     instance_label: NotRequired[Optional[str]]
     include_cache: NotRequired[bool]
+    measures: NotRequired[list[Literal["storage", "index_memory", "compute"]]]
 
 
 class CostSummaryBody(TypedDict, total=False):
@@ -14317,6 +14322,9 @@ class CostSummaryBody(TypedDict, total=False):
                 "prompt_id",
                 "run_id",
                 "session_id",
+                "bot",
+                "source",
+                "idp_group",
             ]
         ]
     ]
@@ -14326,6 +14334,7 @@ class CostSummaryBody(TypedDict, total=False):
     traffic_class: NotRequired[Optional[str]]
     instance_label: NotRequired[Optional[str]]
     include_cache: NotRequired[bool]
+    measures: NotRequired[list[Literal["storage", "index_memory", "compute"]]]
 
 
 class CostSummaryOutput(TypedDict, total=False):
@@ -14337,6 +14346,12 @@ class CostSummaryOutput(TypedDict, total=False):
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
     group_by_values: NotRequired[list[str]]
+    total_storage_bytes: NotRequired[Optional[int]]
+    total_index_memory_bytes: NotRequired[Optional[int]]
+    total_compute_cpu_s: NotRequired[Optional[float]]
+    total_estimated_cost_usd: NotRequired[Optional[float]]
+    estimated: NotRequired[bool]
+    compute_from: NotRequired[Optional[str]]
 
 
 class CostSummaryRow(TypedDict, total=False):
@@ -14352,6 +14367,10 @@ class CostSummaryRow(TypedDict, total=False):
     traffic_class: NotRequired[Optional[str]]
     instance_label: NotRequired[Optional[str]]
     build_commit: NotRequired[Optional[str]]
+    bot: NotRequired[Optional[str]]
+    source: NotRequired[Optional[str]]
+    source_name: NotRequired[Optional[str]]
+    idp_group: NotRequired[Optional[str]]
     ops: Required[int]
     errors: Required[int]
     tokens: Required[int]
@@ -14375,6 +14394,10 @@ class CostSummaryRow(TypedDict, total=False):
     provider_wait_ms: NotRequired[Optional[int]]
     first_evidence_ms: NotRequired[Optional[int]]
     top_ops: NotRequired[Optional[list["OpCount"]]]
+    storage_bytes: NotRequired[Optional[int]]
+    index_memory_bytes: NotRequired[Optional[int]]
+    compute_cpu_s: NotRequired[Optional[float]]
+    estimated_cost_usd: NotRequired[Optional[float]]
 
 
 class OpCount(TypedDict, total=False):

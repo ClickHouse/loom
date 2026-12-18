@@ -94,23 +94,30 @@ Cost rollup over a date window.
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `from_date` | `date` | required | Inclusive lower bound of the window, compared against each event's UTC day. |
 | `to_date` | `date` | required | Inclusive upper bound |
-| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit', 'prompt_id', 'run_id', 'session_id']]` | *(computed)* | Dimensions to GROUP BY. |
+| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit', 'prompt_id', 'run_id', 'session_id', 'bot', 'source', 'idp_group']]` | *(computed)* | Dimensions to GROUP BY. |
 | `agent` | `str \| None` | `None` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `operation` | `str \| None` | `None` | Only this op name (for example 'memory.ask'); None counts every op. |
 | `user_id` | `str \| None` | `None` | One end user only (forces an events scan); None or "-" = every user. |
 | `traffic_class` | `str \| None` | `None` | One class only (production \| interactive \| bench); forces an events scan like `user_id`. |
 | `instance_label` | `str \| None` | `None` | One launcher's processes (`deploy:web:blue`, `iso:w6m1:7864`, …); forces an events scan like `user_id`. |
 | `include_cache` | `bool` | `True` | Read the exact-prompt response cache's totals off the ledger (`out_llm_cache_hits` / `out_llm_cache_saved_usd` on memory.ask rows). |
+| `measures` | `list[Literal['storage', 'index_memory', 'compute']]` | *(computed)* | Measures read beside the ledger sums: `storage` (bytes on disk) and `index_memory` (loaded vector index bytes) on rows grouped by namespace alone or the ungrouped total, `compute` (ClickHouse CPU seconds) on every row. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session, the undeclared group first, then the most recently started), at most 5,000; empty when the caller can read no namespace in the org. |
-| `total_ops` | `int` | Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under its costliest model. |
-| `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows; grouped by `model`, each failed op counts once, as in `total_ops`. |
-| `total_unpriced_ops` | `int` | Sum of `unpriced_ops` over the returned rows; grouped by `model`, each op counts once, as in `total_ops`. |
-| `total_cost_usd` | `float` | Sum of the upstream provider spend (`upstream_cost_usd`) over the returned rows, in USD. |
+| `total_ops` | `int` | Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under its costliest model; grouped by `idp_group`, each op counts once over the scope. |
+| `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows; grouped by `model` or `idp_group`, each failed op counts once, as in `total_ops`. |
+| `total_unpriced_ops` | `int` | Sum of `unpriced_ops` over the returned rows; grouped by `model` or `idp_group`, each op counts once, as in `total_ops`. |
+| `total_cost_usd` | `float` | Sum of the upstream provider spend (`upstream_cost_usd`) over the returned rows, in USD; grouped by `idp_group`, the scope's spend with each op counted once. |
 | `cache_hits` | `int` | Exact-prompt response cache over the window — LLM calls served from the table and the price-table dollars they did not spend. |
 | `cache_saved_usd` | `float` | USD the response-cache hits did not spend, rounded to 6 places; 0 when `include_cache` is off or the filter excludes `memory.ask`. |
 | `group_by_values` | `list[str]` | The `group_by` values this build accepts: a client offers a value only when listed, so an answer without the field, from a build that lists none, offers none. |
+| `total_storage_bytes` | `int \| None` | With `measures`: the scope's bytes on disk (null when `storage` was not read). |
+| `total_index_memory_bytes` | `int \| None` | The scope's loaded vector index bytes (null when `index_memory` was not read). |
+| `total_compute_cpu_s` | `float \| None` | The scope's ClickHouse CPU seconds, each call counted once whatever the grouping (null when `compute` was not read). |
+| `total_estimated_cost_usd` | `float \| None` | The totals' cost at the deployment's unit prices; null when no measure read has a price. |
+| `estimated` | `bool` | True when a measure read has a unit price: every `estimated_cost_usd` is an estimate at those prices. |
+| `compute_from` | `date \| None` | The first day of the window the query log holds on every replica; compute before it is not counted. |
 
 <!-- prettier-ignore-end -->

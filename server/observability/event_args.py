@@ -85,6 +85,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "definitions_partial",
         "source_uri",
         "source",
+        # The registered source a request proved or a sync turn ran for: an id.
+        "source_id",
         "subject",
         "entity",
         "category",
