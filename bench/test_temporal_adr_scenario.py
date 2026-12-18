@@ -341,5 +341,6 @@ def test_a_csv_that_cannot_be_written_loses_no_verdict(
     with pytest.raises(OSError):
         e2e.report([row], blocker / "out.csv")  # the parent is a file
     out = capsys.readouterr().out
-    assert out.splitlines()[1].startswith("x") and e2e.PASS in out.splitlines()[1]
+    row_line = out.splitlines()[1]
+    assert row_line.startswith("x") and e2e.PASS in row_line
     assert "1/1 checks passed" in out and "wrote" not in out
