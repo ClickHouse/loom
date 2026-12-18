@@ -174,7 +174,14 @@ async def _run_one(p: _Pass, row: Mapping[str, Any]) -> None:
     except suggestions.JobFailed as e:
         await _end(p, claimed, "failed", e.reason)
     except Exception as e:  # noqa: BLE001 — one job's failure must not stop the pass
-        log.warning("link_suggestions: %s/%s failed: %s", job.namespace, job.capture_id, e)
+        log.warning(
+            "link_suggestions: %s/%s/%s failed: %s: %s",
+            job.org,
+            job.namespace,
+            job.capture_id,
+            type(e).__name__,
+            e,
+        )
         p.errors.append(f"{job.namespace}/{job.capture_id}: {caller_text(e)}")
         if claimed.attempts >= domain.MAX_ATTEMPTS:
             await _end(p, claimed, "failed", "error")
@@ -229,7 +236,12 @@ async def run_pass() -> dict[str, Any]:
                     await _run_one(p, row)
                 except Exception as e:  # noqa: BLE001 — one job's error must not cancel the others' paid calls
                     log.warning(
-                        "link_suggestions: %s/%s failed: %s", row["namespace"], row["capture_id"], e
+                        "link_suggestions: %s/%s/%s failed: %s: %s",
+                        row["org"],
+                        row["namespace"],
+                        row["capture_id"],
+                        type(e).__name__,
+                        e,
                     )
                     p.errors.append(f"{row['namespace']}/{row['capture_id']}: {caller_text(e)}")
 
