@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import importlib
 import json
 import logging
 import random
@@ -275,6 +276,20 @@ def test_register_refuses_a_duplicate_and_an_unknown_cause() -> None:
         hold_release.register("*", "store_retired", ev)
     with pytest.raises(ValueError):
         hold_release.register("*", "not_a_cause", ev)
+
+
+def test_a_module_run_again_replaces_its_own_evaluators(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The unit conftest drops a module from sys.modules after a test leaves a double
+    # bound in it; the next import runs it again while hold_release keeps its entries.
+    import server.knowledge.app as app_package
+    from server.knowledge.app import source_governance as first
+
+    monkeypatch.setattr(hold_release, "_EVALUATORS", dict(hold_release._EVALUATORS))
+    monkeypatch.delitem(sys.modules, first.__name__)
+    monkeypatch.setattr(app_package, "source_governance", first)
+    again = importlib.import_module(first.__name__)
+    assert again is not first
+    assert hold_release._EVALUATORS[("*", "retention")] is again.retention_verdicts
 
 
 def test_a_kinds_own_evaluator_beats_every_kinds(monkeypatch: pytest.MonkeyPatch) -> None:

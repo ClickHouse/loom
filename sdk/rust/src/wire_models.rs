@@ -77944,6 +77944,15 @@ pub enum NamespaceEntryVisibility {
     Public,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceEntryClassification {
+    #[serde(rename = "standard")]
+    Standard,
+    #[serde(rename = "restricted")]
+    Restricted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceEntry {
@@ -77980,6 +77989,8 @@ pub struct NamespaceEntry {
     pub user_corrections: Option<bool>,
     #[serde(default = "default_namespace_entry_link_suggestions")]
     pub link_suggestions: Option<bool>,
+    #[serde(default = "default_namespace_entry_classification")]
+    pub classification: NamespaceEntryClassification,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -114255,6 +114266,9 @@ fn default_namespace_entry_user_corrections() -> Option<bool> {
 }
 fn default_namespace_entry_link_suggestions() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_entry_classification() -> NamespaceEntryClassification {
+    serde_json::from_str("\"standard\"").expect("schema default")
 }
 fn default_namespace_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

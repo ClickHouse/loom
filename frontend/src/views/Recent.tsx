@@ -911,7 +911,8 @@ function MemoryList({
       ? ""
       : searchActive
         ? // What a search covers: the newest rows holding the word, when there are more.
-          `${matches(flatList.length)}${keywordTotal > keywordKeys.size ? ` · the newest ${keywordKeys.size.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
+          // With no strong match (the low-confidence note), the rows shown are the nearest.
+          `${searchAbstain ? `0 matches · ${flatList.length.toLocaleString()} nearest` : matches(flatList.length)}${keywordTotal > keywordKeys.size ? ` · the newest ${keywordKeys.size.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
         : showDeleted || listFiltered
           ? // A tag or agent filter, Pinned, Conflicted, Undecided and the instruction-file
             // statuses are matched on the server, whose total is exact; Verified counts the

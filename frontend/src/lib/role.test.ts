@@ -5,9 +5,11 @@ import {
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
+  hasOwnReach,
   hasWriterClaim,
   holdsAdminGrant,
   isNamespaceAdmin,
+  readsOrg,
   wieldedRoles,
 } from "./role";
 import { canUpdateNamespace, restrictedMisses } from "./namespaceUpdate";
@@ -113,6 +115,33 @@ describe("a platform_admin the token does not wield (whoami's wielded_roles)", (
     expect(wieldedRoles({})).toEqual([]);
     expect(hasPlatformAdminClaim(platform)).toBe(true);
     expect(hasOrgAdminClaim(platform)).toBe(true);
+  });
+});
+
+describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim and grants)", () => {
+  const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"], reads_org: true };
+  const star: WhoAmI = { ...viewerJwt, roles: ["ADMIN"], namespaces: ["*"], reads_org: true };
+  it("takes the server's answer, whatever the roles say", () => {
+    expect(readsOrg(orgAdmin)).toBe(true);
+    expect(readsOrg(star)).toBe(true);
+    // An org admin token of org `*` holds the role and administers no org.
+    expect(readsOrg({ ...orgAdmin, org: "*", reads_org: false })).toBe(false);
+    expect(readsOrg({ ...platform, reads_org: false })).toBe(false);
+  });
+  it("falls back to the platform admin role when an older replica sends no field", () => {
+    expect(readsOrg(platform)).toBe(true);
+    expect(readsOrg({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(false);
+    expect(readsOrg(heldOnly)).toBe(false);
+  });
+  it("is never true with auth off", () => {
+    expect(readsOrg(authOff)).toBe(false);
+    expect(hasOwnReach(authOff)).toBe(false);
+  });
+  it("hasOwnReach: an org or platform admin's reach, not a `*` claim's", () => {
+    expect(hasOwnReach(orgAdmin)).toBe(true);
+    expect(hasOwnReach(platform)).toBe(true);
+    expect(hasOwnReach(star)).toBe(false);
+    expect(hasOwnReach({ ...orgAdmin, reads_org: false })).toBe(false);
   });
 });
 

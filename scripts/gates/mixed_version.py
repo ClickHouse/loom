@@ -84,6 +84,9 @@ Then it writes from each build and reads from the other, and checks:
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
   `expected_revision` names it in `ignored_args` on the upsert and answers neither
   `outcome` nor `outcomes` (skipped where it answers `outcome` without the guard);
+- a publication the Python SDK writes on one build reads as absent on the other until
+  its marker lands, then as complete with every part at revision 1, and its parts pass
+  `published_only` there;
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
@@ -580,6 +583,7 @@ class Scenario:
         self.search_cursor_across()
         self.fetch_tool_rename_across()
         self.guarded_writes_across()
+        self.publication_across()
         self.stored_length_across()
         self.decision_schema_across()
         self.withheld_copy_across()
@@ -1595,6 +1599,44 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def publication_across(self) -> None:
+        """A publication the Python SDK writes on each build and reads on the other: the
+        helper sends only ops and fields both builds serve."""
+        for writer, reader in (("N-1", "N"), ("N", "N-1")):
+            absent, complete, kept = asyncio.run(self.published_across(writer, reader))
+            self.check(
+                absent, f"a publication {writer} wrote without its marker reads absent on {reader}"
+            )
+            self.check(complete, f"a publication {writer} completed reads complete on {reader}")
+            self.check(kept, f"{reader} keeps the parts of a publication {writer} completed")
+
+    async def published_across(self, writer: str, reader: str) -> tuple[bool, bool, bool]:
+        """(absent before the marker, complete after it, every part kept by
+        `published_only`) as `reader` reads a publication `writer` wrote."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent
+
+        publication_id = f"gate-{writer.lower()}"
+        parts = {f"gate://{publication_id}/{n}": f"{writer} part {n}" for n in ("a", "b")}
+        hits = [
+            {"source_uri": uri, "tags": [f"publication:{publication_id}"], "revision": 1}
+            for uri in parts
+        ]
+        on = {label: self.builds[label].url for label in (writer, reader)}
+        async with (
+            Agent(**self.ident, base_url=on[writer], api_key=self.token) as w,
+            Agent(**self.ident, base_url=on[reader], api_key=self.token) as r,
+        ):
+            pub = w.publication(publication_id)
+            for uri, text in parts.items():
+                await pub.add(uri, text)
+            absent = await r.publication(publication_id).read() is None
+            await pub.complete()
+            got = await r.publication(publication_id).read()
+            complete = got is not None and [p.revision for p in got.parts] == [1, 1]
+            kept = await r.published_only(hits) == hits
+        return absent, complete, kept
 
     def guarded_writes_across(self) -> None:
         """On each build, a `knowledge.upsert` and then a `knowledge.bulk_add` entry with

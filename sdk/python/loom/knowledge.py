@@ -84,6 +84,8 @@ class SearchHit:
     # title, item time, time precision, the cited turns (speaker, offset, UTC time, link,
     # char range in `content`), `speakers` and `offset_text`. None for any other document.
     discussion: dict[str, Any] | None = None
+    # The document revision the chunk was written as; 0 when the server names none.
+    revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -101,8 +103,8 @@ class SearchPage:
     - `raw`: the answer as the server sent it, for every other field (`reranked_by`,
       `embedding_model`, `namespaces_skipped`, `stale_dropped`, `vector_index_skipped`,
       `tie_shortlisted_legs`, `ignored_args`). `raw["results"][i]` is the wire hit that
-      `hits[i]` was built from, with its `revision`, `score` and `synced_from`. Not
-      compared and not printed."""
+      `hits[i]` was built from, with its `score` and `synced_from`. Not compared and
+      not printed."""
 
     hits: list[SearchHit]
     next_cursor: str | None = None
@@ -143,6 +145,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         replaced_by=payload.get("replaced_by") or None,
         decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
+        revision=int(payload.get("revision") or 0),
     )
 
 
