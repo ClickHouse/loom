@@ -102,6 +102,25 @@ async def test_invalid_primary_refuses_before_memo_or_reads(people, monkeypatch,
     assert not people.reads
 
 
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize(
+    "home",
+    [None, [], {}, 1, "x" * 65537, "é" * 32769, "\x00", "\ud800"],
+    ids=["none", "list", "dict", "number", "characters", "utf8", "nul", "surrogate"],
+)
+async def test_an_invalid_token_org_refuses_before_memo_or_reads(
+    people, monkeypatch, home, required
+):
+    monkeypatch.setattr(settings, "cell", "first" if required else "")
+
+    async def no_memo(*_, **__):
+        pytest.fail("invalid decision inputs must refuse before constructing a memo key")
+
+    monkeypatch.setattr(authz, "_remembered", no_memo)
+    assert await scim.refuses_subject("owner", org="acme", home=home) is True
+    assert not people.reads
+
+
 @pytest.mark.parametrize("subject", ["", " \t"])
 async def test_census_never_qualifies_a_blank_primary_from_its_verified_email(people, subject):
     people.provision("alice@example.test")

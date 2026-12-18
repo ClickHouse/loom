@@ -209,8 +209,8 @@ Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
 that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
 bot only for a person every org of the namespace directory, and on a cell every org the
-cell holds, admits, and an operator on the host registers it otherwise
-(`loom bot create --platform-admin`).
+cell holds, admits ([whom an org admits](../operations/sso.md#platform-admins)), and an
+operator on the host registers it otherwise (`loom bot create --platform-admin`).
 
 ### Org admins
 
@@ -1091,7 +1091,8 @@ those tokens and of the subject's sign-in sessions it ends. Run again, it writes
 says the subject is already revoked: the first revocation's reason and author stay. A
 platform admin every org admits does the same with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)); one that
-an org refuses is answered 403 `AUTH_INSUFFICIENT` for a subject that is not an end user's.
+an org refuses ([whom an org admits](../operations/sso.md#platform-admins)) is answered 403
+`AUTH_INSUFFICIENT` for a subject that is not an end user's.
 A platform admin reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
