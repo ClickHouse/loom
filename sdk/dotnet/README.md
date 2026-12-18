@@ -33,10 +33,11 @@ Writes carry the client's agent. A read whose `agent` defaults to every agent's 
 as `SearchAsync(...)` and `CallAsync("procedure.list", ...)`, sends `"*"` unless the call
 names an `agent`.
 
-The server's address is an http(s) URL with a host that holds no `@`: it carries no
+The server's address is an http(s) URL with a host and no `@`: it carries no
 `user:password@`, and an `@` in its path is written `%40`. Any other address is refused when
 the client is constructed: the constructor throws `ArgumentException`, whose message names the
-option and holds no part of the address.
+option and holds no part of the address. White space at the ends of the address is trimmed
+with `Trim()` before that check.
 
 The token is trimmed with `Trim()`. A token that then holds a character outside printable
 ASCII, such as a line break inside it, is refused: the constructor throws `ArgumentException`,

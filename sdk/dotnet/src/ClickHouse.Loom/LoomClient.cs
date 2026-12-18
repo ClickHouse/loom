@@ -126,7 +126,9 @@ public sealed class LoomClient : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(options), "Timeout must be positive");
         }
-        _baseUrl = ServerAddress(baseUrl.TrimEnd('/'));
+        // Checked before its last slashes are cut: Uri reads past white space at the end of a text,
+        // and a request's address is this one with a path after it.
+        _baseUrl = ServerAddress(baseUrl.Trim()).TrimEnd('/');
         var token = (options.Token ?? Environment.GetEnvironmentVariable("LOOM_API_KEY") ?? "").Trim();
         if (!PrintableAscii(token))
         {

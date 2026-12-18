@@ -990,6 +990,7 @@ public class LoomClientTests
     [InlineData("https://")]
     [InlineData("http://ci%40127.0.0.1:7777")]
     [InlineData("http://ci:made-up@loom.example:port")]
+    [InlineData("http://loom.test /")]
     public void AnAddressThatIsNoHttpUrlWithAHostIsRefusedWhenTheClientIsBuilt(string address) =>
         AssertAddressRefused(AddressRefusal, address);
 
@@ -1011,29 +1012,12 @@ public class LoomClientTests
     public void AnAddressWithAnAtInItsPathIsRefusedWhenTheClientIsBuilt(string address) =>
         AssertAddressRefused(AtInPathRefusal, address);
 
-    [Fact]
-    public void AnAddressOfTheEnvironmentIsRefusedAsTheOptionIs()
-    {
-        try
-        {
-            Environment.SetEnvironmentVariable("LOOM_BASE_URL", "http://ci:made-up@127.0.0.1:7777");
-            var e = Assert.Throws<ArgumentException>(() => LoomClient.FromEnvironment("dev", "local", "a"));
-            Assert.Equal(UserInformationRefusal + " (Parameter 'options')", e.Message);
-            Environment.SetEnvironmentVariable("LOOM_BASE_URL", "localhost:7777");
-            e = Assert.Throws<ArgumentException>(() => LoomClient.FromEnvironment("dev", "local", "a"));
-            Assert.Equal(AddressRefusal + " (Parameter 'options')", e.Message);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("LOOM_BASE_URL", null);
-        }
-    }
-
     [Theory]
     [InlineData("http://loom.test", "http://loom.test/v1/memory.get")]
     [InlineData("HTTP://loom.test/", "http://loom.test/v1/memory.get")]
     [InlineData("http://[::1]:7777", "http://[::1]:7777/v1/memory.get")]
     [InlineData("https://loom.test/%40team", "https://loom.test/%40team/v1/memory.get")]
+    [InlineData("http://loom.test \n", "http://loom.test/v1/memory.get")]
     public async Task AnAddressTheClientSendsToIsSentToAsGiven(string address, string url)
     {
         _stub.Answer(200, """{"found":false}""");
@@ -1184,6 +1168,26 @@ public class FromEnvironmentTests
             Environment.SetEnvironmentVariable("LOOM_API_KEY", null);
         }
         Assert.Contains("\r\nAuthorization: Bearer env-token\r\n", server.Requests.Single());
+    }
+
+    [Fact]
+    public void AnAddressOfTheEnvironmentIsRefusedAsTheOptionIs()
+    {
+        try
+        {
+            Environment.SetEnvironmentVariable("LOOM_BASE_URL", "http://ci:made-up@127.0.0.1:7777");
+            var e = Assert.Throws<ArgumentException>(() => LoomClient.FromEnvironment("dev", "local", "a"));
+            Assert.Equal(
+                "BaseUrl (or LOOM_BASE_URL) must be an http(s) URL without user:password@ (Parameter 'options')",
+                e.Message);
+            Environment.SetEnvironmentVariable("LOOM_BASE_URL", "localhost:7777");
+            e = Assert.Throws<ArgumentException>(() => LoomClient.FromEnvironment("dev", "local", "a"));
+            Assert.Equal("BaseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host (Parameter 'options')", e.Message);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOOM_BASE_URL", null);
+        }
     }
 
     [Fact]
