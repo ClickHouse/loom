@@ -31,10 +31,10 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.auth import login, pg_scim, revocation, service_accounts
+from server.auth import login, pg_scim, pg_sso_links, revocation, service_accounts
 from server.auth.scim_people import refuses_subject as refuses_subject
 from server.auth.scim_people import requires_provisioning as requires_provisioning
-from server.core import ch_params, leases, mode_steps, pg, pg_grants, scim_tokens, shielded
+from server.core import ch_params, leases, mode_steps, pg, scim_tokens, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -600,12 +600,8 @@ async def _subjects(email: str) -> dict[str, set[str]]:
     the orgs it is reached in. Unlike sign-in, several are no reason to stop:
     each is revoked. Under Postgres from the registry's and the links' heads."""
     if pg.enabled():
-        rows = await pg.fetch_rows(
-            "SELECT DISTINCT n.owner_email, n.org FROM loom.namespaces AS n"
-            " WHERE n.contact_email = $1 AND n.active AND n.owner_email <> ''"
-            f" AND {pg_grants.VERIFIED_EMAIL}",
-            email,
-        )
+        reached = await pg_sso_links.reaching(email, pg_sso_links.Reach())
+        rows = [r for r in reached if r["owner_email"]]
     else:
         with own_write_reads():
             rows = await get_client().query_all(

@@ -8,14 +8,15 @@ refuses until that step has passed (`mode_steps.ready`)."""
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import grant_cache, mode_steps, pg
+from server.core import grant_cache, mode_steps, pg, pg_grants
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
+from server.core.pg_registry import folded
 
 log = logging.getLogger(__name__)
 
@@ -44,8 +45,8 @@ _ACCOUNT = "n.org, n.namespace, n.owner_email, n.contact_email, n.password_hash"
 class Reach:
     """Which accounts and links one sign-in's reads see (`sso_links.reach`): those of `org`
     alone ('' for every org); with `env`, the deployment IdP's view, which leaves out the
-    accounts tagged `tag`, every row of the `closed` orgs, and the links of an issuer not in
-    `issuers`."""
+    accounts tagged `tag` and those of the `closed` orgs, and the links of an issuer not in
+    `issuers`. A link read beside its account (`_linked`) goes with the account."""
 
     org: str = ""
     env: bool = False
@@ -53,21 +54,22 @@ class Reach:
     closed: tuple[str, ...] = ()
     issuers: tuple[str, ...] = ()
 
-    def where(self, args: list[Any]) -> tuple[str, str]:
-        """What a read adds to the WHERE of its accounts (`n`) and of its links (`l`), its
-        values appended to `args`."""
+    def where(self, first: int) -> tuple[str, str, list[Any]]:
+        """What a read adds to the WHERE of its accounts (`n`) and of its links (`l`), and
+        the values of its placeholders, numbered from `$first`."""
         rows, links = "", ""
+        values: list[Any] = []
+        at = first
         if self.org:
-            args.append(self.org)
-            rows += f" AND n.org = ${len(args)}"
+            rows += f" AND n.org = ${at}"
+            links += f" AND l.org = ${at}"
+            values.append(self.org)
+            at += 1
         if self.env:
-            args.append(self.tag)
-            rows += f" AND NOT (${len(args)}::text = ANY(n.tags))"
-            args.append(list(self.closed))
-            rows += f" AND n.org <> ALL(${len(args)}::text[])"
-            args.append(list(self.issuers))
-            links += f" AND l.issuer = ANY(${len(args)}::text[])"
-        return rows, links
+            rows += f" AND NOT (${at}::text = ANY(n.tags)) AND n.org <> ALL(${at + 1}::text[])"
+            links += f" AND l.issuer = ANY(${at + 2}::text[])"
+            values += [self.tag, list(self.closed), list(self.issuers)]
+        return rows, links, values
 
 
 def _linked(links: str) -> str:
@@ -82,13 +84,13 @@ async def reaching(email: str, reach: Reach) -> list[dict[str, Any]]:
     """The active accounts naming `email` that SSO reaches, passwordless or linked, in
     `reach`, in (org, namespace) order."""
     await mode_steps.ready(STEP)
-    args: list[Any] = [email]
-    rows, links = reach.where(args)
+    rows, links, values = reach.where(2)
     return await pg.fetch_rows(
         f"SELECT {_ACCOUNT} FROM loom.namespaces AS n "
         f"WHERE n.contact_email = $1 AND n.active{rows} "
         f"AND (n.password_hash = '' OR {_linked(links)}) ORDER BY n.org, n.namespace",
-        *args,
+        email,
+        *values,
     )
 
 
@@ -96,13 +98,13 @@ async def unlinked(email: str, reach: Reach) -> list[dict[str, Any]]:
     """The active password accounts naming `email` that no link `reach` keeps reaches, in
     `reach`, in (org, namespace) order."""
     await mode_steps.ready(STEP)
-    args: list[Any] = [email]
-    rows, links = reach.where(args)
+    rows, links, values = reach.where(2)
     return await pg.fetch_rows(
         f"SELECT {_ACCOUNT}, n.created_at FROM loom.namespaces AS n "
         f"WHERE n.contact_email = $1 AND n.active AND n.password_hash <> ''{rows} "
         f"AND NOT {_linked(links)} ORDER BY n.org, n.namespace",
-        *args,
+        email,
+        *values,
     )
 
 
@@ -127,14 +129,14 @@ async def unlinked_at(suffix: str, org: str) -> list[dict[str, Any]]:
 async def reached(emails: Sequence[str], reach: Reach) -> set[str]:
     """Which of `emails` an SSO account or a link names, in `reach`."""
     await mode_steps.ready(STEP)
-    args: list[Any] = [pg.storable(emails)]
-    rows, links = reach.where(args)
+    rows, links, values = reach.where(2)
     found = await pg.fetch_rows(
         "SELECT n.contact_email AS email FROM loom.namespaces AS n "
         f"WHERE n.active AND n.password_hash = '' AND n.contact_email = ANY($1::text[]){rows} "
         "UNION SELECT l.email FROM loom.sso_links AS l "
         f"WHERE l.linked AND l.email = ANY($1::text[]){links}",
-        *args,
+        pg.storable(emails),
+        *values,
     )
     return {str(r["email"]) for r in found}
 
@@ -143,10 +145,7 @@ async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]
     """`reader_identity.resolve_reader`'s accounts: the active verified accounts of `org`
     whose handle is `owner` or whose email is `subject`, in any case, each with its link's
     signed domain and issuer ('' with none), at most 129."""
-    from server.core import pg_grants, pg_registry
-
     await mode_steps.ready(STEP)
-    folded = pg_registry.folded
     return await pg.fetch_rows(
         "SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
         "coalesce(l.hosted_domain, '') AS hosted_domain, coalesce(l.issuer, '') AS issuer "
@@ -170,15 +169,23 @@ async def linked(email: str) -> list[tuple[str, str]]:
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
-async def linked_to(org: str, namespace: str) -> list[str]:
-    """The emails linked to (org, namespace)."""
+_FORGET = (
+    "UPDATE loom.sso_links SET linked = false, linked_by = $3, linked_at = clock_timestamp() "
+    "WHERE org = $1 AND namespace = $2 AND linked"
+)
+
+
+async def forget(org: str, namespace: str, by: str) -> None:
+    """Unlink every email linked to (org, namespace) in one statement, moving the org's grant
+    generations in its transaction when it unlinked one."""
     await mode_steps.ready(STEP)
-    rows = await pg.fetch_rows(
-        "SELECT email FROM loom.sso_links WHERE org = $1 AND namespace = $2 AND linked",
-        org,
-        namespace,
-    )
-    return [str(r["email"]) for r in rows]
+    if pg.unstorable(by):
+        raise ValidationError("a link holds text Postgres cannot store")
+    if pg.unstorable_key((org, namespace)):
+        return  # no row holds such a key
+    async with grant_cache.writing() as w:
+        if await w.conn.execute(_FORGET, org, namespace, by) != "UPDATE 0":
+            w.changing(org)
 
 
 async def write(
@@ -248,31 +255,31 @@ async def held(orgs: list[str]) -> set[tuple[str, str, str]]:
 
 async def insert_new(rows: Sequence[dict[str, Any]]) -> None:
     """Insert the links `loom instance import` lands (bundle rows: `linked_at` ISO text),
-    each only where its key holds no row, and move their orgs' grant generations."""
+    each one Postgres can store (`storable`) and only where its key holds no row, and move
+    their orgs' grant generations."""
     await mode_steps.ready(STEP)
-    kept = [r for r in rows if _storable(r)]
-    if not kept:
+    if not rows:
         return
     async with grant_cache.writing() as w:
         await w.conn.execute(
             _INSERT + " ON CONFLICT DO NOTHING",
-            *_columns(kept, lambda at: as_aware_utc(datetime.fromisoformat(str(at)))),
+            *_columns(rows, lambda at: as_aware_utc(datetime.fromisoformat(str(at)))),
         )
-        for org in sorted({str(r["org"]) for r in kept}):
+        for org in sorted({str(r["org"]) for r in rows}):
             w.changing(org)
 
 
 # -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------
 
 
-def _storable(row: dict[str, Any]) -> bool:
+def storable(row: dict[str, Any]) -> bool:
     """Whether Postgres can store `row`'s text and index its key."""
     key = [str(row.get(c) or "") for c in ("org", "namespace", "email")]
     rest = [str(row.get(c) or "") for c in ("linked_by", "hosted_domain", "issuer")]
     return not pg.unstorable_key(key) and not pg.unstorable(rest)
 
 
-def _columns(rows: Sequence[dict[str, Any]], at: Any) -> list[list[Any]]:
+def _columns(rows: Sequence[dict[str, Any]], at: Callable[[Any], datetime]) -> list[list[Any]]:
     """`rows` as the arrays `_INSERT` unnests, in its column order, `linked_at` read by `at`."""
     out: list[list[Any]] = []
     for c in COLUMNS:
@@ -292,7 +299,7 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
     inserted."""
     kept = []
     for r in page:
-        if not _storable(r):
+        if not storable(r):
             log.warning(
                 "the link of %r to %r of org %r holds text or a key Postgres cannot store; "
                 "not copied",

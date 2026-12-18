@@ -27,7 +27,15 @@ from typing import Any
 
 import pytest
 
-from server.auth import account_lifecycle, authz, pg_scim, revocation, scim, service_accounts
+from server.auth import (
+    account_lifecycle,
+    authz,
+    pg_scim,
+    revocation,
+    scim,
+    service_accounts,
+    sso_links,
+)
 from server.cli import instance_export
 from server.core import cell, mode_steps, pg
 from server.core.ch import query_tag
@@ -258,6 +266,8 @@ async def test_a_text_longer_than_an_index_entry_is_copied_written_and_found(
     await ch.insert("loom.scim_users", rows, settings={"async_insert": 0})
 
     assert await _boot(ch, scim.STEP) >= len(rows)
+    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
+    await _boot(ch, sso_links.STEP)
     assert (await scim.find(name.upper()) or {}).get("email") == email
     assert await scim.page(1, 10, email=email) == (1, [await scim.get(rows[0]["id"])])
     assert await scim.page(1, 10, email=twin, work=True) == (1, [await scim.get(rows[1]["id"])])
@@ -286,6 +296,8 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
     uid = scim.user_id(email)
     tag = f"test.scim_pg.{u}"
     await _boot(ch, scim.STEP)
+    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
+    await _boot(ch, sso_links.STEP)
 
     async def stored() -> dict[str, Any]:
         row = await admin.fetchrow("SELECT * FROM loom.scim_users WHERE id = $1", uid)
@@ -328,6 +340,8 @@ async def test_a_username_with_a_capital_past_ascii_is_found_and_held_in_any_cas
     admin: Any, ch: Any
 ) -> None:
     await _boot(ch, scim.STEP)
+    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
+    await _boot(ch, sso_links.STEP)
     u = uuid.uuid4().hex[:8]
     email = f"elodie-{u}@example.com"
     entry = [{"value": email, "type": "work", "primary": True}]
@@ -350,6 +364,8 @@ async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "deployment_id", lambda: "it-deployment")
     await _boot(ch, scim.STEP)
+    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
+    await _boot(ch, sso_links.STEP)
     u = uuid.uuid4().hex[:8]
     erin = f"erin-{u}@example.com"
     frank = f"frank-{u}@example.com"
@@ -403,6 +419,8 @@ async def test_the_export_carries_a_person_deactivated_after_the_upgrade(
     admin: Any, ch: Any
 ) -> None:
     await _boot(ch, scim.STEP)
+    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
+    await _boot(ch, sso_links.STEP)
     u = uuid.uuid4().hex[:8]
     email = f"hana-{u}@example.com"
     made = await _create(email)
@@ -418,6 +436,8 @@ async def test_the_cell_tokens_deactivation_reaches_every_org(admin: Any, ch: An
     # service accounts, which refuses until their copy is done too.
     await _boot(ch, service_accounts.STEP)
     await _boot(ch, scim.STEP)
+    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
+    await _boot(ch, sso_links.STEP)
     u = uuid.uuid4().hex[:8]
     email = f"ivan-{u}@example.com"
     orgs = [unique_org("scim-a"), unique_org("scim-b")]

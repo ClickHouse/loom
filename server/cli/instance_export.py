@@ -209,8 +209,18 @@ async def _table(
     params: dict[str, Any],
     keep: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> None:
+    await _section(w, section, stream_rows(ch, sql, params), keep)
+
+
+async def _section(
+    w: BundleWriter,
+    section: str,
+    rows: AsyncIterator[Mapping[str, Any]],
+    keep: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> None:
+    """Each of `rows` that `keep` keeps (every one without it), written as `section`."""
     with w.section(section) as sink:
-        async for r in stream_rows(ch, sql, params):
+        async for r in rows:
             if keep is None or keep(r):
                 sink.write(r)
 
@@ -371,10 +381,7 @@ async def _identity_sections(
         written("actor", "revoked_by"),
     )
     if pg.enabled():
-        with w.section("sso_links") as sink:
-            async for r in pg_sso_links.export_rows(orgs):
-                if with_row(r):
-                    sink.write(r)
+        await _section(w, "sso_links", pg_sso_links.export_rows(orgs), with_row)
     else:
         await _table(
             w,

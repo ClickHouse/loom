@@ -327,12 +327,12 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/sso_links.py:reached_by_sso": "pg:server.auth.pg_sso_links.reached",
         "server/auth/sso_links.py:reaching": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/sso_links.py:linked": "pg:server.auth.pg_sso_links.linked",
-        "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.linked_to",
+        "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
         "server/auth/sso_links.py:_write": "pg:server.auth.pg_sso_links.write",
         "server/auth/sso_links.py:copy_step": "copy",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
-        "server/auth/scim.py:_subjects": "pg:server.core.pg_grants.verified_email_sql",
+        "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_sso_links.export_rows"
@@ -340,7 +340,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_import.py:_links": "pg:server.auth.pg_sso_links.insert_new",
         # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read; the Postgres ones
         # read pg_grants.VERIFIED_EMAIL.
-        "server/core/grant_sql.py:<module>": "pg:server.core.pg_grants.verified_email_sql",
+        "server/core/grant_sql.py:<module>": "ch_only",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # STATE_TABLES' leg, left out under Postgres (`ledger_reads.pg_answered_tables`).

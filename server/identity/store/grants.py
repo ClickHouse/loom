@@ -423,14 +423,15 @@ async def _persons(org: str, namespaces: list[str]) -> tuple[list[str], list[str
         namespaces,
     )
     subjects = [str(r["subject"]) for r in found]
-    spellings = sorted({s.lower() for s in subjects if has_aliases(s)})
+    spellings = {s.lower() for s in subjects if has_aliases(s)}
     person_of: dict[str, str] = {}
     if spellings:
-        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, spellings):
+        # Lowered here, as ClickHouse's lowerUTF8 lowers them: Postgres's lower() follows
+        # the database's locale, which under C folds ASCII letters alone.
+        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(spellings)):
             handle = str(r["owner_email"]).lower()
-            for spelling in (handle, str(r["contact_email"]).lower()):
-                if spelling in spellings and handle < person_of.get(spelling, chr(0x10FFFF)):
-                    person_of[spelling] = handle
+            for spelling in {handle, str(r["contact_email"]).lower()} & spellings:
+                person_of[spelling] = min(handle, person_of.get(spelling, handle))
     persons = [
         (person_of.get(s.lower()) or s.lower()) if has_aliases(s) else s.lower() for s in subjects
     ]

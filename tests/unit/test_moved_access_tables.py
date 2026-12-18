@@ -52,9 +52,10 @@ OWN_REASON = {
 SITES = {
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::ensure_namespace": "ch_only: the head's writer or reader under Postgres",
+    "server/auth/aliases.py::_account_held": "pg: the heads joined",
     "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
-    "server/auth/aliases.py::held_by_loom_principal": "orgs: the erasure step fails and the recovery worker runs it again; beside sso_links (the verified-email clause) and agent_events",
+    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held and _account_held read the heads under Postgres",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT joins the heads under Postgres",
@@ -76,7 +77,7 @@ SITES = {
     "server/auth/pg_scim.py::inactive_reaching": "pg: the heads joined",
     "server/auth/scim.py::_held_by_another_inactive": "ch_only: pg_scim.inactive_reaching joins the heads under Postgres",
     "server/auth/scim.py::_orgs_beyond": "ch_only: _PG_ORGS_BEYOND reads the heads under Postgres",
-    "server/auth/scim.py::_subjects": "ch_only: its Postgres branch joins the heads",
+    "server/auth/scim.py::_subjects": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
     "server/auth/scim_people.py::contacts": "ch_only: _PG_CONTACTS joins the heads under Postgres",
     "server/auth/scim_people.py::owner": "ch_only: _PG_OWNER joins the heads under Postgres",
     "server/auth/self_signup.py::_claim_checked": "ch_only: the head's writer or reader under Postgres",
@@ -273,7 +274,7 @@ SITES = {
 GRANTS = "loom.namespace_grants"
 GRANT_SITES = {
     "server/auth/agents.py::_granted": "ch_only: the head under Postgres",
-    "server/auth/aliases.py::held_by_loom_principal": "ch_only: the grant leg (_CH_GRANT_HELD), left out under Postgres, where pg_grants.subject_held reads the head",
+    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held reads the head under Postgres",
     "server/auth/authz.py::read_grant_role": "ch_only: the head under Postgres",
     "server/auth/context.py::_granted_namespaces": "ch_only: the head under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT reads the heads under Postgres",

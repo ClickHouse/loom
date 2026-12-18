@@ -276,8 +276,13 @@ async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -
     """Drop every link to (org, namespace): it was released, and a next holder
     of the name is not the person who linked it."""
     if pg.enabled():
-        for email in await pg_sso_links.linked_to(org, namespace):
-            await _write(email, [(org, namespace)], by, linked=0)
+        from server.auth.authz import identity_write
+
+        try:
+            with identity_write(org):
+                await pg_sso_links.forget(org, namespace, by)
+        finally:
+            aliases.invalidate_org(org)
         return
     ch = ch or get_client()
     rows = await ch.query_all(
@@ -410,3 +415,11 @@ def copy_step(ch: Any) -> mode_steps.Step:
         return mode_steps.Page(lambda conn: pg_sso_links.copy_rows(conn, rows), last)
 
     return mode_steps.Step(page)
+
+
+async def require_copied() -> None:
+    """Under the Postgres authority, raise mode_steps.StepOpen until the upgrade's copy of
+    the links has passed: a command whose statements join them would read every linked
+    account's email as unverified. Nothing under ClickHouse-only."""
+    if pg.enabled():
+        await mode_steps.require_passed(STEP)

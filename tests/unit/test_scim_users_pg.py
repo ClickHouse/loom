@@ -339,6 +339,14 @@ async def test_another_inactive_user_is_read_in_postgres_with_the_accounts_reach
     assert postgres.sent == []
 
 
+@pytest.mark.parametrize("text", ["a@x.io", "a\x01b@x.io", "\x01\x01a@x.io"])
+def test_the_sql_escape_of_a_registry_email_is_pg_escape_text(text: str) -> None:
+    """`inactive_reaching` matches the registry's emails against the users' escaped ones by
+    doubling \\x01 in SQL, which is `pg.escape_text` of text Postgres could store."""
+    assert pg_scim.escaped_sql("c") == "replace(c, chr(1), chr(1) || chr(1))"
+    assert pg.escape_text(text) == text.replace("\x01", "\x01\x01")
+
+
 @pytest.mark.parametrize(
     "state,refused",
     [

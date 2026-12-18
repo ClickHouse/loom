@@ -3,23 +3,27 @@
 and sends ClickHouse no statement on it, a sign-in's reads carry its connection's or the
 deployment IdP's view, a link or an unlink rewrites its rows in the transaction that moves
 the orgs' grant generations, a link Postgres cannot store is refused before any statement,
-each read refuses until the one-time step of the boot has copied the table, and the step
-copies every row but one Postgres cannot store. Under ClickHouse-only the statements are
-ClickHouse's and no Postgres statement is sent. The Postgres statements run on a real
-Postgres in tests/integration/test_sso_links_pg.py; here `pg` is faked."""
+each read, and each command whose statements join the links, refuses until the one-time
+step of the boot has copied the table, and the step copies every row but one Postgres
+cannot store. Under ClickHouse-only the statements are ClickHouse's and no Postgres
+statement is sent. The Postgres statements run on a real Postgres in
+tests/integration/test_sso_links_pg.py; here `pg` is faked."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server import boot
-from server.auth import identity_index, org_connections, pg_sso_links, sso_links
-from server.core import grant_cache, mode_steps, pg
+from server.auth import identity_index, org_connections, pg_sso_links, revocation, scim, sso_links
+from server.cli import cell_scim
+from server.core import cell_ch, grant_cache, mode_steps, pg
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.settings import settings
@@ -75,8 +79,8 @@ class _Postgres:
         return list(self._answer(sql, args) or [])
 
     async def execute(self, sql: str, *args: Any) -> str:
-        self._answer(sql, args)
-        return "INSERT 0 1"
+        found = self._answer(sql, args)
+        return found if isinstance(found, str) else "INSERT 0 1"
 
     @contextlib.asynccontextmanager
     async def writing(self) -> AsyncIterator[grant_cache.Writing]:
@@ -182,6 +186,64 @@ async def test_an_unlink_rewrites_the_rows_and_moves_the_generations(
     assert postgres.changed == ["acme", "beta"]
 
 
+async def test_a_connections_view_reads_its_orgs_links_alone(postgres: _Postgres) -> None:
+    await pg_sso_links.reached(["a@x.io"], pg_sso_links.Reach(org="acme"))
+    ((sql, args),) = _sent(postgres, "FROM loom.sso_links AS l")
+    assert "n.org = $2" in sql and "l.org = $2" in sql and args == (["a@x.io"], "acme")
+
+
+async def test_an_import_counts_and_lands_only_the_links_postgres_can_store(
+    postgres: _Postgres, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.cli import instance_import
+
+    link = {
+        "org": "src",
+        "namespace": "alice",
+        "linked": 1,
+        "linked_by": "self",
+        "linked_at": "2026-01-01T12:00:00",
+        "hosted_domain": "",
+        "issuer": "",
+    }
+    counted: list[str] = []
+    run = SimpleNamespace(
+        by_source={
+            ("src", "alice"): SimpleNamespace(
+                target_org="acme", target="alice", account=True, source="alice"
+            )
+        },
+        bundle=SimpleNamespace(
+            records=lambda _section: iter(
+                [{**link, "email": "a@x.io"}, {**link, "email": "b\x00@x.io"}]
+            )
+        ),
+        revoked=set(),
+        actor="op",
+        next_version=lambda: 1,
+        count=lambda _d, what: counted.append(what),
+    )
+    await instance_import._links(run)  # type: ignore[arg-type]
+    assert counted == ["sso_links"]  # the receipt counts what landed
+    ((_sql, args),) = _sent(postgres, "INSERT INTO loom.sso_links")
+    assert args[:4] == (["a@x.io"], ["acme"], ["alice"], [True])
+    assert postgres.changed == ["acme"]
+    assert "not imported" in caplog.text
+
+
+async def test_a_release_unlinks_the_account_in_one_statement(postgres: _Postgres) -> None:
+    postgres.answers["UPDATE loom.sso_links"] = "UPDATE 2"
+    await sso_links.forget_account("acme", "alice", "op")
+    ((sql, args),) = _sent(postgres, "loom.sso_links")
+    assert sql == pg_sso_links._FORGET and args == ("acme", "alice", "op")
+    assert postgres.changed == ["acme"]
+    # No link to drop: the org's generations stay.
+    postgres.sent.clear()
+    postgres.answers["UPDATE loom.sso_links"] = "UPDATE 0"
+    await sso_links.forget_account("acme", "bob", "op")
+    assert len(_sent(postgres, "UPDATE loom.sso_links")) == 1 and postgres.changed == ["acme"]
+
+
 async def test_a_link_postgres_cannot_store_is_refused_before_any_statement(
     postgres: _Postgres,
 ) -> None:
@@ -199,6 +261,72 @@ async def test_each_read_refuses_until_the_copy_has_passed(postgres: _Postgres) 
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
         await pg_sso_links.write("a@x.io", [("acme", "a")], "op", linked=True)
     assert _sent(postgres, "loom.sso_links") == [] and postgres.changed == []
+
+
+async def _copied() -> None:
+    return None
+
+
+async def _never(*_a: Any, **_k: Any) -> Any:
+    raise AssertionError("read past the refusal")
+
+
+async def test_the_scim_census_refuses_until_the_links_are_copied(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its owner and contacts read every link as absent before the copy, and refuse each
+    person whose email only a link verifies."""
+    postgres.answers["FROM loom.mode_step_passes"] = []
+    monkeypatch.setattr(cell_scim, "required", lambda *_: True)
+    monkeypatch.setattr(revocation, "require_copied", _copied)
+    monkeypatch.setattr(scim, "require_copied", _copied)
+    monkeypatch.setattr(cell_scim, "_identity", _never)
+    client = _Recorder(strict=True)
+    monkeypatch.setattr(cell_scim.ch, "get_client", lambda: client)
+    with pytest.raises(cell_ch.Refused, match=sso_links.STEP):
+        await cell_scim.check(client, None, {}, (None, None), seconds=5.0)
+    assert [a for sql, a in postgres.sent if "mode_step_passes" in sql] == [([sso_links.STEP],)]
+    assert client.statements == []
+
+
+@pytest.mark.parametrize("command", ["identity reindex", "instance import"])
+def test_a_command_that_joins_the_links_refuses_until_they_are_copied(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+) -> None:
+    """The reindex would post each linked account unverified, and the import would match no
+    person by an email only a link verifies."""
+    from server.cli import identity, instance, instance_import
+    from server.identity.app import identity_reindex
+
+    async def run(fn: Any) -> Any:
+        return await fn(object())
+
+    def connected(fn: Any, **_: Any) -> Any:
+        return asyncio.run(run(fn))
+
+    postgres.answers["FROM loom.mode_step_passes"] = []
+    monkeypatch.setattr(revocation, "require_copied", _copied)
+    monkeypatch.setattr(scim, "require_copied", _copied)
+    monkeypatch.setattr(identity_index, "on", lambda: True)
+    monkeypatch.setattr(identity_reindex, "cell_orgs", _never)
+    monkeypatch.setattr(instance_import, "plan_import", _never)
+    monkeypatch.setattr(identity, "run_connected", connected)
+    monkeypatch.setattr("server.cli._ch.run_connected", connected)
+    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
+    if command == "identity reindex":
+        cmd, args = identity._cmd_reindex, SimpleNamespace(org="")
+    else:
+        cmd, args = instance._cmd_import, SimpleNamespace(bundle=tmp_path / "b", map=None)
+    with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
+        cmd(args)  # type: ignore[arg-type]
+    assert [a for sql, a in postgres.sent if "mode_step_passes" in sql] == [([sso_links.STEP],)]
+
+
+async def test_with_clickhouse_alone_no_command_waits_for_the_links_copy(
+    no_postgres: _Recorder,
+) -> None:
+    await sso_links.require_copied()
+    assert no_postgres.statements == []
 
 
 async def test_the_boot_copies_every_link_but_one_postgres_cannot_store(

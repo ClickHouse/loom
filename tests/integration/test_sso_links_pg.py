@@ -281,6 +281,7 @@ async def test_a_link_and_an_unlink_write_postgres_alone_and_verify_the_email(
 
     with query_tag(tag):
         assert await aliases.verified_spellings(org, eve) == [eve]  # anyone could type it
+        assert not await aliases.held_by_loom_principal(org, eve)
         before = await generation()
         await sso_links.link(eve.upper(), [(org, "eve")], "self", issuer=ISSUER)
         row = dict(await admin.fetchrow("SELECT * FROM loom.sso_links WHERE org = $1", org))
@@ -297,6 +298,7 @@ async def test_a_link_and_an_unlink_write_postgres_alone_and_verify_the_email(
         assert await generation() > before
         assert "eve" in await aliases.verified_spellings(org, eve)
         assert "eve" in (await grant_cache._read(org, eve)).held
+        assert await aliases.held_by_loom_principal(org, eve)
         assert await sso_links.reaching(eve) == [(org, "eve")]
         # A release drops the link; the row stays, unlinked.
         await sso_links.forget_account(org, "eve", "release")
@@ -309,6 +311,7 @@ async def test_a_link_and_an_unlink_write_postgres_alone_and_verify_the_email(
         assert await sso_links.linked(eve) == []
         assert await aliases.verified_spellings(org, eve) == [eve]
         assert "eve" not in (await grant_cache._read(org, eve)).held
+        assert not await aliases.held_by_loom_principal(org, eve)
     assert not [q for q in _logged(tag) if "sso_links" in q]
 
 
@@ -327,7 +330,7 @@ async def _statements(call: Callable[[], Awaitable[Any]]) -> list[tuple[str, tup
     return [(sql, args) for sql, args in sent if "mode_step_passes" not in sql]
 
 
-async def test_the_reads_by_email_and_by_account_use_the_tables_indexes(
+async def test_the_read_by_email_and_the_unlink_by_account_use_the_tables_indexes(
     admin: Any, ch: Any
 ) -> None:
     await _boot(ch)
@@ -337,11 +340,12 @@ async def test_the_reads_by_email_and_by_account_use_the_tables_indexes(
         "FROM generate_series(1, 20000) AS n"
     )
     await admin.execute("ANALYZE loom.sso_links")
+    ((sql, args),) = await _statements(lambda: sso_links.linked("u77@x.io"))
     reads = {
-        "by email": await _statements(lambda: sso_links.linked("u77@x.io")),
-        "by account": await _statements(lambda: pg_sso_links.linked_to("org27", "ns77")),
+        "sso_links_by_email": (sql, args),
+        # A release's unlink of every email linked to the account.
+        "sso_links_pkey": (pg_sso_links._FORGET, ("org27", "ns77", "op")),
     }
-    wanted = {"by email": "sso_links_by_email", "by account": "sso_links_pkey"}
-    for read, ((sql, args),) in reads.items():
+    for index, (sql, args) in reads.items():
         plan = "\n".join(r[0] for r in await admin.fetch("EXPLAIN " + sql, *args))
-        assert re.search(rf"\b{wanted[read]}\b", plan), (read, plan)
+        assert re.search(rf"\b{index}\b", plan), (index, plan)

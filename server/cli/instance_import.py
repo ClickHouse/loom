@@ -1129,15 +1129,18 @@ async def _links(run: _Run) -> None:
             or (link["email"], d.target_org, d.target) in linked
         ):
             continue
-        links.append(
-            {
-                **link,
-                "org": d.target_org,
-                "namespace": d.target,
-                "linked_by": run.actor,
-                "version": run.next_version(),
-            }
-        )
+        row = {**link, "org": d.target_org, "namespace": d.target, "linked_by": run.actor}
+        if pg.enabled() and not pg_sso_links.storable(row):
+            # A missing link reaches no account, and no link keeps anyone out.
+            log.warning(
+                "instance import: the link of %r to %r of org %r holds text or a key "
+                "Postgres cannot store; not imported",
+                row["email"],
+                d.target,
+                d.target_org,
+            )
+            continue
+        links.append({**row, "version": run.next_version()})
         run.count(d, "sso_links")
     if links and pg.enabled():
         # A link verifies its account's email, which the gate's grant map reads: the insert
