@@ -37,7 +37,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from server.core import jobs, pg
+from server.core import jobs, pg, pg_lease, rmt_carry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
@@ -220,6 +220,10 @@ async def announce(
             if event in events
         ]
         if pg.enabled():
+            # A run's events land within its lease, as its ClickHouse inserts do: an
+            # erasure that fenced the run waits the lease out, then deletes what landed.
+            if (end := rmt_carry.lease_end()) is not None:
+                pg_lease.check_lease(end)
             await jobs.enqueue_many([pg_webhook_jobs.new_job(r) for r in rows])
         else:
             await store.insert_outbox(rows)

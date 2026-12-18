@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core import jobs, mode_steps, pg
+from server.core import jobs, mode_steps, pg, rmt_carry
 from server.core import webhooks as signed
 from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_webhook import WebhookDeliveriesInput
@@ -117,6 +117,30 @@ async def test_an_announcement_is_one_enqueue_many_and_no_outbox_row(
     (batch,) = sent
     assert len(batch) == 200 and len({(j.org, j.id) for j in batch}) == 200
     assert {j.fair_key for j in batch} == {"wh1", "wh2"}
+
+
+async def test_an_announcement_past_its_lease_enqueues_nothing(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's events land within its lease, as its ClickHouse inserts do: an erasure that
+    fenced the run deletes what landed once the lease passed, and nothing may land later."""
+    sent: list[list[jobs.NewJob]] = []
+
+    async def enqueue_many(batch: list[jobs.NewJob], **_: Any) -> int:
+        sent.append(list(batch))
+        return len(batch)
+
+    async def fresh() -> app.Registry:
+        return await _hooks_of("wh1")
+
+    monkeypatch.setattr(jobs, "enqueue_many", enqueue_many)
+    monkeypatch.setattr(app, "_fresh_hooks", fresh)
+    changes = [("memory.tombstoned", _change("k"))]
+    with rmt_carry.under_lease(time.monotonic() + 60):
+        assert await app.announce(changes, actor="user:alice", request_id="r1")
+    with rmt_carry.under_lease(time.monotonic() - 1):
+        assert await app.announce(changes, actor="user:alice", request_id="r2")
+    assert len(sent) == 1
 
 
 def test_an_event_s_job_carries_its_id_its_webhook_and_its_key_under_its_user() -> None:
