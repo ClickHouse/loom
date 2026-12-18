@@ -1205,7 +1205,7 @@ def _bearer_from_headers(headers: Any) -> str:
 # The hook bounds derive from a measured round trip; these env values
 # override them.
 _HOOK_BOUND_DEFAULT_MS = 3000
-_HOOK_BOUND_MAX_MS = 8000
+_HOOK_BOUND_MAX_MS = 8000  # not a setting: the plugin hook's ceiling, which the doctor checks
 _HOOK_TIMERS = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS")
 _HOOK_OVERRIDES = (*_HOOK_TIMERS, "LOOM_SHUNT_READ_CAP")
 
