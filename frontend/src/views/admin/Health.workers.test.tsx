@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
+import { namespaceReports } from "../../test/namespaceHealth";
 import { axeViolations } from "../../test/axe";
 import { Health, OpMixPanel, WorkersPanel, colourOf, parseOpMix } from "./Health";
 
@@ -867,7 +868,15 @@ describe("Health tabs", () => {
   const tab = (name: string) => screen.getByRole("tab", { name });
   const heading = (name: string) => screen.queryByRole("heading", { name, level: 2 });
   const settle = () => new Promise((r) => setTimeout(r, 20));
-  beforeEach(() => respond({ rows: [], workers: {} }));
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => ({
+        ok: true,
+        json: async () => namespaceReports[url] ?? { rows: [], workers: {} },
+      })),
+    );
+  });
   afterEach(() => {
     cleanup(); // unmount before identity goes null under it
     vi.unstubAllGlobals();
@@ -939,7 +948,7 @@ describe("Health tabs", () => {
     const good = /learnings\.quality|ops\.health|memory\.health|consolidations\.list/;
     expect(paths().filter((u) => good.test(u))).toEqual([]);
     fireEvent.mouseDown(tab("Is it good"));
-    await settle();
+    expect(await screen.findByText("Live memories")).toBeInTheDocument();
     expect(paths()).toEqual(expect.arrayContaining(["/v1/learnings.quality", "/v1/consolidations.list"]));
   });
 
