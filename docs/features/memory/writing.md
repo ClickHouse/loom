@@ -635,7 +635,7 @@ each. A run in the proposal's namespace counts toward its trial when it names th
 proposal's current text was first written. Pass thresholds mark a
 proposal ready for review. With `proposal_policy.mode="auto"`, `run.grade` rejects a
 proposal once its failed graded runs reach `reject_after_fails`; with the default count of
-0 it rejects none, and `loom namespace set` prints a note when it sends such a policy. No
+0 it rejects none, and `loom namespace set` prints a note when it sends, or would send, such a policy. No
 mode accepts a proposal. See [runs](../runs.md).
 
 The counts follow the text. A proposal's floor is the time its current text was first
