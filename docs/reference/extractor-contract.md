@@ -33,7 +33,7 @@ LOOM_DOCUMENT_EXTRACTORS_JSON='{"audio": "http://transcriber:8790", "video": "ht
 ```
 
 A build that does not read these keys refuses them at load, so set them only once every replica reads them, and remove
-them before a rollback ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 471).
+them before a rollback ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 485).
 
 ## Endpoints
 
