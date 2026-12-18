@@ -598,7 +598,11 @@ namespace of anyone but the session's owner. A platform admin and the namespace'
 erase it. A collection the org admin's grants do not open is erased, and its saga's status
 is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that
 the restricted gate does not admit to a restricted namespace other than a repository does
-not see a namespace-list saga naming it, its own included, as for a namespace saga.
+not see a namespace-list saga naming it, its own included, as for a namespace saga. One
+namespace saga differs: `erasure.status` answers a platform admin the namespace or session
+saga of a namespace longer than 128 characters, which no call can name, though
+`erasure.list` leaves it out
+([a namespace longer than 128 characters](../features/memory/retention-and-erasure.md#a-namespace-longer-than-128-characters)).
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
@@ -3241,8 +3245,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   authorizes the pair there (`/v1/knowledge.upload`, `/v1/knowledge.download`) answers
   its 403, and a read by id of a row stored under such a name answers as for a missing
   row. `POST /v1/assistant/chat/completions` answers 403 for a namespace in
-  `X-Loom-Namespace` past the bound before it is authorized, and no ledger row of the
-  route holds such a name. The provisioning check refuses the org bound before its
+  `X-Loom-Namespace` past the bound before it is authorized, as a namespace its caller
+  cannot read (`reason: no_read`), and no ledger row of the route holds such a name. The
+  provisioning check refuses the org bound before its
   first read. The routes under `/v1/admin/` that take an org answer 422 for it, and so do
   `audit.summary` and `events.tail` for their namespace filter, `namespace.adopt` and
   `sso.link` for their namespace, `ratelimit.set` for the namespace of an override it

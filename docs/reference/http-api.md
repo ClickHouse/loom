@@ -70,7 +70,9 @@ See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 `403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
 than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
 `POST /v1/assistant/chat/completions` answers the same 403 for a namespace in
-`X-Loom-Namespace` longer than 128 characters. `GET /v1/task/watch` answers
+`X-Loom-Namespace` longer than 128 characters, with `detail.reason` `no_read` and the
+`outcome` and `next_step` every refusal of the route carries
+([errors](errors.md#the-error-envelope-over-http)). `GET /v1/task/watch` answers
 `422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
 
 ### MCP, sign-in and OAuth

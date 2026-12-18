@@ -1071,32 +1071,27 @@ reaches, so the extra cancellation stays.
 or namespaces, never one session. Field lists:
 [operations reference](../../reference/operations.md#erasure).
 
+#### A namespace longer than 128 characters
+
 No call can name a namespace whose name is longer than 128 characters in `namespace`,
 `from_namespace`, `to_namespace` or `target_namespace`
 ([limits](../namespaces-and-sharing.md#limits)); an erasure names it in `scope_value`.
-`erasure.request` takes it from a platform admin, from any caller of a deployment with
-auth off, and from an org admin, unless an org-wide read hides the namespace from that
-admin (a restricted namespace it holds no grant and claim for, a repository its reach
-does not cover), which answers 404; an admin of that namespace alone is refused.
-`erasure.status` answers a namespace or session erasure of it with auth off, to a platform
-admin, and to an org admin from whom an org-wide read does not hide the namespace; every
-other caller is answered as for an unknown id. An erasure of a namespace list that names
-it is answered with auth off, and to a token of the erasure's org or of every org that
-carries no per-namespace roles and holds the org-wide view (a platform admin, an org
-admin) or a `*` namespaces claim that is not delegated, where an org-wide read hides no
-namespace of the list from it. Every other caller is answered as for an unknown id: a
-token that reads a list erasure by the gate admitting it to each namespace the list names
-([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches))
-is admitted to no namespace of that length. `erasure.list` lists a namespace erasure of
-it, with its name, with auth off, and to an org admin, a platform admin or a token with no
-per-namespace roles whose `*` namespaces claim is not delegated, where an org-wide read
-does not hide the namespace from that caller. A session erasure in it is listed with auth
-off, to that org admin or platform admin, and to that token only as its requester. A list
-erasure that names it is listed with auth off, and to an org admin or a platform admin
-from whom an org-wide read hides no namespace of the list. `erasure.export` of such a
-namespace is refused to every token and served with auth off; an export of a namespace
-list that names it is served as any list export is, with auth off and to the org-wide
-view, without the namespaces an org-wide read hides from the caller.
+The table says who each erasure call answers for such a namespace. The org-wide view is
+a platform admin's, or that of an org admin of the erasure's org
+([who may request an erasure](#erasure)).
+
+| Call                                                         | Who it answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erasure.request`, scope `namespace` or `session`            | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace. One it hides from that admin (a restricted namespace it holds no grant and claim for, a repository its reach does not cover) answers 404. An admin of that namespace alone is refused.                                                                                                                                                             |
+| `erasure.status` of a `namespace` or `session` erasure       | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace.                                                                                                                                                                                                                                                                                                                                                    |
+| `erasure.status` of a `namespace_list` erasure that names it | As any list erasure ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)): any caller with auth off, and a token of the erasure's org or of every org that carries no per-namespace roles and holds the org-wide view or a `*` namespaces claim that is not delegated, where an org-wide read hides no namespace of the list from it. A token that reads a list by the gate admitting it to each name is admitted to no namespace of that length. |
+| `erasure.list`, a `namespace` erasure                        | Listed with its name to any caller with auth off, and to the org-wide view or a token with no per-namespace roles whose `*` namespaces claim is not delegated, where an org-wide read does not hide the namespace from that caller.                                                                                                                                                                                                                                                 |
+| `erasure.list`, a `session` erasure                          | As the `namespace` erasure above, except that the `*` claim's token is listed it only as its requester.                                                                                                                                                                                                                                                                                                                                                                             |
+| `erasure.list`, a `namespace_list` erasure that names it     | Listed to any caller with auth off, and to the org-wide view from which an org-wide read hides no namespace of the list.                                                                                                                                                                                                                                                                                                                                                            |
+| `erasure.export` of the namespace                            | Served with auth off, and refused to every token.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `erasure.export` of a `namespace_list` that names it         | As any list export: served with auth off and to the org-wide view, without the namespaces an org-wide read hides from the caller.                                                                                                                                                                                                                                                                                                                                                   |
+
+`erasure.status` answers every other caller as for an unknown id.
 
 ### Example
 
