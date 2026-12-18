@@ -14,6 +14,6 @@
   },
   "expect": {
     "kept": [],
-    "drops": {"direction": 1}
+    "drops": {"not_decision_key": 1}
   }
 }

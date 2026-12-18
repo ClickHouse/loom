@@ -240,6 +240,27 @@ async def test_changed_end_counts_hidden(world: World) -> None:
     assert (out.suggestions, out.hidden) == ([], 1)
 
 
+async def test_a_decision_retired_behind_its_successor_stays_listed(world: World) -> None:
+    # A `supersedes` accept that failed after the older decision left behind the new one:
+    # the suggestion stays listed, so the same accept can be sent again. Behind any other
+    # decision the older end changed, and the suggestion is hidden.
+    new = head("m-1", "decision:1111111111111111", memory_type="decision")
+    old = head(
+        "m-2",
+        "decision:2222222222222222",
+        memory_type="decision",
+        status="superseded",
+        superseded_by="m-1",
+    )
+    world.add(new, old)
+    world.rows = [stored(new, old, 0, relation="supersedes")]
+    out = await page()
+    assert [(s.relation, s.target_key) for s in out.suggestions] == [("supersedes", old.memory_key)]
+    world.add(old.model_copy(update={"superseded_by": "m-9"}))
+    out = await page()
+    assert (out.suggestions, out.hidden) == ([], 1)
+
+
 async def test_key_filter_on_an_unreadable_key_counts_nothing(world: World) -> None:
     a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
     world.add(a, b)

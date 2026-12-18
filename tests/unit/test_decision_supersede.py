@@ -155,9 +155,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
+def _asked(*keys: str, user_id: str = "u1", session_id: str = "s1") -> ds.Supersession:
+    """The keys a call names, as the new decision's writer."""
+    return ds.Supersession(
+        org="o",
+        namespace="n",
+        agent="claude",
+        user_id=user_id,
+        session_id=session_id,
+        supersedes=list(keys),
+    )
+
+
 async def _supersede(*keys: str, user_id: str = "u1", session_id: str = "s1") -> ds.SupersedeResult:
-    inp = record_input(supersedes=list(keys), user_id=user_id, session_id=session_id)
-    return await ds.supersede_keys(inp, new_key=_NEW, new_row=_NEW_ROW, follows=[])
+    asked = _asked(*keys, user_id=user_id, session_id=session_id)
+    return await ds.supersede_keys(asked, new_key=_NEW, new_row=_NEW_ROW, follows=[])
 
 
 def _skipped(result: ds.SupersedeResult) -> dict[str, tuple[str, str]]:
@@ -262,9 +274,8 @@ async def test_the_new_decision_ranks_as_stored_with_no_read_of_it(
     monkeypatch.setattr(row_standing, "behind", standing_behind)
     monkeypatch.setattr(store, "get_by_id", unread)
     world.rows = [_row("team-d", _D, source_class="asserted")]
-    inp = record_input(supersedes=[_D], user_id="u1", session_id="s1")
     new_row = {**_NEW_ROW, "source_class": source_class}
-    result = await ds.supersede_keys(inp, new_key=_NEW, new_row=new_row, follows=[])
+    result = await ds.supersede_keys(_asked(_D), new_key=_NEW, new_row=new_row, follows=[])
     assert world.retired == retired and [k["memory_id"] for k in world.kept] == kept
     if retired:
         assert result.superseded_keys == [_D] and result.skipped == []
@@ -289,10 +300,9 @@ async def test_a_retirement_a_person_decided_reads_no_standing(
         _row("locked-f", _F),
     ]
     world.locked = {"locked-f"}
-    inp = record_input(supersedes=[_D, _E, _F], user_id="u1", session_id="s1")
     extracted = {**_NEW_ROW, "source_class": "extracted"}
     result = await ds.supersede_keys(
-        inp, new_key=_NEW, new_row=extracted, follows=[], person_decided=True
+        _asked(_D, _E, _F), new_key=_NEW, new_row=extracted, follows=[], person_decided=True
     )
     assert world.retired == ["trusted-d"] and world.kept == []
     assert result.superseded_keys == [_D] and world.closed == [([_D], "superseded")]

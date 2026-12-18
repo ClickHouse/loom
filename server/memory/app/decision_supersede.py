@@ -10,7 +10,7 @@ so a call that failed after rows retired closes their records when it is sent ag
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,7 +23,7 @@ from server.core.errors import (
 )
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
-from server.memory.api.models_decision import DecisionRecordInput, SupersedeSkipped
+from server.memory.api.models_decision import SupersedeSkipped
 from server.memory.app import key_supersession
 from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
@@ -54,6 +54,19 @@ _AWAITS_REVIEW = (
 )
 _UNKNOWN = "no live decision you can read at this key in {namespace}"
 _SAME = "this is the key this call records"
+
+
+@dataclass(frozen=True)
+class Supersession:
+    """The decision keys a call names (`decision.record` `supersedes`) and whom it retires
+    them as: the new decision's writer, in the caller's namespace."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    supersedes: Sequence[str]
 
 
 @dataclass(frozen=True)
@@ -92,7 +105,7 @@ def named_keys(supersedes: Iterable[str], new_key: str) -> list[str]:
 
 
 async def supersede_keys(
-    input: DecisionRecordInput,
+    input: Supersession,
     *,
     new_key: str,
     new_row: Mapping[str, Any],
@@ -165,7 +178,7 @@ def _not_permitted(key: str, message: str) -> SupersedeSkipped:
 
 
 async def _decision_rows(
-    input: DecisionRecordInput, keys: list[str], new_memory_id: str
+    input: Supersession, keys: list[str], new_memory_id: str
 ) -> list[dict[str, Any]]:
     """The decision rows of `keys` inside the caller's read scope that are live or already
     superseded behind `new_memory_id`; none when that scope does not resolve."""
@@ -182,7 +195,7 @@ async def _decision_rows(
 
 
 async def _retire(
-    input: DecisionRecordInput,
+    input: Supersession,
     planned: list[dict[str, Any]],
     new_row: Mapping[str, Any],
     follows: list[Follow],

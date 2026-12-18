@@ -15,7 +15,7 @@ server/memory/app/review_queue.py for decision.review_queue.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Final, Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -31,11 +31,6 @@ from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, 
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
-# Decision keys one `decision.record` call may supersede.
-SUPERSEDES_MAX: Final = 5
-# The longest category, the smallest bound of a record's required text fields.
-CATEGORY_CHARS: Final = 120
-
 
 class DecisionRecordInput(BaseModel):
     org: str
@@ -48,7 +43,7 @@ class DecisionRecordInput(BaseModel):
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).
-    category: str = Field(min_length=1, max_length=CATEGORY_CHARS)
+    category: str = Field(min_length=1, max_length=120)
     # The situation that needed deciding; `decision.precedents` matches a query against
     # the decision's statement, which opens with the scenario.
     scenario: str = Field(min_length=1, max_length=2000)
@@ -104,7 +99,7 @@ class DecisionRecordInput(BaseModel):
     # Keys of decisions in this namespace that this one replaces, at most 5: each leaves
     # `superseded` with this decision as its successor, unless `supersedes_skipped` names
     # it; refused with stage `proposed` (422 `supersedes_proposed`).
-    supersedes: list[str] = Field(default_factory=list, max_length=SUPERSEDES_MAX)
+    supersedes: list[str] = Field(default_factory=list, max_length=5)
 
 
 class SupersedeSkipped(BaseModel):
@@ -228,7 +223,7 @@ class DecisionPrecedentsInput(BaseModel):
     # The scenario at hand, phrased as the deciding agent sees it.
     query: str = Field(min_length=1, max_length=2000)
     # Only decisions in this category (case-insensitive); "" searches every category.
-    category: str = Field(default="", max_length=CATEGORY_CHARS)
+    category: str = Field(default="", max_length=120)
     # At most this many precedents, 1-25.
     top_k: int = Field(default=5, ge=1, le=25)
     # Only decisions whose realized outcome is known (decision.outcome called).
@@ -286,7 +281,7 @@ class CorrectFields(BaseModel):
     alternatives: list[str] | None = Field(default=None, max_length=10)
     # Must equal the current category: a correction keeps the decision's key. To change it,
     # record a new decision with decision.record (refused: key_change).
-    category: str | None = Field(default=None, max_length=CATEGORY_CHARS)
+    category: str | None = Field(default=None, max_length=120)
     # Must equal the current scenario, as `category` (refused: key_change).
     scenario: str | None = Field(default=None, max_length=2000)
 

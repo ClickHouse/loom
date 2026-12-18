@@ -555,9 +555,13 @@ def _kind_and_status(row: PromptRow, suggested: Mapping[str, tuple[str, str]]) -
 def _supersedes_drop(a: PromptRow, b: PromptRow) -> str:
     """Why a `supersedes` link from `a` to `b` is left out, "" when it is kept: only a new
     decision a person decided replaces a stored decision at a decision key, the one pair an
-    accept retires as `decision.record(supersedes=...)` does."""
-    if not a.is_new or b.is_new or b.kind != "decision" or not is_decision_key(b.key):
+    accept retires as `decision.record(supersedes=...)` does. Both ends are decisions as
+    stored: the accept reads the stored rows' kind and stage, so a kind only suggested
+    retires nothing."""
+    if not a.is_new or b.is_new or a.kind != "decision" or b.kind != "decision":
         return "direction"
+    if not is_decision_key(b.key):
+        return "not_decision_key"
     return "" if a.stage == "decided" else "undecided"
 
 

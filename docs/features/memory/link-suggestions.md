@@ -112,7 +112,10 @@ you" only in that person's own session).
   decision's writer's own, whatever their source: a decision the capture extracted
   replaces one `decision.record` wrote, since the acceptor read both and chose. An older
   decision of another person or session, or a pinned or locked one, stays live, and the
-  suggestion stays pending.
+  suggestion stays pending. One call retires older decisions behind at most two new
+  decisions; the other `supersedes` links answer `write_failed` and are accepted when
+  sent again. An accept that failed after the older decision left stays listed, and
+  sending it again closes the older decision's record and writes the edge.
 - **Rejecting** writes nothing to the memories and stops the same suggestion for that pair
   coming back.
 - **Held memories.** With capture review on, a suggestion on a memory held for review is
