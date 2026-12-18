@@ -19,9 +19,10 @@ nothing.
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import math
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -33,6 +34,7 @@ from server.core import (
     mode_steps,
     pg,
     pg_generations,
+    pg_lease,
     pg_mirrors,
 )
 from server.core.errors import ValidationError
@@ -189,11 +191,13 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def as_row(record: Mapping[str, Any]) -> dict[str, Any]:
-    """A head row as a ClickHouse read of the mirror returns it: times naive UTC, every
-    column present."""
+    """The columns of a head row read as a ClickHouse read of the mirror returns them: times
+    naive UTC, a NULL list empty."""
     out = dict(record)
     for column in NAMES:
-        value = out.get(column)
+        if column not in out:
+            continue
+        value = out[column]
         if isinstance(value, datetime):
             out[column] = value.astimezone(UTC).replace(tzinfo=None)
         elif _kind(column) == "list":
@@ -216,11 +220,16 @@ async def fetch(
     return None if row is None else as_row(row)
 
 
-async def row(org: str, namespace: str) -> dict[str, Any] | None:
-    """The head row of (org, namespace), active or not; None for a name never registered."""
+async def row(org: str, namespace: str, columns: Sequence[str] = ()) -> dict[str, Any] | None:
+    """The head row of (org, namespace), active or not, every column or only `columns`;
+    None for a name never registered."""
     if pg.unstorable((org, namespace)):
         return None
-    found = await pg.fetchrow(_ROW, org, namespace)
+    sql = _ROW
+    if columns:
+        names = ", ".join(_column(c) for c in columns)
+        sql = f"SELECT {names} FROM loom.namespaces WHERE org = $1 AND namespace = $2"
+    found = await pg.fetchrow(sql, org, namespace)
     return None if found is None else as_row(found)
 
 
@@ -245,21 +254,77 @@ async def select(
 ) -> list[dict[str, Any]]:
     """`columns` of the head rows matching `where` (a predicate on the head's columns, its
     arguments `$1`...), sorted by the columns `order` names and at most `limit` of them, as
-    a mirror read returns them."""
+    a mirror read returns them. No row holds text Postgres cannot store (`head_values`):
+    a list argument leaves such an element out, and a text argument holding it, which a
+    caller matches by equality, prefix or substring, ends the read with no rows. A text
+    argument compared any other way (a cursor, the configured default namespace) is a
+    stored or validated name, which holds none. The element rule suits a list read with
+    `= ANY` or `<> ALL`: a caller pairing lists by position (`unnest($1, $2)`) drops whole
+    keys first."""
+    bound = _storable(args)
+    if bound is None:
+        return []
     names = ", ".join(_column(c) for c in columns)
     sql = f"SELECT {names} FROM loom.namespaces WHERE {where}"
     if order:
-        sql += " ORDER BY " + ", ".join(_column(c) for c in order)
+        sql += " ORDER BY " + ", ".join(_sort_key(c) for c in order)
     if limit is not None:
-        args = (*args, limit)
-        sql += f" LIMIT ${len(args)}"
-    return [as_row(r) for r in await pg.fetch(sql, *args)]
+        bound = (*bound, limit)
+        sql += f" LIMIT ${len(bound)}"
+    return [as_row(r) for r in await pg.fetch(sql, *bound)]
 
 
 async def orgs() -> list[str]:
     """Every org holding a head row, whatever its state, in order, by a skip scan of the
     primary key."""
     return [str(r["org"]) for r in await pg.fetch(pg.skip_scan_sql(TABLE))]
+
+
+async def count(where: str, *args: Any) -> int:
+    """How many head rows match `where`, its arguments read as `select` reads them."""
+    bound = _storable(args)
+    if bound is None:
+        return 0
+    return int(await pg.fetchval(f"SELECT count(*) FROM loom.namespaces WHERE {where}", *bound))
+
+
+async def count_first(
+    column: str, where: str, *args: Any, limit: int
+) -> tuple[int, list[dict[str, Any]]]:
+    """How many head rows match `where`, and `column` of the first `limit` of them in its
+    order, from one statement (one snapshot); arguments as `select` reads them."""
+    bound = _storable(args)
+    if bound is None:
+        return 0, []
+    name = _column(column)
+    sql = (
+        f"SELECT {name}, count(*) OVER () AS n FROM loom.namespaces WHERE {where} "
+        f"ORDER BY {_sort_key(name)} LIMIT ${len(bound) + 1}"
+    )
+    rows = await pg.fetch(sql, *bound, limit)
+    return (int(rows[0]["n"]) if rows else 0), [as_row(r) for r in rows]
+
+
+async def matches(where: str, *args: Any) -> bool:
+    """Whether any head row matches `where`, its arguments read as `select` reads them."""
+    bound = _storable(args)
+    if bound is None:
+        return False
+    sql = f"SELECT EXISTS (SELECT 1 FROM loom.namespaces WHERE {where})"
+    return bool(await pg.fetchval(sql, *bound))
+
+
+def _storable(args: tuple[Any, ...]) -> tuple[Any, ...] | None:
+    """A read's arguments without the list elements Postgres cannot store; None when a
+    text argument holds such text."""
+    out = []
+    for arg in args:
+        if isinstance(arg, (list, tuple)):
+            arg = [v for v in arg if not pg.unstorable(v)]
+        elif pg.unstorable(arg):
+            return None
+        out.append(arg)
+    return tuple(out)
 
 
 async def walk(
@@ -283,9 +348,26 @@ async def walk(
         after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
 
 
+def folded(expr: str) -> str:
+    """`expr` lower-cased as ClickHouse's lower() does, ASCII letters alone: Postgres folds
+    so under the "C" collation, whatever the database's locale."""
+    return f'lower({expr} COLLATE "C")'
+
+
 def _column(name: str) -> str:
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")
+    return name
+
+
+def _sort_key(name: str) -> str:
+    """`name` sorted as ClickHouse sorts it: text by its bytes, as the "C" collation does,
+    which the key columns already have. An Enum column is refused: ClickHouse sorts it by
+    its number, the head by its text."""
+    if TYPES[_column(name)].startswith("Enum"):
+        raise ValueError(f"loom.namespaces cannot sort by the Enum column {name!r}")
+    if _kind(name) == "text" and name not in ("org", "namespace"):
+        return f'{name} COLLATE "C"'
     return name
 
 
@@ -354,11 +436,40 @@ async def landing() -> AsyncIterator[None]:
     finally:
         owed.open = False  # a task the block started writes after it: that write waits
         _landing.reset(token)
-    await _land(owed.seqs)
+    await land(owed.seqs)
 
 
-async def _land(owed: dict[str, list[int]]) -> None:
-    """Leave `owed` to the enclosing `landing` block, or with none wait for it now."""
+def landing_keeps[**P, R](
+    undone: Callable[[R], bool],
+) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
+    """`landing()` as a decorator, but an answer that `undone` says reports work the call
+    left undone (a branch an add skipped, one retired and not erased) is returned even when
+    the wait runs out: it is the only record of that work."""
+
+    def wrap(op: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+        @functools.wraps(op)
+        async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+            answered: list[R] = []
+            try:
+                async with landing():
+                    answered.append(await op(*args, **kwargs))
+            except pg_lease.PublicationPending:
+                if not answered or not undone(answered[0]):
+                    raise
+                log.warning(
+                    "%s answers before its mirror rows landed: its answer reports work left undone",
+                    op.__name__,
+                )
+            return answered[0]
+
+        return run
+
+    return wrap
+
+
+async def land(owed: Mapping[str, Sequence[int]]) -> None:
+    """Leave `owed` to the enclosing `landing` block, or with none wait for it now. The
+    repository registry's writes wait this way too (`server.core.pg_code_repos`)."""
     block = _landing.get()
     if block is not None and block.open:
         for org, seqs in owed.items():
@@ -398,7 +509,7 @@ async def write(rows: Sequence[Mapping[str, Any]], *, grants: bool = False) -> N
         return
     async with grant_cache.writing() as w:
         owed = await put(w, rows, grants=grants)
-    await _land(owed)
+    await land(owed)
 
 
 Change = Callable[[dict[str, Any] | None], dict[str, Any] | None]
@@ -426,7 +537,7 @@ async def change_all(
             if new is not None:
                 rows.append(new)
         owed = await put(w, rows, grants=grants)
-    await _land(owed)
+    await land(owed)
     return rows
 
 
@@ -662,30 +773,6 @@ async def _copy_page(conn: Any, rows: list[dict[str, Any]]) -> int:
 
 
 async def rebuild_mirror(ch: Any) -> int:
-    """Make the mirror equal the head after a restore, with every process stopped: the head
-    rows into a twin, exchanged for the mirror, and then every delivery of the table, which
-    the rebuild satisfied, deleted. The rows sent."""
-    twin = "loom.namespaces_rebuild"
-    sent = 0
-    # The twin's CREATE names the mirror, and the EXCHANGE writes it.
-    with pg_mirrors.publishing():
-        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
-        await ch.execute(f"CREATE TABLE {twin} AS {TABLE}")
-        after = ("", "")
-        while True:
-            rows = await pg.fetch(
-                "SELECT * FROM loom.namespaces WHERE (org, namespace) > ($1, $2) "
-                "ORDER BY org, namespace LIMIT $3",
-                after[0],
-                after[1],
-                _WALK_PAGE,
-            )
-            if not rows:
-                break
-            await ch.insert(twin, [as_row(r) for r in rows], settings={"async_insert": 0})
-            sent += len(rows)
-            after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
-        await ch.execute(f"EXCHANGE TABLES {TABLE} AND {twin}")
-        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
-    await pg.execute("DELETE FROM loom.mirror_deliveries WHERE tbl = $1", TABLE)
-    return sent
+    """Make the mirror equal the head after a restore, with every process stopped
+    (`pg_mirrors.rebuild`); the rows sent."""
+    return await pg_mirrors.rebuild(ch, MIRROR, ["*"], as_row)

@@ -1,6 +1,6 @@
 """`loom memory`: change many memories at once from a preview file, make a scoped memory
-apply everywhere, read and settle user corrections, read a namespace's memory health, and
-copy a memory into another namespace.
+apply everywhere, read and settle user corrections, read a namespace's memory health, copy
+a memory into another namespace, and print what a memory rests on.
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file
@@ -22,6 +22,9 @@ batches (`loom memory health --help`).
 
 `loom memory copy` copies one memory into another namespace (`loom memory copy --help`).
 
+`loom memory chain` prints what a memory rests on, or what rests on it, one sentence per
+edge (`loom memory chain --help`).
+
 What the server did not apply or could not read is printed on standard error after the
 output; with `--json`, only when standard output does not hold the answer, which carries
 both.
@@ -40,7 +43,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from loom import cli_apply_everywhere, cli_memory_health, cli_user_corrections
+from loom import cli_apply_everywhere, cli_memory_chain, cli_memory_health, cli_user_corrections
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_output import print_notes, printed_command, session_words
@@ -269,7 +272,7 @@ def add_parser(sub: Any) -> None:
         help=f"{summary}; preview merges of near-duplicates, or merge the clusters named; "
         "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
         "print a namespace's health report, consolidation runs and extraction batches; copy "
-        "a memory into another namespace",
+        "a memory into another namespace; print what a memory rests on",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -277,6 +280,7 @@ def add_parser(sub: Any) -> None:
     _consolidate_parser(commands)
     cli_apply_everywhere.add_parser(commands)
     cli_user_corrections.add_parser(commands)
+    cli_memory_chain.add_parser(commands)
     cli_memory_health.add_parsers(commands)
     _copy_parser(commands)
     apply = commands.add_parser(
@@ -658,8 +662,8 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections`,
-    `copy` or one of the readers of `cli_memory_health`; a request that fails raises, as
-    every command's does."""
+    `chain`, `copy` or one of the readers of `cli_memory_health`; a request that fails
+    raises, as every command's does."""
     if args.memory_command in cli_memory_health.COMMANDS:
         return cli_memory_health.run(args, base_url)
     if args.memory_command == "copy":
@@ -670,6 +674,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return cli_apply_everywhere.run(args, base_url)
     if args.memory_command == "user-corrections":
         return cli_user_corrections.run(args, base_url)
+    if args.memory_command == "chain":
+        return cli_memory_chain.run(args, base_url)
     if args.plan is None:
         return _run_preview(args, base_url)
     if any(getattr(args, dest) not in (None, []) for dest in _FROM_THE_FILE):

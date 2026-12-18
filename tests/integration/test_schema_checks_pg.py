@@ -22,7 +22,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import mode_steps, pg
+from server.core import mode_steps, pg, pg_code_repos
 from server.core.datetimes import to_naive_utc
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.domain.scopes import ERASED, Unfinished
@@ -50,6 +50,9 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        # The repository registry's head was copied, as a boot leaves it: the in-use
+        # check reads it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
         try:
             yield target
         finally:

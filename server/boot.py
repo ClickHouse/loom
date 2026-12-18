@@ -167,24 +167,30 @@ async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
     collection's reserved prefix (`col-`) without being one: a `col-` name not in
     the collection tree admits only a platform admin. Returns the names."""
-    from server.core import pg_registry
+    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
 
     try:
-        # A row that owes the mirror its delivery is reported at the next boot.
-        with pg_registry.skipping() as skip:
-            params: dict[str, Any] = {"prefix": COLLECTION_PREFIX}
-            left_out = await skip.term(params)
+        if pg.enabled():
+            # The prefix holds no LIKE wildcard, and the name index serves it.
+            rows = await pg_registry.select(
+                ("namespace",),
+                "namespace LIKE $1 AND kind NOT IN ('collection', 'personal') AND active",
+                COLLECTION_PREFIX + "%",
+                order=("namespace",),
+                limit=20,
+            )
+        else:
             rows = await get_client().query_all(
-                f"""
+                """
                 SELECT namespace FROM loom.namespaces FINAL
-                WHERE startsWith(namespace, {{prefix:String}})
-                  AND kind NOT IN ('collection', 'personal') AND active{left_out}
+                WHERE startsWith(namespace, {prefix:String})
+                  AND kind NOT IN ('collection', 'personal') AND active
                 ORDER BY namespace
                 LIMIT 20
                 """,
-                params=params,
+                params={"prefix": COLLECTION_PREFIX},
             )
     except Exception as e:  # noqa: BLE001 — a boot report, never a boot failure
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)
@@ -625,6 +631,20 @@ def _embedder_calibrations(ch: Any, unfinished: Unfinished) -> Step:
     return calibration_boot.embedders_step(ch, unfinished)
 
 
+# The repository registry's rows into its Postgres head, and its ClickHouse table rebuilt
+# as the head's mirror without the sealed fetch tokens (`server.core.pg_code_repos`).
+COPY_CODE_REPOS = "head_copied:code_repos"
+
+
+def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`, since no erasure saga has a step on the registry, and
+    leaves out the orgs whose deletion has passed its Postgres batches."""
+    from server.core import pg_code_repos
+    from server.erasure.store import org_deletions
+
+    return pg_code_repos.copy_step(ch, org_deletions.past_batches)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -663,6 +683,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The invitations the ClickHouse TTL still keeps, a week past their expiry.
     "table_copied:namespace_invites": _copy_namespace_invites,
     COPY_NAMESPACES: _copy_namespaces,
+    COPY_CODE_REPOS: _copy_code_repos,
     # The live conflict-allowlist pairs; the ClickHouse table is kept.
     "heads_copied:conflict_allowlist": _conflict_allowlist,
     "heads_copied:document_catalog": _document_catalog,

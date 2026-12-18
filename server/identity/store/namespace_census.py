@@ -146,7 +146,12 @@ REQUEST_TRACES: frozenset[str] = frozenset(
 
 
 async def in_use(
-    org: str, namespace: str, tables: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    tables: list[str],
+    *,
+    ch: _CHClient | None = None,
+    heads: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether (org, namespace) holds a row in any of `tables` or a live row in
     `STATE_TABLES`, registered or not. A data row counts whether or not it is
@@ -156,9 +161,15 @@ async def in_use(
     each branch reads to the end of its range: the name's (org, namespace) range, or the
     org's rows for the few tables keyed by org alone (listed in the sort-key test), and
     never another org's. On a replicated or shared table, each table read under
-    `sequential_reads` costs a Keeper round trip, and three state tables are read twice."""
+    `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
+
+    A state table in `heads` is left out: the caller read its Postgres head instead (under
+    the Postgres authority, `steps_pg.PG_IN_USE_LIVE`), since a read of its mirror would
+    wait on the org's deliveries of it."""
     ch = ch or _default_client()
-    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items()]
+    branches = [
+        f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items() if t not in heads
+    ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]

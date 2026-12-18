@@ -314,17 +314,31 @@ def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list
     return f" AND {term}", bound
 
 
-async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
-    """A WHERE fragment that leaves out every collection of `org` the current
-    caller cannot read: by prefix, so it names only the readable ones. Empty
-    with auth disabled and for a platform admin, who read every collection."""
+async def readable_collections(org: str) -> list[str] | None:
+    """The collections of `org` the current caller can read; None with auth disabled and
+    for a platform admin, who read every collection."""
     from server.auth import sharing
     from server.operations.base import Role
 
     auth = current_auth()
     if auth is None or auth.has_role(Role.PLATFORM_ADMIN):
+        return None
+    return await sharing.readable(auth, org)
+
+
+async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
+    """A WHERE fragment that leaves out every collection of `org` the current
+    caller cannot read: by prefix, so it names only the readable ones. Empty
+    with auth disabled and for a platform admin, who read every collection."""
+    return collections_where(await readable_collections(org), column)
+
+
+def collections_where(
+    readable: list[str] | None, column: str = "namespace"
+) -> tuple[str, dict[str, Any]]:
+    """`collection_clause`'s fragment for the `readable_collections` it read."""
+    if readable is None:
         return "", {}
-    readable = await sharing.readable(auth, org)
     return (
         _collections_sql(column),
         {"col_prefix": COLLECTION_PREFIX, "col_readable": readable},
@@ -392,30 +406,54 @@ async def rollup_member_namespaces(org: str) -> list[str]:
     return ns_list
 
 
-def reads_every_repository(auth: AuthInfo, org: str) -> bool:
-    """A platform admin and a `*` claim of `org` read every repository of it."""
+def _wildcard_claim(auth: AuthInfo, org: str) -> bool:
+    return "*" in auth.namespaces and auth.org in ("*", org)
+
+
+def reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
+    """Whether an org-wide read by `auth` shows the repository `ns` of `org` without the
+    gate being asked: a platform admin's, whose repository reads the gate admits whatever
+    its claim (`authz._standard_code_read`), and a `*` claim's of `org` where the claim
+    does not also name `ns`. A claim that names a namespace is capped at the subject's
+    live grant there (`authz.claim_cap`), so the gate decides it."""
+    from server.auth.authz import names_namespace
     from server.operations.base import Role
 
-    return auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org))
+    if auth.has_role(Role.PLATFORM_ADMIN):
+        return True
+    return _wildcard_claim(auth, org) and not names_namespace(auth, org, ns)
 
 
 async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
     reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
-    its claim, a grant or org-wide readability does not admit. Empty for a caller that
-    `reads_every_repository`; `["*"]` when the repository registry cannot be read."""
+    its claim, a grant or org-wide readability does not admit, but those it
+    `reads_repository_unasked`. Of a `*` claim's only those it names can be left out, so
+    only those are looked up. `["*"]` when the repository registry cannot be read."""
     from server.auth.authz import CachedGate
     from server.operations.base import Role
 
-    if reads_every_repository(auth, org):
+    if auth.has_role(Role.PLATFORM_ADMIN):
         return []
     try:
-        names = await directory().repositories(org)
+        if _wildcard_claim(auth, org):
+            names = [
+                ns
+                for ns in named_claims(auth, org)
+                if await directory().is_repository(org, ns, self_service_off_too=True)
+            ]
+        else:
+            names = list(await directory().repositories(org))
     except ClassificationUnavailable:
         note_answered_unverified()
         return ["*"]
     gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
-    return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
+    return [
+        ns
+        for ns in sorted(names)
+        if not reads_repository_unasked(auth, org, ns)
+        and not await gate.admits_without_reach(ns, Role.VIEWER)
+    ]
 
 
 async def org_wide_read_hidden(org: str) -> list[str]:
@@ -436,7 +474,7 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     """Whether an org-wide read by `gate.auth` shows `ns`, decided for that one name as
     `org_wide_read_hidden` decides the whole org: a restricted namespace only where the
     restricted gate admits a viewer, a repository only where the token without its own
-    reach is admitted or it `reads_every_repository`. None when a grant or the restricted
+    reach is admitted or it `reads_repository_unasked`. None when a grant or the restricted
     set could not be read. Raises `ClassificationUnavailable` when the repository registry
     cannot be read and `BackendUnavailableError` when a grant map cannot."""
     from server.auth.authz import restricted_verdict
@@ -450,7 +488,7 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
                 return verdict
     except ClassificationUnavailable:
         return None
-    if reads_every_repository(gate.auth, org):
+    if reads_repository_unasked(gate.auth, org, ns):
         return True
     if not await directory().is_repository(org, ns, self_service_off_too=True):
         return True
@@ -570,7 +608,7 @@ __all__ = [
     "org_wide_read_shows",
     "readable_named_claims",
     "reads_every_namespace",
-    "reads_every_repository",
+    "reads_repository_unasked",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

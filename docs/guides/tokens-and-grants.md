@@ -198,7 +198,9 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
-that never expires. The role spans every org.
+that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
+bot only for a person every org of the namespace directory admits, and an operator on the
+host registers it otherwise (`loom bot create --platform-admin`).
 
 ### Org admins
 
@@ -944,7 +946,10 @@ person sign up again, under a new subject.
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
 signed in by their own issuer. `-` is refused too (403): it stands for no caller, and a
-call that names it is not run as the trusted caller itself. A subject revoked outright
+call that names it is not run as the trusted caller itself. A grant principal's spelling
+is no directory address either, nor is a service account's subject (`sa:`, in any case):
+`loom sso link` refuses it (422), and a sign-in whose provider sends it has no verified
+email. A subject revoked outright
 (`loom revoke-token --subject`) or
 deprovisioned through SCIM is not acted for (403), nor is a bot that `loom bot disable` has
 disabled, or one of its agents (`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the

@@ -24,6 +24,7 @@ from server.core import pg, pg_mirrors, pg_registry
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
+from server.core.principals import account_address_refusal
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
 from server.settings import settings
@@ -178,19 +179,20 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
 
 
 async def _account_naming(email: str) -> dict[str, Any] | None:
-    """An active account of any org whose contact email is `email`. Every org's accounts:
-    one that owes the mirror its row is read from the head."""
+    """An active account of any org whose contact email is `email`, read from the Postgres
+    head under the Postgres authority."""
     from server.core.ch import get_client
 
-    columns = ("org", "namespace", "contact_email", "active")
-    with pg_registry.patching(columns, "contact_email = $2 AND active", email) as patch:
-        params: dict[str, Any] = {"email": email}
-        source = await patch.source(params)
-        return await get_client().query_one(
-            f"SELECT org, namespace FROM {source} "
-            "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
-            params=params,
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace"), "contact_email = $1 AND active", email, limit=1
         )
+        return rows[0] if rows else None
+    return await get_client().query_one(
+        "SELECT org, namespace FROM loom.namespaces FINAL "
+        "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
+        params={"email": email},
+    )
 
 
 async def link_plan(
@@ -198,7 +200,9 @@ async def link_plan(
 ) -> dict[str, Any]:
     """What `link_account` would change: the account row, the address it names
     now, the grants under it to carry to the subject revoked (its revoked ones,
-    or all of them when it is another account's verified email, `elsewhere`).
+    or all of them when it names another account or another principal,
+    `elsewhere`: another account's verified email, or an address that spells
+    another subject, `account_address_refusal`).
     Raises ValueError when it cannot take `email`. `admit` is awaited for the org of
     another account that names `email`: the refusal names that account where its org
     admits the caller, and the address alone where it refuses."""
@@ -214,7 +218,8 @@ async def link_plan(
             "servers' settings: where they run, or through /v1/admin/sso.link"
         )
     email = email.strip().lower()
-    if "@" not in email:
+    # An account's address is a spelling of its owner, so never one that spells another subject.
+    if "@" not in email or account_address_refusal(email):
         raise ValueError(f"{email!r} is not an email address")
     with own_write_reads():
         row = await namespaces.fetch_row(org, namespace)
@@ -264,8 +269,11 @@ async def link_plan(
         # An unlinked password account's address was never verified here: its rows
         # do not admit this account. When it is another account's verified email,
         # its rows (a pending request too) are that account's and the link leaves
-        # them in place; else they admit no one.
-        elsewhere = not was_linked and await _verified_elsewhere(org, namespace, was)
+        # them in place; else they admit no one. An address that spells another
+        # subject, linked or not, names that principal: its rows are left the same way.
+        elsewhere = bool(account_address_refusal(was.strip())) or (
+            not was_linked and await _verified_elsewhere(org, namespace, was)
+        )
         if elsewhere:
             live = pending = []
     if was and pending:
@@ -288,8 +296,8 @@ async def link_plan(
             "they were meant for this account, and revoke them first"
         )
     # Each revoked row under the old address capped this account's tokens while the
-    # tie held, and when the address is another account's every row did (at rank
-    # 0): each is carried to the subject revoked, so the cap outlives the tie.
+    # tie held, and when the address is another account's or another principal's
+    # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
     revoked = [g for g in grants if elsewhere or g["revoked_at"] is not None] if was else []
     if revoked:
         with own_write_reads():
@@ -312,13 +320,14 @@ async def link_account(
     registered under another address (a personal one, a `+tag`): its contact
     becomes `email` and it is linked, so the person keeps its subject, grants,
     namespaces and tokens. The operator vouches that `email` is theirs. A grant
-    revoked under the old address (any, when it is another account's verified
-    email) stops capping the person's tokens once the address is untied, so each
-    is carried to the subject, revoked. Holds the address as JIT holds it, so no
-    SSO sign-in makes a second account for it meanwhile. Returns the address it
-    had, the namespaces carried, and whether that address is another account's
-    verified email, as read under the account and email claims. `admit` is
-    `link_plan`'s, asked before anything is written."""
+    revoked under the old address (any, when it names another account or another
+    principal) stops capping the person's tokens once the address is untied, so
+    each is carried to the subject, revoked. Holds the address as JIT holds it,
+    so no SSO sign-in makes a second account for it meanwhile. Returns the
+    address it had, the namespaces carried, and whether that address names
+    another account or another principal (`link_plan`'s `elsewhere`), as read
+    under the account and email claims. `admit` is `link_plan`'s, asked before
+    anything is written."""
     from server.auth import identity_index
     from server.auth.authz import identity_write
     from server.auth.self_signup import CLAIM_TTL_S, email_claim

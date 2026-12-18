@@ -8433,10 +8433,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 427. **`memory.chain` reads the typed path through a row** (no migration, no stored
      form): N serves `memory.chain`, which walks a row's edges up to four hops over every
      relation and serves each shown row's kind, status, label and assessments. N-1 answers
-     it as an unknown operation; no caller in this release sends it, and a client that
-     does succeeds on a retry that reaches N. N walks `decision.chain` with the same walk
-     over its four relations, as N-1 does under one 200-key cap for both directions and
-     reading on past a hop whose edges fill a read, so its answer is the one N-1 serves.
+     it as an unknown operation, and a client that sends it succeeds on a retry that
+     reaches N (N's callers: the memory drawer's Why section and those rule 449 names).
+     N walks `decision.chain` with the same walk over its four relations, as N-1 does
+     under one 200-key cap for both directions and reading on past a hop whose edges fill
+     a read, so its answer is the one N-1 serves.
      Both read `loom.operator_edges` through the sort key and the `to_key` index N-1
      reads, and write nothing. **Rollback**: nothing to undo; `decision.chain` is served
      by both builds. `tests/unit/test_memory_chain_walk.py`,
@@ -8533,27 +8534,29 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      at viewer, so N refuses a restricted namespace or a repository that N-1 reads for
      any org admin; with none, N counts the org only for a caller that reads it whole, as
      `ops.incidents` does, and answers each count as a `warn` check with `data.read`
-     otherwise, where N-1 counts it for any org admin. N refuses an org admin's
-     namespace, session or namespace-list erasure that names a restricted namespace it
-     holds no grant and claim for, or a repository its reach does not cover, with 404
+     otherwise, where N-1 counts it for any org admin. N refuses an org admin's namespace,
+     session or namespace-list erasure that names a restricted namespace it holds no grant
+     and claim for, or a repository its reach does not cover, with 404
      `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends, refuses a name it
      refuses for sure whatever else could not be read, and otherwise refuses with a
-     retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a named namespace's
-     grant cannot be read, and with a 503 while the repository registry or a grant map
-     cannot be read; N-1 admits each. A platform admin and the namespace's admins erase it
-     on both builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga
-     that names a namespace an org-wide read hides from the caller, which N-1 lists to an
-     org admin and serves by id to any flat token of the org; a platform admin that the
-     restricted gate does not admit to a restricted namespace other than a repository no
-     longer sees its own namespace-list saga naming it, as for a namespace saga. N's
-     `erasure.export` that cannot tell what to leave out refuses with a retryable 403, N-1's
-     with one that is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
-     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
-     names `add_org_admin` in `ignored_args` and refuses that update as one that
-     makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
-     change on an answer from N-1. Both builds read and write the same `loom.org_admins`
-     rows, so an org admin N made carries `org_admin` from a sign-in on either; after a
-     rollback it reaches what N-1 gives the role. No fleet gate.
+     retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a restricted namespace's
+     direct grant cannot be read, and with a 503 while the repository registry or a
+     repository's cached grant map cannot be read; N-1 admits each. On N a `*` claim's reach
+     covers every repository but one the claim also names, which the gate caps at the
+     subject's live grant (`authz.claim_cap`). A platform admin and the namespace's admins
+     erase it on both builds. N's `erasure.list` and `erasure.status` leave out a
+     namespace-list saga that names a namespace an org-wide read hides from the caller,
+     which N-1 lists to an org admin and serves by id to any flat token of the org; a
+     platform admin that the restricted gate does not admit to a restricted namespace other
+     than a repository no longer sees its own namespace-list saga naming it, as for a
+     namespace saga. N's `erasure.export` that cannot tell what to leave out refuses with a
+     retryable 403, N-1's with one that is not. N also serves `org.admin.add`,
+     `org.admin.remove`, `org.update`'s `add_org_admin` and `admin.users`' `is_org_admin`:
+     N-1 answers the two ops as unknown, names `add_org_admin` in `ignored_args` and refuses
+     that update as one that makes no change, and lists no `is_org_admin`, so the dashboard
+     offers no org admin change on an answer from N-1. Both builds read and write the same
+     `loom.org_admins` rows, so an org admin N made carries `org_admin` from a sign-in on
+     either; after a rollback it reaches what N-1 gives the role. No fleet gate.
      `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
      `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
      `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,
@@ -8714,8 +8717,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-437. **A subject's revocation is written for a caller every org admits**
-     (`POST /v1/admin/revoke_subject` and `POST /v1/admin/sso.adopt`; no migration): N
+437. **A subject's revocation is written, and a bot whose tokens act in every org is
+     registered, for a caller every org admits**
+     (`POST /v1/admin/revoke_subject`, `POST /v1/admin/sso.adopt` and
+     `POST /v1/admin/bots.create` with `platform_admin`; no migration): N
      writes a subject's own revocation and its operator cutoff, which hold in every
      org, only for a caller every org admits, and with auth off. Any other token
      caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing
@@ -8725,11 +8730,16 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `sso.adopt` with `apply` and without `keep_tokens` writes that cutoff for each
      owner it links: N-1 applies it for a caller the orgs of its accounts admit, and N
      only for a caller every org admits, answering any other the 403 before the plan
-     is read. A call is answered by the build of the replica it reaches, so this
-     holds for every call once every replica runs N. Both builds write rows of one
-     form and nothing else is stored, so a rollback needs no step.
-     `tests/unit/test_admin_revoke_subject.py` and
-     `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
+     is read. N registers a platform-admin bot, whose tokens act in every org, only
+     for a caller every org admits, and with auth off, answering any other the 403,
+     the same for every body whose org admits the caller, before a key is generated
+     or a row saved. The row either build saves is the same and serves on both. A
+     call is answered by the build of the replica it reaches, so this holds for every
+     call once every replica runs N. Both builds write rows of one form and nothing
+     else is stored, so a rollback needs no step.
+     `tests/unit/test_admin_revoke_subject.py`,
+     `tests/unit/test_admin_writes_answer_as_for_no_row.py` and
+     `tests/unit/test_platform_admin_bots.py` check N's side, and the
      mixed-version gate does not check this rule.
 
 438. **A restored row comes back at the status it held before its delete**
@@ -9006,14 +9016,69 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      and `tests/unit/test_mentor_session_state.py` check N's side; the mixed-version gate
      does not check this rule.
 
-448. **A Go module the tier moved past without building** (no migration): N's
+448. **An account's address spells no subject key** (`sso.link`, a sign-in; no migration,
+     no stored form): N refuses at the link, with the 422 of an address that has no `@`,
+     an address that spells a grant principal, an end user's revocation key
+     (`<org>/user:<id>`) or a service account's subject (one that starts with `sa:`), or
+     holds a NUL (`principals.account_address_refusal`), and counts such an address from
+     an identity provider as not verified, so the sign-in is answered as one with no
+     verified email. N-1 stores it as the account's `contact_email`. A hand-off to an org
+     host, an org choice or a link offer that N finishes for a callback N-1 answered
+     takes the address N-1 saved and stores it as N-1 does, and a session N-1 made
+     refreshes until it ends. N's alias reads leave out a stored row whose address the
+     rule refuses and N's grant read leaves the address out of the spellings the
+     acted-for check holds; N-1's readers tie the address to the account's owner. N's
+     link takes a password account that stores such an address, leaves the grants and
+     requests under the address in place and carries each to the account's subject
+     revoked; N-1's link refuses that account while a live grant or a pending request is
+     stored under the address. A call is answered by the build of the replica it
+     reaches, so this holds for every call once every replica runs N. N's readers leave
+     out a row N-1 stores during the upgrade the same way, and no statement rewrites it:
+     the [SSO page](../operations/sso.md#accounts) has the statement that lists such
+     accounts and the command for each. Nothing N writes is new to N-1, so a rollback
+     needs no step. `tests/unit/test_account_admin.py`,
+     `tests/unit/test_admin_account_routes.py`, `tests/unit/test_oidc_hardening.py`,
+     `tests/unit/test_admin_revoke_subject.py`,
+     `tests/unit/test_connected_account_cleanup.py`, `tests/unit/test_trusted_caller.py`
+     and `tests/unit/test_aliases_verified_email_sql.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+449. **A decision's record is read through `memory.chain`** (no migration, no stored
+     form): N's dashboard (a question's panel and **Edit and confirm**),
+     `loom review correct` and `loom memory chain` send `memory.chain`, which N-1
+     answers as an unknown operation. While both builds serve:
+     - N's dashboard sends a read an N-1 replica refused once more. When both sends reach
+       N-1, a question's panel shows the answer's label alone and **Edit and confirm**
+       says "Couldn't read this decision's record. Reload to try again."; a reload that
+       reaches N reads it.
+     - `loom review correct` from N's SDK against an N-1 server prints each current field
+       as `(could not be read)`, and `loom memory chain` exits 1 with the server's
+       refusal.
+     - N-1's dashboard and SDK read `decision.chain`, which both builds serve.
+
+     N's callers read no record at a key that holds no served row of type `decision`,
+     where `decision.chain` served the active record: `memory.chain` answers 404
+     `NOT_FOUND` there, or `seed_decision: null` beside rows of another type. For a record
+     written alone, or one whose writer's row was cleared, rolled back, moved with a
+     redirect, superseded, expired with `on_expire` `tombstone` (or `anonymize`, until the
+     expiry sweep runs) or rewritten with another `memory_type`, a question's panel on N
+     shows the answer's label alone, **Edit and confirm** says it couldn't read the
+     record, and `loom review correct` prints `(could not be read)`.
+
+     **Rollback**: N-1's callers read `decision.chain` again; nothing is stored.
+     `frontend/src/api/decisions.test.ts`, `tests/unit/test_sdk_review_command.py` and
+     `tests/unit/test_cli_memory_chain.py` check N's side, and the mixed-version gate
+     checks that N serves a decision's record as `memory.chain`'s seed
+     (`decision_schema_across`).
+
+450. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 449), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 451), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -9022,7 +9087,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 449)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 451)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -9096,7 +9161,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-449. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+451. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -9111,7 +9176,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     448). N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     450). N's fast tier stamps every live file row, and inserts it, inside the namespace's
      file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), and each N move but a JVM one, which reads no row, takes and gives up that
      fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no
@@ -9295,10 +9360,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   judge them: a base build without the bound serves it;
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
-  provenance fields, and the base build records a decision into it after them. What N
-  reads of its decision after the base build records an outcome on it is printed and not
-  judged: a base build that knows the fields keeps them (`decision_schema_across`,
-  rule 287);
+  provenance fields, and the base build records a decision into it after them. N serves
+  that decision's record as `memory.chain`'s seed (rule 449); what it reads there after
+  the base build records an outcome on it is printed and not judged: a base build that
+  knows the fields keeps them (`decision_schema_across`, rule 287);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

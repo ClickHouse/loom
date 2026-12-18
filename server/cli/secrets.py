@@ -70,6 +70,9 @@ PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
         "org_oidc_connections.client_secret",
         "",
     ),
+    # The repository registry's Postgres head holds the token; its ClickHouse table is the
+    # head's mirror, without the column.
+    ("loom.code_repos", ("org", "namespace"), "github_token_enc", "code_repos.token", ""),
 )
 # SEALED's tables the Postgres authority holds in Postgres alone: those PG_SEALED lists.
 _IN_POSTGRES = frozenset({t for t, *_ in PG_SEALED} & {t for t, *_ in SEALED})
@@ -195,8 +198,12 @@ async def reseal_all(
     value opens with neither (lost before this rotation: re-enter them). The
     last item says whether the previous root was checked against the recorded
     one; without that, a value neither root opens may mean a wrong previous root."""
-    from server.core import pg
+    from server.core import mode_steps, pg, pg_code_repos
 
+    if pg.enabled():
+        # Until the boot copies the tokens into Postgres, ClickHouse holds them: a reseal
+        # that skipped them would leave the copied ones sealed under the previous root.
+        await mode_steps.ready(pg_code_repos.STEP)
     checked = await _check_previous(ch)
     await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}

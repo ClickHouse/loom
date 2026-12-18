@@ -2418,16 +2418,17 @@
   "options: -h, --help show this help message and exit --name NAME the source's name --namespace NAMESPACE the source's namespace (default: the token's) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --cancel-pending ID the pending change's id"
  ],
  "loom memory": [
-  "usage: loom memory [-h] {consolidate,apply-everywhere,user-corrections,health,consolidations,extractions,copy,apply} ...",
-  "`loom memory`: change many memories at once from a preview file, make a scoped memory apply everywhere, read and settle user corrections, read a namespace's memory health, and copy a memory into another namespace.",
+  "usage: loom memory [-h] {consolidate,apply-everywhere,user-corrections,chain,health,consolidations,extractions,copy,apply} ...",
+  "`loom memory`: change many memories at once from a preview file, make a scoped memory apply everywhere, read and settle user corrections, read a namespace's memory health, copy a memory into another namespace, and print what a memory rests on.",
   "`loom memory apply` previews one change over a set of memories, saves the rows that would change as a plan file, and applies exactly that file (`loom memory apply --help`).",
   "`loom memory consolidate` previews the merges of one agent's near-duplicate memories to a file, and merges the clusters named by their hash (`loom memory consolidate --help`).",
   "`loom memory apply-everywhere` makes a memory kept for one session, branch or person apply everywhere, or undoes that (`loom memory apply-everywhere --help`).",
   "`loom memory user-corrections` lists the turns where you corrected a coding agent, dismisses one, and has a declined offer made again (`loom memory user-corrections --help`).",
   "`loom memory health`, `consolidations` and `extractions` print a namespace's health report or its out-of-date memories, its consolidation runs and its deferred extraction batches (`loom memory health --help`).",
   "`loom memory copy` copies one memory into another namespace (`loom memory copy --help`).",
+  "`loom memory chain` prints what a memory rests on, or what rests on it, one sentence per edge (`loom memory chain --help`).",
   "What the server did not apply or could not read is printed on standard error after the output; with `--json`, only when standard output does not hold the answer, which carries both.",
-  "positional arguments: {consolidate,apply-everywhere,user-corrections,health,consolidations,extractions,copy,apply} consolidate preview the merges of an agent's near-duplicates to a file, or merge the clusters named by hash apply-everywhere make a memory kept for one session, branch or person apply everywhere, or undo that user-corrections list, dismiss and undecline user corrections health print a namespace's memory health report, or with --out-of-date its out- of-date memories consolidations list a namespace's consolidation runs, newest first extractions list a namespace's deferred extraction batches, newest first copy copy a memory into another namespace apply preview one change over a set of memories to a plan file, or apply a plan file",
+  "positional arguments: {consolidate,apply-everywhere,user-corrections,chain,health,consolidations,extractions,copy,apply} consolidate preview the merges of an agent's near-duplicates to a file, or merge the clusters named by hash apply-everywhere make a memory kept for one session, branch or person apply everywhere, or undo that user-corrections list, dismiss and undecline user corrections chain print what a memory rests on, or what rests on it, one sentence per edge health print a namespace's memory health report, or with --out-of-date its out- of-date memories consolidations list a namespace's consolidation runs, newest first extractions list a namespace's deferred extraction batches, newest first copy copy a memory into another namespace apply preview one change over a set of memories to a plan file, or apply a plan file",
   "options: -h, --help show this help message and exit"
  ],
  "loom memory consolidate": [
@@ -2473,6 +2474,16 @@
   "usage: loom memory user-corrections undecline [-h] --namespace NAMESPACE [--json] [--org ORG] [--server SERVER] [--profile PROFILE] SUBJECT|OFFER_ID",
   "positional arguments: SUBJECT|OFFER_ID",
   "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace they are in --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
+ ],
+ "loom memory chain": [
+  "usage: loom memory chain [-h] [--impact | --both] [--depth N] [--namespace NAMESPACE] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] key",
+  "`loom memory chain`: print what a memory rests on, or what rests on it, one sentence per edge.",
+  "loom memory chain hyp:ledger-latency loom memory chain dec:ledger-locks --impact --depth 2 loom memory chain req:audit-trail --both --namespace team --json",
+  "Without a flag it reads why: what the memory rests on and the evidence for and against it. `--impact` reads what rests on it, `--both` reads each. `--depth` is how many edges to follow from the memory, 1 to 4 (default 3).",
+  "Each edge prints as one sentence, newest first, each end with its kind and status. Then, under `suggested (not accepted)`, the links and kinds suggested about the memories shown, which are no part of the chain; then how many rows the chain reached that you cannot read, counted and never named; then `(cut: the chain is longer than this answer)` when the walk stopped short. A memory with no links prints `no links`, or `no links you can read` when only rows you cannot read link to it.",
+  "Exit status: 0 on an answer, 1 when the key holds no memory you can read or the server refused, 2 on bad arguments.",
+  "positional arguments: key the memory's key",
+  "options: -h, --help show this help message and exit --impact what rests on it, in place of what it rests on --both what it rests on and what rests on it --depth N edges to follow from it, 1-4 (default 3) --namespace NAMESPACE its namespace (default: the token's) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
  "loom memory health": [
   "usage: loom memory health [-h] --namespace NAMESPACE [--window-days N] [--out-of-date] [--json] [--org ORG] [--server SERVER] [--profile PROFILE]",

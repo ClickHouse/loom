@@ -406,11 +406,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "decision.chain": (
-        "sdk_method",
-        "sdk_example",
-        "dashboard",
-    ),
+    "decision.chain": ("sdk_method",),
     "decision.outcome": (
         "sdk_method",
         "sdk_example",
@@ -1012,6 +1008,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.chain": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.changes": (
