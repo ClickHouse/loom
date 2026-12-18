@@ -1068,8 +1068,9 @@ conflict total counts conflicted rows, and the kind's `open_conflicts` counts th
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
 `open_conflicts` is null. A kind carries
-its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
-by default, at most 100), why its rows wait (`reason`), the operation and role that
+its whole count (`total`), `truncated` when the answer lists fewer rows than it holds
+(more than `limit`, 10 per kind by default and at most 100, or, on the assistant
+connection, rows dropped to fit its tool result bound), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
 floor. An item names one row by its key, id, version and identity columns, with

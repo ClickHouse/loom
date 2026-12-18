@@ -395,11 +395,11 @@ def mcp_op_result(
 
 
 def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
-    """A worklist answer an assistant connection returns, at most `bound` characters as
-    `Tools._request` measures a result: its listed rows dropped from the end until it
-    fits, and the kind of a dropped row marked truncated, so every kind's total still says
-    how many wait. `limit` bounds the rows, not a row's own fields: an upstream change, or
-    the open drafts of a stale section's document."""
+    """A worklist answer an assistant connection returns, cut toward `bound` characters as
+    `Tools._request` measures a result: its listed rows dropped from the end until it fits
+    or none is left, and the kind of a dropped row marked truncated, so every kind's total
+    still says how many wait. `limit` bounds the rows, not a row's own fields: an upstream
+    change, or the open drafts of a stale section's document."""
     rows_key = "entries" if answer.get("entries") else "items"
     rows = list(answer.get(rows_key) or [])
     out = {**answer, rows_key: rows}

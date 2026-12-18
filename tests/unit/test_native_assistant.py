@@ -582,6 +582,10 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
             cut.append(k.kind)
             (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
             assert row["truncated"] is True
+            # no row dropped that fits: one more row puts the answer over
+            key = "items" if answer["items"] else "entries"
+            more = {**out, key: rows[: len(kept) + 1]}
+            assert len(json.dumps(more, ensure_ascii=False)) > bound, k.kind
     # The kinds whose widest rows go over: an upstream change, a document's open drafts.
     assert sorted(cut) == ["stale_section", "upstream_changed"]
 

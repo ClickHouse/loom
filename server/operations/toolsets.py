@@ -484,7 +484,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # Per op, the arguments an assistant call always carries, whatever the model sent: a
 # search records no recall usage and an ask feeds no reinforcement, so inspecting a
 # namespace does not change what it ranks. An assistant call's result is the op's full
-# output, as HTTP returns it; a search leaves out its per-hit score breakdown.
+# output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
+# worklist answer drops listed rows to fit the tool result bound.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
