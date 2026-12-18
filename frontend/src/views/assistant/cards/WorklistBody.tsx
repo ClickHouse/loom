@@ -195,6 +195,15 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: learningSource,
   },
   proposal: { label: "Proposals", opens: "proposal" },
+  // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
+  // answers it.
+  question: {
+    label: "Questions",
+    link: (e) =>
+      e.ref
+        ? { view: "tasks", query: { inbox: e.label, task: e.ref }, name: `Open the question in ${e.label} on Tasks` }
+        : null,
+  },
   report: {
     label: "Reports",
     // The Reports tab at the report, where an admin takes, resolves or dismisses it.
@@ -548,7 +557,7 @@ function countOf(k: WorklistKind): { count?: number; caption?: string } {
  *  the answer that lands replaces the section's entry, rows and the fields a row reads from
  *  its answer, and a read that fails replaces nothing. The read is the section's own state
  *  and is stopped when the section leaves. */
-function KindSection({
+export function KindSection({
   kind: first,
   namespace,
   answer: firstAnswer,

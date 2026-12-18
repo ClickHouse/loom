@@ -16,22 +16,29 @@ read whole is neither listed nor counted, and the answer's `degraded` names it. 
 namespace with no counted edge answers after one statement (`any_counted_edge`).
 
 The lister reads with sequential consistency, so a list read after a settle answered shows
-it settled on any replica; the count `memory.health` reports, and the all-kinds page's,
-read plainly. Nothing is kept: every call reads again. Under the Postgres authority the
-prefilter reads ClickHouse's history, so a change the projection has not delivered yet is
-found by a read after it lands.
+it settled on any replica. Its count reads plainly, unless the caller already reads with
+sequential consistency (`namespace.worklist`'s `fresh`), whose scope it keeps; the count
+`memory.health` reports reads plainly. Nothing is kept: every call reads again. Under the
+Postgres authority the prefilter reads ClickHouse's history, so a change the projection
+has not delivered yet is found by a read after it lands.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final, Literal, NamedTuple
 
-from server.core.ch import plain_reads, sequential_reads, statement_timeout, stops_when_cut
+from server.core.ch import (
+    plain_reads,
+    sequential_reads,
+    sequential_reads_active,
+    statement_timeout,
+    stops_when_cut,
+)
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendTimeoutError
@@ -94,8 +101,11 @@ def _out_of_time(e: BaseException) -> bool:
 
 
 def _reads(mode: Mode) -> AbstractContextManager[None]:
-    """A list reads with sequential consistency, a count plainly."""
-    return sequential_reads() if mode == "list" else plain_reads()
+    """A list reads with sequential consistency. A count reads plainly, inside a caller's
+    sequential scope as that scope reads: a count asked right after a settle holds it."""
+    if mode == "list":
+        return sequential_reads()
+    return nullcontext() if sequential_reads_active() else plain_reads()
 
 
 async def evaluate(
@@ -256,9 +266,9 @@ async def list_upstream_changed(
 ) -> UpstreamRead:
     """The notes of the namespace's rows, each an entry, spread across the upstream keys:
     their count, whether the walk was capped, and at most `limit` entries; a `limit` of 0
-    counts only, reading plainly. The walk runs for what is left of the op's budget, at
-    most `SLICE_S`. `also_settles_other_writers` counts the rows the caller did not write,
-    so the read is the caller's own."""
+    counts only, reading plainly unless the caller reads sequentially. The walk runs for
+    what is left of the op's budget, at most `SLICE_S`. `also_settles_other_writers` counts
+    the rows the caller did not write, so the read is the caller's own."""
     mode: Mode = "list" if limit else "count"
     found = Evaluation([], False)
     if upstream_key is not None or await _holds_counted_edge(org, namespace, mode):
