@@ -126,7 +126,7 @@ public sealed class LoomClient : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(options), "Timeout must be positive");
         }
-        _baseUrl = baseUrl.TrimEnd('/');
+        _baseUrl = ServerAddress(baseUrl.TrimEnd('/'));
         var token = (options.Token ?? Environment.GetEnvironmentVariable("LOOM_API_KEY") ?? "").Trim();
         if (!PrintableAscii(token))
         {
@@ -150,6 +150,29 @@ public sealed class LoomClient : IDisposable
         };
         _protection = options.SessionProtection is null ? null : new SessionProtectionLatch(options.SessionProtection);
         _declareProtection = options.DeclareSessionProtection;
+    }
+
+    // The server's address as given, once it reads as an http(s) URL with a host and holds no "@":
+    // no user information, and an "@" in a path is written %40. Each refusal's text is a constant:
+    // it holds no part of the address. No request is built on any other address.
+    private static string ServerAddress(string given)
+    {
+        if (!Uri.TryCreate(given, UriKind.Absolute, out var address)
+            || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps)
+            || address.Host.Length == 0)
+        {
+            throw new ArgumentException("BaseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host", "options");
+        }
+        if (given.Contains('@'))
+        {
+            // An "@" after the host ends no user information.
+            var afterHost = address.UserInfo.Length == 0 && (address.PathAndQuery + address.Fragment).Contains('@');
+            throw new ArgumentException(
+                "BaseUrl (or LOOM_BASE_URL) must be an http(s) URL without user:password@"
+                    + (afterHost ? "; an @ in its path is written %40" : ""),
+                "options");
+        }
+        return given;
     }
 
     /// <summary>A client from <c>LOOM_BASE_URL</c> and <c>LOOM_API_KEY</c>, with the identity given.</summary>

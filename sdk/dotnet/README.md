@@ -33,6 +33,11 @@ Writes carry the client's agent. A read whose `agent` defaults to every agent's 
 as `SearchAsync(...)` and `CallAsync("procedure.list", ...)`, sends `"*"` unless the call
 names an `agent`.
 
+The server's address is an http(s) URL with a host that holds no `@`: it carries no
+`user:password@`, and an `@` in its path is written `%40`. Any other address is refused when
+the client is constructed: the constructor throws `ArgumentException`, whose message names the
+option and holds no part of the address.
+
 The token is trimmed with `Trim()`. A token that then holds a character outside printable
 ASCII, such as a line break inside it, is refused: the constructor throws `ArgumentException`,
 whose message names the option and holds no part of the token.
@@ -203,7 +208,10 @@ catch (LoomException e) when (e.Code == "RATE_LIMITED")
 ## Redirects
 
 The `HttpClient` the client creates does not follow redirects: a 3xx answer throws a
-`LoomException`, so a memory write is never sent on to another address. With a store, a 3xx
+`LoomException`, so a memory write is never sent on to another address. For status 301, 302,
+303, 307 or 308 the exception keeps that status, is not retryable, and its message is one fixed
+sentence that names `BaseUrl`: no code, category or retry is read from the answer's body, and no
+part of the body or of the `Location` header is in the exception. With a store, a 3xx
 answer the client cannot check throws `SessionProtectionUnavailableException` and marks the store
 ([session protection](#session-protection)). An `HttpClient` you pass
 to the constructor keeps its own settings. .NET's default handler follows a 307 or 308 and sends
