@@ -206,6 +206,15 @@ def test_a_document_whose_key_postgres_cannot_store_is_skipped(
     assert mover.storable_document(row) is stored
 
 
+_DOCUMENT_KEY = "a document's key is longer than a Postgres index entry holds"
+_ADVICE = (
+    "to keep the document, add it first at another address with a key that fits, as "
+    "another user where its user id is named; then change or remove a source that "
+    "writes it at the refused address, and delete it there under the ClickHouse authority "
+    "once no legal hold keeps it"
+)
+
+
 @pytest.mark.asyncio
 async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_it() -> None:
     """Fails when Postgres's refusal of an index entry's size, which names no row, reaches
@@ -248,16 +257,10 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_rows_that_can_be_i
         f"{rows[-1]['source_uri'][:100]!r} (its user id, 2,601 bytes of index text)",
     ]
     assert mover.overlong(("o", "n"), rows) == named
-    then = (
-        "to keep the document, add it first at another address with a key that fits, as "
-        "another user where its user id is named; then change or remove a source that "
-        "writes it at the refused address, and delete it there under the ClickHouse authority "
-        "once no legal hold keeps it"
-    )
     error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
-    key = "a document's key is longer than a Postgres index entry holds"
     listed = ", ".join(named[:5])
-    assert text == f"scope o/n: {error}; {key}; it is among {listed} and 1 more; {then}", text
+    expected = f"scope o/n: {error}; {_DOCUMENT_KEY}; it is among {listed} and 1 more; {_ADVICE}"
+    assert text == expected, text
 
     def among(n: int) -> str:
         too_long = mover._too_long("w", Exception("e"), "k", [str(i) for i in range(n)], "then")
@@ -652,11 +655,13 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     """Fails when Postgres's refusal of a refusal's index entry, which names no row, reaches
     the operator without the org and the key, names a key whose text fits an entry
     uncompressed, names a scope and user twice or with other than its longest key's bytes,
-    or names one for two scope kinds, two scopes or two users. With the org's text, a
-    value's keys are read by kind: its `anchor` key is three bytes over the bound, its
-    `anchored` key five and its `text` key one, and another user's key is at it; the same
-    value and user under `erased_identity`, another user of the value and another value of
-    the user are over it too: a skipped refusal would let a write it refuses through."""
+    names one for two scope kinds, two scopes or two users, or names them out of key order;
+    a skipped refusal would let a write it refuses through. With the org's text, a value's
+    keys are read by kind: its `anchor` key is three bytes over the bound, its `anchored`
+    key five and its `text` key one, and another user's key is at it; the same value and
+    user under `erased_identity`, another user of the value and another value of the user
+    are over it too, the last a byte longer than the one before it, so the order by size is
+    not the key order."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -675,7 +680,7 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     at = _refusal(scope_value="s" * 1_262, user_id="u" * 1_261)
     erased = over | {"scope_kind": "erased_identity"}
     other_user = _refusal(scope_value="s" * 1_262, user_id="v" * 1_262)
-    other_scope = _refusal(scope_value="t" * 1_262, user_id="u" * 1_262)
+    other_scope = _refusal(scope_value="t" * 1_263, user_id="u" * 1_262)
     rows = _insert("memory_refusals", over, first, again, at, erased, other_user, other_scope)
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
     with pytest.raises(mover.Refused) as refused:
@@ -684,13 +689,13 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     error = 'index row size 2912 exceeds btree version 4 maximum 2704 for index "k"'
     key = "a refusal's key is longer than a Postgres index entry holds"
     s, t, u, v = (c * 100 for c in "stuv")
-    # In key order, each with its longest key's bytes.
+    # In key order, not by size, each with its longest key's bytes.
     named = ", ".join(
         [
             f"erased_identity {s!r} of user {u!r} (2,608 bytes of index text)",
             f"identity {s!r} of user {u!r} (2,605 bytes of index text)",
             f"identity {s!r} of user {v!r} (2,601 bytes of index text)",
-            f"identity {t!r} of user {u!r} (2,601 bytes of index text)",
+            f"identity {t!r} of user {u!r} (2,602 bytes of index text)",
         ]
     )
     kept = (
@@ -1305,6 +1310,29 @@ async def test_a_catalog_row_whose_key_postgres_cannot_store_is_skipped_and_coun
     conn, out = _Inserts(), mover.Copied()
     await mover._copy_datasets(ch, conn, ("o", "n"), 1, mover.ServerPin(), out)
     assert (conn.datasets, out.datasets, out.skipped["datasets"]) == (["ds_sales"], 1, 1)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_catalog_row_too_long_for_an_index_refuses_naming_its_address() -> None:
+    """Fails when the catalog copy inserts its rows other than through `_insert`, so that
+    Postgres's refusal of an index entry's size reaches the operator without the scope, the
+    row's address and dataset, or what to do."""
+    error = 'index row size 2720 exceeds btree version 4 maximum 2704 for index "k"'
+
+    class _Refuses:
+        async def execute(self, *_: Any) -> None:
+            raise asyncpg.exceptions.ProgramLimitExceededError(error)
+
+    uri = "u" * 2_600
+    row = {k: v for k, v in _catalog(source_uri=uri).items() if k not in pg_datasets.TIME_COLUMNS}
+    ch = LocalCH("USE loom", ddl("datasets"), _insert("datasets", row))
+    with pytest.raises(mover.Refused) as refused:
+        await mover._copy_datasets(ch, _Refuses(), ("o", "n"), 1, mover.ServerPin(), mover.Copied())
+    # The scope, the address and the dataset id `ds_sales`.
+    named = f"{uri[:100]!r} (its address and dataset, 2,610 bytes of index text)"
+    expected = f"scope o/n: {error}; {_DOCUMENT_KEY}; it is among {named}; {_ADVICE}"
+    assert str(refused.value) == expected, str(refused.value)
 
 
 @needs_clickhouse
