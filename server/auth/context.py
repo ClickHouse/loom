@@ -497,8 +497,8 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
 
 
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
-    """WHERE fragment for a caller that reads every namespace of `org` (an org
-    admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
+    """WHERE fragment for a caller that reads every namespace of `org`
+    (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
     leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
     gate refuses (a claim capped at a revoked grant), the collections it

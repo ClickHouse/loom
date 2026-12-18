@@ -108,6 +108,29 @@ async def test_a_stored_approval_an_org_admin_of_every_org_sealed_is_refused(
             await approval.validate(fresh=fresh)
 
 
+async def test_a_platform_admins_stored_approval_is_judged_off_the_readers_host(
+    world: Any,
+    key_view: list[str],
+) -> None:
+    """A stored approval holds the registrant's claims, so they are judged off any host,
+    as the crawl worker judges them: a read of the indexed copy on the org's own host
+    passes the approval a platform admin's token of `*` sealed on the deployment's host,
+    though that host counts the role as `org_admin` (`AuthInfo.wielded_roles`), of no
+    org on a token of `*`."""
+    from server.auth import org_host
+
+    state, _http = world
+    _auth, registrant, encoded, _raw = await _approval(state, org="*", roles=["platform_admin"])
+    approval = registration.load(encoded, _SCOPE, registrant=registrant)
+    bound = org_host.bind(_SCOPE.org)
+    try:
+        for fresh in (True, False):
+            await approval.validate(fresh=fresh)
+        assert org_host.current() == _SCOPE.org
+    finally:
+        org_host.unbind(bound)
+
+
 @pytest.mark.parametrize("field", ["org", "namespace", "source_id"])
 async def test_an_approval_copied_from_another_scope_fails_its_scope_check(
     world: Any,
