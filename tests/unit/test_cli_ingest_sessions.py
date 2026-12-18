@@ -17,7 +17,7 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.request
+import urllib.error
 import zipfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -45,6 +45,7 @@ from server.cli._ingest_sessions import (
     recording_off_line,
     undo_line,
 )
+from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts import opencode
 from server.cli._transcripts.model import SessionInfo, format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
@@ -111,7 +112,7 @@ def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 @pytest.fixture
 def srv(monkeypatch: pytest.MonkeyPatch, home: Path, sleeps: list[float]) -> Server:
     server = Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     return server
 
 
@@ -194,7 +195,7 @@ def test_file_mode_still_writes_without_apply(home: Path, tmp_path: Path, srv: S
 def test_file_dry_run_prints_no_apply_hint(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     src = tmp_path / "chat.json"
     src.write_text(json.dumps([{"role": "user", "content": "hi"}]))
     args = _args("--file", str(src), "--namespace", "n", "--dry-run")
@@ -284,7 +285,7 @@ def test_a_store_path_in_a_copying_or_session_skipped_line_has_bidi_controls_esc
 def test_client_flag_with_file_is_refused(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     src = tmp_path / "chat.json"
     src.write_text("[]")
     assert _run("--file", str(src), "--client", "gemini", "--namespace", "n") == 2
@@ -361,7 +362,7 @@ def test_who_reads_failure_is_reported(
     write_claude_session(home, "c1", TURNS)
     assert _run("--discover", *LISTED) == 0
     assert _out(capsys)[0] == "target: namespace n: who reads n could not be read"
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     assert _run("--discover", "--namespace", "n") == 0
     assert _out(capsys)[0] == "target: namespace n: who reads n is not checked without a token"
 
@@ -513,7 +514,7 @@ def _interrupt(monkeypatch: pytest.MonkeyPatch, srv: Server, op: str, nth: int) 
             raise KeyboardInterrupt
         return answer(req, timeout)
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
 
 
 UNDO_LINE = re.compile(
@@ -1278,7 +1279,7 @@ def test_inherited_history_before_fork_is_skipped(home: Path, srv: Server) -> No
 def test_dry_run_without_token_checks_local_records_only(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     at = times(4)
     write_claude_session(home, "s1", FOUR, start=at[0])
     write_session_record(home, "s1", spans=[(ms(at[2]), None)])
@@ -1296,7 +1297,7 @@ def test_agent_lists_sessions_but_cannot_import_them(
 ) -> None:
     """An agent gets no token: its dry run checks the local records only, as a run
     without one does, and its --apply is refused before anything is read or sent."""
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     monkeypatch.setenv("LOOM_CLIENT_ID", "ci-review")
     monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "workload-token")
     write_claude_session(home, "s1", TURNS)
@@ -1702,7 +1703,7 @@ def test_a_refusal_mid_session_holds_back_the_rest_of_it(
         return answered(req, *a, **k)
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(urllib.request, "urlopen", setting_off_after_one)
+        mp.setattr(_client, "open_request", setting_off_after_one)
         assert _run("--discover", *EXTRACT) == 4
     assert len(srv.rows) == 200
     assert (
@@ -1767,7 +1768,7 @@ def test_a_stopped_run_names_the_extraction_it_queued(
         r"background, tagged import-batch:imp_[0-9a-f]{16}",
         queued,
     )
-    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setattr(_client, "open_request", srv.urlopen)
     srv.conflict = True
     assert _run("--discover", *EXTRACT) == 6
     assert any(line.startswith("queued 1 extraction call(s)") for line in _out(capsys))
@@ -2073,7 +2074,7 @@ def test_the_dry_run_states_the_extraction_count(
         "would queue 3 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
         f"calls the server's model{ASSUMES})"
     )
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     assert _run("--discover", "--extract", "--namespace", "n") == 0
     assert _out(capsys)[-1].endswith(
         "; turns already stored not checked without a token and --namespace"
@@ -2118,7 +2119,7 @@ def test_a_wildcard_agent_is_refused(
 ) -> None:
     """Fails when the import writes as '*' or '-', which read every agent's turns: it
     could not tell its own turns from the plugin's."""
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     write_claude_session(home, "s1", _said(4))
     assert _run("--discover", "--agent", agent, *APPLY) == 2
     assert capsys.readouterr().err.strip() == (
@@ -2275,7 +2276,7 @@ def _status_run(
     out, err = _Term(log, "out", False), _Term(log, "err", tty)
     clock = itertools.count(0.0, 1.0)  # each reading one second after the last
     with monkeypatch.context() as m:
-        m.setattr(urllib.request, "urlopen", server.urlopen)
+        m.setattr(_client, "open_request", server.urlopen)
         m.setattr(time, "monotonic", lambda: next(clock))
         m.setattr(sys, "stdout", out)
         m.setattr(sys, "stderr", err)
@@ -2476,7 +2477,7 @@ def test_an_import_stopped_by_an_error_prints_the_undo_line(
             raise http_error(req.full_url, 500)
         return answer(req, timeout)
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
     assert _run("--discover", *APPLY) == 6
     assert UNDO_LINE.match(_out(capsys)[-1])
 
@@ -2495,7 +2496,7 @@ def _stored_then(srv: Server, monkeypatch: pytest.MonkeyPatch, stop: str) -> Non
             raise TimeoutError("timed out") if stop == "timeout" else http_error(req.full_url, 504)
         return stored
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
 
 
 @pytest.mark.parametrize(("stop", "rc"), [("timeout", 1), ("gateway", 6), ("ignored", 4)])
@@ -2745,7 +2746,7 @@ def test_undo_timeout_says_run_again(
             raise TimeoutError("timed out")
         return answer(req, timeout)
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
     assert _undo("--apply") == 1
     assert capsys.readouterr().err.strip() == (
         "ERROR: undo failed: no answer from http://x within 120 s (TimeoutError); run the "
@@ -2768,7 +2769,7 @@ def test_undo_takes_only_a_batch_and_a_namespace(
     argv: tuple[str, ...],
     message: str,
 ) -> None:
-    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(_client, "open_request", _no_network)
     assert _run(*argv) == 2
     assert capsys.readouterr().err.strip() == f"ERROR: {message}"
 
@@ -2854,8 +2855,13 @@ def test_nothing_in_a_tool_directory_changes(home: Path, srv: Server) -> None:
     assert _state(home) == before
 
 
-def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    """Send one call through `post_op` or `post_turn`: (its exit code, the answer)."""
+# What `post_turn` answers after its exit code and the answer, for a request it built.
+_BUILT: dict[str, tuple[bool, ...]] = {"post_op": (), "post_turn": (True,)}
+
+
+def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[Any, ...]:
+    """Send one call through `post_op` or `post_turn`: (its exit code, the answer), and
+    for `post_turn` whether a request was built."""
     if sender == "post_op":
         reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
         return reply.rc, reply.body
@@ -2868,8 +2874,8 @@ def test_a_call_that_fails_names_the_server_without_a_credential(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the line of a call that got no answer, or of a server that lacks an
-    op, holds the `user:password@`, the query or the fragment of the server's address."""
-    base = "https://robot:s3cret@loom.example/base?key=word#frag"
+    op, holds the query or the fragment of the server's address."""
+    base = "https://loom.example/base?key=word#frag"
     headers = {"Content-Type": "application/json"}
 
     def urlopen(req: Any, timeout: float = 0) -> Any:
@@ -2879,10 +2885,10 @@ def test_a_call_that_fails_names_the_server_without_a_credential(
         reply.status = 200  # type: ignore[attr-defined]
         return reply
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(_client, "open_request", urlopen)
     reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
     assert reply.error == "no answer from https://loom.example/base within 1 s (TimeoutError)"
-    assert _session_send("post_turn", base, headers) == (1, {})
+    assert _session_send("post_turn", base, headers) == (1, {}, True)
     assert _ingest_http.checked_ops(base, headers, "run.list", "listing runs") == (4, {})
     assert capsys.readouterr().err.splitlines() == [
         "ERROR: thread t turn 0: no answer from https://loom.example/base "
@@ -2905,13 +2911,56 @@ def test_a_call_no_request_is_built_for_names_its_reason_by_class_alone(
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
-    base = "https://robot:s3cret@loom.example"
+    base = "http://loom.example/a b"
     headers = {"Content-Type": "application/json"}
     reason = "no request can be sent to this address (InvalidURL)"
     reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
     assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, reason, 7)
-    assert _session_send("post_turn", base, headers) == (7, {})
+    assert _session_send("post_turn", base, headers) == (7, {}, False)
     assert capsys.readouterr().err == f"ERROR: thread t turn 0: {reason}\n"
+
+
+def test_a_call_to_an_address_with_a_credential_is_refused_before_a_request_is_built(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a call to an address that holds a `user:password@` reaches the
+    opener, or ends other than with the refusal, which holds no part of the credential."""
+
+    def opened(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the call reached the opener")
+
+    monkeypatch.setattr(_client, "open_request", opened)
+    base = "https://robot:s3cret@loom.example/base"
+    headers = {"Content-Type": "application/json"}
+    refusal = "https://loom.example/base: give the server's address alone, without user:password@"
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, refusal, 7)
+    assert _session_send("post_turn", base, headers) == (7, {}, False)
+    assert capsys.readouterr().err == f"ERROR: thread t turn 0: {refusal}\n"
+
+
+def test_an_import_stopped_by_a_network_error_prints_the_undo_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import whose post was built and then met a network error ends
+    without the undo line: a connection can break after the server stored the turn."""
+
+    def broken(req: Any, timeout: float = 0) -> Any:
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(_client, "open_request", broken)
+    target = _ingest_sessions.ImportTarget(
+        "https://loom.example", {}, "acme", "docs", "bot", "imp_0123456789abcdef"
+    )
+    tally = _ingest_sessions.Tally()
+    turn = ExportTurn("user", "hello", "m1", None)
+    _ingest_sessions.import_turns(
+        target, thread_id="t", turns=[turn], source="", use_import=True, tally=tally
+    )
+    assert (tally.rc, tally.maybe_stored, tally.written) == (7, True, 0)
+    assert _ingest_sessions.finish_import(target, tally, "done", use_import=True) == 7
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1 and out[0].startswith("undo: loom ingest-transcript --undo imp_")
 
 
 @pytest.mark.parametrize("sender", ["post_op", "post_turn"])
@@ -2926,9 +2975,9 @@ def test_a_sessions_401_is_refreshed_once_and_the_headers_keep_the_new_token(
     asked = refreshes(monkeypatch)
     seen = bearer_server(monkeypatch, {"T2"}, b'{"stored": 1}')
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1}, *_BUILT[sender])
     assert headers["Authorization"] == "Bearer T2"
-    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1}, *_BUILT[sender])
     assert [bearer for _url, bearer in seen] == ["T1", "T2", "T2"] and len(asked) == 1
 
 
@@ -2945,11 +2994,11 @@ def test_a_second_401_after_the_refresh_is_exit_code_six(
     asked = refreshes(monkeypatch)
     seen = bearer_server(monkeypatch, set())
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    assert _session_send(sender, args.server_url, headers) == (6, {})
+    assert _session_send(sender, args.server_url, headers) == (6, {}, *_BUILT[sender])
     assert [bearer for _url, bearer in seen] == ["T1", "T2"] and len(asked) == 1
     # A token that is no session's is sent once, as it was.
     minted = {"Content-Type": "application/json", "Authorization": "Bearer minted"}
-    assert _session_send(sender, args.server_url, minted) == (6, {})
+    assert _session_send(sender, args.server_url, minted) == (6, {}, *_BUILT[sender])
     assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
     capsys.readouterr()
 
@@ -2973,7 +3022,7 @@ def _noted_run(
     if noted:
         server.ignored_args, server.degraded = NOTED["ignored_args"], NOTED["degraded"]
     knobs(server)
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     if interrupt:
         _interrupt(monkeypatch, server, "conversation.import", interrupt)
     for module in (_ingest_sessions, shell):

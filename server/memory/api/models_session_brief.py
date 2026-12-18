@@ -21,6 +21,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import RepoReference
 from server.memory.api.models_common import _Identity
 from server.memory.domain.session_brief import (
     BRIEF_KEY_PATTERN,
@@ -34,7 +35,7 @@ from server.operations.base import MCP_HIDDEN
 
 MAX_EVENTS = 4000
 # Each prefix is one primary-key range of the list's read.
-KEY_PREFIXES_MAX = 4
+KEY_PREFIXES_MAX = 4  # not a setting: the wire contract
 _KEY_OR_EMPTY = r"^$|" + STORED_KEY_PATTERN
 
 Trigger = Literal["precompact", "session_end", "stop", "manual", "model"]
@@ -55,8 +56,9 @@ class SessionBriefSaveInput(_Identity):
     # Project the work belongs to; with `branch` it forms the automatic key.
     # Empty keeps the stored brief's project.
     project: str = Field(default="", max_length=120)
-    # Repository the work is in, stored on the brief; empty keeps the stored value.
-    repo: str = Field(default="", max_length=300)
+    # Repository the work is in, stored on the brief, a URL read without its user info;
+    # empty keeps the stored value.
+    repo: RepoReference = Field(default="", max_length=300)
     # Branch the work is on; with `project` it forms the automatic key.
     # Empty keeps the stored brief's branch.
     branch: str = Field(default="", max_length=200)
@@ -222,7 +224,7 @@ class SessionBriefListInput(_Identity):
     state: Literal["any", "open", "closed"] = "any"
     # Only briefs saved from this repository: the newest save's, or with `branch` the repository
     # of that branch's revision.
-    repo: str = Field(default="", max_length=300)
+    repo: RepoReference = Field(default="", max_length=300)
     # Only briefs with a revision saved from this branch (and `repo`, when given) since the brief
     # was created; a revision that stores no branch never matches, though `branches` adds the
     # head's, and `HEAD` matches but is never in `branches`.

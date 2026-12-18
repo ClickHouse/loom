@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -36,7 +37,7 @@ from server.memory.api.models_facts import (
 from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
 from server.memory.domain.entity_identity import not_current_across_names
-from server.memory.domain.graph_quality import entity_spellings
+from server.memory.domain.graph_quality import entity_spellings, fits_entity
 from server.memory.store import entity_type_rows, fact_relations
 from server.memory.store.fact_graph import (
     _HUB_DEGREE_SQL,
@@ -591,7 +592,9 @@ async def _remembered_walk(input: FactsTraverseInput) -> FactsTraverseOutput:
         else:
             out = await _handle_facts_traverse_uncached(input)
         whole = degradations.keepable()  # a walk a read left smaller is not kept
-    if settling or marks.write_now or not whole:
+    # A seed too long to be an entity is not kept either: no writer stores a node of that
+    # length, and the walk answers the seed as sent.
+    if settling or marks.write_now or not whole or not fits_entity(input.seed_entity):
         return out
     expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
     _walks.put(key, _Walked(expires, started, marks.generation, out.model_copy(deep=True)))
@@ -604,9 +607,9 @@ def reset_traverse_cache() -> None:
 
 
 def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
-    return (
-        input.org,
-        input.namespace,
+    """A digest of the walk's seed and arguments, so the key does not follow the arguments
+    a request sent; the org and the namespace stay as text."""
+    walk = (
         input.seed_entity.strip().lower(),
         int(input.max_hops),
         int(input.top_k_per_hop),
@@ -620,6 +623,8 @@ def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
         _hub_policy_for(input),
         _rank_by_for(input),
     )
+    digest = hashlib.blake2b(repr(walk).encode(), digest_size=16)
+    return (input.org, input.namespace, digest.hexdigest())
 
 
 async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutput:

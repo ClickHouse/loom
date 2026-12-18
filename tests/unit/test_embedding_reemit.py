@@ -428,12 +428,18 @@ def _native_admission(monkeypatch, ch):
         return await heads(keys)
 
     monkeypatch.setattr(pg, "transaction", transaction)
+    # A vector send's content delivery row opens and goes on statements of its own.
+    monkeypatch.setattr(pg, "execute", execute)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(pg_memory, "heads_on_connection", on_connection)
 
 
 class _Head(dict[str, Any]):
-    """A head as `_hydrate` gives it, read by column and by attribute."""
+    """A head as `_hydrate` gives it, read by column and by attribute; a column the row
+    leaves out reads None."""
+
+    def __getattr__(self, column: str) -> Any:
+        return self.get(column)
 
     @property
     def version(self) -> int:

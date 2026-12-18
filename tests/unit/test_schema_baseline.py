@@ -320,7 +320,14 @@ def test_the_journal_files() -> None:
         "257_operator_edges_declared_at.sql",
         "258_memory_suggestions.sql",
         "259_code_pr_decision_reads.sql",
-        "260_memory_recheck.sql",
+        "260_knowledge_source_rules.sql",
+        "261_speaker_suppressions.sql",
+        "262_report_resolution_action.sql",
+        "263_idempotency_row_namespace.sql",
+        "264_code_repo_removed_tokens.sql",
+        "265_idempotency_handler_checks.sql",
+        "266_conversation_states.sql",
+        "267_memory_recheck.sql",
     ]
 
 

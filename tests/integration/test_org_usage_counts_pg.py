@@ -11,8 +11,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import org_quota, pg, usage_counts
+from server.core import org_quota, pg, pg_cursors, usage_counts
 from server.core.errors import QuotaExceededError
+from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -29,8 +30,15 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         monkeypatch.setattr(settings, "cell", "")
         monkeypatch.setattr(settings, "org_default_max_memories", 0)
         monkeypatch.setattr(settings, "org_default_max_documents", 0)
+        monkeypatch.setattr(pg_cursors, "_done", set())
         org_quota.reset()
         try:
+            await pg.execute(
+                "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+                "VALUES ('', $1, '', '', $2)",
+                SYNC_STATE_COPY,
+                pg_cursors.DONE,
+            )
             yield target
         finally:
             org_quota.reset()
@@ -271,7 +279,12 @@ async def test_the_knowledge_head_sites_apply_their_deltas(
     assert await _sum("o", DOCUMENTS) == 1
     assert await pg_documents.committed_revision("o", "ns", "c", "x") is None
     assert org_quota._state()["hints"] == [("o", DOCUMENTS)]
-    # An erasure takes the live source out of the count, not the deleted ones.
+    # The same commit by a write that retires a live source right after (a repository
+    # file under its repository's new id) is admitted at the limit, and counted.
+    with org_quota.retiring(1):
+        await _commit([_doc("c", 1)], {})
+    assert await _sum("o", DOCUMENTS) == 2
+    # An erasure takes the live sources out of the count, not the deleted ones.
     from server.erasure.store import steps_pg
 
     async def _no_clickhouse_documents(*_a: Any, **_k: Any) -> AsyncIterator[Any]:

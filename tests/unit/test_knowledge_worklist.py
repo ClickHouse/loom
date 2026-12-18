@@ -88,7 +88,9 @@ class _Reads:
         if self.count_error is not None:
             raise self.count_error
         kinds = [r["kind"] for r in self.rows]
-        counts = {kind: kinds.count(kind) for kind in ("missing", "incorrect", "outdated")}
+        counts = {
+            kind: kinds.count(kind) for kind in ("missing", "incorrect", "outdated", "remove")
+        }
         return {**counts, "oldest_at": min((r["created_at"] for r in self.rows), default=None)}
 
     async def _list_reports(self, org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
@@ -232,9 +234,14 @@ def _waiting(caller: Caller) -> Any:
     )
 
 
+def _reader_row(k: Any) -> bool:
+    """A kind of memory rows every reader lists."""
+    return k.row and k.listing_role == "viewer"
+
+
 def _only_reports(monkeypatch: pytest.MonkeyPatch) -> None:
     """The kinds of memory rows, none waiting, and the report kind with its lister."""
-    kinds = tuple(k for k in KINDS if k.row or k.kind == "report")
+    kinds = tuple(k for k in KINDS if _reader_row(k) or k.kind == "report")
     monkeypatch.setattr(worklist_app, "KINDS", kinds)
     monkeypatch.setattr(worklist_app, "LISTERS", {"report": knowledge_worklist.open_reports})
     RecordingCH(strict=False).install(monkeypatch)
@@ -407,7 +414,7 @@ def test_stale_section_listed_for_viewers(monkeypatch: pytest.MonkeyPatch) -> No
     """Fails when a viewer of the namespace is not listed its stale sections, or one
     caller's read is not shared with another's."""
     _Marks(monkeypatch, [_open("doc://plain.md", "", (), 0)])
-    kinds = tuple(k for k in KINDS if k.row or k.kind == "stale_section")
+    kinds = tuple(k for k in KINDS if _reader_row(k) or k.kind == "stale_section")
     monkeypatch.setattr(worklist_app, "KINDS", kinds)
     monkeypatch.setattr(
         worklist_app, "LISTERS", {"stale_section": knowledge_worklist.stale_sections}
@@ -609,7 +616,7 @@ def test_suites_keep_the_reads_order_and_the_total_counts_those_past_the_limit(
 
 def _only_suite_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
     """The kinds of memory rows, none waiting, and the suite draft kind with its lister."""
-    kinds = tuple(k for k in KINDS if k.row or k.kind == "suite_draft")
+    kinds = tuple(k for k in KINDS if _reader_row(k) or k.kind == "suite_draft")
     monkeypatch.setattr(worklist_app, "KINDS", kinds)
     monkeypatch.setattr(
         worklist_app, "LISTERS", {"suite_draft": knowledge_worklist.suite_drafts_waiting}

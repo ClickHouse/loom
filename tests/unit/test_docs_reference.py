@@ -129,6 +129,84 @@ def _address_lines() -> dict[str, str]:
     return lines
 
 
+def _ops_the_gate_reads_the_replay_cache_for(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The ops a call with an idempotency key is looked up in the replay cache for, asked
+    of the gate both transports call, with the cache read replaced by a recorder."""
+    import asyncio
+
+    from pydantic import BaseModel
+
+    import server.core.idempotency as idempotency
+    from server.operations import registry
+    from server.transport import gates
+
+    class _Input(BaseModel):
+        text: str = ""
+
+    reads: list[str] = []
+
+    async def _check(key: str, body_hash: str) -> idempotency.CacheResult:
+        reads.append(key)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(idempotency, "check", _check)
+    target = gates.Target(org="acme", namespace="n", named_namespace="n", register_namespace="n")
+
+    async def _every_op() -> set[str]:
+        read: set[str] = set()
+        for op in registry.ALL_OPERATIONS:
+            before = len(reads)
+            await gates.idempotency_check(op, None, target, "k", _Input(), transport="http")
+            if len(reads) > before:
+                read.add(op.name)
+        return read
+
+    return asyncio.run(_every_op())
+
+
+def test_the_kind_says_which_ops_answer_a_repeated_key_from_a_stored_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`idempotent` on an op that keeps no replay reads as "a repeated key gets the stored
+    answer" for a call the server runs again; the mark follows the declarations, and every
+    page that explains a repeated key names it."""
+    from server.operations import registry
+
+    replaying = _ops_the_gate_reads_the_replay_cache_for(monkeypatch)
+    index = gen.render_operations()
+    lines = _address_lines()
+    kinds: dict[str, str] = {}
+    for op in registry.ALL_OPERATIONS:
+        row = next(r for r in index.splitlines() if r.startswith(f"| [`{op.name}`]("))
+        kinds[op.name] = row.split(" | ")[-3]
+        # The kind ends at the next separator: the line goes on with the audit and listing.
+        on_line = re.search(r" · role `[a-z_]+` · (.+?)(?: · |$)", lines[op.name])
+        assert on_line and on_line.group(1) == kinds[op.name], lines[op.name]
+
+    said_to_replay = {name for name, kind in kinds.items() if kind == "idempotent"}
+    assert said_to_replay == replaying, sorted(said_to_replay ^ replaying)
+
+    no_replay = {name for name, kind in kinds.items() if kind == gen.NO_REPLAY_KIND}
+    declared = {op.name for op in registry.ALL_OPERATIONS if op.idempotent and not op.replays}
+    read_only = {op.name for op in registry.ALL_OPERATIONS if op.read_only}
+    assert no_replay, "the registry has idempotent ops that keep no replay"
+    assert no_replay == declared - read_only, sorted(no_replay ^ (declared - read_only))
+    # A read-only op stores no answer whatever it declares, and the legend says so of `read`.
+    assert all(kinds[name] == "read" for name in declared & read_only)
+
+    columns = next(line for line in index.splitlines() if line.startswith("Columns: "))
+    assert "](http-api.md#idempotency)" in columns
+    page = (gen.REFERENCE / "operations.md").read_text(encoding="utf-8")
+    legend = page.split("## Reading the table\n", 1)[1].split("\n## ", 1)[0]
+    for kind in sorted(set(kinds.values())):
+        assert f"`{kind}`" in columns, kind
+        assert f"\n  - `{kind}`: " in legend, f"docs/reference/operations.md: no bullet for {kind}"
+
+    for name in ("http-api.md", "python-sdk.md", "typescript-sdk.md"):
+        text = (gen.REFERENCE / name).read_text(encoding="utf-8")
+        assert f"`{gen.NO_REPLAY_KIND}`" in text, f"docs/reference/{name}"
+
+
 def _mcp_serves_somewhere(op) -> bool:
     """Whether `tools/call` answers the op on some connection: any op MCP does not hide,
     a hidden one where the upload switch serves it, and a hidden read of the assistant

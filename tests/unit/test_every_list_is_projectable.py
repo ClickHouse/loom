@@ -44,7 +44,7 @@ UNPROJECTED: dict[str, str] = {
     ),
     "KnowledgeGapsListInput": "a short admin list of at most 200 gaps; the tile reads it whole",
     "KnowledgeLegalHoldListInput": (
-        "an admin list of at most 200 holds a page, which the Legal holds page and"
+        "an admin list of at most 200 holds a page, which the Holds and erasures page and"
         " `loom holds list` read whole"
     ),
     "KnowledgeReportsListInput": "a queue of at most 200 short rows that carry no text",
@@ -59,6 +59,9 @@ UNPROJECTED: dict[str, str] = {
     "ConflictsAllowlistListInput": "a short admin list",
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "ErasureListInput": "an admin history list read whole",
+    "ErasureSuppressionsListInput": (
+        "an admin list of short count entries, one per erased person, read whole"
+    ),
     "FactsListInput": "graph rows read whole by the explorer",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
     "KnowledgeDedupListInput": "an admin list read whole",

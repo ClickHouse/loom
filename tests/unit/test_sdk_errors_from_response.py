@@ -147,6 +147,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
+    "RULE_UNCHECKABLE": ValidationError,
     "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
@@ -193,6 +194,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "GRANT_BUSY": BackendUnavailable,
     "NO_SIGNING_KEY": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GATEWAY_REQUIRED": BackendUnavailable,  # a 503 with no SDK class, never retried
+    "PROVIDER_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "OVERRIDE_NOT_STORED": LoomError,  # a 409 refusal by ClickHouse: no precondition, not retried
     "ENTRY_LEASE_NOT_HELD": PreconditionFailed,  # the uploading pass no longer holds its entry
     "SOURCE_REPLACED": PreconditionFailed,  # a 409 with no SDK class: mapped by status
@@ -250,6 +252,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ADMISSION_CONTENDED": BackendUnavailable,
     "PROJECTION_BEHIND": BackendUnavailable,
     "PUBLICATION_PENDING": BackendUnavailable,
+    # A security mirror's barrier: a 503 with no SDK class, retryable.
+    "MIRROR_BEHIND": BackendUnavailable,
     # decision.record's edges to its depends_on keys were not written: a 5xx
     "DEPENDS_ON_NOT_LINKED": BackendUnavailable,
     # A retry took over the request's key: a 503 with no SDK class, mapped by status.
@@ -364,6 +368,7 @@ def test_a_request_that_could_not_be_sent_is_not_retryable_on_any_op(
         "http://[::1",
         "http://",
         "https:///v1",
+        "http://u:p@loom.test",
     ],
 )
 def test_a_base_url_that_cannot_be_sent_is_refused_when_the_transport_is_built(
@@ -375,9 +380,12 @@ def test_a_base_url_that_cannot_be_sent_is_refused_when_the_transport_is_built(
     assert "u:p" not in str(info.value)
 
 
-def test_a_base_url_with_credentials_is_accepted() -> None:
-    # Unlike the TypeScript SDK, whose fetch cannot send to one: httpx sends them.
-    assert Transport("http://u:p@loom.test").base_url == "http://u:p@loom.test"
+def test_a_redirect_status_is_an_input_error_that_is_not_retryable() -> None:
+    """Fails when the error built for a redirect status is retryable or of another
+    category: the transport raises it for an answer it does not follow."""
+    e = from_response({"detail": "x"}, 302)
+    assert type(e) is LoomError
+    assert (e.status, e.code, e.category, e.retryable) == (302, "INTERNAL_ERROR", "input", False)
 
 
 def test_a_fieldless_model_call_with_no_customer_is_internal() -> None:

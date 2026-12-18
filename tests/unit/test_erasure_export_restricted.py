@@ -14,13 +14,14 @@ import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.ch_params import fits
 from server.core.errors import AuthInsufficientError
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
 from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
 
@@ -111,6 +112,41 @@ async def test_subject_export_drops_unreadable_restricted_rows(exports) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does_not_cover(
+    exports, monkeypatch
+) -> None:
+    """An org admin signed in itself reads the org by its reach, which covers no
+    repository: its user export leaves out a repository's rows unless its claim, a grant
+    or org-wide readability admits it there. A `*` claim reads it."""
+    import server.code.domain.index.repos as repos
+    from tests.unit.code_fixtures import repo_config
+
+    closed = repo_config(org=ORG, namespace="code-closed", repo="acme/closed")
+    monkeypatch.setattr(repos, "config_entries", lambda: [closed])
+    monkeypatch.setattr(
+        repos, "config_entry", lambda o, ns: closed if (o, ns) == (ORG, "code-closed") else None
+    )
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+        rows = [{"namespace": STD, "value": "ok"}, {"namespace": "code-closed", "value": "X"}]
+        kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
+        return kept, len(kept), False
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
+    set_current_auth(_admin("ops", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD]
+    exports[(ORG, "code-closed", "ops@x")] = Role.VIEWER  # a grant admits it
+    set_current_auth(_admin("ops", "code-closed", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+
+
+@pytest.mark.asyncio
 async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> None:
     """erasure.request refuses a user_id erasure to a namespace ADMIN; exporting everything
     held about that user across the org is refused to the same caller."""
@@ -121,6 +157,46 @@ async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> Non
         await h.handle_erasure_export(
             ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
         )
+
+
+@pytest.mark.asyncio
+async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_them(
+    exports, monkeypatch
+) -> None:
+    """An export of `-` reads the org's own audit rows, where the erasures that span
+    namespaces file theirs: it leaves out what an org-wide read hides from the caller, the
+    restricted namespaces the restricted gate does not admit it to and the collections it
+    cannot read; a platform admin reads every collection. Another namespace's export is
+    read as the namespace's own."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import sharing
+
+    read: list[Shown] = []
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown):
+        read.append(shown)
+        return [], 0, False
+
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
+    platform = AuthInfo(
+        subject="root", org=ORG, namespaces=("*",), roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )  # fmt: skip
+    for auth, scope_value, shown in (
+        (_admin("*", role=Role.ORG_ADMIN), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (_admin("*"), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (platform, "-", Shown(hidden=(PRIV,))),
+        (_admin("*", role=Role.ORG_ADMIN), STD, Shown()),
+    ):
+        set_current_auth(auth)
+        await h.handle_erasure_export(
+            ErasureExportInput(
+                org=ORG, scope_type="namespace", scope_value=scope_value, requester="ops@x"
+            )
+        )
+        assert read.pop() == shown, (auth.subject, auth.roles, scope_value)
 
 
 @pytest.mark.asyncio
@@ -355,6 +431,35 @@ def test_an_export_leaves_out_what_it_may_not_show_before_its_limit(shown, first
     )
     assert [r["namespace"] for r in got] == [first]
     assert got[0]["context"] == "Doc"  # the chunk's stored context is exported with it
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_export_leaves_out_more_hidden_namespaces_than_one_parameter_carries(tmp_path) -> None:
+    """1,100 hidden names, longer together than one parameter may be: the clause binds
+    them in parameters that each fit and together hold every name once, and a read, by a
+    client that refuses a longer parameter, holds the readable namespace's row and
+    neither the first hidden name's nor the last's. Fails when the list is bound whole,
+    and when a name in a later parameter is exported."""
+    many = tuple(f"r{i:063d}" for i in range(1100))
+    shown = Shown(hidden=many)
+    sql, params = shown.clause()
+    bound = [part for name, part in params.items() if name.startswith("shown_hidden")]
+    assert not fits(many) and len(bound) == 2 and all(fits(part) for part in bound)
+    assert [name for part in bound for name in part] == list(many)
+
+    values = ", ".join(
+        f"(now64(3), '{ORG}', '{ns}', 'memory.set', 'user u1')" for ns in (many[0], STD, many[-1])
+    )
+    ch = FieldBoundCH(
+        tmp_path,
+        ddl("audit_log"),
+        f"INSERT INTO loom.audit_log (ts, org, namespace, event_type, subject) VALUES {values}",
+    )
+    got = asyncio.run(
+        store_exports.export_audit_by_subject_substring(ORG, "u1", limit=10, shown=shown, ch=ch)
+    )
+    assert [r["namespace"] for r in got] == [STD]
+    assert ch.statements == 1
 
 
 _TURNS = (

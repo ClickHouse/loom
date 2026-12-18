@@ -1333,6 +1333,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
+        # (whether an org-wide read shows one name: its callers, an org admin's erasure and
+        # a namespace-list saga's status, mark the answer an unread grant decides)
+        ("server/auth/context.py", "org_wide_read_shows", never),
         # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
         # unless the caller named the tracker's item or the namespace, which marks.
         ("server/tracker/app/binding.py", "_gated", cond),
@@ -1358,6 +1361,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
+        # The admin check of an audit document check: an unverified verdict marks.
+        ("server/insights/app/audit.py", "_require_admin", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
@@ -1431,6 +1436,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/run.py", "_retract_run", never),
         ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
         ("server/knowledge/app/protection.py", "_require_remover", never),
+        ("server/knowledge/app/decision_confirm.py", "_readable", never),
+        # (OVERLOADED, retried: the trunk's maintainer check of the draft targets)
+        ("server/code/app/draft_targets.py", "handle_code_draft_targets", never),
         # (the report queue's role, which decides whose reports are listed)
         ("server/knowledge/app/reports.py", "_administers", never),
         # A repository's documents-off notice is answered either way; this picks whether
@@ -1461,6 +1469,40 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
+        # The restricted namespaces a platform admin's diagnostic leaves out of a listing
+        # the caller did not scope; an unread restricted set answers a 503.
+        ("server/insights/app/admin_routes.py", "hidden_namespaces", never),
+        ("server/insights/app/admin_routes.py", "hidden_in", never),
+        # A decision that quotes or names the person a speaker preview reads is counted
+        # either way; this picks whether it is listed, in a namespace the caller
+        # administers.
+        ("server/erasure/app/speaker_preview.py", "_admin_check", never),
+        ("server/erasure/app/speaker_preview.py", "may", never),
+        # A document's `decisions:` links are stored and served either way, an unresolved
+        # one with its warning; this picks whether a reference in another namespace
+        # resolves and which namespaces a hint names.
+        ("server/knowledge/app/decision_mark_reads.py", "reads_namespace", never),
+        # A deleted document is listed either way; this picks whether who deleted it is
+        # shown, which only a writer of the namespace sees.
+        ("server/knowledge/app/deleted_documents.py", "list_deleted", never),
+        # A moved document is refused either way; this picks whether the answer names the
+        # namespace it went to, which only a reader of that namespace sees.
+        ("server/knowledge/app/restore.py", "_moved_to", never),
+        # A source is listed either way; this picks whether its pending changes and
+        # exclusion rules are shown, which only an admin of the namespace sees.
+        ("server/knowledge/app/source_controls.py", "is_admin", never),
+        # A document is listed and restored either way; this picks which of the decisions
+        # mined from it, in namespaces Loom finds on its own, are counted.
+        ("server/memory/app/decision_lineage.py", "_readable", never),
+        # Decisions are served either way; this picks the review actions offered and
+        # whether a review's reason and note are shown. An unread grant answers no and is
+        # named in `degraded` (`decision_trust: roles_unread`).
+        ("server/memory/app/decision_trust.py", "_roles", never),
+        ("server/memory/app/decision_trust.py", "reach", never),
+        ("server/memory/app/review_queue.py", "_grants", never),
+        # A review's write and admin grants, which mark only where an unread one alone
+        # refused the action (`_note_unread_grant`).
+        ("server/memory/app/decision_review.py", "_review_reads", never),
     }
 
 

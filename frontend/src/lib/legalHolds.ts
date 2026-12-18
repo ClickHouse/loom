@@ -32,7 +32,7 @@ export function forgetPlacements(): void {
 
 /**
  * Whether a namespace admin can place a hold here, and `ask`, which reads it: the
- * session's first `listLegalHolds` answer for the namespace (the Legal holds page's, the
+ * session's first `listLegalHolds` answer for the namespace (Holds and erasures', the
  * Library's read of its held rows' holds, or one read the first time an admin opens a
  * document or source menu). Read again by the next `ask` while "rolling_out". Null until
  * known, for anyone else, and when the read fails, so a menu never offers what it cannot
@@ -169,17 +169,32 @@ export function causeBy(cause: string, kind = ""): string {
 
 const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
 
-/** The warning of what a hold keeps that its source's retention would delete: "3 of these
- *  documents are past their source's retention. The hold keeps them until it is released;
- *  then they are deleted."; '' when the count is 0 or unread. */
+/** The warning of what a hold keeps that its source's retention or an exclusion rule
+ *  would delete: "3 of these documents are past their source's retention and 1 matches an
+ *  exclusion rule. The hold keeps them until it is released; then they are deleted."; a
+ *  clause at 0 left out; '' when both are 0 or unread. `loom holds` says the same
+ *  (`cli_holds.conflicts_lines`). */
 export function conflictsLine(hold: Pick<LegalHold, "conflicts" | "documents">): string {
-  const n = hold.conflicts?.past_retention ?? 0;
-  if (n <= 0) return "";
-  if (n === 1 && hold.documents === 1)
-    return "This document is past its source's retention. The hold keeps it until it is released; then it is deleted.";
-  if (n === 1)
-    return "1 of these documents is past its source's retention. The hold keeps it until it is released; then it is deleted.";
-  return `${n.toLocaleString()} of these documents are past their source's retention. The hold keeps them until it is released; then they are deleted.`;
+  const past = Math.max(hold.conflicts?.past_retention ?? 0, 0);
+  const ruled = Math.max(hold.conflicts?.rule_matched ?? 0, 0);
+  const clauses = (
+    [
+      [past, "is past its source's retention", "are past their source's retention"],
+      [ruled, "matches an exclusion rule", "match an exclusion rule"],
+    ] as const
+  )
+    .filter(([n]) => n > 0)
+    .map(([n, one, many]) => ({ n, words: n === 1 ? one : many }));
+  if (clauses.length === 0) return "";
+  if (hold.documents === 1)
+    return `This document ${clauses.map((c) => c.words).join(" and ")}. The hold keeps it until it is released; then it is deleted.`;
+  const [first, ...rest] = clauses;
+  const lead = `${first.n.toLocaleString()} of these documents ${first.words}${rest
+    .map((c) => ` and ${c.n.toLocaleString()} ${c.words}`)
+    .join("")}`;
+  return past + ruled === 1
+    ? `${lead}. The hold keeps it until it is released; then it is deleted.`
+    : `${lead}. The hold keeps them until it is released; then they are deleted.`;
 }
 
 /** Deletions waiting on legal holds: their total and `retention passed 2, deleted at the

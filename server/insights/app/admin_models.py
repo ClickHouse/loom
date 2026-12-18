@@ -7,6 +7,10 @@ from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
+
+from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED, names_no_namespace
+from server.operations.base import GRANT_ROLES
 
 # ============================================================
 # Typed input models — one per endpoint
@@ -50,7 +54,7 @@ class ConsumersInput(BaseModel):
     """Per-consumer aggregates. One row per consumer per
     window: calls, errors, error rate, p50/p95, spend, outcome feedback."""
 
-    windows_seconds: list[int] = Field(default_factory=lambda: [86_400, 7 * 86_400])
+    windows_seconds: list[int] = Field(default_factory=lambda: [86_400, 7 * 86_400], fail_fast=True)
     limit: int = Field(200, ge=1, le=1000)
     org: str | None = None
 
@@ -164,9 +168,15 @@ class TokenMintInput(BaseModel):
     # Required: the handler answers a missing one, naming the retired `subject`.
     name: str | None = Field(None, max_length=64)
     org: str
-    namespaces: list[str] = Field(default_factory=list)
-    roles: list[str] = Field(default_factory=lambda: ["writer"])
-    ns_roles: dict[str, str] | None = None
+    # At most `MINT_NAMESPACES_MAX` names, in each and in the two together.
+    namespaces: list[str] = Field(
+        default_factory=list, max_length=MINT_NAMESPACES_MAX, fail_fast=True
+    )
+    # One entry for each grant role at most: the highest one is the role asked for.
+    roles: list[str] = Field(
+        default_factory=lambda: ["writer"], max_length=len(GRANT_ROLES), fail_fast=True
+    )
+    ns_roles: dict[str, str] | None = Field(None, max_length=MINT_NAMESPACES_MAX, fail_fast=True)
     consumer: str = Field("", max_length=64)
     # None: 90 days; 0: never expires.
     ttl_seconds: int | None = Field(None, ge=0, le=3650 * 86400)
@@ -177,28 +187,37 @@ class TokenMintInput(BaseModel):
 
     @model_validator(mode="after")
     def _namespaces_or_ns_roles(self) -> TokenMintInput:
+        if any(map(names_no_namespace, (*self.namespaces, *(self.ns_roles or ())))):
+            raise ValueError(NO_NAMESPACE_NAMED)
         if self.ns_roles:
-            from server.auth.authz import GRANT_ROLES
-
             bad = {ns: r for ns, r in self.ns_roles.items() if r not in GRANT_ROLES}
             if bad:
                 raise ValueError(f"ns_roles values must be viewer | writer | admin: {bad}")
             # the scoped map names the namespaces; `namespaces` may add read-only extras
             merged = list(dict.fromkeys([*self.namespaces, *self.ns_roles.keys()]))
+            if len(merged) > MINT_NAMESPACES_MAX:
+                raise PydanticCustomError(
+                    "too_long",
+                    "namespaces and ns_roles should name at most {max_length} namespaces "
+                    "together, not {actual_length}",
+                    {"max_length": MINT_NAMESPACES_MAX, "actual_length": len(merged)},
+                )
             object.__setattr__(self, "namespaces", merged)
         if not self.namespaces:
             raise ValueError("namespaces (or ns_roles) must name at least one namespace")
         return self
 
-    def requested_role_for(self, ns: str) -> str:
-        """The role this mint asks for on `ns`: its `ns_roles` entry (viewer for
-        a namespace the map leaves out), else the highest of the flat `roles`."""
+    def requested_roles(self) -> dict[str, str | None]:
+        """The role this mint asks for on each namespace it names, each namespace once
+        in the order named: its `ns_roles` entry (viewer for a namespace the map leaves
+        out), else the highest of the flat `roles`, which are read once."""
         if self.ns_roles:
-            return self.ns_roles.get(ns, "viewer")
+            return {ns: self.ns_roles.get(ns, "viewer") for ns in self.namespaces}
         from server.auth.authz import grant_rank
 
         known = [r for r in self.roles if grant_rank(r)]
-        return max(known, key=grant_rank) if known else "viewer"
+        flat = max(known, key=grant_rank) if known else "viewer"
+        return dict.fromkeys(self.namespaces, flat)
 
 
 class NamespaceAdoptInput(BaseModel):

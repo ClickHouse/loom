@@ -32,12 +32,16 @@ Without LOOM_CH_HOST there is no store to purge from, and the run warns.
 A source registry row written for a source worker is deleted when its test
 ends (`worker_source_org`): after a ClickHouse restore `loom reconcile` removes
 one whose account Postgres does not hold and refuses one no account can vouch
-for, and the restore drills run before the purge.
+for, and the restore drills run before the purge. Under the Postgres authority the
+session also fails when system.query_log holds a server statement on a ClickHouse
+table moved to Postgres after its copy (`_moved_tables`).
 
 Every async test and fixture runs on one event loop (pyproject.toml). A test that
 leaves this process's Postgres pool or ClickHouse client on another loop (one
 `asyncio.run` opened) fails at its teardown, and that state is forgotten: a later
-`pg.close_pool()` on the shared loop would refuse while it is held.
+`pg.close_pool()` on the shared loop would refuse while it is held. The pool a test
+leaves on the shared loop is closed at its teardown, for the same reason the other way
+round: a later test's close on a loop of its own (`_in_process.run`) would refuse.
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ import collections
 import os
 import time
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import httpx
@@ -55,6 +59,7 @@ import pytest
 import pytest_asyncio
 
 from tests import _loop_state
+from tests.integration import _moved_tables
 from tests.integration._redact import redact
 from tests.integration._resources import (
     NO_CH_TARGET,
@@ -348,15 +353,22 @@ def _ch_connected_on() -> Iterator[_loop_state.Connected]:
 
 
 @pytest.fixture(autouse=True)
-def _store_state_on_the_shared_loop(
+async def _store_state_on_the_shared_loop(
     _shared_loop: asyncio.AbstractEventLoop, _ch_connected_on: _loop_state.Connected
-) -> Iterator[None]:
+) -> AsyncIterator[None]:
     """Fail a test that leaves this process's Postgres pool or ClickHouse client on an
     event loop of its own (`asyncio.run`, a private loop), and forget that state, so the
-    tests after it do not fail on it instead (`tests/_loop_state.py`). No autouse fixture
-    takes `monkeypatch`, so what a test patched is put back before it reads."""
+    tests after it do not fail on it instead (`tests/_loop_state.py`). Then close the pool
+    the test left on the shared loop: while it is open, a close on any other loop refuses,
+    `_in_process.run`'s among them. The close runs after the forgetting, since state on
+    another loop makes it refuse too. No autouse fixture takes `monkeypatch`, so what a
+    test patched is put back before it reads."""
+    from server.core import pg
+
     yield
-    if forgotten := _loop_state.forget_state_off(_shared_loop, _ch_connected_on):
+    forgotten = _loop_state.forget_state_off(_shared_loop, _ch_connected_on)
+    await pg.close_pool()
+    if forgotten:
         pytest.fail(forgotten, pytrace=False)
 
 
@@ -457,3 +469,27 @@ def _purge_minted_orgs() -> Iterator[None]:
     finally:
         client.close()
     assert not left, f"rows of test orgs survived the purge: {left}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _moved_tables_left_alone() -> Iterator[None]:
+    """Under the Postgres authority, no server statement of the run named a ClickHouse table
+    the release moved to Postgres once its copy was done (`_moved_tables`)."""
+    yield
+    from server.settings import settings
+
+    dsn = os.environ.get("LOOM_PG_DSN")
+    if settings.storage_authority != "postgres" or not dsn or not ch_target_configured():
+        return
+    done = asyncio.run(_moved_tables.copies_done(dsn))
+    if not done:
+        return
+    client = ch_client_from_env()
+    try:
+        database = os.environ.get("LOOM_CH_DATABASE", "loom")
+        found = _moved_tables.statements_after_copy(client, database, done)
+    finally:
+        client.close()
+    assert not found, "server statements on ClickHouse tables moved to Postgres:\n" + "\n".join(
+        found
+    )

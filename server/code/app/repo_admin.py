@@ -57,7 +57,7 @@ from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import org_quota, write_deadline
+from server.core import leases, org_quota, pg, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -66,11 +66,13 @@ from server.core.errors import (
     GrantBusyError,
     LegalHoldError,
     LoomServerError,
+    OverloadedError,
     RepoQuotaError,
     RequestDeadlineError,
     ValidationError,
     caller_text,
 )
+from server.core.listed_names import quoted_name
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -189,6 +191,7 @@ def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
     )
 
 
+@pg_registry.landing()
 async def _register(
     *,
     org: str,
@@ -498,6 +501,13 @@ async def _require_repo_room(org: str) -> None:
         raise RepoQuotaError(org_quota.limit(org, org_quota.CODE_REPOS))
 
 
+def _skipped_branches(out: CodeRepoAddOutput) -> bool:
+    # A replay is refused before any write, so the answer is the only record of the
+    # branches this add did not add, and why.
+    return bool(out.skipped)
+
+
+@pg_registry.landing_keeps(_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -609,6 +619,7 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
+@pg_registry.landing()
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
@@ -643,6 +654,12 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     return out
 
 
+def _retired_not_erased(out: CodeRepoRemoveAllOutput) -> bool:
+    # No retry lists such a branch again, so the answer is the only record of it.
+    return any(r.retired for r in out.refused)
+
+
+@pg_registry.landing_keeps(_retired_not_erased)
 async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
     """A maintainer retires the branches of a repository their confirmation named, in one
     call. The transport's ADMIN gate on `namespace` (any branch) is who may call, and
@@ -929,6 +946,7 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
+@pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -1119,12 +1137,26 @@ async def _require_widening(input: Any, subject: str, ch: Any) -> None:
         return  # auth off: no principal to hold a grant
     if not await maintainers.holds_own_admin(ch, input.org, input.namespace, subject):
         raise AuthInsufficientError(
-            f"{input.namespace} is restricted and you hold no admin grant of your own there "
+            f"{quoted_name(input.namespace)} is restricted and you hold no admin grant of "
+            "your own there "
             "(a copy that does not come from one of the repository's operator entries does "
             "not count); ask one of its admins"
         )
 
 
+async def _write_directory_access(
+    ch: Any, cfg: Any, row: dict[str, Any], changes: dict[str, Any]
+) -> None:
+    """Write `changes` onto the repository's directory row `row` (under Postgres, onto
+    the head row as it stands under its lock)."""
+    if pg.enabled():
+        await pg_registry.change(cfg.org, cfg.namespace, lambda held: held and {**held, **changes})
+        return
+    with authz.identity_write(cfg.org):
+        await ch.insert("loom.namespaces", [{**row, **changes}])
+
+
+@pg_registry.landing()
 async def handle_code_repo_set_access(input: Any) -> Any:
     """The repository's maintainer (the transport's ADMIN gate
     on the namespace) sets its classification and join policy. The decision
@@ -1208,17 +1240,13 @@ async def handle_code_repo_set_access(input: Any) -> Any:
             )
             directory_updated = True
         elif row is not None:
-            new_row = dict(row)
-            new_row.update(
-                {
-                    "classification": cls,
-                    "join_policy": pol,
-                    "visibility": "private",
-                    "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
-                }
-            )
-            with authz.identity_write(cfg.org):
-                await ch.insert("loom.namespaces", [new_row])
+            changes = {
+                "classification": cls,
+                "join_policy": pol,
+                "visibility": "private",
+                "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
+            }
+            await _write_directory_access(ch, cfg, row, changes)
             directory_updated = True
         await reg.upsert_access(
             cfg,
@@ -1396,12 +1424,16 @@ async def handle_code_repo_set_documents(
 async def handle_code_repo_set_pr_decisions(
     input: CodeRepoSetPrDecisionsInput,
 ) -> CodeRepoSetPrDecisionsOutput:
-    """The maintainer turns the repository's decision offers on or off: the `pr_decisions`
-    state row of its trunk code namespace. Offers off makes `decision.pr_block` answer no
-    block. The same switch sent again writes nothing."""
+    """The maintainer turns the repository's decision offers or read-back on or off: the
+    `pr_decisions` state row of its trunk code namespace. Offers off makes
+    `decision.pr_block` answer no block; read-back on queues each PR merged from now on for
+    the read-back worker. The same switches sent again write nothing. A save reads the row
+    and writes it whole, so saves of one trunk take turns under a claim: two that overlap
+    would otherwise keep only the later's switch. OverloadedError when another save holds
+    the claim past the wait."""
     require_code_intel()
     _require_same_org(input.org)
-    if input.offers is None:
+    if input.offers is None and input.read_back is None:
         raise ValidationError(
             "Name a switch to set: an omitted switch keeps its stored value",
             code="NOTHING_TO_SET",
@@ -1416,20 +1448,40 @@ async def handle_code_repo_set_pr_decisions(
             f"{input.namespace} is a branch index of {cfg.repo}: a repository's PR decisions "
             f"are set on its trunk code namespace, {trunk}"
         )
-    with own_write_reads():  # a switch set a moment ago on another replica is the previous one
-        prev = await pr_decisions_state.read_state(input.org, trunk)
-    wanted = pd.switched(prev, input.offers, None, now=naive_utc_now())
-    if pd.same_switches(prev, wanted):
-        wanted = prev  # nothing written: the stored times stay
-    else:
-        await pr_decisions_state.write_state(input.org, trunk, wanted)
-    shown = pr_decisions_state.view(cfg, trunk, wanted, undecided=None)
+    # The claim keeps the key until an insert the server has not answered can no longer
+    # land, so the next save never reads a row that insert is about to change.
+    async with leases.holding(
+        f"pr_decisions:{input.org}:{trunk}", ttl_s=60, wait_s=5.0, settle_writes=True
+    ) as held:
+        if not held:
+            raise OverloadedError(
+                f"another save of {cfg.repo}'s PR decisions is running; retry shortly"
+            )
+        with own_write_reads():  # the save before this one, on any replica
+            prev = await pr_decisions_state.read_state(input.org, trunk)
+        wanted = pd.switched(prev, input.offers, input.read_back, now=naive_utc_now())
+        if pd.same_switches(prev, wanted):
+            wanted = prev  # nothing written: the stored times stay
+        else:
+            await pr_decisions_state.write_state(input.org, trunk, wanted)
+    shown = await pr_decisions_state.view(
+        cfg,
+        trunk,
+        wanted,
+        has_head=await pr_decisions_state.head_indexed(input.org, trunk),
+        undecided=None,
+    )
     return CodeRepoSetPrDecisionsOutput(
         org=input.org,
         namespace=trunk,
         offers=wanted.offers,
         previous_offers=prev.offers,
+        read_back=wanted.read_back,
+        previous_read_back=prev.read_back,
+        read_back_since=shown.read_back_since,
         effects=shown.effects,
+        inactive_because=shown.inactive_because if wanted.read_back else [],
+        inactive_lines=shown.inactive_lines if wanted.read_back else [],
         set_at=shown.set_at,
     )
 

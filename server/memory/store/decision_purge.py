@@ -29,7 +29,9 @@ from server.memory.domain.vector_index import MEMORY_INDEX
 # and how the purge removes it (tests/unit/test_decision_purge_coverage.py).
 DECISION_PURGE_TABLES: Final = {
     "pg:loom.memory_current": "heads, in delete_pg_memory_keys",
-    "pg:loom.memory_revisions": "history and their deliveries (ON DELETE CASCADE)",
+    # pinned to pg_followers.delete_deliveries_sql in tests/unit/test_pg_authority.py
+    "pg:loom.memory_revisions": "the revisions an older build left, in delete_pg_memory_keys",
+    "pg:loom.memory_deliveries": "the deliveries of the ids' revisions, in delete_pg_memory_keys",
     # by pg_followers.UNMARKED_CTE, checked in tests/integration/test_decision_purge.py
     "pg:loom.memory_unconfirmed": "the deleted revisions' markers, in delete_pg_memory_keys",
     "pg:loom.memory_usage_counters": "usage counters of the ids",
@@ -493,3 +495,24 @@ async def residue(
                     if (key := owner.get(str(r["id"]))) is not None:
                         left[key] += int(r["n"])
     return {key: n for key, n in left.items() if n}
+
+
+# The tables a speaker erasure's census counts a purged decision's rows in, by key.
+RESIDUE_TABLES: Final = ("loom.memory", "loom.memory_versions", "loom.decision_reviews")
+
+
+async def rows_left(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Rows of these extractor keys still in each table of `RESIDUE_TABLES`, every
+    version (no FINAL), one count() each, read with sequential consistency; a table with
+    none is absent."""
+    client = ch or _default_client()
+    params = _scope(org, namespace, keys)
+    out: dict[str, int] = {}
+    with sequential_reads():
+        for table in RESIDUE_TABLES:
+            r = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {_MINE}", params)
+            if n := int((r or {}).get("n") or 0):
+                out[table] = n
+    return out

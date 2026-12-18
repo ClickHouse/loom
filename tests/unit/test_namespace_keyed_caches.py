@@ -48,7 +48,7 @@ class _CH:
 Read = Callable[[str, _CH], Awaitable[Any]]
 SITES: dict[str, tuple[TtlCache[Any, Any], Read]] = {
     "proposal policy": (
-        proposals._POLICY_CACHE,
+        proposals._POLICY_CACHE._cache,
         lambda ns, ch: proposals.policy_for("o", ns, ch=ch),
     ),
     "key reuse share": (

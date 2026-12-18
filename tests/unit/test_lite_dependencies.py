@@ -100,6 +100,7 @@ def _runs(job: dict[str, Any]) -> list[str]:
 
 def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships() -> None:
     import ast
+    import re
     from fnmatch import fnmatch
 
     import yaml
@@ -130,6 +131,14 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     assert jobs["integration"]["needs"] == "engine"
     assert jobs["smoke"]["if"] == "${{ needs.engine.outputs.published == 'true' }}"
     assert "engine" in jobs["smoke"]["needs"]
+    cells = next(s["run"] for s in jobs["engine"]["steps"] if s.get("id") == "cells")
+    assert '"windows-latest"' in cells
+    selector = cells.split("lite='", 1)[1].split("'", 1)[0]
+    for path in ("server/cli/_lite_child.py", "server/core/file_lock.py"):
+        assert re.search(selector, path), path
+    assert jobs["smoke"]["defaults"]["run"]["shell"] == "bash"
+    (smoke,) = [s for s in jobs["smoke"]["steps"] if "lite_smoke.py" in s.get("run", "")]
+    assert smoke["working-directory"] == "${{ runner.temp }}"
     triggers = workflow[True]  # YAML reads the key `on` as True
     pr = triggers["pull_request"]["paths"]
     # Everything the server wheel ships (hatch_build.py), and the SDK the smoke drives.
@@ -160,6 +169,21 @@ def test_the_release_holds_only_lite_and_the_sdk_that_runs_it_for_the_engine() -
 
     waiting = {name for name, job in jobs.items() if {"lite", "pypi-lite"} & set(needs(job))}
     assert waiting == {"pypi-lite", "pypi"}
+
+
+@pytest.mark.parametrize("minor", [12, 13])
+def test_lite_has_a_locked_re2_wheel_for_macos_14_on_apple_silicon(minor: int) -> None:
+    from packaging.tags import cpython_tags, mac_platforms
+    from packaging.utils import parse_wheel_filename
+
+    lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
+    (re2,) = [pkg for pkg in lock["package"] if pkg["name"] == "google-re2"]
+    platforms = list(mac_platforms((14, 0), "arm64"))
+    supported = set(cpython_tags((3, minor), abis=[f"cp3{minor}"], platforms=platforms))
+    assert any(
+        supported.intersection(parse_wheel_filename(Path(wheel["url"]).name)[3])
+        for wheel in re2["wheels"]
+    ), re2["version"]
 
 
 def test_lite_runs_the_images_extras_and_lemma_where_it_has_wheels() -> None:

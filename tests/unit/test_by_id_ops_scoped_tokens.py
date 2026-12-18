@@ -3,8 +3,8 @@ authorizes it on the row's own namespace, as do the ops whose named
 namespace only their handler can authorize (`extraction_policy.get`, and
 `memory.verify` by key) and the listings that read every namespace the caller
 reads (`audit.list`, `erasure.list`), whose handlers scope the statement, and
-`code.why` and `code.catch_up`, whose `repo` names a repository whose code
-namespace their handler authorizes.
+`code.why`, `code.catch_up`, `code.draft_doc` and `code.draft_targets`, whose
+`repo` names a repository whose code namespace their handler authorizes.
 
 `memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`
 and `blacklist.remove` carry no `namespace` field: the id names the row, and
@@ -49,6 +49,8 @@ _ROW_SCOPED = [
     "audit.list",
     "blacklist.remove",
     "code.catch_up",
+    "code.draft_doc",
+    "code.draft_targets",
     "code.why",
     "decision.review",
     "erasure.list",
@@ -89,6 +91,11 @@ _LISTS_ACROSS_NAMESPACES = {"audit.list", "erasure.list"}
 # fill: the handler authorizes the repository's code namespace, which the transport cannot
 # know, so the op skips its namespace check.
 _REPO_DECIDES = {"code.catch_up", "code.why"}
+# Row-scoped ops that draft a repository's documents: `repo` names the repository, whose
+# trunk the handler authorizes at viewer, and `code.draft_doc` writes into the trunk or
+# the `namespace` it names, which only its handler resolves and authorizes at writer. A
+# scoped token shows the transport no namespace for the trunk.
+_REPO_DRAFTS = {"code.draft_doc", "code.draft_targets"}
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]
@@ -183,6 +190,8 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
         elif name in _REPO_DECIDES:
             assert {"repo", "namespace"} <= op.input_model.model_fields.keys(), name
             assert op.skip_namespace_authz and op.read_only, name
+        elif name in _REPO_DRAFTS:
+            assert "repo" in op.input_model.model_fields and op.skip_namespace_authz, name
         else:
             assert "namespace" not in op.input_model.model_fields, name
         assert not op.deployment_scoped, name
@@ -197,33 +206,36 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # where a turn starts only in a namespace the caller's token writes
     # (`_writer_gate`), and only as a service account calling as itself
     # (`_worker_subject`).
-    # `reads_rules` is the org admin's check, else `row_in_scope` at admin on the
-    # namespace the scope names.
     # An instructions sync names its namespaces in a list; `_sync_namespaces` keeps only
     # those `row_reach` admits at writer; an instructions plan reads only the namespaces
     # `resolve_namespaces` admits at viewer.
     # `_list_scope` builds `erasure.list`'s scope from the namespaces the gate lets the
     # caller read.
     # `requested_repository` answers the repository a request names by `repo` or code
-    # `namespace` only when `row_in_scope` admits its code namespace at viewer.
+    # `namespace` only when `row_in_scope` admits its code namespace at viewer, as
+    # `readable_repository` does for the `repo` a draft names.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
         "namespace_for_id",
         "_worker_subject",
-        "reads_rules",
         "_sync_namespaces",
         "resolve_namespaces",
         "_list_scope",
         "requested_repository",
+        "readable_repository",
     )
-    # memory.apply_everywhere authorizes where it resolves the head it revises, and
-    # decision.review where it finds the decision its id names.
+    # memory.apply_everywhere authorizes where it resolves the head it revises,
+    # decision.review where it finds the decision its id names, and erasure.list and
+    # erasure.status in the function their handler runs inside `repositories_read_once`.
+    from server.erasure.app import handlers as erasure_handlers
     from server.memory.app import apply_everywhere, decision_review
 
     gated_in = {
         "memory.apply_everywhere": apply_everywhere._resolve,
         "decision.review": decision_review._reviewed_row,
+        "erasure.list": erasure_handlers._erasure_list,
+        "erasure.status": erasure_handlers._erasure_status,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))

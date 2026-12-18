@@ -2,11 +2,11 @@
 
 The Python SDK (`clickhouse-loom`, source in `sdk/python/loom/`) is an async client over the
 [HTTP API](./http-api.md). It binds an identity once and calls any operation by its dotted
-name. It sends an `Idempotency-Key` on every request (the server deduplicates it for
-idempotent ops), paces on the rate-limit headers, retries transient failures and stamps a
-`consumer` tag. Errors are typed and carry the server's `code`, the HTTP `status` and the
-`request_id`. The op table is generated from the server's registry, so every served op has a
-name and a typed shape.
+name. It sends an `Idempotency-Key` with every op call, except a call of a read-only op
+(the server ignores the key where it keeps no replay of the op), paces on the rate-limit
+headers, retries transient failures and stamps a `consumer` tag. Errors are typed and carry
+the server's `code`, the HTTP `status` and the `request_id`. The op table is generated from
+the server's registry, so every served op has a name and a typed shape.
 
 ## Install
 
@@ -34,21 +34,41 @@ hour, or the bot's shorter maximum, that it renews itself), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
-stored session is used only for the server it signed in to. `loom.login(org=…)`
-signs in at that org's [cell](../architecture/cells.md), as the router's lookup names
-it, waiting out its 429s for at most `wait_s` seconds; the session is then the cell
+stored session is used only for the server it signed in to. `loom.whoami()` asks
+who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
+else the server `loom login` signed in to, else localhost, as `loom call` picks
+it; with `profile` named, who that session is. A session is asked at its own server,
+however the address writes it. The answer names a session in `profile`, and any other
+credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
+no `profile`. A refused session names the `loom login` to run. A refused key or bot
+says to replace or unset it, since a call sends it before any sign-in; a refused
+`~/.loom/token` says to replace or delete it, or names the `loom login` that a call
+then sends instead. While the default profile holds a session for another server, no
+message of the SDK or of its `loom` commands names a `loom login` of that profile, which
+would end the session: it names the `loom whoami --profile` that asks that session and
+the `loom login` that signs in beside it under another profile. `loom.login()` refuses
+that profile's placeholder `<name>`.
+`loom.login(org=…)` signs in at that org's [cell](../architecture/cells.md), as the router's lookup names it,
+waiting out its 429s for at most `wait_s` seconds; the session is then the cell
 host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.
 Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
 [use Loom without the dashboard](../guides/without-the-dashboard.md). An `api_key` or a `LOOM_API_KEY` that is empty or only whitespace counts as not given, and the next source is read. The key never appears in a
-`repr` or a log line: a credential header (`Authorization`,
-`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…`
-followed by the last four characters of the last word of its value, and by none
-when that word is eight characters or fewer; `Authorization` and
-`Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or
-`Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no
-character, and a value of one word is all secret. A server address in the
+`repr` or a log line: a credential header is one whose name ends in
+`Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case
+(`X-Api-Key`, `Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key`
+excepted; a header whose name is not an HTTP token (ASCII letters, digits and
+``!#$%&'*+-.^_`|~``), such as a name that holds a space, a colon or a character
+outside ASCII, is a credential header too; a name is read as given, its ends not
+trimmed. A credential header is logged as `…` followed by the last four characters of the last
+word of its value, and by none when that word is eight characters or fewer; a
+name that ends in `Authorization` keeps its scheme word when it is `Bearer`,
+`Basic` or `Token` in any letter case (`Bearer …1234`), and a `Basic`
+credential shows no character under any credential header; a header whose name is not text, and a
+credential header's value that is not text, are logged as `…` alone; any other
+header is logged as given, so a credential under another name belongs at a
+level above debug. A server address in the
 `repr` of a client or of its transport,
 an error message, the lines `loom.login()` prints and the `server` of
 `loom.whoami()` is written without any `user:password@`, query or fragment.
@@ -230,14 +250,19 @@ process.
   It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
-  call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
-  (the server honours it only for registry-idempotent ops), and returns the response dict. This is the path for an op or a field the group
-  clients do not cover. An op name is two or more parts joined by a dot, each an ASCII
+  call; a read whose `agent` defaults to every agent's rows, such as
+  `memory.search`, gets `"*"` unless `agent_id=` names one), sends the
+  `idempotency_key=` you pass, else a fresh `Idempotency-Key` unless the op is read-only
+  (the server ignores a key where it keeps no replay of the op), and returns the response
+  dict. This is the path for an op or a field the group clients do not cover. An op name
+  is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises
   `ValueError` and nothing is sent; the message repeats the value only when it is 1 to 64
   characters of printable ASCII. A route of the server that is no op goes through
   `bot.transport.request(method, path)`, where `path` is the whole path, such as
-  `/v1/example/route`, and the body goes as given in `json=`.
+  `/v1/example/route`, and the body goes as given in `json=`. A path that does not start
+  with one `/` raises `ValueError` and nothing is sent, from the transport's `request`,
+  `stream`, `post` and `post_with_meta` alike.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
   `data`, `status`, `request_id` (finds the call in the server's ledger),
   `schema_version`, `server_timing_ms`, `rate_limit`, `attempts`, `hint`
@@ -298,7 +323,8 @@ process.
 ### Typed shapes
 
 `loom.ops` is generated from the server's registry: `OPS` (per op: idempotency,
-role, maturity, latency budget, audit, read-only, client timeout), `OpName` (a
+role, maturity, latency budget, audit, read-only, client timeout, whether
+its `agent` reads every agent's rows by default), `OpName` (a
 `Literal` of every op) and a `TypedDict` per input, body and output model
 (`MemorySearchInput`, `MemorySearchBody`, `MemorySearchOutput`, …) with
 `Required[...]` on the fields the server requires. A `…Body` type is the input
@@ -577,13 +603,26 @@ whose body has neither, or one the SDK raised itself:
 - a call that may have run (a response that was cut off, a write that broke off, or one
   that did not arrive in time) is `dependency` and retryable only on an idempotent op;
 - a request that could not be sent (code `NETWORK`) is not retryable on any op: `input`
-  for one httpx will not send (an invalid header), `dependency` for a proxy refusal;
+  for one httpx will not send, `dependency` for a proxy refusal;
 - a 2xx whose body is not a JSON object (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
   field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
-  built, with an `input` `LoomError`, not retryable;
+  built, with an `input` `LoomError`, not retryable. So is one that holds an `@`, or
+  `%40` in its host part, where it would read as an `@`, with the message
+  `Transport: base_url must be an http(s) URL without user:password@`, followed by
+  `; an @ in its path is written %40` when what stands before the `@` cannot be told
+  from a path, and for a `%40` in the host part: the client sends nothing to an address
+  that holds a `user:password@`. Such a `base_url` given with a `profile` that holds a
+  session is refused the same way. The client sends no credential to a proxy in front of
+  the server, so such a proxy has to let the Loom token through; a forward proxy is named
+  by the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
+  client reads;
+- an answer with a redirect status (301, 302, 303, 307 or 308) is an `input`
+  `LoomError`, not retryable, whose `.status` is that status, whatever its `Location`
+  header holds. The client follows no redirect: give `base_url` the address the server
+  redirects to;
 - an `api_key` (the argument, `LOOM_API_KEY`, or the first line of `~/.loom/token`) that
   holds a character outside printable ASCII once it is stripped, such as a line break
   inside the argument or a tab inside that first line, is refused the same way when the
@@ -599,6 +638,24 @@ whose body has neither, or one the SDK raised itself:
   `String.prototype.trim`, whose set differs: U+001C to U+001F and U+0085 at an end are
   removed here and kept there, and U+FEFF is kept here and removed there, so a key or a
   token with one of them at an end is sent by one client and refused by the other;
+- a header of a call or of a stream (`idempotency_key=`; the `namespace` of
+  `assistant.stream` and `assistant.ask`, sent as `X-Loom-Namespace`; the transport's
+  `extra_headers=` and `headers=`; what a `before_post` hook returns) whose name is not
+  an HTTP token, or whose value is not printable ASCII text with no space at either end,
+  is refused before anything is sent; a tab is refused anywhere in a value. So is a
+  header of `extra_headers=`, of `headers=` or of a `before_post` hook whose name the
+  HTTP library keeps for itself, in any letter case: `Connection`, `Content-Length`,
+  `Expect`, `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or
+  `Upgrade`. The refusal is a `LoomError`, not retryable, whose `.category` is `input`:
+  that is the field to read, and its `.code` is the base class's. It names the argument
+  to fix, or the `before_post` hook, and holds no header name a caller wrote and no
+  header value. A name or a value given as `bytes` is read by the same rule. The
+  `thread_id` of `conversations.create` and the `msg_id` of `conversations.append` are
+  any text UTF-8 can encode and are sent in the body as given. The id is also the call's
+  idempotency key when a header can carry it; any other id is sent under the key
+  `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat of the call
+  sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a lone
+  surrogate), is refused the same way, naming `thread_id` or `msg_id`;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;
@@ -679,7 +736,10 @@ operator's fix ends; connection errors retried; a call that may have run (timed
 out, cut off or broken off) retried only for idempotent ops that are not
 read-only (`retry_timeouts="idempotent"`), since the server deduplicates their
 `Idempotency-Key` (a timed-out `memory.ask` is not run twice); a `Retry-After`
-on a retried status honoured up to 60 s. A 429 is paced, not retried.
+on a retried status honoured up to 60 s. A 429 is paced, not retried. An op of
+kind `idempotent, no replay` in the
+[operations reference](./operations.md#reading-the-table) is resent by the same
+rules and runs again, since the server stores no answer of it.
 
 ```python
 from loom import Agent, RetryPolicy
@@ -694,9 +754,11 @@ final failure at ERROR, request headers at DEBUG. `LOOM_LOG_LEVEL` (a stdlib
 level name, or `off`) sets the logger's level when your application has not.
 Every request carries `X-Request-Id` (the server echoes it; a `request_id` that is not
 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a generated one before sending,
-with a WARNING; every error
-carries it as `.request_id`), `Idempotency-Key`, `User-Agent` and `X-Loom-SDK`
-(`loom-py/<version>`), `X-Loom-Runtime` and `X-Loom-Retry-Count`.
+with a WARNING that does not repeat the id; every error of a request that was sent
+carries it as `.request_id`), `User-Agent` and `X-Loom-SDK`
+(`loom-py/<version>`), `X-Loom-Runtime` and `X-Loom-Retry-Count`. An op call also
+carries an `Idempotency-Key`: the `idempotency_key=` it was passed, else a fresh one
+unless the op is read-only.
 
 ## The generated op table
 

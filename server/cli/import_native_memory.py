@@ -117,8 +117,7 @@ def wait_s(out: dict[str, Any]) -> float:
 def failure_line(status: int, out: dict[str, Any]) -> str:
     if status == 0:
         return f"no answer from Loom: {str(out.get('detail', ''))[:200]}"
-    detail = out.get("detail")
-    return _client.detail_line(status, "", None if isinstance(detail, str) else detail)
+    return _client.detail_line(status, "", _client.answered_detail(out))
 
 
 class OpCaller:
@@ -1145,7 +1144,7 @@ def _add_native_import_parser(sub: Any) -> None:
         default="",
         help="default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the "
         "project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, "
-        "~/.loom/config.json, the token's first namespace, coding",
+        "~/.loom/config.json, the token's saves_to, its first namespace, coding",
     )
     p.add_argument(
         "--agent",

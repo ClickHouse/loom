@@ -314,7 +314,7 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   const editor = author.getByRole("dialog", { name: "New skill" });
   await editor.getByLabel("SKILL.md").fill(TEXT);
   await expect(
-    editor.getByText(`A signed-in administrator of ${NAMESPACE} other than you publishes this draft.`),
+    editor.getByText(`It is served once an administrator of ${NAMESPACE}, signed in as a person, publishes it.`),
   ).toBeVisible();
   await editor.getByRole("button", { name: "Send for review" }).click();
   await expect(editor).toBeHidden();
@@ -337,6 +337,11 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   const publish = decision(second).getByRole("button", { name: "Publish", exact: true });
   await expect(publish).not.toHaveAttribute("aria-disabled", "true");
   await publish.click();
+  // A publish is not undone, so it asks first.
+  await second
+    .getByRole("dialog", { name: "Publish revision 1 of deploy-notes?" })
+    .getByRole("button", { name: "Publish", exact: true })
+    .click();
   // The page reads again: the revision is the published one and no decision is left on it.
   await expect(decision(second)).toHaveCount(0);
   await expect(second.getByText("Published by second@example.com", { exact: true })).toBeVisible();
@@ -419,6 +424,10 @@ test("a refused publish is in view on a skill taller than the window", async ({ 
   const publish = decision.getByRole("button", { name: "Publish", exact: true });
   await expect(publish).not.toHaveAttribute("aria-disabled", "true");
   await publish.click();
+  await page
+    .getByRole("dialog", { name: /^Publish revision \d+ of deploy-notes\?$/ })
+    .getByRole("button", { name: "Publish", exact: true })
+    .click();
   await expect(decision.getByRole("heading", { name: "Decision" })).toBeFocused();
   await expect(page.getByRole("alert").filter({ hasText: busy })).toBeInViewport();
   // The skill is as it was drawn, so the publish is offered again.

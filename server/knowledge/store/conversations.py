@@ -16,7 +16,7 @@ from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import org_registry
+from server.core import org_registry, pg, pg_mirrors, pg_registry
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -35,6 +35,7 @@ from server.knowledge.domain.conversations import (
     without_title_refused,
 )
 from server.knowledge.domain.session_reach import Reach, reach_sql
+from server.knowledge.store import pg_threads, thread_turns
 from server.settings import settings
 
 
@@ -715,15 +716,16 @@ async def namespace_logging_enabled(
     Turn it on per namespace with `conversation.set_logging` or that switch.
     """
     ch = ch or _default_client()
-    r = await ch.query_one(
-        """
-        SELECT conversation_logging_enabled AS e
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        r = await ch.query_one(
+            """
+            SELECT conversation_logging_enabled AS e
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     if r is None or r.get("e") is None:
         return False
     return bool(r["e"])
@@ -736,17 +738,18 @@ async def session_reach_rows(
     its owner, its Record conversations switch and its retention days, with the org's
     retention days beside them. Primary-key lookups on (org, namespace)."""
     ch = ch or _default_client()
-    return await ch.query_all(
-        """
-        SELECT namespace, owner_email, conversation_logging_enabled, retention_days,
-               (SELECT any(retention_days) FROM loom.org_retention FINAL
-                WHERE org = {org:String}) AS org_retention_days
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-        LIMIT {n:UInt32}
-        """,
-        params={"org": org, "nss": list(namespaces), "n": len(namespaces)},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        return await ch.query_all(
+            """
+            SELECT namespace, owner_email, conversation_logging_enabled, retention_days,
+                   (SELECT any(retention_days) FROM loom.org_retention FINAL
+                    WHERE org = {org:String}) AS org_retention_days
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+            LIMIT {n:UInt32}
+            """,
+            params={"org": org, "nss": list(namespaces), "n": len(namespaces)},
+        )
 
 
 async def insert_thread(
@@ -843,8 +846,11 @@ def embedding_insert_settings(vector: list[float]) -> dict[str, Any]:
 
 
 # A thread metadata row that shows the titler's work: a title, or its mark that it
-# refused one. Binds `refused` to TITLE_REFUSED.
+# refused one (`shows_titler_work` in Python). Binds `refused` to TITLE_REFUSED.
 TITLED_ROW = "(title != '' OR JSONExtractBool(metadata, {refused:String}))"
+# Thread metadata ClickHouse reads as a JSON object (`readable_metadata` in Python). The
+# titler leaves a thread with any other alone: its refusal mark would replace it.
+READABLE_METADATA = "(JSONType(metadata) = 'Object')"
 
 
 async def untitle_emptied_threads(
@@ -859,10 +865,16 @@ async def untitle_emptied_threads(
     holds no live turn of any agent: the titler wrote them from the turns just removed.
     The row stays live, so the titler titles the thread again once turns reach it. A new
     ReplacingMergeTree(updated_at) version per row, not a mutation; an equal `updated_at`
-    keeps the later insert."""
+    keeps the later insert. Under the Postgres authority the thread heads are blanked
+    (`pg_threads.untitle`) and their publications carry it here."""
     if not thread_ids:
         return
     ch = ch or _default_client()
+    if pg.enabled():
+        # The titles are the heads': ClickHouse finds the emptied threads, Postgres blanks.
+        live = await thread_turns.live_threads(org, namespace, thread_ids, ch=ch)
+        await pg_threads.untitle(org, namespace, set(thread_ids) - live)
+        return
     # Sequential: a title another replica wrote, and the turns' waited tombstones.
     with sequential_reads():
         rows = await ch.query_all(
@@ -1542,9 +1554,9 @@ async def titler_candidates(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Recent threads with at least `min_turns` live messages in namespaces that record
-    conversations, untitled, not deleted and not marked `title_refused`, most recent first;
-    none of `exclude_orgs` (orgs whose model calls are switched off, and those
-    `org_registry.work_refused` lists)."""
+    conversations, untitled, not deleted, not marked `title_refused` and with metadata
+    ClickHouse reads (`READABLE_METADATA`), most recent first; none of `exclude_orgs` (orgs
+    whose model calls are switched off, and those `org_registry.work_refused` lists)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "wh": window_hours,
@@ -1553,32 +1565,36 @@ async def titler_candidates(
         "refused": TITLE_REFUSED,
     }
     waiting = org_registry.ch_refused_sql("c.org", sorted(exclude_orgs), params, "off")
-    return await ch.query_all(
-        f"""
-        SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
-               argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
-        FROM loom.conversations AS c
-        INNER JOIN loom.namespaces AS n FINAL
-                ON c.org = n.org AND c.namespace = n.namespace
-        WHERE n.active = true AND n.conversation_logging_enabled = true
-          AND c.tombstoned_at IS NULL
-          AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
-          -- Titled and deleted threads are not candidates: skipped after
-          -- the LIMIT, they filled it every pass and older untitled
-          -- threads were never reached. Nor is a thread marked
-          -- title_refused: its title, or every opening turn, read as high.
-          AND (c.org, c.namespace, c.thread_id) NOT IN (
-              SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
-              WHERE tombstoned_at IS NOT NULL OR title != ''
-                 OR JSONExtractBool(metadata, {{refused:String}})
-          )
-        GROUP BY c.org, c.namespace, c.thread_id
-        HAVING n >= {{mt:UInt32}}
-        ORDER BY max(c.ts) DESC
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
+    with pg_registry.skipping("c.org") as registry:  # an owing org waits for a later pass
+        waiting += await registry.term(params)
+        return await ch.query_all(
+            f"""
+            SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
+                   argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
+            FROM loom.conversations AS c
+            INNER JOIN loom.namespaces AS n FINAL
+                    ON c.org = n.org AND c.namespace = n.namespace
+            WHERE n.active = true AND n.conversation_logging_enabled = true
+              AND c.tombstoned_at IS NULL
+              AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
+              -- Titled and deleted threads are not candidates: skipped after
+              -- the LIMIT, they filled it every pass and older untitled
+              -- threads were never reached. Nor is a thread marked
+              -- title_refused: its title, or every opening turn, read as high.
+              -- Nor one whose metadata the titler leaves alone.
+              AND (c.org, c.namespace, c.thread_id) NOT IN (
+                  SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
+                  WHERE tombstoned_at IS NOT NULL OR title != ''
+                     OR JSONExtractBool(metadata, {{refused:String}})
+                     OR NOT {READABLE_METADATA}
+              )
+            GROUP BY c.org, c.namespace, c.thread_id
+            HAVING n >= {{mt:UInt32}}
+            ORDER BY max(c.ts) DESC
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
 
 
 _THREAD_COLUMNS = (

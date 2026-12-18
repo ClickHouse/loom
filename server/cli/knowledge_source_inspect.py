@@ -32,13 +32,14 @@ SHOWN_ROWS = 50
 DOCUMENTS_ANSWERED = 200
 
 # The objects of an inspect answer printed as a block, in the order they print:
-# `time_precision_counts` counts the source's transcripts and chats by how precisely their
-# turns are placed (a line a precision, none for 0), the last two the decisions mined from
-# its documents.
+# `store_check` is a recording source's Zoom check (to an admin), `time_precision_counts`
+# counts the source's transcripts and chats by how precisely their turns are placed (a line
+# a precision, none for 0), the last two the decisions mined from its documents.
 INSPECT_BLOCKS = (
     "access_rule",
     "sync",
     "effective_retention",
+    "store_check",
     "assignment",
     "worker",
     "time_precision_counts",
@@ -55,6 +56,7 @@ INSPECT_SECTIONS = (
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
+    ("rules", "", ("rule_id", "kind", "note", "removed", "pending_change")),
 )
 CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
 # The transport's keys of an answer, never a line of the source: `_call` words them on
@@ -70,9 +72,9 @@ SYNC = "sync"
 # The fields whose `false` prints no line either: `retention_unreadable` is false for
 # every source whose retention settings Loom reads.
 QUIET_WHEN_FALSE = ("retention_unreadable",)
-# A recording source's own field: every other kind answers it false, so it prints only
-# for a recording source, where `no` says its links are off.
-RECORDING_ONLY = ("recording_links",)
+# A recording source's own fields: every other kind answers them false, so they print only
+# for a recording source, where `no` says its links are off or it does not follow the store.
+RECORDING_ONLY = ("recording_links", "follow_store")
 # The count of `sync` whose 0 is an answer: a withheld source that holds no copy. One
 # that is not withheld answers null.
 COUNTED_AT_ZERO = "copies_withheld"

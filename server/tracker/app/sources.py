@@ -22,6 +22,7 @@ from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
+from server.core import pg_mirrors
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -87,16 +88,18 @@ async def _directory_rows(org: str, names: list[str]) -> dict[str, dict[str, Any
         return {}
     from server.core.ch import get_client
 
-    rows = await get_client().query_all(
-        """
-        SELECT namespace, toString(visibility) AS visibility, toString(join_policy) AS join_policy,
-               requires_approval, toString(classification) AS classification,
-               toString(kind) AS kind, active
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace IN {names:Array(String)}
-        """,
-        params={"org": org, "names": names},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await get_client().query_all(
+            """
+            SELECT namespace, toString(visibility) AS visibility,
+                   toString(join_policy) AS join_policy,
+                   requires_approval, toString(classification) AS classification,
+                   toString(kind) AS kind, active
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {names:Array(String)}
+            """,
+            params={"org": org, "names": names},
+        )
     return {str(r.get("namespace") or ""): dict(r) for r in rows}
 
 
@@ -542,7 +545,9 @@ async def _none() -> dict[str, Any]:
 
 # `tracker-<team>` or `qa-<team>`
 _NS_RE = re.compile(r"^(?:tracker|qa)-[a-z0-9][a-z0-9-]{1,62}$")
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# `Org/repo`, read with `fullmatch`; a part is at most 100 characters, the bound of a
+# GitHub repository name (`server.core.github_values.repository`).
+_REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 
 
 def _require_self_service() -> None:
@@ -556,11 +561,29 @@ def _require_self_service() -> None:
         )
 
 
+def _repos(sent: list[str], where: str) -> list[str]:
+    """The `repos` entries sent at `where`, as they are stored: stripped, the empty ones
+    dropped, sorted, each once. An entry that is not Org/repo is refused by its position
+    in the list as sent: an entry is any text, so the refusal holds no part of it."""
+    kept: set[str] = set()
+    for i, entry in enumerate(sent):
+        repo = entry.strip()
+        if not repo:
+            continue
+        if not _REPO_RE.fullmatch(repo):
+            raise ValidationError(
+                f"{where}.{i} must be Org/repo, each part at most 100 characters",
+                code="BAD_REPO",
+            )
+        kept.add(repo)
+    return sorted(kept)
+
+
 def _namespace_specs(input: Any) -> list[dict[str, Any]]:
     """Validated namespace specs: names, repositories, restricted, join rule."""
     specs: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for spec in input.namespaces:
+    for n, spec in enumerate(input.namespaces):
         ns = str(spec.namespace).strip()
         if not _NS_RE.match(ns):
             raise ValidationError(
@@ -571,14 +594,10 @@ def _namespace_specs(input: Any) -> list[dict[str, Any]]:
         if ns in seen:
             raise ValidationError(f"{ns} is named twice", code="BAD_NAMESPACE")
         seen.add(ns)
-        repos = sorted({str(r).strip() for r in spec.repos if str(r).strip()})
-        bad = [r for r in repos if not _REPO_RE.match(r)]
-        if bad:
-            raise ValidationError(f"repositories must be Org/repo, not {bad[0]!r}", code="BAD_REPO")
         specs.append(
             {
                 "namespace": ns,
-                "repos": repos,
+                "repos": _repos(spec.repos, f"namespaces.{n}.repos"),
                 "restricted": bool(spec.restricted),
                 "join_policy": str(spec.join_policy or ""),
             }
@@ -670,7 +689,9 @@ async def _probe_or_refuse(
     if mapping is not None:
         mapped = _mapped_report_or_refuse(name, database, user, mapping, probe, refuse_contract)
         return probe, mapped
-    report = record_contract.diff(name, database, probe.described)
+    report = record_contract.diff(
+        name, database, probe.described, refused=probe.refused, undescribed=probe.undescribed
+    )
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"{database} does not meet the record contract: {report.summary()} "
@@ -936,6 +957,8 @@ async def handle_tracker_source_inspect(
 
     _require_self_service()
     _require_same_org(input.org)
+    # Before a source name is resolved or a host connected to: a refused entry reaches neither.
+    repos = _repos(input.repos, "repos")
     if str(input.name or "").strip():
         src = await _authority(input.org, str(input.name).strip().lower(), "one")
         host, port, secure, database = src.host, src.port, src.secure, src.database
@@ -966,7 +989,6 @@ async def handle_tracker_source_inspect(
         raise ValidationError(str(e), code="SOURCE_UNREACHABLE") from None
     if not probe.grants.read_only:
         raise ValidationError(probe.grants.refusal(user), code="CREDENTIAL_NOT_READONLY")
-    repos = sorted({str(r).strip() for r in (input.repos or []) if str(r).strip()})
     proposal = automap.propose(probe.tables, database=database, repos=repos)
     return TrackerSourceInspectOutput(
         host=host,
@@ -1098,7 +1120,12 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
         return False
     if not restricted:
         return await authz.row_in_scope(org, namespace, Role.ADMIN, hides_answer=False)
-    return await _administers_restricted(auth, org, namespace)
+    administers = await _administers_restricted(auth, org, namespace)
+    if administers:
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        authz.note_admitted(auth, org, namespace, Role.ADMIN)
+    return administers
 
 
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:

@@ -330,16 +330,21 @@ back.
   restart is needed ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
   Replacing `LOOM_JWT_SECRET` itself re-keys everything. Tokens it signed (kid
   `default`) stop verifying: mint new ones. The keyring keys and stored credentials
-  (repository tokens, tracker-source passwords, document-source credentials, provider
-  keys) sealed under it keep opening only while the old value is set as
-  `LOOM_JWT_SECRET_PREVIOUS`, which never verifies a token. The order: put the new root
+  (repository tokens, tracker-source and query-history passwords, document-source
+  credentials, provider keys) sealed under it keep opening only while the old value is
+  set as `LOOM_JWT_SECRET_PREVIOUS`, which never verifies a token. The order: put the new root
   in `LOOM_JWT_SECRET` and the old one in `LOOM_JWT_SECRET_PREVIOUS` in `.env`; in a
   container with that env run
   `loom secrets reseal --dry-run && loom signing-key record-root && loom deployment publish --yes`
   (the dry run checks the previous root while the old one is still recorded); recreate
   the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once
   `loom secrets reseal --check` exits 0, since a value still sealed under the old root
-  stops opening without it. Each `loom secrets reseal` refuses while a model change is
+  stops opening without it. The reseal and its check do not reach a tracker feed's token
+  or API key, which is kept in the team's own record database: a successful
+  `loom tracker-feed sync` turn seals it again, so let one finish for every feed
+  repository with a sealed credential before removing the previous root
+  ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
+  Each `loom secrets reseal` refuses while a model change is
   pending: let a rebuild finish, and retry or discard a failed one in Admin › Models
   first. The keyring commands and `loom mint-token` refuse to run
   with any other root secret than the one recorded; `/v1/health` (`keyring_root_mismatch`,
@@ -411,8 +416,10 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   pool to a server's 16 and needs a machine with 4 GiB as well.
 - **Newer servers.** Features past the floor are probed where they are used: the
   `Quantized` codec, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation where
-  it is off). Before 26.8 a vector read can leave wrong entries in the query condition
-  cache, so every Loom session on an older server turns the cache off when it connects.
+  it is off). Before 26.12 a read can return too few rows after another statement leaves
+  wrong entries in the query condition cache: a `JOIN`, or a filter above `LIMIT` or
+  `LIMIT BY` on a join side, and before 26.8 a vector read as well. Every Loom connection
+  to an older server turns the cache off when it connects.
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.

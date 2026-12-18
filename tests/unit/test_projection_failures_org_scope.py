@@ -3,11 +3,13 @@
 `ops.projection_failures.*` skip the transport's namespace gate (an admin lists a whole
 org), so the handlers narrow every statement by `resolve_org_scope`: a restricted
 namespace the caller holds no grant and claim for stays out, for org and platform
-admins too (docs/architecture/security.md, restricted namespaces). CH-free.
+admins too (docs/architecture/security.md, restricted namespaces). CH-free, but for the
+case that runs the resolving mutation on the `clickhouse` binary.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -110,6 +112,69 @@ async def test_resolve_changes_only_the_scope(org_admin_with_hidden: RecordingCH
 
 
 @pytest.mark.asyncio
+async def test_resolve_under_a_scope_of_two_parameters_changes_only_the_readable_rows(
+    monkeypatch: pytest.MonkeyPatch, org_admin_with_hidden: RecordingCH, tmp_path: Path
+) -> None:
+    """Fails when the mutation holds a row against one parameter of the scope only: the
+    failure of a namespace the first or the last parameter names would be resolved."""
+    import server.auth.context as ctx
+    from server.insights.api.models_ops import ProjectionFailureResolveInput
+    from server.insights.app.ops import handle_projection_failures_resolve
+    from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    # More names than one parameter carries: the scope binds them in two.
+    names = [f"{i:04d}".ljust(64, "r") for i in range(1100)]
+
+    async def hidden(org: str) -> list[str]:
+        return names
+
+    sent: list[dict[str, Any]] = []
+
+    class _WaitsCH(KeptCH):
+        """KeptCH that waits for a mutation: its local process ends with the statement."""
+
+        async def execute(
+            self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+        ) -> None:
+            sent.append(dict(params or {}))
+            await super().execute(f"{sql} SETTINGS mutations_sync = 2", params)
+
+    failures = {
+        "team": "7d1b0c52-0000-4000-8000-000000000001",
+        names[0]: "7d1b0c52-0000-4000-8000-000000000002",
+        names[-1]: "7d1b0c52-0000-4000-8000-000000000003",
+    }
+    ch = _WaitsCH(
+        tmp_path,
+        ddl("memory_projection_failures"),
+        "INSERT INTO loom.memory_projection_failures (failure_id, org, namespace, projection)"
+        " VALUES "
+        + ", ".join(f"('{fid}', 'dev', '{ns}', 'memory_chunks')" for ns, fid in failures.items()),
+    )
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", hidden)
+    monkeypatch.setattr("server.memory.app.projection_failures.get_client", lambda: ch)
+
+    await handle_projection_failures_resolve(
+        ProjectionFailureResolveInput(org="dev", failure_ids=list(failures.values()))
+    )
+    (params,) = sent
+    assert params["ns_hidden"] + params["ns_hidden_1"] == names
+    rows = await ch.query_all(
+        "SELECT namespace, status, resolved_at FROM loom.memory_projection_failures"
+    )
+    assert {r["namespace"]: r["status"] for r in rows} == {
+        "team": "resolved",
+        names[0]: "active",
+        names[-1]: "active",
+    }
+    resolved_at = {r["namespace"]: r["resolved_at"] for r in rows}
+    assert resolved_at["team"] is not None, "the resolved row says when it was resolved"
+    assert resolved_at[names[0]] is None and resolved_at[names[-1]] is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["list", "retry", "resolve"])
 async def test_an_unreadable_classification_reads_and_changes_nothing(
     monkeypatch: pytest.MonkeyPatch, org_admin_with_hidden: RecordingCH, op: str
@@ -150,7 +215,7 @@ async def test_the_corpus_scope_is_the_one_the_builder_makes(
     from server.auth import sharing
     from server.auth.context import resolve_org_scope
     from tests.analyzer.cases._common import NS, ORG
-    from tests.analyzer.cases.planes import ADMIN_SCOPE, ADMIN_SCOPE_PARAMS
+    from tests.analyzer.cases.planes import ADMIN_ORG_SCOPE
 
     admin = AuthInfo(
         subject="ops", org=ORG, namespaces=("*",), roles=(Role.ORG_ADMIN,), is_service_account=False
@@ -166,7 +231,7 @@ async def test_the_corpus_scope_is_the_one_the_builder_makes(
     monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", hidden)
     monkeypatch.setattr(sharing, "readable", readable)
     scope = await resolve_org_scope(ORG)
-    assert (scope.where, scope.params) == (ADMIN_SCOPE, ADMIN_SCOPE_PARAMS)
+    assert scope == ADMIN_ORG_SCOPE
 
 
 @pytest.mark.asyncio

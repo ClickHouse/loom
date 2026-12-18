@@ -25,6 +25,7 @@ from server.knowledge.app.search import ChunkHit
 from server.operations.base import Role
 from server.settings import settings
 from server.transport import mcp_call, mcp_tools
+from server.transport.mcp_runs import caller_session
 from tests.unit.test_mcp_lean_results import PAYLOAD as SEARCH_PAYLOAD
 
 ORG = "dev"
@@ -217,14 +218,16 @@ def test_knowledge_reads_an_addressed_public_namespace_in_the_first_pass(
 def test_the_loom_search_text_names_the_skipped_namespaces() -> None:
     payload = copy.deepcopy(SEARCH_PAYLOAD)
     payload["namespaces_skipped"] = ["work", "home"]
-    answer = mcp_tools.search_answer(payload, {"query": "q"}, "local", "session-1")
+    answer = mcp_tools.search_answer(
+        payload, {"query": "q"}, "local", caller_session(None, "session-1")
+    )
     text = answer["content"][0]["text"]
     assert "Not read, over the fan-out cap: work, home." in text.splitlines()
 
     payload["namespaces_skipped"] = [f"ns-{i}" for i in range(8)]
-    text = mcp_tools.search_answer(payload, {"query": "q"}, "local", "session-1")["content"][0][
-        "text"
-    ]
+    text = mcp_tools.search_answer(
+        payload, {"query": "q"}, "local", caller_session(None, "session-1")
+    )["content"][0]["text"]
     assert "ns-0, ns-1, ns-2, ns-3, ns-4 and 3 more (namespaces_skipped)." in text
 
 

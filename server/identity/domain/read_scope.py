@@ -105,6 +105,13 @@ def replayed_read_scope(stored: Any) -> ReadFilters:
     return scope
 
 
+def pinned_user(auth: Any) -> str:
+    """The end user a token is pinned to (`read_user_id`), stripped; "" for a token with
+    no pin or a blank one, and with no auth. The read scope gate and the keys that hold a
+    caller's pin read it here, so they agree on who the end user is."""
+    return (getattr(auth, "read_user_id", "") or "").strip() if auth is not None else ""
+
+
 def resolve_read_filters(
     *,
     requested: str | None,
@@ -127,7 +134,7 @@ def resolve_read_filters(
     uid = _clean(user_id)
     sid = _clean(session_id)
 
-    pinned = (getattr(auth, "read_user_id", "") or "").strip() if auth is not None else ""
+    pinned = pinned_user(auth)
     if pinned:
         if uid is not None and uid != pinned:
             raise AuthInsufficientError(
@@ -182,6 +189,18 @@ def session_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -
 def scope_and(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> str:
     """`scope_where` as one `AND …` clause to append to a WHERE ('' when unbounded)."""
     return "".join(f" AND {p}" for p in scope_where(scope, params, alias))
+
+
+def pg_scope_and(scope: ReadFilters, args: list[Any]) -> str:
+    """`scope_and` for a Postgres statement; its values go on the end of `args`."""
+    if not scope.narrowed:
+        return ""
+    args.append(scope.user_id)
+    sql = f" AND user_id = ${len(args)}"
+    if scope.scope == "own_session":
+        args.append(scope.session_id)
+        sql += f" AND session_id = ${len(args)}"
+    return sql
 
 
 def row_in_read_scope(scope: ReadFilters, user_id: Any, session_id: Any) -> bool:
@@ -294,6 +313,9 @@ SCOPED_OPS = frozenset(
         # Each retired entry is kept only when its user and session lie inside the scope.
         "memory.auto_retirements",
         "memory.bulk_get",
+        # A reached key is shown and walked on only when a row in the scope holds it, and
+        # every row read about the shown keys carries the scope; the rest are a count.
+        "memory.chain",
         # Every statement carries the scope, the counts too.
         "memory.changes",
         "memory.digests",
@@ -355,6 +377,12 @@ _CODE_LESSONS = "the code index; its memory lessons are left out for a narrowed 
 # A code answer that lists the runs linked to a PR lists none for a narrowed token: a run's
 # goal and decisions are not filtered by user.
 _CODE_RUNS = "the code index; linked runs and their decisions are left out for a narrowed token"
+# A brief also reads no decision or constraint row for its rationale for a narrowed token:
+# the statements that read those rows bind no user or session.
+_CODE_BRIEF = (
+    "the code index; linked runs, their decisions and the rationale's decision and "
+    "constraint rows are left out for a narrowed token"
+)
 
 # Ops a narrowed token may call as they are, with the reason: they return no
 # other user's memory, either none at all or only what they read under the
@@ -382,6 +410,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.coverage.watch": _CODE_INDEX,
     "code.coverage_claim": _CODE_INDEX,
     "code.diagram": _CODE_INDEX,
+    # A draft waiting for review is a namespace document, read as `knowledge.*` reads it.
+    "code.draft_targets": "the code index and the trunk's document drafts, no user's memory",
     "code.edit_context": _CODE_LESSONS,
     "code.enclosing": _CODE_LESSONS,
     "code.examples": _CODE_INDEX,
@@ -413,7 +443,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
     "code.repos": _CODE_INDEX,
-    "code.review_brief": _CODE_RUNS,
+    "code.review_brief": _CODE_BRIEF,
     "code.scip_ingest": _CODE_INDEX,
     "code.scip_status": _CODE_INDEX,
     # The tie-break reads the files named by memories inside the caller's read scope.
@@ -519,6 +549,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "memory.lock": "a write",
     "memory.unlock": "a write",
     "memory.unpin": "a write",
+    "memory.set_aside": "a write: the pinned user's rows and the team's rows at the key "
+    "change; another user's reads as missing",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",
@@ -582,6 +614,9 @@ NARROW_REFUSED_OPS = frozenset(
         # the runs of every user of the namespaces its principal reads.
         "code.why",
         "code.catch_up",
+        # A drafted document lists the trunk's team decisions, read by statements that bind
+        # no user or session, and is written for every reader of the namespace.
+        "code.draft_doc",
         # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
         # only a namespace-scoped caller may start it.
         "code.repo.remove",
@@ -593,6 +628,8 @@ NARROW_REFUSED_OPS = frozenset(
         # A source's retention deletes every reader's copies: only a namespace-scoped
         # token sets it.
         "knowledge.source.set_retention",
+        # A source's exclusion rules delete every reader's copies: the same.
+        "knowledge.source.set_rules",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

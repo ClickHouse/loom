@@ -43,7 +43,7 @@ const CATALOGUE: Record<string, string> = {
   "ui.callout.review_draft": "Review the draft",
   "ui.callout.confirm_back": "Confirm all back to anchored text ({n})",
   "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
-  "ui.mine.empty": "Nothing here is yours to act on; set stewards with Stewardship…",
+  "ui.mine.empty": "Nothing here is assigned to you; set stewards with Stewardship…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   "ui.reports.title": "Open outdated reports ({n})",
   "ui.reports.title_mine": "Your open outdated reports ({n})",
@@ -256,6 +256,9 @@ const REVIEW: Record<string, string> = {
   "ui.review.note_missing": "Say why the draft is rejected",
   "ui.review.decide_person_only": "Only a person publishes or rejects a draft. Sign in as a person.",
   "ui.review.publish": "Publish",
+  "ui.review.publish_confirm": "Publish this draft?",
+  "ui.review.publish_confirm_body":
+    "Readers are served what it changes from now on. A publish is not undone: a later draft replaces it.",
   "ui.review.reject": "Reject",
   "ui.review.published_toast": "Published as revision {revision}",
   "ui.review.published_links_toast": "Links published; revision {revision} stays live",
@@ -274,7 +277,7 @@ const REVIEW: Record<string, string> = {
   "ui.review.size.more": "+{n} bytes",
   "ui.review.size.less": "−{n} bytes",
   "ui.review.queue_intro":
-    "Agents' edits of this namespace's documents that wait for a person. A draft opens in the Library, where it is published or rejected.",
+    "Agents' edits of this namespace's documents that wait for a person. A draft opens in Documents, where it is published or rejected.",
   "ui.review.queue_line": "Review the draft by {author}",
   "ui.review.queue_line_code": "Review the code draft of {uri}, asked for by {author}",
   "ui.review.queue_age": "{age} ago",
@@ -287,7 +290,7 @@ const REVIEW: Record<string, string> = {
   "ui.review.queue_not_served": "This server does not hold document drafts.",
   "ui.review.in_collections": "Document drafts in collections ({n})",
   "ui.review.tab": "Document drafts",
-  "ui.review.worklist_link": "Review the draft of {uri} in the Library",
+  "ui.review.worklist_link": "Review the draft of {uri} in Documents",
   "ui.review.stewardship_drafts_one": "1 draft waiting",
   "ui.review.stewardship_drafts": "{n} drafts waiting",
   "ui.review.tokens_hint":

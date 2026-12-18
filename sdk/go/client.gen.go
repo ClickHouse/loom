@@ -266,8 +266,20 @@ type CategoryEntry = wire.CategoryEntry
 // CategoryHit is a model used by Loom operations.
 type CategoryHit = wire.CategoryHit
 
+// ChainEdge is a model used by Loom operations.
+type ChainEdge = wire.ChainEdge
+
+// ChainNode is a model used by Loom operations.
+type ChainNode = wire.ChainNode
+
 // ChainNodeRow is a model used by Loom operations.
 type ChainNodeRow = wire.ChainNodeRow
+
+// ChainRow is a model used by Loom operations.
+type ChainRow = wire.ChainRow
+
+// ChainSuggestion is a model used by Loom operations.
+type ChainSuggestion = wire.ChainSuggestion
 
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
@@ -1625,6 +1637,18 @@ type ErasureStatusOutput = wire.ErasureStatusOutput
 // ErasureStepResult is a model used by Loom operations.
 type ErasureStepResult = wire.ErasureStepResult
 
+// ErasureSuppressionsListInput is the request to erasure.suppressions_list.
+type ErasureSuppressionsListInput = wire.ErasureSuppressionsListInput
+
+// ErasureSuppressionsListOutput is the response from erasure.suppressions_list.
+type ErasureSuppressionsListOutput = wire.ErasureSuppressionsListOutput
+
+// ErasureSuppressionsRemoveInput is the request to erasure.suppressions_remove.
+type ErasureSuppressionsRemoveInput = wire.ErasureSuppressionsRemoveInput
+
+// ErasureSuppressionsRemoveOutput is the response from erasure.suppressions_remove.
+type ErasureSuppressionsRemoveOutput = wire.ErasureSuppressionsRemoveOutput
+
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
 
@@ -1645,6 +1669,12 @@ type EvidenceDigest = wire.EvidenceDigest
 
 // EvidenceEdge is a model used by Loom operations.
 type EvidenceEdge = wire.EvidenceEdge
+
+// ExperimentRecordInput is the request to experiment.record.
+type ExperimentRecordInput = wire.ExperimentRecordInput
+
+// ExperimentRecordOutput is the response from experiment.record.
+type ExperimentRecordOutput = wire.ExperimentRecordOutput
 
 // ExposureSummaryInput is a model used by Loom operations.
 type ExposureSummaryInput = wire.ExposureSummaryInput
@@ -1877,6 +1907,12 @@ type HookDocumentRow = wire.HookDocumentRow
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow = wire.HookMarkRow
 
+// HypothesisRecordInput is the request to hypothesis.record.
+type HypothesisRecordInput = wire.HypothesisRecordInput
+
+// HypothesisRecordOutput is the response from hypothesis.record.
+type HypothesisRecordOutput = wire.HypothesisRecordOutput
+
 // IdentityDecisionRef is a model used by Loom operations.
 type IdentityDecisionRef = wire.IdentityDecisionRef
 
@@ -2074,6 +2110,9 @@ type KeepCallArguments = wire.KeepCallArguments
 
 // KeptOldEdge is a model used by Loom operations.
 type KeptOldEdge = wire.KeptOldEdge
+
+// KindAssessment is a model used by Loom operations.
+type KindAssessment = wire.KindAssessment
 
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
@@ -2402,6 +2441,12 @@ type KnowledgeReportsListInput = wire.KnowledgeReportsListInput
 // KnowledgeReportsListOutput is the response from knowledge.reports.list.
 type KnowledgeReportsListOutput = wire.KnowledgeReportsListOutput
 
+// KnowledgeReportsRequestRemovalInput is the request to knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalInput = wire.KnowledgeReportsRequestRemovalInput
+
+// KnowledgeReportsRequestRemovalOutput is the response from knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalOutput = wire.KnowledgeReportsRequestRemovalOutput
+
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
 type KnowledgeReportsSubmitInput = wire.KnowledgeReportsSubmitInput
 
@@ -2569,6 +2614,12 @@ type KnowledgeSourceSetRetentionInput = wire.KnowledgeSourceSetRetentionInput
 
 // KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
 type KnowledgeSourceSetRetentionOutput = wire.KnowledgeSourceSetRetentionOutput
+
+// KnowledgeSourceSetRulesInput is the request to knowledge.source.set_rules.
+type KnowledgeSourceSetRulesInput = wire.KnowledgeSourceSetRulesInput
+
+// KnowledgeSourceSetRulesOutput is the response from knowledge.source.set_rules.
+type KnowledgeSourceSetRulesOutput = wire.KnowledgeSourceSetRulesOutput
 
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync = wire.KnowledgeSourceSync
@@ -2944,6 +2995,12 @@ type MemoryBulkSetInput = wire.MemoryBulkSetInput
 
 // MemoryBulkSetOutput is the response from memory.bulk_set.
 type MemoryBulkSetOutput = wire.MemoryBulkSetOutput
+
+// MemoryChainInput is the request to memory.chain.
+type MemoryChainInput = wire.MemoryChainInput
+
+// MemoryChainOutput is the response from memory.chain.
+type MemoryChainOutput = wire.MemoryChainOutput
 
 // MemoryChange is a model used by Loom operations.
 type MemoryChange = wire.MemoryChange
@@ -3452,6 +3509,12 @@ type MemorySearchTraceLogOutput = wire.MemorySearchTraceLogOutput
 // MemorySearchTraceOutput is the response from memory.search_trace.
 type MemorySearchTraceOutput = wire.MemorySearchTraceOutput
 
+// MemorySetAsideInput is the request to memory.set_aside.
+type MemorySetAsideInput = wire.MemorySetAsideInput
+
+// MemorySetAsideOutput is the response from memory.set_aside.
+type MemorySetAsideOutput = wire.MemorySetAsideOutput
+
 // MemorySetFromMessagesInput is the request to memory.set_from_messages.
 type MemorySetFromMessagesInput = wire.MemorySetFromMessagesInput
 
@@ -3913,6 +3976,24 @@ type OpsProjectionFailuresRetryOutput = wire.OpsProjectionFailuresRetryOutput
 
 // Org is a model used by Loom operations.
 type Org = wire.Org
+
+// OrgAdminAddInput is the request to org.admin.add.
+type OrgAdminAddInput = wire.OrgAdminAddInput
+
+// OrgAdminAddOutput is the response from org.admin.add.
+type OrgAdminAddOutput = wire.OrgAdminAddOutput
+
+// OrgAdminChangeInput is a model used by Loom operations.
+type OrgAdminChangeInput = wire.OrgAdminChangeInput
+
+// OrgAdminChangeOutput is a model used by Loom operations.
+type OrgAdminChangeOutput = wire.OrgAdminChangeOutput
+
+// OrgAdminRemoveInput is the request to org.admin.remove.
+type OrgAdminRemoveInput = wire.OrgAdminRemoveInput
+
+// OrgAdminRemoveOutput is the response from org.admin.remove.
+type OrgAdminRemoveOutput = wire.OrgAdminRemoveOutput
 
 // OrgClaimed is a model used by Loom operations.
 type OrgClaimed = wire.OrgClaimed
@@ -4481,6 +4562,9 @@ type RelatedGrepEvidence = wire.RelatedGrepEvidence
 // RemovalEffect is a model used by Loom operations.
 type RemovalEffect = wire.RemovalEffect
 
+// RemovalTarget is a model used by Loom operations.
+type RemovalTarget = wire.RemovalTarget
+
 // RenameCandidate is a model used by Loom operations.
 type RenameCandidate = wire.RenameCandidate
 
@@ -4523,11 +4607,23 @@ type RepositoryDocumentsOut = wire.RepositoryDocumentsOut
 // Requirement is a model used by Loom operations.
 type Requirement = wire.Requirement
 
+// RequirementRecordInput is the request to requirement.record.
+type RequirementRecordInput = wire.RequirementRecordInput
+
+// RequirementRecordOutput is the response from requirement.record.
+type RequirementRecordOutput = wire.RequirementRecordOutput
+
 // RequirementView is a model used by Loom operations.
 type RequirementView = wire.RequirementView
 
+// ResolutionActionWire is a model used by Loom operations.
+type ResolutionActionWire = wire.ResolutionActionWire
+
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RestingDocumentOut is a model used by Loom operations.
+type RestingDocumentOut = wire.RestingDocumentOut
 
 // RestsOnOut is a model used by Loom operations.
 type RestsOnOut = wire.RestsOnOut
@@ -4540,6 +4636,21 @@ type RetentionValues = wire.RetentionValues
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
+
+// RuleInput is a model used by Loom operations.
+type RuleInput = wire.RuleInput
+
+// RuleOut is a model used by Loom operations.
+type RuleOut = wire.RuleOut
+
+// RulePreview is a model used by Loom operations.
+type RulePreview = wire.RulePreview
+
+// RuleSample is a model used by Loom operations.
+type RuleSample = wire.RuleSample
+
+// RuleUnchecked is a model used by Loom operations.
+type RuleUnchecked = wire.RuleUnchecked
 
 // RunActiveInput is the request to run.active.
 type RunActiveInput = wire.RunActiveInput
@@ -4844,6 +4955,9 @@ type SessionTurn = wire.SessionTurn
 // SetAside is a model used by Loom operations.
 type SetAside = wire.SetAside
 
+// SetAsideRow is a model used by Loom operations.
+type SetAsideRow = wire.SetAsideRow
+
 // SettledNote is a model used by Loom operations.
 type SettledNote = wire.SettledNote
 
@@ -5018,6 +5132,9 @@ type SpeakerUnchecked = wire.SpeakerUnchecked
 // StackEntry is a model used by Loom operations.
 type StackEntry = wire.StackEntry
 
+// StatusSet is a model used by Loom operations.
+type StatusSet = wire.StatusSet
+
 // StewardshipAssignInput is the request to stewardship.assign.
 type StewardshipAssignInput = wire.StewardshipAssignInput
 
@@ -5057,6 +5174,9 @@ type StewardshipReviewRow = wire.StewardshipReviewRow
 // StillHeld is a model used by Loom operations.
 type StillHeld = wire.StillHeld
 
+// StoreCheck is a model used by Loom operations.
+type StoreCheck = wire.StoreCheck
+
 // StoredFindingCode is a model used by Loom operations.
 type StoredFindingCode = wire.StoredFindingCode
 
@@ -5089,6 +5209,15 @@ type SuiteHead = wire.SuiteHead
 
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin = wire.SuiteOrigin
+
+// SupersedeSkipped is a model used by Loom operations.
+type SupersedeSkipped = wire.SupersedeSkipped
+
+// SuppressionEntryOut is a model used by Loom operations.
+type SuppressionEntryOut = wire.SuppressionEntryOut
+
+// SuppressionIdentifierCounts is a model used by Loom operations.
+type SuppressionIdentifierCounts = wire.SuppressionIdentifierCounts
 
 // SyncedFrom is a model used by Loom operations.
 type SyncedFrom = wire.SyncedFrom
@@ -5248,6 +5377,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
+
+// TestedHypothesis is a model used by Loom operations.
+type TestedHypothesis = wire.TestedHypothesis
 
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
@@ -5741,10 +5873,12 @@ type Client struct {
 	Decision         DecisionService
 	Entity           EntityService
 	Erasure          ErasureService
+	Experiment       ExperimentService
 	ExtractionPolicy ExtractionPolicyService
 	Facts            FactsService
 	Grants           GrantsService
 	Help             HelpService
+	Hypothesis       HypothesisService
 	Inbox            InboxService
 	Insights         InsightsService
 	Instance         InstanceService
@@ -5763,6 +5897,7 @@ type Client struct {
 	Profile          ProfileService
 	ProfileSchema    ProfileSchemaService
 	Question         QuestionService
+	Requirement      RequirementService
 	Run              RunService
 	Session          SessionService
 	Skill            SkillService
@@ -5796,10 +5931,12 @@ func (c *Client) initServices() {
 	c.Decision = DecisionService{client: c.clientTransport}
 	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
+	c.Experiment = ExperimentService{client: c.clientTransport}
 	c.ExtractionPolicy = ExtractionPolicyService{client: c.clientTransport}
 	c.Facts = FactsService{client: c.clientTransport}
 	c.Grants = GrantsService{client: c.clientTransport}
 	c.Help = HelpService{client: c.clientTransport}
+	c.Hypothesis = HypothesisService{client: c.clientTransport}
 	c.Inbox = InboxService{client: c.clientTransport}
 	c.Insights = InsightsService{client: c.clientTransport}
 	c.Instance = InstanceService{client: c.clientTransport}
@@ -5818,6 +5955,7 @@ func (c *Client) initServices() {
 	c.Profile = ProfileService{client: c.clientTransport}
 	c.ProfileSchema = ProfileSchemaService{client: c.clientTransport}
 	c.Question = QuestionService{client: c.clientTransport}
+	c.Requirement = RequirementService{client: c.clientTransport}
 	c.Run = RunService{client: c.clientTransport}
 	c.Session = SessionService{client: c.clientTransport}
 	c.Skill = SkillService{client: c.clientTransport}
@@ -5884,6 +6022,9 @@ type EntityService struct{ client *clientTransport }
 // ErasureService provides the operations on Client.Erasure.
 type ErasureService struct{ client *clientTransport }
 
+// ExperimentService provides the operations on Client.Experiment.
+type ExperimentService struct{ client *clientTransport }
+
 // ExtractionPolicyService provides the operations on Client.ExtractionPolicy.
 type ExtractionPolicyService struct{ client *clientTransport }
 
@@ -5895,6 +6036,9 @@ type GrantsService struct{ client *clientTransport }
 
 // HelpService provides the operations on Client.Help.
 type HelpService struct{ client *clientTransport }
+
+// HypothesisService provides the operations on Client.Hypothesis.
+type HypothesisService struct{ client *clientTransport }
 
 // InboxService provides the operations on Client.Inbox.
 type InboxService struct{ client *clientTransport }
@@ -5949,6 +6093,9 @@ type ProfileSchemaService struct{ client *clientTransport }
 
 // QuestionService provides the operations on Client.Question.
 type QuestionService struct{ client *clientTransport }
+
+// RequirementService provides the operations on Client.Requirement.
+type RequirementService struct{ client *clientTransport }
 
 // RunService provides the operations on Client.Run.
 type RunService struct{ client *clientTransport }
@@ -7624,8 +7771,8 @@ func (s ConversationService) SetLogging(ctx context.Context, enabled bool, opts 
 // Use WithInput to supply additional request fields.
 func (s ConversationService) Threads(ctx context.Context, opts ...Option[ConversationThreadsInput]) (*ConversationThreadsOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -7806,8 +7953,8 @@ func (s DecisionService) PrBlock(ctx context.Context, opts ...Option[DecisionPrB
 func (s DecisionService) Precedents(ctx context.Context, query string, opts ...Option[DecisionPrecedentsInput]) (*DecisionPrecedentsOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -7923,6 +8070,47 @@ func (s ErasureService) Status(ctx context.Context, erasureID string, opts ...Op
 	in := applyOptions(opts)
 	in.ErasureID = erasureID
 	return callOperation[ErasureStatusOutput](s.client, ctx, "erasure.status", in)
+}
+
+// SuppressionsList calls erasure.suppressions_list.
+// Use WithInput to supply additional request fields.
+func (s ErasureService) SuppressionsList(ctx context.Context, opts ...Option[ErasureSuppressionsListInput]) (*ErasureSuppressionsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ErasureSuppressionsListOutput](s.client, ctx, "erasure.suppressions_list", in)
+}
+
+// SuppressionsRemove calls erasure.suppressions_remove.
+// Use WithInput to supply additional request fields.
+func (s ErasureService) SuppressionsRemove(ctx context.Context, entryID string, opts ...Option[ErasureSuppressionsRemoveInput]) (*ErasureSuppressionsRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.EntryID = entryID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ErasureSuppressionsRemoveOutput](s.client, ctx, "erasure.suppressions_remove", in)
+}
+
+// Record calls experiment.record.
+func (s ExperimentService) Record(ctx context.Context, in ExperimentRecordInput) (*ExperimentRecordOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ExperimentRecordOutput](s.client, ctx, "experiment.record", in)
 }
 
 // Clear calls extraction_policy.clear.
@@ -8198,6 +8386,20 @@ func (s HelpService) Search(ctx context.Context, query string, opts ...Option[He
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[HelpSearchOutput](s.client, ctx, "help.search", in)
+}
+
+// Record calls hypothesis.record.
+func (s HypothesisService) Record(ctx context.Context, in HypothesisRecordInput) (*HypothesisRecordOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[HypothesisRecordOutput](s.client, ctx, "hypothesis.record", in)
 }
 
 // List calls inbox.list.
@@ -8917,6 +9119,17 @@ func (s KnowledgeService) ReportsList(ctx context.Context, opts ...Option[Knowle
 	return callOperation[KnowledgeReportsListOutput](s.client, ctx, "knowledge.reports.list", in)
 }
 
+// ReportsRequestRemoval calls knowledge.reports.request_removal.
+func (s KnowledgeService) ReportsRequestRemoval(ctx context.Context, in KnowledgeReportsRequestRemovalInput) (*KnowledgeReportsRequestRemovalOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeReportsRequestRemovalOutput](s.client, ctx, "knowledge.reports.request_removal", in)
+}
+
 // ReportsSubmit calls knowledge.reports.submit.
 func (s KnowledgeService) ReportsSubmit(ctx context.Context, in KnowledgeReportsSubmitInput) (*KnowledgeReportsSubmitOutput, error) {
 	if in.Agent == nil && s.client.identity.Agent != "" {
@@ -9197,6 +9410,20 @@ func (s KnowledgeService) SourceSetRetention(ctx context.Context, name string, o
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceSetRetentionOutput](s.client, ctx, "knowledge.source.set_retention", in)
+}
+
+// SourceSetRules calls knowledge.source.set_rules.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceSetRules(ctx context.Context, name string, opts ...Option[KnowledgeSourceSetRulesInput]) (*KnowledgeSourceSetRulesOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceSetRulesOutput](s.client, ctx, "knowledge.source.set_rules", in)
 }
 
 // SourceSyncNow calls knowledge.source.sync_now.
@@ -9701,8 +9928,8 @@ func (s MemoryService) ApplyEverywhere(ctx context.Context, opts ...Option[Memor
 func (s MemoryService) Ask(ctx context.Context, query string, opts ...Option[MemoryAskInput]) (*MemoryAskOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -9797,6 +10024,20 @@ func (s MemoryService) BulkSet(ctx context.Context, in MemoryBulkSetInput) (*Mem
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryBulkSetOutput](s.client, ctx, "memory.bulk_set", in)
+}
+
+// Chain calls memory.chain.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Chain(ctx context.Context, memoryKey string, opts ...Option[MemoryChainInput]) (*MemoryChainOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryKey = memoryKey
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryChainOutput](s.client, ctx, "memory.chain", in)
 }
 
 // Changes calls memory.changes.
@@ -10021,8 +10262,8 @@ func (s MemoryService) DeleteVersion(ctx context.Context, in MemoryDeleteVersion
 func (s MemoryService) Demonstrate(ctx context.Context, query string, opts ...Option[MemoryDemonstrateInput]) (*MemoryDemonstrateOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10121,8 +10362,8 @@ func (s MemoryService) ExtractionRetryMine(ctx context.Context, in MemoryExtract
 // Use WithInput to supply additional request fields.
 func (s MemoryService) ExtractionStatus(ctx context.Context, opts ...Option[MemoryExtractionStatusInput]) (*MemoryExtractionStatusOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10163,8 +10404,8 @@ func (s MemoryService) ForFile(ctx context.Context, path string, opts ...Option[
 func (s MemoryService) Get(ctx context.Context, memoryKey string, opts ...Option[MemoryGetInput]) (*MemoryGetOutput, error) {
 	in := applyOptions(opts)
 	in.MemoryKey = memoryKey
-	if in.Agent == "" {
-		in.Agent = s.client.identity.Agent
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10674,8 +10915,8 @@ func (s MemoryService) Restore(ctx context.Context, memoryKey string, opts ...Op
 func (s MemoryService) Search(ctx context.Context, query string, opts ...Option[MemorySearchInput]) (*MemorySearchOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10691,8 +10932,8 @@ func (s MemoryService) Search(ctx context.Context, query string, opts ...Option[
 func (s MemoryService) SearchTrace(ctx context.Context, query string, opts ...Option[MemorySearchTraceInput]) (*MemorySearchTraceOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10731,6 +10972,23 @@ func (s MemoryService) Set(ctx context.Context, in MemorySetInput) (*MemorySetOu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemorySetOutput](s.client, ctx, "memory.set", in)
+}
+
+// SetAside calls memory.set_aside.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) SetAside(ctx context.Context, memoryKey string, opts ...Option[MemorySetAsideInput]) (*MemorySetAsideOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryKey = memoryKey
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemorySetAsideOutput](s.client, ctx, "memory.set_aside", in)
 }
 
 // SetFromMessages calls memory.set_from_messages.
@@ -11558,6 +11816,28 @@ func (s OpsService) ProjectionFailuresRetry(ctx context.Context, opts ...Option[
 	return callOperation[OpsProjectionFailuresRetryOutput](s.client, ctx, "ops.projection_failures.retry", in)
 }
 
+// AdminAdd calls org.admin.add.
+// Use WithInput to supply additional request fields.
+func (s OrgService) AdminAdd(ctx context.Context, subject string, opts ...Option[OrgAdminAddInput]) (*OrgAdminAddOutput, error) {
+	in := applyOptions(opts)
+	in.Subject = subject
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgAdminAddOutput](s.client, ctx, "org.admin.add", in)
+}
+
+// AdminRemove calls org.admin.remove.
+// Use WithInput to supply additional request fields.
+func (s OrgService) AdminRemove(ctx context.Context, subject string, opts ...Option[OrgAdminRemoveInput]) (*OrgAdminRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.Subject = subject
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgAdminRemoveOutput](s.client, ctx, "org.admin.remove", in)
+}
+
 // Create calls org.create.
 // Use WithInput to supply additional request fields.
 func (s OrgService) Create(ctx context.Context, name string, opts ...Option[OrgCreateInput]) (*OrgCreateOutput, error) {
@@ -11859,8 +12139,8 @@ func (s ProcedureService) Fork(ctx context.Context, in ProcedureForkInput) (*Pro
 // Use WithInput to supply additional request fields.
 func (s ProcedureService) List(ctx context.Context, opts ...Option[ProcedureListInput]) (*ProcedureListOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -11893,8 +12173,8 @@ func (s ProcedureService) Locate(ctx context.Context, memoryKey string, opts ...
 func (s ProcedureService) Match(ctx context.Context, situation string, opts ...Option[ProcedureMatchInput]) (*ProcedureMatchOutput, error) {
 	in := applyOptions(opts)
 	in.Situation = situation
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -12091,6 +12371,20 @@ func (s QuestionService) Ask(ctx context.Context, opts ...Option[QuestionAskInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[QuestionAskOutput](s.client, ctx, "question.ask", in)
+}
+
+// Record calls requirement.record.
+func (s RequirementService) Record(ctx context.Context, in RequirementRecordInput) (*RequirementRecordOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RequirementRecordOutput](s.client, ctx, "requirement.record", in)
 }
 
 // Active calls run.active.
@@ -13382,6 +13676,9 @@ var operationPolicies = map[string]operationPolicy{
 	"erasure.request":                        {idempotent: true, readOnly: false},
 	"erasure.speaker_preview":                {idempotent: true, readOnly: false},
 	"erasure.status":                         {idempotent: true, readOnly: true},
+	"erasure.suppressions_list":              {idempotent: true, readOnly: false},
+	"erasure.suppressions_remove":            {idempotent: true, readOnly: false},
+	"experiment.record":                      {idempotent: true, readOnly: false},
 	"extraction_policy.clear":                {idempotent: true, readOnly: false},
 	"extraction_policy.get":                  {idempotent: true, readOnly: true},
 	"extraction_policy.set":                  {idempotent: true, readOnly: false},
@@ -13403,6 +13700,7 @@ var operationPolicies = map[string]operationPolicy{
 	"grants.unshare_agent":                   {idempotent: true, readOnly: false},
 	"help.get":                               {idempotent: true, readOnly: true},
 	"help.search":                            {idempotent: true, readOnly: true},
+	"hypothesis.record":                      {idempotent: true, readOnly: false},
 	"inbox.list":                             {idempotent: true, readOnly: true},
 	"inbox.policy_list":                      {idempotent: true, readOnly: true},
 	"inbox.policy_set":                       {idempotent: true, readOnly: false},
@@ -13461,6 +13759,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.reports.evidence":             {idempotent: false, readOnly: false},
 	"knowledge.reports.get":                  {idempotent: true, readOnly: true},
 	"knowledge.reports.list":                 {idempotent: true, readOnly: true},
+	"knowledge.reports.request_removal":      {idempotent: true, readOnly: false},
 	"knowledge.reports.submit":               {idempotent: true, readOnly: false},
 	"knowledge.reports.update":               {idempotent: false, readOnly: false},
 	"knowledge.restore":                      {idempotent: true, readOnly: false},
@@ -13482,6 +13781,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.remove":                {idempotent: false, readOnly: false},
 	"knowledge.source.rotate":                {idempotent: false, readOnly: false},
 	"knowledge.source.set_retention":         {idempotent: false, readOnly: false},
+	"knowledge.source.set_rules":             {idempotent: false, readOnly: false},
 	"knowledge.source.sync_now":              {idempotent: true, readOnly: false},
 	"knowledge.source.update":                {idempotent: false, readOnly: false},
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false},
@@ -13529,6 +13829,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.brief":                           {idempotent: true, readOnly: true},
 	"memory.bulk_get":                        {idempotent: true, readOnly: true},
 	"memory.bulk_set":                        {idempotent: true, readOnly: false},
+	"memory.chain":                           {idempotent: true, readOnly: true},
 	"memory.changes":                         {idempotent: true, readOnly: true},
 	"memory.clear":                           {idempotent: true, readOnly: false},
 	"memory.consolidate":                     {idempotent: false, readOnly: false},
@@ -13596,6 +13897,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.search_trace":                    {idempotent: true, readOnly: true},
 	"memory.search_trace_log":                {idempotent: true, readOnly: true},
 	"memory.set":                             {idempotent: true, readOnly: false},
+	"memory.set_aside":                       {idempotent: true, readOnly: false},
 	"memory.set_from_messages":               {idempotent: false, readOnly: false},
 	"memory.stack":                           {idempotent: true, readOnly: true},
 	"memory.statuses":                        {idempotent: true, readOnly: true},
@@ -13658,6 +13960,8 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.list":           {idempotent: true, readOnly: false},
 	"ops.projection_failures.resolve":        {idempotent: true, readOnly: false},
 	"ops.projection_failures.retry":          {idempotent: true, readOnly: false},
+	"org.admin.add":                          {idempotent: true, readOnly: false},
+	"org.admin.remove":                       {idempotent: true, readOnly: false},
 	"org.create":                             {idempotent: true, readOnly: false},
 	"org.delete":                             {idempotent: true, readOnly: false},
 	"org.domain.add":                         {idempotent: true, readOnly: false},
@@ -13701,6 +14005,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.set":                     {idempotent: true, readOnly: false},
 	"question.answer":                        {idempotent: false, readOnly: false},
 	"question.ask":                           {idempotent: true, readOnly: false},
+	"requirement.record":                     {idempotent: true, readOnly: false},
 	"run.active":                             {idempotent: true, readOnly: true},
 	"run.begin":                              {idempotent: true, readOnly: false},
 	"run.compare_revisions":                  {idempotent: true, readOnly: true},
@@ -13808,6 +14113,8 @@ var sessionContentOperations = map[string]bool{
 	"conversation.update":       true,
 	"cost.record_turns":         true,
 	"decision.record":           true,
+	"experiment.record":         true,
+	"hypothesis.record":         true,
 	"knowledge.search":          true,
 	"memory.append_batch":       true,
 	"memory.bulk_set":           true,
@@ -13819,6 +14126,7 @@ var sessionContentOperations = map[string]bool{
 	"namespace.validate":        true,
 	"observe.crystallize":       true,
 	"observe.record":            true,
+	"requirement.record":        true,
 	"run.begin":                 true,
 	"run.complete":              true,
 	"run.intent":                true,

@@ -406,11 +406,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "decision.chain": (
-        "sdk_method",
-        "sdk_example",
-        "dashboard",
-    ),
+    "decision.chain": ("sdk_method",),
     "decision.outcome": (
         "sdk_method",
         "sdk_example",
@@ -464,6 +460,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "erasure.suppressions_list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "erasure.suppressions_remove": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "experiment.record": ("sdk_method",),
     "extraction_policy.clear": (
         "sdk_method",
         "dashboard",
@@ -536,6 +541,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "grants.unshare_agent": ("sdk_method",),
     "help.get": ("sdk_method",),
     "help.search": ("sdk_method",),
+    "hypothesis.record": ("sdk_method",),
     "inbox.list": (
         "sdk_method",
         "dashboard",
@@ -759,6 +765,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.reports.request_removal": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.reports.submit": (
         "sdk_method",
         "sdk_example",
@@ -846,6 +856,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.set_retention": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.set_rules": (
         "sdk_method",
         "dashboard",
     ),
@@ -991,6 +1005,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.bulk_set": (
         "sdk_method",
         "sdk_example",
+    ),
+    "memory.chain": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
     ),
     "memory.changes": (
         "sdk_method",
@@ -1236,6 +1255,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.set_aside": ("sdk_method",),
     "memory.set_from_messages": (
         "sdk_method",
         "sdk_example",
@@ -1453,6 +1473,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.admin.add": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.admin.remove": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.create": (
         "sdk_method",
         "dashboard",
@@ -1550,6 +1578,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "question.ask": ("sdk_method",),
+    "requirement.record": ("sdk_method",),
     "run.active": (
         "sdk_method",
         "sdk_example",

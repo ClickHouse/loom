@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._eventually import eventually  # noqa: E402
+from tests.integration._eventually import acl_change_adopted_async, eventually  # noqa: E402
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
@@ -274,3 +274,168 @@ async def test_loom_idempotency_uses_cloud_compatible_engine(ch_client) -> None:
         "ReplacingMergeTree",
         "SharedReplacingMergeTree",
     ), f"unexpected idempotency engine: {engine!r}"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_answer_by_id_is_served_while_its_caller_holds_the_grant(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when `memory.update_by_id` sent again with one key is answered from the
+    stored answer after the caller's grant on the namespace that holds the row is
+    revoked, or is not answered from it once the grant is back; or when the stored
+    ClickHouse row does not record that namespace. Without the grant the repeat runs its
+    handler, which answers `updated: false` as for an id no namespace holds, with no
+    replay marker, and leaves the stored answer as it is."""
+    from loom import Agent
+
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    org = unique_org("idem-by-id")
+    ns, own = f"team-{uuid.uuid4().hex[:6]}", f"own-{uuid.uuid4().hex[:6]}"
+    admin_tok = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "writer"], subject="admin@x"
+    )
+    # A person whose token names another namespace: `ns` is reached through a grant alone.
+    writer_tok = mint_test_token(
+        org=org, namespaces=[own], roles=["writer"], subject="bob@x", is_service_account=False
+    )
+    key = str(uuid.uuid4())
+    headers = {"Authorization": f"Bearer {writer_tok}", "Idempotency-Key": key}
+
+    async def _update() -> httpx.Response:
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0) as c:
+            return await c.post("/v1/memory.update_by_id", json=body, headers=headers)
+
+    async def _answered(replayed: bool, updated: bool) -> httpx.Response | None:
+        r = await _update()
+        assert r.status_code == 200, r.text
+        is_replay = r.headers.get("X-Idempotent-Replay") == "true"
+        return r if (is_replay, r.json()["updated"]) == (replayed, updated) else None
+
+    async with Agent(
+        org=org, namespace=ns, agent="adm", base_url=control_plane_url, api_key=admin_tok
+    ) as adm:
+        await adm.grants.create("bob@x", "writer", granted_by="admin@x")
+        written = await adm.memory.set("k", "v1", memory_type="semantic")
+        body = {"org": org, "memory_id": written["memory_id"], "value": "v2"}
+
+        await acl_change_adopted_async()  # the grant binds every server process
+        first = await _update()
+        assert first.status_code == 200, first.text
+        assert first.json()["updated"] is True and "X-Idempotent-Replay" not in first.headers
+        replay = await eventually(
+            lambda: _answered(True, True), description="the stored answer to be served"
+        )
+        assert replay.json() == first.json()
+        # Under the Postgres authority the answer is kept in Postgres, where
+        # test_pg_authority.py reads the record.
+        if settings.storage_authority != "postgres":
+
+            async def _recorded() -> Any:
+                return ch_client.query(
+                    "SELECT row_namespace FROM loom.idempotency FINAL "
+                    "WHERE org = {org:String} AND operation = 'memory.update_by_id'",
+                    parameters={"org": org},
+                ).result_rows
+
+            # The replay shows the server reads the row; this connection may read it later.
+            stored = await eventually(_recorded, description="the stored row to be readable")
+            assert stored == [(ns,)]
+
+        assert (await adm.grants.revoke("bob@x"))["revoked"] is True
+        refused = await eventually(
+            lambda: _answered(False, False), description="the revoked grant to bind"
+        )
+        assert refused.json()["new_version"] == 0
+
+        await adm.grants.create("bob@x", "writer", granted_by="admin@x")
+        back = await eventually(
+            lambda: _answered(True, True), description="the grant to admit the repeat again"
+        )
+        assert back.json() == first.json()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_answer_is_served_while_its_caller_holds_what_its_handler_checked(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when `blacklist.sweep` with another namespace's pattern, sent again with one
+    key, is answered from the stored answer after the caller's grant on the pattern's
+    namespace is revoked, or is not answered from it once the grant is back; or when the
+    stored ClickHouse row does not record that namespace with the role the handler asked.
+    Without the grant the repeat runs its handler, which answers 404 as for a pattern id
+    nobody holds, and leaves the stored answer as it is."""
+    from loom import Agent
+
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    org = unique_org("idem-checks")
+    held, own = f"team-{uuid.uuid4().hex[:6]}", f"own-{uuid.uuid4().hex[:6]}"
+    admin_tok = mint_test_token(
+        org=org, namespaces=[held], roles=["admin", "writer"], subject="admin@x"
+    )
+    # A person whose token names another namespace: `held` is reached through a grant alone.
+    writer_tok = mint_test_token(
+        org=org, namespaces=[own], roles=["writer"], subject="bob@x", is_service_account=False
+    )
+    headers = {"Authorization": f"Bearer {writer_tok}", "Idempotency-Key": str(uuid.uuid4())}
+
+    async def _sweep() -> httpx.Response:
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0) as c:
+            return await c.post("/v1/blacklist.sweep", json=body, headers=headers)
+
+    async def _answered(status: int, replayed: bool) -> httpx.Response | None:
+        r = await _sweep()
+        is_replay = r.headers.get("X-Idempotent-Replay") == "true"
+        return r if (r.status_code, is_replay) == (status, replayed) else None
+
+    async with Agent(
+        org=org, namespace=held, agent="adm", base_url=control_plane_url, api_key=admin_tok
+    ) as adm:
+        await adm.grants.create("bob@x", "writer", granted_by="admin@x")
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0) as c:
+            added = await c.post(
+                "/v1/blacklist.add",
+                json={"org": org, "namespace": held, "pattern": f"never-{uuid.uuid4().hex}"},
+                headers={"Authorization": f"Bearer {admin_tok}"},
+            )
+        assert added.status_code == 200, added.text
+        # The call names the caller's own namespace; the pattern is another namespace's.
+        body = {"org": org, "namespace": own, "pattern_id": added.json()["pattern_id"]}
+
+        await acl_change_adopted_async()  # the grant binds every server process
+        first = await _sweep()
+        assert first.status_code == 200, first.text
+        assert "X-Idempotent-Replay" not in first.headers
+        replay = await eventually(
+            lambda: _answered(200, True), description="the stored answer to be served"
+        )
+        assert replay.json() == first.json()
+        # Under the Postgres authority the answer is kept in Postgres, where
+        # test_pg_authority.py reads the record.
+        if settings.storage_authority != "postgres":
+
+            async def _recorded() -> Any:
+                return ch_client.query(
+                    "SELECT handler_checks FROM loom.idempotency FINAL "
+                    "WHERE org = {org:String} AND operation = 'blacklist.sweep'",
+                    parameters={"org": org},
+                ).result_rows
+
+            # The replay shows the server reads the row; this connection may read it later.
+            stored = await eventually(_recorded, description="the stored row to be readable")
+            assert stored == [({held: "WRITER"},)]
+
+        assert (await adm.grants.revoke("bob@x"))["revoked"] is True
+        refused = await eventually(
+            lambda: _answered(404, False), description="the revoked grant to bind"
+        )
+        assert refused.json()["detail"]["code"] == "NOT_FOUND"
+
+        await adm.grants.create("bob@x", "writer", granted_by="admin@x")
+        back = await eventually(
+            lambda: _answered(200, True), description="the grant to admit the repeat again"
+        )
+        assert back.json() == first.json()

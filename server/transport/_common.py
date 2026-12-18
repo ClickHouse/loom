@@ -206,9 +206,11 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     read for them: a call served on a default is the tenant's row. Before admission the
     row takes an `org` or a `namespace` only where the op's input declares the field
     (a name no op has declares none), a padded name stripped, and never an org the token
-    may not act in, nor the namespace sent with it. An org that stays absent is the
-    token's own, unless the token is org-wide (`*`), and with no token the install's own
-    on a single-user server.
+    may not act in, nor the namespace sent with it; and no `namespace` of an op that
+    names one the gate does not check (`names_unchecked_namespace`), whose row names a
+    namespace only from a handler's check. An org that stays absent is the token's own,
+    unless the token is org-wide (`*`), and with no token the install's own on a
+    single-user server.
 
     Once a handler's check has admitted the caller on the namespace that holds the row
     the call acts on, the row is filed in that namespace (`_held_namespace`), unless the
@@ -231,8 +233,12 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     logged as the caller, never as that user. A history rule keyed on the user counts
     the caller's own calls, whatever its body names."""
     from server.core import request_work
+    from server.operations.registry import OPERATIONS_BY_NAME
 
     named = _named(args, _declared(op_name), failed=failed)
+    op = OPERATIONS_BY_NAME.get(op_name)
+    if op is not None and names_unchecked_namespace(op):
+        named.pop("namespace", None)
     admitted = request_work.admitted_scope()
     held = _held_namespace(op_name)
     return _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
@@ -292,10 +298,28 @@ def ledger_keeps_error_message(op_name: str) -> bool:
     """Whether the ledger row of a failed call of the op named `op_name` holds the
     message of its error beside the error's code and class. Not the row of a call the
     gate admitted that no check placed in a namespace (`_unplaced`): the message of a
-    refusal there can name a namespace, a rule or a value the call sent."""
+    refusal there can name a namespace, a rule or a value the call sent. Nor the row of
+    a call whose handler's check noted another namespace than the one the row is filed
+    in, as a `blacklist.sweep` that names another namespace than its pattern's is: the
+    message of a refusal there can name the noted namespace and its rules."""
     from server.core import request_work
 
-    return request_work.admitted_scope() is None or not _unplaced(op_name)
+    admitted = request_work.admitted_scope()
+    if admitted is None:
+        return True
+    if _unplaced(op_name):
+        return False
+    held = request_work.row_namespace()
+    if held is None or _held_namespace(op_name) is not None:
+        return True
+    return held == _tenant({}, admitted)
+
+
+def ledger_keeps_result_names(op_name: str) -> bool:
+    """Whether the ledger row of a call of the op named `op_name` holds every identifier
+    entry of its answer. Not a row no check placed in a namespace (`_unplaced`), which
+    keeps of them what it keeps of the call's arguments (`ledger_arguments`)."""
+    return not _unplaced(op_name)
 
 
 def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
@@ -329,8 +353,8 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     That is the row of an op addressed by a row's id, of an op that skips the gate's
     namespace check and names a namespace in one of its input fields, and of a code op
     that skips that check, each until a handler's check has named the namespace of the
-    row: a stored answer replayed, a refusal, a call its handler admitted on no
-    namespace."""
+    row: a stored answer replayed that records no namespace, a refusal, a call its
+    handler admitted on no namespace."""
     from server.core import request_work
     from server.core.naming import SENTINEL
     from server.observability.event_args import IDENTITY_KEYS, UNPLACED_ROW_KEYS

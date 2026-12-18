@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.code.domain.index.remote import OptionalRepoReference
 from server.core.input_bounds import ClosedModel
 from server.core.past_time import Coverage
 from server.knowledge.api.models_anchors import DocumentRulesOut
@@ -171,7 +172,8 @@ class NamespaceRegisterInput(BaseModel):
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
     # authority; 0 inherits the global retention, a positive value overrides it per
-    # (org, namespace).
+    # (org, namespace). Under the Postgres authority a thread's title, metadata and run_id
+    # are deleted too, once unchanged for this long with no turn of the thread left.
     retention_days: int | None = Field(default=None, ge=0, le=36500)
     # Rows older than this many days move to the warm storage tier; 0 inherits the global
     # tiering setting.
@@ -219,7 +221,7 @@ class NamespaceRegisterInput(BaseModel):
     # The repository this namespace's documents describe when they name none themselves
     # (no `repo:` tag, no `loom-repo:` frontmatter): a repository id, `owner/name` or a
     # remote URL the caller reads. '' clears it; None keeps the stored value.
-    document_repo: str | None = Field(default=None, max_length=256)
+    document_repo: OptionalRepoReference = Field(default=None, max_length=256)
     # Whether names written as code in this namespace's documents become anchors
     # (automatic anchors). None keeps the stored value; a fresh namespace has them on.
     document_auto_anchors: bool | None = None
@@ -246,7 +248,7 @@ class NamespaceRegisterInput(BaseModel):
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
     # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
-    # one. A human administrator who is not its proposer accepts a proposal with
+    # one. A human administrator accepts a proposal with
     # `memory.proposal_decide`. None keeps the stored policy; the default
     # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
@@ -286,7 +288,11 @@ class NamespaceRegisterInput(BaseModel):
             "and a write that keeps the served content are stored either way. Only a "
             "signed-in person who administers the namespace changes it, and it turns on "
             "only on a server that requires sign-in, once every replica enforces it (503 "
-            "`OVERLOADED` until then). None keeps the stored rule."
+            "`OVERLOADED` until then). It also decides who accepts a proposal and "
+            "publishes a skill draft: with `off` an administrator accepts their own and "
+            "publishes their own on their own call, recorded as self-accepted or "
+            "self-published; `independent` takes an administrator other than the author. "
+            "None keeps the stored rule."
         ),
     )
 
@@ -353,7 +359,8 @@ class _NamespaceEntry(BaseModel):
 
 
 class NamespaceListOutput(BaseModel):
-    # The org's registry rows matching the filters, in namespace-name order.
+    # The org's registry rows matching the filters, in namespace-name order, but for the
+    # collections and the restricted namespaces the caller cannot read.
     rows: list[_NamespaceEntry]
     # Pass as `cursor` for the next page; None when this page is the last.
     next_cursor: str | None = None
@@ -554,13 +561,13 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant or ask for, writer by default. Viewer on an open namespace that is
+    # Role to self-grant or ask for, viewer by default. Viewer on an open namespace that is
     # not restricted (by its directory row or its repository config) is active at once, and
     # a join for more than the caller holds waits for an admin's grants.approve. A closed
     # namespace takes none, nor does a restricted one from a caller with no grant or request
     # there, unless it is a repository (a code directory row) whose rule resolves to
     # approval. The creator is auto-granted admin at register time.
-    role: GrantRoleStr = "writer"
+    role: GrantRoleStr = "viewer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
 
@@ -636,7 +643,12 @@ class NamespaceListMineInput(BaseModel):
 
 class _MineEntry(BaseModel):
     namespace: str
-    role: str  # 'viewer' | 'writer' | 'admin' | 'jwt'
+    # 'viewer' | 'writer' | 'admin', or 'jwt' on a namespace the token names with no grant
+    # row behind it.
+    role: str
+    # On a `jwt` row, the highest of 'viewer', 'writer' and 'admin' the token holds there;
+    # None on every other row, and on a `jwt` row the gate admits at none or could not read.
+    token_role: str | None = None
     # 'pending' here = a no-base-access request (role IS the request); an
     # elevation request on an existing grant stays 'active' + sets pending_role.
     status: str = "active"
@@ -892,8 +904,8 @@ class NamespaceRestoreInput(BaseModel):
 class NamespaceRestoreOutput(BaseModel):
     # False when this `snapshot_id` was already restored into the target (nothing written).
     restored: bool
-    # Some memories this call wrote are committed but not yet searchable (Postgres
-    # authority): the delivery worker publishes them, and a search waits for it.
+    # Some memories this call wrote are committed but ClickHouse does not hold them yet
+    # (Postgres authority): the delivery worker publishes them.
     publication_pending: bool = False
     # The namespace written to (echoes the request).
     target_namespace: str

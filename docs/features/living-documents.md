@@ -122,7 +122,9 @@ document's own text. A section anchored in two repositories shows the parts of t
 the caller reads in full and the other's redacted, and the mark's commits only to a
 caller who reads both. Where a sentence names a repository to such a caller, it names it
 as the document declares it (its `loom-repo:` value or its tag), never by an id the
-document does not hold.
+document does not hold. Under the default of a namespace, it names the repository by
+the name the administrator used for it, when the code registry holds that name for the
+repository, else as `this namespace's default repository`.
 
 ## When Loom cannot check a repository
 
@@ -588,11 +590,21 @@ follows marks it.
 ## Resting on decisions
 
 A document rests on a decision of Loom's memory (a `decision:<hex>` key) through a
-`rests_on` link. A change to such a decision marks the document: a document-level mark
-with `cause: "decision"`, one part per changed decision, which the stale list counts as
-`possibly_stale`. A stale list with `cause: "decision"` keeps the documents with such a
-mark, and `rests_on` lists the documents that rest on one decision
+`rests_on` link. A change to such a decision marks the document within a minute: a
+document-level mark with `cause: "decision"`, one part per changed decision, which the
+stale list counts as `possibly_stale`. A stale list with `cause: "decision"` keeps the
+documents with such a mark, and `rests_on` lists the documents that rest on one decision
 ([the stale list](#the-stale-list)).
+
+A decision is changed for a document when it is superseded (by `decision.record`
+`supersedes` or by a resolved conflict), withdrawn, expired (its `valid_to` passed, with no write), revised (its
+outcome, reasoning or alternatives changed) or given an outcome
+(`decision.outcome`). A tag edit, a pin, a verification, the same text recorded again and
+a proposal decided with the same text change nothing a document says, and mark nothing.
+The `doc_decision_links` worker writes these marks, every
+`LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` (20 by default) while
+`LOOM_CODE_DOC_ANCHORS_ENABLED` is on; a change that reaches the store more than ten
+minutes after it was made marks at the worker's daily sweep.
 
 ### Naming the decisions
 
@@ -621,13 +633,16 @@ does not name yet is added after the last entry of its `decisions:` list, in the
 indentation and line endings, and a frontmatter is added to text that has none; every
 other byte of the text, comments included, is kept. The stored text then names the keys,
 so the argument only adds: to remove a key, edit the list. `decisions` with empty
-`content` answers 422 `decisions_need_text`.
+`content` answers 422 `decisions_need_text`. The coding plugins' `loom-memory` skill, and
+its standalone and served copies, tell an agent that writes a spec, plan or runbook to
+pass the keys it rests on in `decisions`, each with its scenario as a comment, and to
+tell the user which documents an answer says will be marked.
 
 A write links a decision its writer can read. A key Loom cannot find and a key in a
 namespace the writer cannot read get the same warning. A repository's document and a
 copy of a synced source link only decisions in their own namespace, since their text is
 changed outside Loom. Decisions link only from text written with `knowledge.add` or
-`knowledge.upsert` (the Library's Paste text, or Replace… with text), or from the
+`knowledge.upsert` (the Documents page's Paste text, or Replace… with text), or from the
 `decisions` argument with `content`: an uploaded file's frontmatter is stored as text
 and links nothing. Links start once every server can read them (every replica holds the
 links migration); until then each key is stored `not_linked_yet`, and the reconcile pass
@@ -769,7 +784,11 @@ A part also closes `decision_dropped` when the document no longer names its deci
 `rests_on` links; one whose frontmatter Loom cannot read keeps the links, the marks
 and the warnings of its keys), `decision_returned` when the decision is back as the
 document last saw it, and `decision_gone` when the decision holds no row: erased or
-removed for privacy. The stale history words the last two in the part's `note`:
+removed for privacy. An erasure of the decision's namespace, or of its only writer, and a
+privacy removal also take the decision's address out of the marks of every document that
+rested on it, open or closed: the part's key reads `erased:<n>`. A document keeps it when
+its link to a user's only decision ended more than seven days before that user's erasure.
+The stale history words the last two in the part's `note`:
 `Decision removed: it was erased or removed for privacy; the part closed.` and
 `Decision back: "<scenario>" is again as this document last saw it; the part closed.`
 
@@ -919,7 +938,7 @@ you took up, of the kinds a knowledge search spans (`LOOM_KNOWLEDGE_SEARCH_FANOU
 first you cannot read). Those rows say `not_taken_up`: the coding plugins' file hook reads
 the first three places only.
 
-A collection is taken up by a visit: **Take it up** in the Library (the collection's
+A collection is taken up by a visit: **Take it up** on the Documents page (the collection's
 header or its menu), or `namespace.mark_seen`. A grant someone sent counts once you opened
 the collection after it. Your own personal collection (**My files**) is always taken up,
 so the hook reads its documents wherever the knowledge search spans personal collections.
@@ -1019,7 +1038,7 @@ The dashboard shows the same marks, notes and check states as the ops above. It 
 the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` and
 `reason_text`) as served and composes no wording of its own for them.
 
-### Library
+### Documents page
 
 - **Trust word.** A row shows its open marks counted by class, worst first: **Possibly
   stale (n)**, **Code changed (body) (n)** for a body change its repository labels, and
@@ -1028,7 +1047,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   its stewardship state, and any other document shows nothing. A mark whose code came
   back to its anchored text is counted in no word.
 - **Filters.** **Possibly stale** lists with `stale: true, order: "stale_since"`, and
-  **Mine to act on** with `mine: true`, alone or together. They show where they can
+  **Assigned to me** with `mine: true` (the documents the person stewards), alone or together. They show where they can
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
   documents** where the repository's documents are off, its remote names a host, owner and
@@ -1036,7 +1055,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   repository's `enable_effects` as served, and a server that serves none offers no Turn on.
   **Confirm all back to anchored text (n)** follows per commit for the sections whose code
   came back and whose change the caller reads, where n counts the sections the caller may
-  write. An empty **Mine to act on** says nothing listed is yours and opens the namespace's
+  write. An empty **Assigned to me** says nothing listed is assigned to the person and opens the namespace's
   **Stewardship…**. Once a loaded row has a [frontmatter
   property](knowledge.md#frontmatter-properties) or a replacement, property filters and
   **Hide replaced** show too: a filter picks a key of the loaded rows' properties
@@ -1060,7 +1079,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   server fills the template. **Fix in …** opens where the text is owned: the repository
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   stored only over the revision it was read at
-  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). When an
+  ([document writes](./dashboard.md#document-writes-and-the-revision-you-opened)). When an
   open draft clears the section, **Review the draft** comes first and opens its
   [review](#reviewing-drafts), and the **Replace…** dialog of a document with open drafts
   says the new revision outdates them, with **Review the draft**. Each
@@ -1068,7 +1087,16 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   from other documents has one callout for the document level, with the server's note on
   its sources and **View source**, which opens its first changed source the caller reads.
   A link with `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that
-  mark's callout.
+  mark's callout. A decision mark's callout lists each changed decision the caller reads
+  as its scenario and change (`· superseded by <scenario>`, `· revised`,
+  `· outcome recorded: it worked`, `· withdrawn`, `· expired`), cut at 40 characters with
+  the whole line as its tooltip and its screen-reader text, and **Open decision:
+  <scenario>**, which opens the decision in the Memories drawer. It shows two and **Show
+  all** for the rest, and counts the decisions the caller cannot read
+  (`1 decision you can't read changed.`) with the mark's `cannot_check_note`, naming none
+  of them or how they changed.
+  When the decisions could not be read just now, it says so with **Retry**, which reads
+  the document again, and moves the focus back to the callout once they are read.
 - **Still accurate.** The dialog lists every open part the confirm closes, with its
   state and kind of change, and requires a note. It sends `knowledge.update_metadata`
   with `confirm` at the mark's `latest_commit`, the revision read and
@@ -1077,14 +1105,31 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   mark's `mark_id` when a source is no longer available. When the section's code changed
   again, the dialog shows the server's note and **Reload the document**; when the
   document was written after the revision read, it says what is live now and offers
-  **Reload**, as a Library write does. When every open part is missing or unresolved,
+  **Reload**, as a write on the Documents page does. When every open part is missing or unresolved,
   **Ignore the missing anchors** takes its place and lists the anchors it mutes. A caller
   who cannot read the change sees the mark's `cannot_check_note` instead. A known viewer
-  of the namespace sees these controls disabled with the writer role they need.
+  of the namespace sees these controls disabled with the writer role they need. On a
+  decision mark, **Still accurate** shows while one of its decisions is readable, and is
+  disabled while the decisions could not be read. Its dialog lists each readable decision
+  with its whole scenario and change, says what the document keeps resting on for a
+  superseded or withdrawn one, counts the decisions it leaves open (one the caller cannot
+  read, or one that could not be read just now), and sends one `seen_decision` per
+  readable decision at its `version_now`. When a decision changed again since, the dialog
+  shows the server's line as sent with **Reload the document**, and any close reads the
+  mark again. While the mark read again still names the older version, the callout says
+  it is still being updated to the decision's latest version, with **Retry** in place of
+  **Still accurate**.
 - **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
   document's open `outdated` reports, each linking to the Review queue, and counts them
   as 20+ when more are open (**Your open outdated reports** for someone who does not
-  administer the namespace, who sees only their own). **Covers** lists each anchor with
+  administer the namespace, who sees only their own). **Rests on**, read-only, lists each
+  decision the frontmatter names with its key, its scenario when the caller reads it,
+  **Undecided** for one not yet chosen, and its state as
+  [the Rests on list](#the-rests-on-list) words it; a changed one ends with **see Possibly
+  stale**, which moves the focus to the decision mark's callout, and a decision the caller
+  cannot read shows no key. A document Loom holds the text of adds
+  `Set by decisions: in this document's frontmatter.`, and when the decisions could not be
+  read just now the panel offers **Retry**. **Covers** lists each anchor with
   its channel, what it resolved to, its state and whether it tracks code changes, then
   the anchor warnings. When the document's scope names a repository, the caller reads
   every repository of that scope, and no wider switch (the repository, an excluded path,
@@ -1095,7 +1140,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Built from** lists each source with the revision used and its state (**Current**,
   **Revised to n**, **Deleted**, **No longer available**, **Back to the text used**), a
   source the caller cannot read as **A source you can't read** with no name, and opens a
-  source in the Library. **Built into**, read when it first opens (`knowledge.inspect`),
+  source on the Documents page. **Built into**, read when it first opens (`knowledge.inspect`),
   lists the pages built from the document that the caller reads, with **and more** past
   the first hundred, or says they could not be read. **Stale history** lists every
   episode: its anchors, or the sources the caller reads for a page built from others,
@@ -1112,14 +1157,17 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   the server refuses is marked in the list. A list holding a document the person cannot
   read is shown read-only and not saved, as sending it without that document would end
   its link.
-- **Writes.** After a text write through **Add document**, the anchor warnings and the
-  link warnings the write answered are shown as served, and so are the frontmatter values
-  not served as properties.
+- **Writes.** After a text write through **Add document** or **Replace…**, the anchor,
+  link and decision warnings the write answered are shown as served, and so are the
+  frontmatter values not served as properties. In **Upload a file**, one Markdown file
+  whose frontmatter names `decisions:` gets a line saying an upload stores frontmatter as
+  text and links no decision, with **Paste its text instead**, which moves the file's text
+  to **Paste text** so the write links its decisions.
 
 ### Elsewhere in the dashboard
 
 - **Assistant worklist.** A `stale_section` entry is listed as **Possibly stale
-  sections** and opens its document in the Library at the section's callout.
+  sections** and opens its document on the Documents page at the section's callout.
 - **Stewardship.** On the Review queue's Stewardship tab, a document's row shows **Open
   marks: n** when its `open_marks` is above 0, and **n drafts waiting** when its
   `open_drafts` is.
@@ -1138,13 +1186,17 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 ### Repositories
 
 On a repository whose Markdown files are documents, the card's **Documents** panel lists
-each file with its trust word and its anchor warnings. A file opens with its callouts,
-and **Fix in** opens the file. Above the files are the repository's check state as the
-server words it and its open marks over the last 30 days, drawn as a line with a table
-of the days. **Possibly stale, by commit** groups the marks on this repository's code by
+each file with its trust word and its anchor and decision warnings. A file opens with its
+callouts, and **Fix in** opens the file. Above the files are the repository's check state
+as the server words it and its open marks over the last 30 days, drawn as a line with a
+table of the days. **Possibly stale** groups the marks on this repository's code by
 the commit that changed it, oldest mark first. A mark served with no commit, as one
 whose change the caller cannot read is, is listed under **Commit not shown**, with its
-`cannot_check_note`. The documents' built-from marks follow under **Built from a source**.
+`cannot_check_note`. Decision marks follow under **A decision it rests on changed**, each
+document with its note, its decisions as its callout lists them and its own **Still
+accurate**, which confirms the versions that document's mark shows; a confirm or a
+**Retry** reads the list again and moves the focus to the heading. The documents'
+built-from marks come last under **Built from a source**.
 A commit's group offers **Still accurate for every moved section of this commit** and
 **Confirm all back to anchored text (n)** for the sections whose code came back, each
 confirming every section at that commit; the other groups offer no action. A group
@@ -1319,14 +1371,14 @@ With only the SDK installed, the command is `python -m loom docs check`:
 
 ### In the dashboard
 
-The Library's **Checks** button opens the document check of the namespace shown: links
+The Documents page's **Checks** button opens the document check of the namespace shown: links
 and anchors, the repositories' flag precision, and the content checks. Each finding lists
 its places, each opening its document, and **Load more** pages the rest. A check that did
 not run says `Not checked:` with the reason, never clean, and shared boilerplate is
 listed apart and not counted. **Leave out of content checks**, on each place of a content
 finding and in a document's preview, sends `check: false` for that document. A
 repository's card has **Check documents**, which runs the check of its trunk code
-namespace when pressed and links to the Library's Checks of that namespace.
+namespace when pressed and links to the Documents page's Checks of that namespace.
 
 ### Counted by the curator
 
@@ -1450,7 +1502,7 @@ acts as the user's agent.
 under a protected prefix of their namespace, a mirrored source's copies under a prefix
 included: an agent lists what it must not write and tells the user what should change.
 It reads the namespaces' prefixes first, and answers 503 `rules_unread` when it cannot;
-it does not combine with `delimiter`. The dashboard's Library shows a lock on each
+it does not combine with `delimiter`. The dashboard's Documents page shows a lock on each
 protected document, and its **Protected only** filter sends this
 ([dashboard](./dashboard.md#document-rules-and-protection)).
 
@@ -1493,7 +1545,7 @@ serving the live revision, and no draft reaches them. The answer is `outcome: "d
 a note for the user:
 
 ```text
-Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it in the Library: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
+Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it on the Documents page: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
 ```
 
 An agent's new document publishes as before, unless its `replaces`, or its frontmatter
@@ -1534,7 +1586,7 @@ promotion onto a live `learning://` document) cannot be held as drafts and answe
 `AUTH_INSUFFICIENT`, `reason: "review_required"`:
 
 ```text
-knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it in the Library. Don't do it yourself another way.
+knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it on the Documents page. Don't do it yourself another way.
 ```
 
 An agent's `ingest` over a live document fails with that refusal rather than storing a
@@ -1625,7 +1677,7 @@ the drafts in `drafts`, and neither combines with `delimiter`.
 
 A draft waits where a person who can publish it looks:
 
-- **The Library.** A row with an open draft shows **Draft waiting**, and **Has draft**
+- **The Documents page.** A row with an open draft shows **Draft waiting**, and **Has draft**
   lists only those rows, above them each new document whose first draft waits (**New
   document, draft waiting**), whose **Review** opens that draft. A document's preview
   lists its drafts of the last 30 days, outdated and decided ones included, and
@@ -1672,7 +1724,8 @@ a writer of the namespace reads:
 Every character that displays as nothing (zero-width, bidirectional and tag characters,
 variation selectors and fillers) in the draft, its diff and its change note is shown as
 `⟨U+XXXX⟩`, and a draft that adds any says how many above **Publish**. **Publish** takes
-an optional note and **Reject** a required one; an outdated draft offers only **Reject**,
+an optional note and asks first, since a publish is not undone; **Reject** takes a required
+note; an outdated draft offers only **Reject**,
 and a decided one shows its decision. A publish a required regression suite holds names
 the suite and leaves the draft open.
 
@@ -1694,7 +1747,7 @@ loom docs review-policy agent_drafts --apply
 `drafts` lists the open drafts of `--namespace`'s documents (`--mine`: your own, open
 and decided), then those outdated or decided in the last 30 days, and saves the listing
 for `--row`; a new document's draft reads `a new document replacing <addresses>`. `diff`
-prints the same lines as the Library's review and a unified diff of the published
+prints the same lines as the Documents page's review and a unified diff of the published
 revision and the draft, with the same escapes and count. A draft id, whole or its first
 characters, finds its document through `--uri`, which matches it against the document's
 drafts of the last 30 days, else through the saved drafts or `loom docs stale`
@@ -1716,11 +1769,12 @@ not apply a field they send.
 ### Documents drafted from code
 
 `code.draft_doc` and `loom docs from-code` draft a module's document from the code index
-([draft a document from code](code-index/operations.md#draft-a-document-from-code)). Each
-write is a draft by Loom's code drafter at the caller's request, whatever the namespace's
-review policy, the first version included, and counts against the caller's drafts caps.
-Its metadata carries `loom_code_doc`: the digest of the inputs it was drafted from, the
-commit, the hash of the drafted text and the scope it covers.
+([draft a document from code](code-index/operations.md#draft-a-document-from-code)), and
+the `loom-code` and `loom-mentor` skills point an agent at them when the user asks for a
+module's document. Each write is a draft by Loom's code drafter at the caller's request,
+whatever the namespace's review policy, the first version included, and counts against
+the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
+it was drafted from, the commit, the hash of the drafted text and the scope it covers.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

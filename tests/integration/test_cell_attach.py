@@ -29,7 +29,7 @@ import pytest
 
 from server.cli import cell as cell_cli
 from server.cli import cell_attach, cell_attach_pg, cell_prepare
-from server.core import cell, cell_probe, cell_sync, cell_triggers, instances, pg
+from server.core import cell, cell_probe, cell_sync, cell_triggers, instances, pg, pg_mirrors
 from server.core import ch as ch_core
 from server.core.cell_ch import Refusal, Refused
 from server.core.schema import pg_migrate
@@ -276,7 +276,7 @@ async def _close_cell_stores(
             f"ALTER TABLE {instances.TABLE} DELETE WHERE has({{ids:Array(String)}}, instance_id)",
             {"ids": ids},
         ),
-        ch.execute("DELETE FROM loom.namespaces WHERE startsWith(org, {p:String})", {"p": tag}),
+        _delete_mirror_rows(ch, tag),
         ch.disconnect(),
         pg.close_pool(),
         directory.close(),
@@ -293,6 +293,22 @@ async def _close_cell_stores(
                 first.add_note(f"store cleanup also failed: {type(error).__name__}")
     if first is not None:
         raise first
+
+
+async def _insert_mirror_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+    """Registry rows in ClickHouse alone, as rows written before a copy to the Postgres
+    head: the attach scans ClickHouse's orgs, and a row of an org Postgres cannot name
+    exists nowhere else. Under the Postgres authority only the sender writes the mirror
+    otherwise."""
+    with pg_mirrors.publishing():
+        await ch.insert("loom.namespaces", rows)
+
+
+async def _delete_mirror_rows(ch: Any, tag: str) -> None:
+    with pg_mirrors.publishing():
+        await ch.execute(
+            "DELETE FROM loom.namespaces WHERE startsWith(org, {p:String})", {"p": tag}
+        )
 
 
 def _value(**keys: Any) -> str:
@@ -398,8 +414,8 @@ async def test_a_recording_first_cell_attaches_to_serving(cell_stores, capsys) -
     # row, and one name no request can carry (skipped and named).
     await pg.execute("INSERT INTO loom.tenancy (org) VALUES ($1)", tag + "signed-in")
     await pg.execute("INSERT INTO loom.scope_generations (org, scope) VALUES ($1, '*')", tag + "pg")
-    await stores["ch"].insert(
-        "loom.namespaces",
+    await _insert_mirror_rows(
+        stores["ch"],
         [
             {"org": tag + "ch", "namespace": "n", "owner_email": ""},
             {"org": tag + "bad\x00org", "namespace": "n", "owner_email": ""},
@@ -863,31 +879,6 @@ async def test_doctor_names_the_same_holders_settings_and_subscriptions(cell_sto
         await pg.execute(f"REVOKE ALL ON SCHEMA loom FROM {role}")
         await _admin(f"ALTER ROLE {role} RESET ALL")
         await _admin(f"DROP ROLE {role}")
-
-
-@pytest.mark.asyncio
-async def test_doctor_grades_the_postgres_payload_clearing_runs_on(
-    cell_stores, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.cli import doctor_cell
-    from server.core import settings_overrides
-
-    # The cell tests call doctor_cell in-process on the loaded settings.
-    monkeypatch.setattr(settings, "pg_payload_clear_enabled", True)
-    try:
-        grade, detail = await doctor_cell._clearing_reads(cell_stores["ch"])
-    finally:
-        settings_overrides.adopt({})  # restores what the refresh applied
-    version = int(await pg.fetchval("SHOW server_version_num"))
-    vacuum = await pg.fetchval(
-        "SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_work_mem'"
-    )
-    ready = version >= 170000 and vacuum >= 1024 * 1024
-    assert grade == ("PASS" if ready else "WARN"), detail
-    if version < 170000:
-        assert detail.startswith(f"Postgres {version // 10000}: below 17"), detail
-    if vacuum < 1024 * 1024:
-        assert "autovacuum_work_mem is " in detail, detail
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { docsUrl } from "../lib/docsLinks";
 import {
+  acceptedRepos,
   CAPABILITY_LABEL,
   contractRows,
   defaultNamespaceFor,
@@ -98,6 +99,8 @@ const STATE_ICON: Record<ContractTableRow["state"], { icon: IconName; color: str
   incomplete: { icon: "warning", color: WARN, word: "incomplete" },
   missing: { icon: "cross", color: DANGER, word: "missing" },
   absent: { icon: "info-in-circle", color: MUTED, word: "absent" },
+  refused: { icon: "warning", color: WARN, word: "refused" },
+  unknown: { icon: "info-in-circle", color: MUTED, word: "unknown" },
 };
 
 /** The schema check, one row per table, and a copyable fix per failing table. */
@@ -1429,7 +1432,8 @@ export function EditMappingDialog({
   const [checked, setChecked] = useState<{ fp: string; contract: TrackerContractReport } | null>(null);
   useEffect(() => {
     let live = true;
-    inspectTrackerSource({ org, name: source.name, repos: source.repos })
+    // Only the stored entries the server accepts: one it refuses would refuse the whole call.
+    inspectTrackerSource({ org, name: source.name, repos: acceptedRepos(source.repos) })
       .then((out) => {
         if (!live) return;
         setInspected(out);

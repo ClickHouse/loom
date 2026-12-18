@@ -68,6 +68,11 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "memory.import": ("memory.import", {**_IDENT, "entries": [{"memory_key": "k", "value": "v"}]}),
     "memory.import_curated": ("memory.import_curated", {**_DOC, "content": "a document"}),
+    # The key filter reads the authority's heads of its keys before any suggestion.
+    "memory.suggestions.keys": (
+        "memory.suggestions",
+        {"org": "o", "namespace": "n", "memory_keys": ["k"]},
+    ),
     # Its chunks are ClickHouse's alone, but their insert passes the refusal fence, which
     # Postgres holds under its authority.
     "memory.import_evidence": (
@@ -120,6 +125,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.provenance": ("memory.provenance", _KEY),
     "memory.evidence": ("memory.evidence", _KEY),
     "memory.related": ("memory.related", _KEY),
+    "memory.chain": ("memory.chain", _KEY),
     "memory.changes": ("memory.changes", {**_IDENT, "since": "2020-01-01T00:00:00Z"}),
     "memory.list": ("memory.list", _IDENT),
     "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),
@@ -197,6 +203,16 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.source.worker.commit",
         {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1},
     ),
+    # The namespace's index state is Postgres's under its authority: each op reads it
+    # first, and a set writes its method there.
+    "knowledge.vector_search_set": (
+        "knowledge.vector_search_set",
+        {"org": "o", "namespace": "n", "method": "brute_force"},
+    ),
+    "knowledge.vector_search_status": (
+        "knowledge.vector_search_status",
+        {"org": "o", "namespace": "n"},
+    ),
 }
 
 # Why an op is not sent here, as measured with Postgres refusing every connection.
@@ -264,8 +280,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.suites.list",
             "knowledge.suites.results",
             "knowledge.suites.submit_results",
-            "knowledge.vector_search_set",
-            "knowledge.vector_search_status",
             "memory.auto_retirements",
             "memory.copy_rule.delete",
             "memory.copy_rule.list",
@@ -313,6 +327,8 @@ EXEMPT: dict[str, str] = {
         (
             "knowledge.citations.check",
             "knowledge.query",
+            "knowledge.source.set_retention",
+            "knowledge.source.set_rules",
             "knowledge.synthesize",
             "memory.assign_category",
             "memory.consolidate",
@@ -338,11 +354,14 @@ EXEMPT: dict[str, str] = {
             "knowledge.corrections.open",
             "knowledge.query_history.add",
             "knowledge.reports.evidence",
+            "knowledge.reports.request_removal",
             "knowledge.reports.submit",
             "knowledge.reports.update",
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
             "knowledge.suites.publish",
+            # Its kinds gate reads the test's ClickHouse, which holds no live replica.
+            "memory.set_aside",
         ),
         _ROLLOUT,
     ),
@@ -577,3 +596,26 @@ def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, A
     assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
     assert down["attempts"], "the documents part answered without trying Postgres"
     assert _writes(down["ch"].calls) == []
+
+
+_THREAD = {**_IDENT, "thread_id": "t"}
+
+
+@pytest.mark.parametrize(
+    ("op", "body"),
+    [
+        ("conversation.create", {**_THREAD, "title": "a title"}),
+        ("conversation.update", {**_THREAD, "title": "a title"}),
+        ("conversation.get", _THREAD),
+    ],
+)
+def test_a_thread_op_answers_503_and_sends_no_thread_statement(
+    down: dict[str, Any], op: str, body: dict[str, Any]
+) -> None:
+    # Fails when the op reads or writes ClickHouse's thread table, the heads' projection,
+    # while Postgres, which holds the thread heads, is unreachable.
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{op} answered 503 without trying Postgres"
+    assert [s for s in down["ch"].calls if "conversation_threads" in s.sql + str(s.table)] == []

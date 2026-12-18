@@ -146,9 +146,15 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
             return [{"org": "o", "scope_type": "user_id", "scope_value": "u"}]
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
+        # This step alone: the boot's other steps read tables these fakes do not hold.
+        step = delete_checks_boot.STEP
+        monkeypatch.setattr(boot, "MODE_STEPS", {step: boot.MODE_STEPS[step]})
         monkeypatch.setattr(pg, "transaction", db.transaction)
         monkeypatch.setattr(pg, "migration_session", db.session)
         monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+        # The one step these fakes hold: the boot runs no other.
+        step = delete_checks_boot.STEP
+        monkeypatch.setattr(boot, "MODE_STEPS", {step: boot.MODE_STEPS[step]})
         monkeypatch.setattr(pg_ledger, "uncompleted_scopes", scopes)
         monkeypatch.setattr(delete_checks_boot, "_PAGE", 2)
         monkeypatch.setattr(settings, "ch_read_your_writes", False)
@@ -182,10 +188,10 @@ async def test_the_boot_carries_each_owed_check_with_a_head_and_a_second_boot_re
         assert statements[0][0] == pg_delete_checks._HEADS
         assert {sql for sql, _ in statements[1:]} <= {jobs._INSERT}
     carried = [c for c in owed if c["memory_key"] != "k4"]
-    assert sorted(args[6] for args in db.jobs()) == sorted(
+    assert sorted(args[9] for args in db.jobs()) == sorted(
         pg_delete_checks.dedup_key(c) for c in carried
     )
-    assert {args[8] for args in db.jobs()} == {0.0}  # due now
+    assert {args[12] for args in db.jobs()} == {0.0}  # due now
     assert db.passed
     # The carry logs its counts, and the step's closing line claims no copy.
     logged = [r.getMessage() for r in caplog.records]

@@ -1,10 +1,12 @@
 """`purge_decisions`: its fence, the order of its deletes, every incarnation's id, the
 history's mutation held back while entity rows remain, and edges written `deleted` only
-for keys whose rows read clean, in ClickHouse and, under Postgres, in the authority."""
+for keys whose rows read clean, in ClickHouse and, under Postgres, in the authority, and
+with no content send of the namespace still in flight."""
 
 from __future__ import annotations
 
 import contextlib
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -12,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params, lease_writes
+from server.core import ch_params, lease_writes, rmt_carry
+from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import decision_purge as store
@@ -46,6 +49,12 @@ class _World:
         self.review_ids: list[list[str]] = []
         self.inside = False
         self.instant = False  # a mutation sent finishes before the residue reads
+        # The fence block's time, and the content sends each call's wait leaves.
+        self.block_s = 57.0
+        self.sends_left: list[list[Any]] = []
+        self.waits: list[float] = []
+        self.focused: list[tuple[str, str, list[str]]] = []  # focus_resting calls
+        self.focus_fails = False
 
 
 @pytest.fixture
@@ -79,9 +88,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise lease_writes.FenceUnavailableError("busy", kind="busy")
         w.inside = True
         try:
-            yield lambda _v: None
+            with rmt_carry.under_lease(time.monotonic() + w.block_s):
+                yield lambda _v: None
         finally:
             w.inside = False
+
+    async def in_scope(org: str, namespaces: Any, conn: Any = None) -> list[Any]:
+        note("sends")
+        assert namespaces == ["team"] or len(namespaces) == 1
+        return ["row"] if w.sends_left else []
+
+    async def wait_gone(org: str, seen: list[Any], *, until: float | None = None) -> list[Any]:
+        assert until is not None
+        w.waits.append(until - time.monotonic())
+        return w.sends_left.pop(0) if w.sends_left else []
 
     async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note(f"embeddings:{kw['vectors']}")
@@ -201,6 +221,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_memory, "heads_by_keys", pg_heads)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
+    monkeypatch.setattr(app.content_deliveries, "in_scope", in_scope)
+    monkeypatch.setattr(app.content_deliveries, "wait_gone", wait_gone)
+
+    async def focus_resting(org: str, ns: str, keys: list[str]) -> int:
+        note("focus_resting")
+        w.focused.append((org, ns, list(keys)))
+        if w.focus_fails:
+            raise RuntimeError("focus store down")
+        return len(keys)
+
+    monkeypatch.setattr(resting_documents, "focus_resting", focus_resting)
     return w
 
 
@@ -269,6 +300,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "record_ids",
         "shared_keys",
         "pg@fence",
+        "sends@fence",
         "embeddings:window@fence",
         "rows@fence",
         "entity_mutations@fence",
@@ -289,6 +321,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "pg_heads",
         "edges",
         "set_edge_state",
+        "focus_resting",
     ]
     # every incarnation's id reaches Postgres, and their review records go with them
     assert sorted(world.pg_pairs[0]) == [("team", "m1"), ("team", "m2")]
@@ -344,6 +377,44 @@ async def test_a_key_committed_again_during_the_deletes_stays_unconfirmed(
     assert len(world.edge_writes) == 1
 
 
+async def test_a_content_send_left_at_the_budget_keeps_the_group_for_the_next_call(
+    world: _World,
+) -> None:
+    """Under Postgres the namespace's content delivery rows are read after the Postgres
+    deletes and waited for up to half the fence block's time left; the ClickHouse deletes
+    run whatever the wait left, and a row still there answers 0 with no residue read and
+    no edge written. The next call, the row gone, deletes again and confirms."""
+    world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m1")}
+    world.block_s = 40.0
+    world.sends_left = [["row"]]
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert 19 < world.waits[0] <= 20
+    first = world.log[: world.log.index("downgrade")]
+    assert first.index("pg@fence") < first.index("sends@fence") < first.index("rows@fence")
+    assert "announce" in world.log
+    assert "residue" not in world.log and world.edge_writes == []
+    world.log.clear()
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert "sends@fence" in world.log and "rows@fence" in world.log
+    assert "residue" in world.log and len(world.edge_writes) == 1
+
+
+async def test_a_content_send_that_answers_in_the_wait_is_purged_in_one_call(
+    world: _World,
+) -> None:
+    world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m1")}
+    world.sends_left = [[]]  # the row went while the purge waited
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert world.waits and len(world.edge_writes) == 1
+
+
+async def test_the_wait_for_content_sends_runs_inside_a_fence() -> None:
+    with pytest.raises(RuntimeError, match="inside its fence"):
+        await app._content_sends_left(ORG, "team")
+
+
 async def test_clickhouse_alone_reads_no_postgres_heads(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -352,6 +423,7 @@ async def test_clickhouse_alone_reads_no_postgres_heads(
     keys = [_key("team", "decision:a")]
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
     assert "pg@fence" not in world.log and "pg_heads" not in world.log
+    assert "sends@fence" not in world.log
 
 
 async def test_a_group_with_entity_rows_waits_one_more_call_for_its_history(
@@ -494,7 +566,7 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
 
         async def fetchrow(self, sql: str, *args: Any) -> dict:
             sent.append(sql)
-            return {"n": 1, "left_s": [2.5], "live": 1}
+            return {"n": 1, "old_revisions": 1, "left_s": [2.5], "live": 1}
 
         @contextlib.asynccontextmanager
         async def transaction(self) -> AsyncIterator[None]:
@@ -538,9 +610,12 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
         "FROM loom.memory_current c WHERE",
         "loom.scope_generations",
         "FOR UPDATE OF d",
-        pg_followers.delete_followers_sql(pg_memory._pairs_where("r.")),
+        pg_followers.lock_markers_sql(pg_memory._pairs_where("r.")),
+        pg_followers.lock_late_sql(pg_memory._pairs_where("r.")),
         "DELETE FROM loom.memory_usage_counters",
-        "DELETE FROM loom.memory_revisions",
+        # the deliveries, found by seq in the journal rows deleted after them
+        "DELETE FROM loom.memory_deliveries d USING owed",
+        pg_followers.delete_followers_sql(pg_memory._pairs_where("r.")),
         "DELETE FROM loom.memory_current",
         pg_followers.DELETE_CONTENT_KEYS_SQL,
         f"scrub_memories {[('team', one)]}",
@@ -550,6 +625,10 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     ]
     at = [next(i for i, sql in enumerate(sent) if needle in sql) for needle in order]
     assert at == sorted(at)
+    # The deliveries are found by seq in the journal and the old revisions, as an erasure
+    # page's are.
+    (locking,) = [sql for sql in sent if sql.startswith("SELECT 1 FROM loom.memory_deliveries d")]
+    assert f"FROM ({pg_followers.HISTORY}) r WHERE" in locking
     # one statement scrubs every pair's jobs
     assert sum(sql.startswith("scrub_memories") for sql in sent) == 1
     assert waited == [[2.5, 1.0]]
@@ -561,3 +640,25 @@ async def test_no_pairs_send_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(pg_memory.pg, "dedicated", dedicated)
     assert await pg_memory.delete_pg_memory_keys(ORG, [], rows=[]) == 0
+
+
+async def test_a_confirmed_group_focuses_its_resting_pages(world: _World) -> None:
+    world.versions_left = {"decision:b"}
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert world.focused == [(ORG, "team", ["decision:a"])]
+    assert world.log.index("focus_resting") > world.log.index("set_edge_state")
+
+
+async def test_a_group_with_nothing_confirmed_focuses_nothing(world: _World) -> None:
+    world.versions_left = {"decision:a"}
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert world.focused == []
+
+
+async def test_a_failed_focus_leaves_the_purge_confirmed(world: _World) -> None:
+    world.focus_fails = True
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
+    assert len(world.edge_writes) == 1 and world.focused == [(ORG, "team", ["decision:a"])]

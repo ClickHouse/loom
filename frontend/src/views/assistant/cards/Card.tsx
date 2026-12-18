@@ -86,7 +86,7 @@ function footer(card: TurnCard): ReactNode {
         <OpenIn page="Memories" onOpen={() => go("memories")} />
       );
     case "knowledge.inspect":
-      return <OpenIn page="Library" onOpen={() => go("knowledge")} />;
+      return <OpenIn page="Documents" onOpen={() => go("knowledge")} />;
     case "namespace.tune":
       return <OpenIn page="Settings" onOpen={() => go("setup", { tab: "structure" })} />;
     default:

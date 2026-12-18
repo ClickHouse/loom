@@ -285,7 +285,7 @@ What one namespace holds and who appears in it, with what was not counted.
 
 ## `namespace.join`
 
-Self-join a namespace or ask its admins for a role, writer unless role names another.
+Self-join a namespace or ask its admins for a role, viewer unless role names another.
 
 `POST /v1/namespace.join` · MCP `loom_namespace_join` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -293,7 +293,7 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | `'writer'` | Role to self-grant or ask for, writer by default. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | `'viewer'` | Role to self-grant or ask for, viewer by default. |
 | `subject` | `str \| None` | `None` | Dev-mode override; ignored when a JWT is present. |
 
 | Output field | Type | Meaning |
@@ -326,9 +326,9 @@ Drop the caller's grant on a namespace.
 
 ## `namespace.list`
 
-Enumerate every namespace the caller can see (own + granted + public).
+List the org's namespaces with their settings, but for the collections and the restricted namespaces the caller cannot read.
 
-`POST /v1/namespace.list` · not served over MCP · role `org_admin` · idempotent
+`POST /v1/namespace.list` · not served over MCP · role `org_admin` · idempotent, no replay
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -340,7 +340,7 @@ Enumerate every namespace the caller can see (own + granted + public).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order. |
+| `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order, but for the collections and the restricted namespaces the caller cannot read. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 
@@ -533,7 +533,7 @@ Restore a snapshot payload into a target namespace.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `restored` | `bool` | False when this `snapshot_id` was already restored into the target (nothing written). |
-| `publication_pending` | `bool` | Some memories this call wrote are committed but not yet searchable (Postgres authority): the delivery worker publishes them, and a search waits for it. |
+| `publication_pending` | `bool` | Some memories this call wrote are committed but ClickHouse does not hold them yet (Postgres authority): the delivery worker publishes them. |
 | `target_namespace` | `str` | The namespace written to (echoes the request). |
 | `snapshot_id` | `str` | The restored payload's id. |
 | `counts` | `dict[str, int]` | `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`, how many of its memories an erasure had removed from the target (always 0 under ClickHouse); on a replay, the counts its first restore recorded. |
@@ -764,6 +764,7 @@ List what waits for a person's decision in one namespace, by kind.
 | `kinds` | `list[str] \| None` | `None` | The kinds whose items or entries are listed, by name: every kind when omitted, none for an empty list. |
 | `upstream_key` | `str \| None` | `None` | With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting on this upstream key, each with the whole count of the key's notes. |
 | `count_only` | `bool` | `False` | Count the kinds `kinds` names (every kind when omitted) and list none, as a badge asks: the answer leaves out every other kind, and reads no item, entry or served read (`served_total` 0). |
+| `fresh` | `bool` | `False` | Read with sequential consistency, so a count asked right after a decision includes it on whichever replica answers: the dashboard asks after a decision taken in the Review queue, a draft review or a skill's page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

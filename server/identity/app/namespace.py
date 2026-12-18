@@ -25,8 +25,9 @@ from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache
+from server.core import grant_cache, pg, pg_mirrors, pg_registry, request_work
 from server.core.ch import CHClient, get_client
+from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
@@ -36,6 +37,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
@@ -64,6 +66,7 @@ from server.identity.app import (
     registration,
     retention_stamp,
 )
+from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -80,7 +83,7 @@ from server.knowledge.app.sources import (
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator, review_policy
-from server.observability import audit, budget
+from server.observability import audit, budget, degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
@@ -128,6 +131,25 @@ async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str
         return await row_in_scope(org, namespace, Role.ADMIN)
     grant_role = await _lookup_grant(org, namespace, caller)
     return grant_role is not None and grant_role.value >= Role.ADMIN.value
+
+
+async def scoped_token_reaches(org: str, namespace: str, required_role: Role) -> bool:
+    """Whether a token with a role map (`ns_roles`) holds `required_role` on (org, namespace)
+    by the gate's own check (`row_in_scope`: its map entry, its write claim and its
+    subject's grant cap), and whether a token without one writes there by its write claim
+    (`ns_write`). True for any other caller, whom the path's own check decides. A scoped
+    token is its own ceiling: it registers a new name, restores into a new target or
+    completes a first write's registration only where its map or its write claim reaches,
+    as `collection.create` does."""
+    from server.auth.authz import row_in_scope
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None:
+        return True
+    if not auth.has_ns_roles():
+        return not auth.write_namespaces or auth.can_write(org, namespace)
+    return await row_in_scope(org, namespace, required_role)
 
 
 async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: str) -> None:
@@ -530,6 +552,10 @@ async def require_admin_of_existing(
     from server.auth.context import current_auth
 
     auth = current_auth()
+    # A token with a role map that names no role here is refused first, in the words a
+    # free or standard name gets: a restricted row's own refusal would tell it apart.
+    if auth is not None and auth.has_ns_roles() and auth.effective_role(org, namespace) is None:
+        raise await registration.not_admin_error(org, namespace, caller)
     # A restricted row is updated only by a principal who passes the two-factor ADMIN
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
@@ -542,18 +568,20 @@ async def require_admin_of_existing(
         ):
             # Where wielding a held platform_admin would pass, the gate says so.
             noted = isinstance(refused, UnwieldedRefusal)
-            refusal = f"{caller!r} cannot update {org}/{namespace}"
+            refusal = f"{quoted_name(caller)} cannot update {quoted_scope(org, namespace)}"
             raise AuthInsufficientError(unwielded_note(refusal, noted, auth)) from refused
         if visibility == "public":
             raise AuthInsufficientError(
-                f"{org}/{namespace} is restricted and cannot be made public"
+                f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
     # A first write's row names its writer owner (none on a name in use), who may complete
     # the form while nobody else holds a live grant there (the form sets who may join);
-    # anyone else needs admin.
+    # anyone else needs admin. A token with a role map completes it only where it writes,
+    # as the first write that registered the name did.
     owner_completes = (
         owner_may_complete
         and _is_auto_registered_owner(existing, caller)
+        and await scoped_token_reaches(org, namespace, Role.WRITER)
         and not await grants_repo.held_by_another(
             org, namespace, await subject_aliases(org, caller), ch=get_client()
         )
@@ -740,11 +768,42 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
+async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
+    """Refuse a first registration of, or a restore into, a name a scoped token does not
+    write, one single sign-on reserves, or one in use. The scoped token's refusal comes
+    first and gives the in-use answer, so it does not tell whether the name is in use, a
+    reserved name included."""
+    if not await scoped_token_reaches(org, namespace, Role.WRITER):
+        raise await registration.not_admin_error(org, namespace, caller)
+    refuse_sso_name(namespace)
+    if await registration.refused_as_in_use(org, namespace, ch=ch):
+        raise await registration.not_admin_error(org, namespace, caller)
+
+
+async def _write_registered(
+    ch: CHClient, org: str, row: dict[str, Any], *, rule_changed: bool
+) -> None:
+    """Write a registered row. Under Postgres the claim cap's account ties move with it, and
+    it waits for its mirror row at the end of the handler (`pg_registry.landing`)."""
+    from server.auth.authz import identity_write
+
+    if pg.enabled():
+        await pg_registry.write([row], grants=True)
+        return
+    with identity_write(org):
+        # A changed rule is in the table before the call answers: the next write, through
+        # any replica, reads it.
+        await ch.insert(
+            "loom.namespaces",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_changed else None,
+        )
+
+
+@pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
-    from server.auth.authz import identity_write
-
     ch = get_client()
     caller = resolve_subject()
     refuse_unwritable_name(input.namespace)
@@ -761,6 +820,11 @@ async def handle_namespace_register(
             await require_admin_of_existing(
                 existing, input.org, input.namespace, caller, visibility=input.visibility
             )
+            # The check admitted the caller on this namespace: its history rules judge the
+            # update before a row is written, and the call's ledger row is filed there. A
+            # first registration admits the caller on no namespace and asks none.
+            request_work.note_row_namespace(input.org, input.namespace)
+            await gate_row("namespace.register")
             if owner_moved(existing, input.owner_email):
                 # The account's login signs in as its owner, and the claim cap ties the
                 # owner to the email: neither may move to someone else here.
@@ -771,9 +835,7 @@ async def handle_namespace_register(
                     "which ends its grants and its login."
                 )
         else:
-            refuse_sso_name(input.namespace)
-            if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
-                raise await registration.not_admin_error(input.org, input.namespace, caller)
+            await refuse_taken_name(input.org, input.namespace, caller, ch)
 
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
@@ -813,14 +875,7 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            with identity_write(input.org):
-                # A changed rule is in the table before the call answers: the next
-                # write, through any replica, reads it.
-                await ch.insert(
-                    "loom.namespaces",
-                    [row],
-                    settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_by else None,
-                )
+            await _write_registered(ch, input.org, row, rule_changed=bool(rule_by))
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",
@@ -833,8 +888,9 @@ async def handle_namespace_register(
                 },
             )
     retention_stamp.forget(input.org, input.namespace)
-    # The claim cap reads which accounts tie a person's spellings from this table.
-    await grant_cache.changed(input.org)
+    if not pg.enabled():
+        # The claim cap reads which accounts tie a person's spellings from this table.
+        await grant_cache.changed(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # The class this row implies is what the next request in this process runs as — no
@@ -842,8 +898,8 @@ async def handle_namespace_register(
     from server.identity.app.traffic_class_registry import note_registered
 
     note_registered(input.org, input.namespace, row)
-    # The next search in this process runs the defaults just written — no re-read, no wait
-    # for the cache to expire.
+    # Under ClickHouse-only the next search in this process runs the defaults just written;
+    # under Postgres the commit dropped the entry and the next search reads the head.
     _rd.note_registered(input.org, input.namespace, row)
 
     if existing is None:
@@ -907,40 +963,87 @@ async def _document_rules_set(
     )
 
 
-async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import collection_clause
+# The columns `namespace.list` answers with, read from either store.
+_LISTED = (
+    "namespace",
+    "kind",
+    "owner_email",
+    "description",
+    "tags",
+    "active",
+    "conversation_logging_enabled",
+    "capture_generation_io",
+    "coverage_sweep",
+    "consolidation_enabled",
+    "daily_cost_cap_usd",
+    "daily_user_cost_cap_usd",
+    "budget_alert_inbox",
+    "reminder_inbox",
+    "conflict_threshold",
+    "retention_days",
+    "warm_days",
+    "visibility",
+    "curator_mode",
+    "review_policy",
+    "user_corrections",
+    "link_suggestions",
+    "created_at",
+    "updated_at",
+)
 
-    # A collection shows only to whom its grants reach, org admins included;
-    # a platform admin sees every one.
-    collections_where, params = await collection_clause(input.org)
-    where = ["org = {org:String}" + collections_where]
-    params.update({"org": input.org, "lim": input.limit + 1})
-    scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
-    if input.cursor:
+
+async def _listed_in_head(
+    input: NamespaceListInput, readable: list[str] | None, hidden: list[str], after: str | None
+) -> list[dict[str, Any]]:
+    """`namespace.list`'s page from the Postgres head, and one row past it."""
+    args: list[Any] = [input.org]
+
+    def bound(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    where = ["org = $1"]
+    if readable is not None:
+        prefix, names = bound(COLLECTION_PREFIX), bound(readable)
+        where.append(f"(NOT starts_with(namespace, {prefix}) OR namespace = ANY({names}::text[]))")
+    where.append(f"namespace <> ALL({bound(hidden)}::text[])")
+    if after is not None:
+        where.append(f"namespace > {bound(after)}")
+    if input.active_only:
+        where.append("active")
+    if input.tags:
+        where.append(f"tags && {bound(input.tags)}::text[]")
+    return await pg_registry.select(
+        _LISTED, " AND ".join(where), *args, order=("namespace",), limit=input.limit + 1
+    )
+
+
+async def _listed_in_clickhouse(
+    input: NamespaceListInput, readable: list[str] | None, hidden: list[str], after: str | None
+) -> list[dict[str, Any]]:
+    """`namespace.list`'s page from ClickHouse, and one row past it."""
+    from server.auth.context import collections_where
+
+    collections, params = collections_where(readable)
+    # Always bound, the empty list included, so a list that fits one parameter adds no
+    # second statement text.
+    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
+    where = ["org = {org:String}" + collections, not_hidden]
+    params.update({"org": input.org, "lim": input.limit + 1, **bound})
+    if after is not None:
         where.append("namespace > {after:String}")
-        params["after"] = decode_bound_key(input.cursor, scope)
+        params["after"] = after
     if input.active_only:
         where.append("active = true")
     if input.tags:
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = input.tags
-    rows = await get_client().query_all(
+    columns = ", ".join(
+        "toString(visibility) AS visibility" if c == "visibility" else c for c in _LISTED
+    )
+    return await get_client().query_all(
         f"""
-        SELECT namespace, kind, owner_email, description, tags, active,
-               conversation_logging_enabled,
-               capture_generation_io,
-               coverage_sweep,
-               consolidation_enabled,
-               daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
-               reminder_inbox,
-               conflict_threshold,
-               retention_days, warm_days,
-               toString(visibility) AS visibility,
-               curator_mode,
-               review_policy,
-               user_corrections,
-               link_suggestions,
-               created_at, updated_at
+        SELECT {columns}
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
         ORDER BY namespace
@@ -948,6 +1051,30 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
         """,
         params=params,
     )
+
+
+async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
+    from server.auth.context import readable_collections, restricted_namespaces_hidden_from
+    from server.code.domain.index.repos import derived_once
+
+    # A restricted namespace shows only to whom its gate admits at viewer, org and
+    # platform admins included. Asked first, so with the restricted set unread nothing
+    # else is read.
+    with derived_once():  # the gate is asked of each restricted namespace
+        hidden = await restricted_namespaces_hidden_from(input.org)
+    if hidden == ["*"]:
+        # The answer lists no namespace; the note tells it from a filter nothing matches.
+        degradations.partial("identity", "restricted_unread")
+        return NamespaceListOutput(rows=[])
+    # A collection shows only to whom its grants reach, org admins included;
+    # a platform admin sees every one.
+    readable = await readable_collections(input.org)
+    scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
+    after = decode_bound_key(input.cursor, scope) if input.cursor else None
+    if pg.enabled():
+        rows = await _listed_in_head(input, readable, hidden, after)
+    else:
+        rows = await _listed_in_clickhouse(input, readable, hidden, after)
     page = rows[: input.limit]
     next_cursor = None
     if len(rows) > input.limit:
@@ -988,42 +1115,43 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
 
 
 async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
-    row = await get_client().query_one(
-        """
-        SELECT namespace, kind, owner_email, description, tags, active,
-               conversation_logging_enabled, conversation_logging_set_at,
-               capture_generation_io,
-               coverage_sweep,
-               consolidation_enabled,
-               daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
-               reminder_inbox,
-               conflict_threshold,
-               retention_days, warm_days,
-               toString(visibility) AS visibility,
-               requires_approval,
-               toString(join_policy) AS join_policy,
-               retrieval_defaults,
-               ifNull(rerank_endpoint, '') AS rerank_endpoint,
-               ifNull(classify_endpoint, '') AS classify_endpoint,
-               ifNull(default_conflict_policy, '') AS default_conflict_policy,
-               ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
-               ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
-               proposal_policy,
-               code_change_policy,
-               curator_mode,
-               review_policy,
-               user_corrections,
-               link_suggestions,
-               toString(classification) AS classification,
-               created_at, updated_at,
-               (SELECT any(retention_days) FROM loom.org_retention FINAL
-                WHERE org = {org:String}) AS org_retention_days
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": input.org, "ns": input.namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+        row = await get_client().query_one(
+            """
+            SELECT namespace, kind, owner_email, description, tags, active,
+                   conversation_logging_enabled, conversation_logging_set_at,
+                   capture_generation_io,
+                   coverage_sweep,
+                   consolidation_enabled,
+                   daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
+                   reminder_inbox,
+                   conflict_threshold,
+                   retention_days, warm_days,
+                   toString(visibility) AS visibility,
+                   requires_approval,
+                   toString(join_policy) AS join_policy,
+                   retrieval_defaults,
+                   ifNull(rerank_endpoint, '') AS rerank_endpoint,
+                   ifNull(classify_endpoint, '') AS classify_endpoint,
+                   ifNull(default_conflict_policy, '') AS default_conflict_policy,
+                   ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
+                   ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
+                   proposal_policy,
+                   code_change_policy,
+                   curator_mode,
+                   review_policy,
+                   user_corrections,
+                   link_suggestions,
+                   toString(classification) AS classification,
+                   created_at, updated_at,
+                   (SELECT any(retention_days) FROM loom.org_retention FINAL
+                    WHERE org = {org:String}) AS org_retention_days
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": input.org, "ns": input.namespace},
+        )
     if row is None:
         return NamespaceGetOutput(found=False, namespace=input.namespace)
     # Per-tag registry rows live on a sibling table (loom.namespace_types).
@@ -1208,6 +1336,7 @@ async def handle_namespace_delete(
     return await delete_namespace(input.org, input.namespace)
 
 
+@pg_registry.landing()
 async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
     """`namespace.delete`'s write, and `collection.delete`'s once its purge ran."""
     from server.auth.authz import identity_write
@@ -1237,7 +1366,13 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
                 deleted=closed, namespace=namespace, updated_at=now, sources_retired=retired
             )
         active = bool(existing.get("active", False))
-        if active:
+        if active and pg.enabled():
+            # The claim cap reads which accounts tie a person's spellings from this row.
+            await pg_registry.change(
+                org, namespace, lambda held: held and {**held, "active": False}, grants=True
+            )
+            namespace_kinds.forget(org, namespace)
+        elif active:
             row = dict(existing)
             row["active"] = False
             # Never behind the row it replaces: on a tie the row inserted last wins.
@@ -1256,8 +1391,9 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             return NamespaceDeleteOutput(
                 deleted=False, namespace=namespace, updated_at=now, sources_retired=retired
             )
-    # The claim cap reads which accounts tie a person's spellings from this table.
-    await grant_cache.changed(org)
+    if not pg.enabled():
+        # The claim cap reads which accounts tie a person's spellings from this table.
+        await grant_cache.changed(org)
     await identity_index.account_gone(str(existing.get("contact_email") or ""), org)
     return NamespaceDeleteOutput(
         deleted=True, namespace=namespace, updated_at=now, sources_retired=retired
@@ -1421,43 +1557,45 @@ async def handle_namespace_browse(
             # LIMIT: whether a row (or a page's other rows) comes back must not spell out
             # a summary the caller may not see. Unknown restrictions match none.
             if hidden is not None:
+                not_hidden, bound = none_of("n.namespace", sorted(hidden), "hidden")
                 match.append(
                     "(toString(n.visibility) = 'public' "
-                    "AND n.namespace NOT IN {hidden:Array(String)} "
+                    f"AND {not_hidden} "
                     f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
                 )
-                params["hidden"] = sorted(hidden)
+                params.update(bound)
             where.append("(" + " OR ".join(match) + ")")
             params["q"] = input.query
         if input.kinds:
             where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
             params["kinds"] = list(input.kinds)
-        rows = await get_client().query_all(
-            f"""
-            SELECT
-                n.namespace AS namespace,
-                n.description AS description,
-                n.kind AS kind,
-                n.owner_email AS owner_email,
-                n.requires_approval AS requires_approval,
-                toString(n.visibility) AS visibility,
-                toString(n.join_policy) AS join_policy,
-                n.created_at AS created_at,
-                ifNull(g.member_count, 0) AS member_count
-            FROM (SELECT * FROM loom.namespaces FINAL) AS n
-            LEFT JOIN (
-                SELECT org, namespace, count(DISTINCT subject) AS member_count
-                FROM loom.namespace_grants FINAL
-                WHERE revoked_at IS NULL
-                GROUP BY org, namespace
-            ) AS g
-            ON g.org = n.org AND g.namespace = n.namespace
-            WHERE {" AND ".join(where)}
-            ORDER BY member_count DESC, namespace
-            LIMIT {{lim:UInt32}}
-            """,
-            params=params,
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+            rows = await get_client().query_all(
+                f"""
+                SELECT
+                    n.namespace AS namespace,
+                    n.description AS description,
+                    n.kind AS kind,
+                    n.owner_email AS owner_email,
+                    n.requires_approval AS requires_approval,
+                    toString(n.visibility) AS visibility,
+                    toString(n.join_policy) AS join_policy,
+                    n.created_at AS created_at,
+                    ifNull(g.member_count, 0) AS member_count
+                FROM (SELECT * FROM loom.namespaces FINAL) AS n
+                LEFT JOIN (
+                    SELECT org, namespace, count(DISTINCT subject) AS member_count
+                    FROM loom.namespace_grants FINAL
+                    WHERE revoked_at IS NULL
+                    GROUP BY org, namespace
+                ) AS g
+                ON g.org = n.org AND g.namespace = n.namespace
+                WHERE {" AND ".join(where)}
+                ORDER BY member_count DESC, namespace
+                LIMIT {{lim:UInt32}}
+                """,
+                params=params,
+            )
         guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
 
         out: list[_BrowseEntry] = []

@@ -221,7 +221,7 @@ calibration has no confidence scale. The 10th-percentile cap describes the probe
 pairs, not the namespace: it places no bound on how often search abstains for a function the
 sample did not draw, or for a query whose correct hit never enters the candidate set.
 
-Each search resolves thresholds in three tiers:
+Each search, and each write's conflict check, resolves thresholds in three tiers:
 
 1. a per-namespace calibration (`loom.namespace_calibration_result`, written by
    `code.calibrate`);
@@ -229,10 +229,19 @@ Each search resolves thresholds in three tiers:
 3. the scalar settings (`LOOM_MEMORY_SEARCH_MIN_SIMILARITY`,
    `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`, `LOOM_MEMORY_SEARCH_HYDE_FALLBACK_THRESHOLD`,
    `LOOM_MEMORY_SEARCH_QUERY_REWRITE_THRESHOLD`, `LOOM_LLM_RERANK_SKIP_ABOVE`,
-   `LOOM_CONFLICT_THRESHOLD`).
+   `LOOM_CONFLICT_THRESHOLD`, `LOOM_DUPLICATE_THRESHOLD`).
 
-`calibration.get` and `/v1/health` (`adaptive_thresholds`) show what is in force;
-`adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates.
+Under the Postgres authority both calibrations are Postgres rows,
+`loom.namespace_calibration` and `loom.embedder_calibration`, written by version and read by
+key ([storage layout](storage-layout.md#how-a-table-moves)).
+
+`calibration.get` shows the thresholds these tiers give a namespace and the tier that set
+them, and `/v1/health` (`adaptive_thresholds`) the cluster calibration;
+`adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates. A
+search's `min_similarity`, or the namespace's default for it, outranks the noise floor; a
+memory type's `dedup_threshold` and the namespace's `conflict_threshold` outrank the
+tiers' conflict threshold; and a duplicate threshold stored on the namespace row outranks
+the tiers' duplicate threshold.
 
 - Every replica serves one calibration. At boot a replica adopts the
   `loom.embedder_calibration` row of its embedder and probes only when there is none
@@ -629,7 +638,8 @@ gateway.
   someone else's, and a job leaves that work for 30 seconds, no attempt spent.
 - **Only to the gateway.** The identity headers go only to a host
   `LOOM_INFERENCE_GATEWAY_HOSTS` lists, so setting them requires it. The model client's request
-  hook (`server/clients/_http.py`) drops them from any other request, a redirect hop included:
+  hook (`server/clients/_http.py`) drops them from any other request, a redirect within the
+  same origin included:
   an operator's reranker, a namespace's classifier, Cohere or a provider elsewhere never learns
   whom a call is for. The reranker and classifier post through the model client too.
 - **One identity refused.** An answer from a gateway host that
@@ -646,7 +656,8 @@ gateway.
   `MODEL_CALL_REFUSED` with the gateway's `gateway_status` and `gateway_code`, and
   `ModelCallDeferred` for one under `wait`, answered 503 `MODEL_CALL_DEFERRED` with the
   gateway's `Retry-After`. A request's call asked to wait two seconds or less waits it out once
-  and the shared model client sends it again before it is deferred, including after a redirect.
+  and the shared model client sends it again before it is deferred, including after a redirect
+  within the same origin.
   Neither answer is retried further or handed to the fallback model, `/v1/health` reads
   nothing from either, and the org's switch is untouched. Both are `customer.HOLDS`, so a job
   preserves the work without spending an attempt. A `code.search` whose listwise pick is
@@ -831,7 +842,9 @@ parses its output. Editing a prompt needs a deploy.
 Provider clients report available usage to a per-op accumulator
 (`server/observability/cost_accumulator.py`). Both transports bind it per request; the
 worker supervisor binds it per pass. Prices come from `PRICE_PER_1K_TOKENS` in the same
-module, with cache-read and cache-write multipliers. An unlisted model contributes a
+module, with cache-read and cache-write multipliers. A request past its model's
+long-context threshold (`_LONG_CONTEXT`, cached input counted) bills every token at that
+tier's multiples of those rates. An unlisted model contributes a
 zero cost estimate and logs one warning. Missing embedding usage also leaves the
 numeric ledger incomplete. These zeros do not establish zero provider spend.
 

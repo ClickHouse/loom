@@ -162,7 +162,7 @@ async def test_a_digest_commits_its_delivery_with_its_checks_and_then_sends_unfe
     assert (org, namespace, lease_s, users) == (
         "o",
         "n",
-        settings.pg_request_lease_seconds,
+        settings.pg_publish_lease_seconds,
         ["u", "v"],
     )
     assert isinstance(token, uuid.UUID) and bound_s == pg.insert_bound_s()
@@ -265,7 +265,7 @@ class _PageConn:
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
         self.log.append(("sql", sql))
-        return {"n": 1, "live": 1, "left_s": [2.0]}
+        return {"n": 1, "live": 1, "old_revisions": 0, "left_s": [2.0]}
 
 
 async def _one_page(
@@ -382,7 +382,11 @@ async def test_a_namespace_erasure_deletes_a_marker_committed_after_its_last_pag
         assert isinstance(conn, _Conn) and org == "o"
         steps.append("mark")
 
+    async def no_content_sends(*_a: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(steps_pg, "_erase_once", pages)
+    monkeypatch.setattr(pg, "fetch", no_content_sends)
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
     monkeypatch.setattr(pg, "wait_out", wait_out)
     monkeypatch.setattr(pg, "dedicated", dedicated)

@@ -71,8 +71,8 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "ifNull(e.matched, 0) = 0, 'pending_judgement'" in sql
     assert "USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)" in sql
     assert "GROUP BY judgement, provenance" in sql
-    assert "toUnixTimestamp(e.conflict_checked_at) = 2" in sql
-    assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
+    assert "toUnixTimestamp(e.conflict_checked_at) IN (2, 3), 'resolver_judged'" in sql
+    assert "e.conflict_checked_at > toDateTime(3, 'UTC'), 'pending_judgement'" in sql
     assert "source_trace" not in sql
     assert "m.capture_origin IN ('claude-code', 'codex')" in sql
     assert "capture_sha256 = content_sha256, capture_origin, ''" in sql
@@ -355,18 +355,18 @@ async def test_allowlist_insert_skips_empty() -> None:
 @pytest.mark.asyncio
 async def test_allowlist_remove_emits_soft_delete_mutation() -> None:
     ch = StubCH()
-    await allowlist_remove(
-        "clickhouse",
-        "ns",
-        "a",
-        "b",
-        "unallow:x",
-        datetime(2026, 5, 17, tzinfo=UTC),
-        ch=ch,
-    )
+    ch.query_one_returns.append({"1": 1})
+    assert await allowlist_remove("clickhouse", "ns", "a", "b", reason="x", removed_by="me", ch=ch)
     sql, params = ch.execute_calls[0]
     assert "ALTER TABLE loom.conflict_allowlist" in sql
     assert "tombstoned_at = {ts:DateTime}" in sql
     assert "reason = concat(reason, ' | ', {note:String})" in sql
     assert params["a"] == "a"
-    assert params["note"] == "unallow:x"
+    assert params["note"] == "unallow:x:me"
+
+
+@pytest.mark.asyncio
+async def test_allowlist_remove_of_no_live_pair_sends_no_mutation() -> None:
+    ch = StubCH()
+    assert not await allowlist_remove("clickhouse", "ns", "a", "b", reason="", removed_by="", ch=ch)
+    assert ch.execute_calls == []

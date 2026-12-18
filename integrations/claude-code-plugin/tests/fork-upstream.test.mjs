@@ -486,6 +486,15 @@ test("a remote's host and path are one string for every form of its URL", () => 
   assert.equal(remoteAt("ssh://git@altssh.bitbucket.org:443/team/app.git"), "bitbucket.org/team/app");
   // The scp form with no user.
   assert.equal(remoteAt("github.com:Acme/App.git"), "github.com/acme/app");
+  // A remote is read by the rule every other field of a candidate is read by:
+  // without a user info that holds a `/`, and without a character that renders as nothing.
+  for (const url of [
+    "https://ci:made/up@git.example/acme/api.git",
+    "\u200bhttps://git.example/acme/api.git",
+    "https://ci:made-up@git.example/acme/\u200bapi.git",
+  ]) {
+    assert.equal(remoteAt(url), "git.example/acme/api", JSON.stringify(url));
+  }
   // A Windows path is no remote with a host.
   for (const local of ["C:/repo/app", "C:\\repo\\app"]) assert.equal(remoteAt(local), "", local);
   // An alias of the SSH configuration is the host the URL spells: not the repository's.

@@ -7,41 +7,51 @@ pending change anyone with the admin role can cancel. Once it applies, the docum
 retention are deleted for good with the decisions mined only from them, and the source
 never fetches them again.
 
-This page covers the controls and change tables, the preview and its hash, the pending
-change, the sync gate that keeps items out before a fetch, the governance pass, the
-blocked sync state, the rolling-upgrade gate, both memory authorities and what removing a
-source does. The documents a removal leaves and how they are purged is
+A namespace admin also adds exclusion rules: a typed rule (a title, an attendee, a
+meeting series, one occurrence, one document) keeps matching items out before they are
+fetched and deletes the stored items it matches for good.
+
+This page covers the controls, change and rule tables, the preview and its hash, the
+pending change, exclusion rules, the sync gate that keeps items out before a fetch, the
+governance pass, a recording source's follow-the-store, the blocked sync state, the
+rolling-upgrade gate, both memory authorities and what removing a source does. The
+documents a removal leaves and how they are purged is
 [decision lineage](decision-lineage.md#purge); legal holds are
 [legal holds](legal-holds.md).
 
 ## Tables
 
-| Table                         | Key                                                                 | Holds                                                                                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, and the source id it was written for       |
-| `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it |
-| `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a gdrive source fetched once, recognized as past retention and kept out, with their item time, so the next full listing does not fetch them again               |
+| Table                         | Key                                                                 | Holds                                                                                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, and the source id it was written for                                                                      |
+| `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it                                                                |
+| `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a recording or gdrive source read to recognize and kept out: past retention, or under the id of the rule that matched after `describe` or an export's parse; with their item time, so a later listing does not read them again |
+| `knowledge_source_rules`      | `(org, namespace, source_name, rule_id)`, RMT(version)              | each exclusion rule: its kind, typed value, normalized match keys, note, state (`active`, `removed`), who added and removed it, and the source id it was written for                                                                 |
 
 The controls are their own tables and not fields of the source's `options_json`. Every
 writer of a source row rewrites `options_json` whole, and a build a release behind would
 write back a row without fields it does not know, dropping a retention the newer build
-set. A table no older build reads cannot lose a value that way. All three tables are
+set. A table no older build reads cannot lose a value that way. All four tables are
 retired with the source's other rows by the erasure step `knowledge_sources.retire`.
 
 The governance pass keeps one row per governed source in `loom.code_index_state` under
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
-its counts (`retention_pending`, `retention_unknown_time`), and the ids of changes whose
-candidate records are not settled yet. The prefix is not `knowledge_source:`, so no sync
-state read finds it.
+its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose
+candidate records are not settled yet, and for exclusion rules the rules swept, where an
+unfinished sweep goes on, and what each rule deleted. A recording source's store check
+keeps its row under `knowledge_source_store_check:<source name>`
+([follow-the-store](#follow-the-store)). Neither prefix is `knowledge_source:`, so no
+sync state read finds them.
 
 ## Retention and its scope
 
 A source's retention reaches its items by scope. On `recording` every item is a meeting
 transcript; on `gdrive` the default scope is `discussions` (Meet transcripts) and `all`
 reaches every document; `notion` and `linear` hold no transcripts and take `all`, sent
-explicitly. Slack sources take no retention in this build. Each item's time is its own:
-a meeting's start, a page's or file's last change. A document with no item time is
-never deleted by retention and is counted as `retention_unknown_time`.
+explicitly; on `slack` every item is a discussion. Each item's time is its own: a
+meeting's start, a page's or file's last change, a thread's or a channel-day's last
+message. A document with no item time is never deleted by retention and is counted as
+`retention_unknown_time`.
 
 The retention that deletes a source's documents first is answered as
 `effective_retention`: the source's own (counted from item time), or its namespace's or
@@ -69,6 +79,82 @@ live recording source of that name has a controls row of its own source id with 
 switch on. No row, a row of another source id, a row that does not decode or a failed
 read serves none. The source's sync turn then makes storage follow
 ([knowledge](../features/knowledge.md)).
+
+## Exclusion rules
+
+`knowledge.source.set_rules` adds, previews, removes and cancels a served source's rules
+(namespace admin; not on MCP). Each source kind takes these kinds, once its turn feeds
+every listed item to the gate:
+
+| Kind             | Value                                                                | Match key                         | Sources                                  |
+| ---------------- | -------------------------------------------------------------------- | --------------------------------- | ---------------------------------------- |
+| `title_contains` | `text`, 3 to 64 characters                                           | `t:` and the normalized text      | recording, gdrive, notion, linear, slack |
+| `participant`    | one of `email`, `slack_user_id`, `speaker_name`                      | the turn map's speaker key        | recording, gdrive, slack                 |
+| `meeting`        | `meeting_id`, 9 to 12 digits                                         | `m:<id>`                          | recording                                |
+| `occurrence`     | `meeting_id`, `date` and `timezone`                                  | `o:<id>:<from>:<to>`, the UTC day | recording                                |
+| `thread`         | `permalink`, or `channel_id` and `thread_ts`                         | `c:<channel>:<ts>`                | slack                                    |
+| `document`       | `address`: a stored address, or a Drive or Slack link resolved to it | `a:<address>`                     | recording, gdrive, notion, linear, slack |
+
+A participant key is the turn map's own `speaker_keys` value, built by the same
+normalizer, so a rule and a stored transcript agree on who attended. A recording's title
+rule reads the meeting topic only: the listing's title is Loom's `Meeting <id> <time>`,
+which a short text would match by its id or time, so an instance without a topic is
+decided after `describe`, and a stored transcript without one is counted `no_topic` and
+never matched. Drive attendees are read for the check and never stored. A Slack title
+rule reads the first 200 characters of a thread's first message, and a Slack participant
+rule by email or name needs the token scope that reads it (`users:read.email`,
+`users:read`), checked when the rule is saved (`RULE_UNCHECKABLE`). A source holds at
+most 100 active rules, a call adds or removes at most 20, and a note holds at most 200
+characters.
+
+A dry run answers one preview per added rule (stored matches, up to 20 samples, items the
+rule cannot be decided on and why, and the `name_only` and `over_half` warnings) and, when
+an added rule matches a stored item, `would_delete` with a `preview_sha256`; a removal's
+answers `returns_now`, the items it excluded that the store still lists inside retention.
+Adding a rule that deletes needs the name in `confirm` and the hash, as a retention change
+does; removing a rule needs the name. The confirm writes the rule under the sources lease,
+from a fresh read of the rules and changes, and opens one pending change per matching
+rule (cause `rule:<rule id>`), which waits the hour; `cancel_pending` with its id removes
+that rule and deletes nothing. A rule's pending change is written before the rule's row,
+and a removed rule's row before its change is cancelled; the governance pass reads rules
+before changes, and reads both again with sequential consistency before it sweeps. A
+change whose rule is not active deletes nothing, so a write that fails part way, or a
+pass that reads between two writes, never deletes before the hour ends. A new rule's
+number is past every rule row and every rule id a change names, so the change a failed
+rule write leaves never names a later rule. A `document` rule deletes its copy at once,
+or defers it when a legal hold covers the copy, and its note is the document's title, the
+only place an admin later reads which document it names.
+
+From the moment a rule is saved the sync never fetches what it matches:
+
+- each listed item is checked before its fetch, and again after `describe` and after an
+  export is parsed when only those say who attended or what the topic is; an item a rule
+  excludes is recorded in the sync state's `kept_out` under the rule id (at most 500 per
+  rule), which is what `returns_now` counts;
+- a turn notes the rules version when it opens and reads it again before each fetch and
+  each write, so a rule saved during a turn applies to the rest of that turn;
+- an excluded item whose stored copy is at another revision is noted for governance
+  (`rule_stale`), which removes that copy.
+
+The governance pass's rule leg deletes the stored matches of each rule whose change has
+applied, decided on the document's head, through the document funnel. A held match is
+deferred under a record that names the rule, the last that swept it when two match, and
+the `("*", "rule")` evaluator removes it when the hold is released while the rule its
+record names is active, or, once that rule is gone, when another rule of the source
+whose change has applied matches the copy. The table is deleted with the namespace and
+never by a user erasure: a rule that names a person is what keeps that person's meetings
+out. A speaker erasure rewrites a document rule's note that names the person
+(`retitle_document_notes`), since the copy that carried the title is usually purged
+before it runs. A rule row this build cannot decode blocks the source
+(`exclusion_rules_unreadable`) until a removal names it with `confirm`. An occurrence
+key's UTC window is not compared when a row is decoded: it comes from the time-zone
+database, which an update can move, and the match computes it from the value.
+
+Source details' **Excluded** is the one list of what a source excludes: the restorable
+exclusions with **Let back in**, then each rule by number with what it deleted, then each
+`document` rule newest first under the title its note holds, all with **Open the rule**,
+which opens **Privacy and retention…** at that rule's **Remove…**. A reader who is not an
+admin is told how many rules there are, never their values or notes.
 
 ## Preview, confirm and the pending hour
 
@@ -107,6 +193,10 @@ it, the confirm compares the state it planned against with a fresh read (control
 changes, source id) and refuses with the current counts when it moved. Statements under
 the lease are bounded: a confirm that deletes nothing takes at most 7, one that opens a
 change at most 8 (10 when it also rewrites an unreadable controls row), a cancel 7.
+Turning `follow_store` on also re-reads the store check: at most 8 when it deletes
+nothing (10 when the check found transcripts whose copies are gone already, since it
+writes `unsettled`, 2 statements), 9 when it opens a change (11 with the rewrite).
+Turning it off takes at most 9, since it also writes `unsettled`; starting a check takes 5.
 Governance takes the source's turn lease first, then the sources lease, the same order a
 sync turn takes them.
 
@@ -118,12 +208,12 @@ cancelled by the next pass's settle step.
 ## The sync gate
 
 A sync turn of a served source, Slack's included, opens a gate before it lists: it reads
-the controls and the acting change rows, and the namespace's held set. When either cannot
-be read the turn lists nothing and the source shows `blocked` (below). A Slack source
-takes no retention, so its gate keeps no item out; it still blocks the turn on unreadable
-holds, and on a controls row this build cannot read, such as a retention a later build
-set. With the gate open, each listed item
-is checked right after its address and before any fetch:
+the controls and the acting change rows, the namespace's held set, and the source's
+exclusion rules with their version. When any of them cannot be read the turn lists
+nothing and the source shows `blocked` (below). A Slack turn checks each thread on its
+listing and each channel-day's messages one by one ([a Slack
+source](document-sources.md#governance-on-a-slack-turn)). With the gate open, each listed
+item is checked right after its address and before any fetch:
 
 - An item past the source's retention is kept out: never fetched, never written, none of
   the pass bound. The turn records its id in the sync state's `kept_out` by reason, at
@@ -133,6 +223,8 @@ is checked right after its address and before any fetch:
   and not written, and recorded in `knowledge_source_kept_items` with its modified time.
   The next full listing reads those rows and skips an item whose time is unchanged; a
   changed time fetches it again.
+- An item an exclusion rule matches is kept out the same way, under the rule's id
+  ([exclusion rules](#exclusion-rules)).
 
 The gate keeps a past-retention item out whether or not a legal hold covers it: a hold
 keeps the copy already stored and defers only its removal, in the pass, which runs every
@@ -142,14 +234,17 @@ removal through the document funnel.
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
 runs the sources leg first, then the release leg (what released legal holds let go). A
-failed sources leg is noted on the pass and the release leg still runs. Four
+failed sources leg is noted on the pass and the release leg still runs. Five
 deployment-wide reads (the active sources, the governance rows, the controls that can
-delete, the due changes) decide which sources a pass takes, and why:
+delete, the sources with an active exclusion rule, the due changes) decide which sources
+a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
   reasons;
-- a recheck: a source whose controls can delete, last governed 14 minutes ago or more;
+- a recheck: a source whose controls can delete or that has an active exclusion rule
+  (only a visit finds a rule's sweep and its stale copies), last governed 14 minutes ago
+  or more;
 - a recount: any other source, last governed 6 hours ago or more.
 
 Work comes first, then rechecks, then recounts, each least recently governed first. A
@@ -157,18 +252,38 @@ source with none of these is not visited, and an idle namespace costs no stateme
 
 For each source, under its turn lease:
 
-1. Apply the due pending changes: the controls take the change's `next` values and the
-   change becomes `applied`.
+1. Apply the due pending changes: a retention change's controls take its `next` values,
+   and the change becomes `applied`.
 2. Remove the documents past retention, in pages of 500, at most 1,000 per source per
-   pass, each decided on the document's head (`_still_due`) and removed through
-   `document_removals.privacy_remove`. A held document is deferred, not removed. Every
-   removal of one call shares one pass id.
-3. Settle each of the row's `unsettled` ids: an applied change once the retention leg has
-   finished (a short page, or no retention to apply) or once it is more than 8 days old;
-   a cancelled change, or an id whose change row no longer reads, at once. Its candidate
-   records are cancelled once, by the change id (a Zoom store check's by its check id),
-   and the id leaves the row. A change still pending is left.
-4. Write the counts, and clear or set `blocked`.
+   pass for this step and the next two together, each decided on the document's head
+   (`_still_due`) and removed through `document_removals.privacy_remove`. A held document
+   is deferred, not removed. Every removal of one call shares one pass id.
+3. Sweep each active exclusion rule not swept yet whose change is not pending. The rules,
+   then their pending changes, are read again with sequential consistency, so a rule
+   whose change the namespace read missed waits. A sweep scans the stored copies from
+   the rule's cursor until it holds what the visit may still remove, and removes those
+   its head still matches at the revision scanned, in batches, under the rule's id; the
+   rules version is read before each batch, so a rule removed meanwhile stops. A scan
+   that reaches the end marks the rule swept and drops its cursor, and the mark and
+   cursor of a rule no longer active are dropped. Then each copy a turn noted at another
+   revision under a swept rule (`rule_stale`) is removed, and its entry leaves the sync
+   state.
+4. On a recording source that follows the store, remove what Zoom deleted: the
+   candidates of an applied `store_check` change and those of its follow sweeps
+   ([follow-the-store](#follow-the-store)). With the switch off the leg removes nothing:
+   an applied `store_check` change turned it on, so off means it was turned off since, and
+   step 5 cancels those candidates. A follow id in `unsettled` is a turn-off governance
+   has not settled yet: step 5 cancels it, again if the op's own cancel finished, before
+   the leg reads it again.
+5. Settle each of the row's `unsettled` ids: an applied rule change once its rule is
+   swept or no longer active (removed, or never written); another applied change once
+   the visit's legs, the store leg among them, have finished (a short page, or nothing to
+   remove); either once it is more than 8 days old; a cancelled change, or an id with no
+   change row that reads (such as the follow and check ids that turning `follow_store`
+   off leaves), at once. Its candidate records are cancelled once, by the change id (a
+   Zoom store check's by its check id), and the id leaves the row. A change still pending
+   is left.
+6. Write the counts, and clear or set `blocked`.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `candidates_cancelled`, `sources` and
@@ -181,11 +296,25 @@ A legal hold defers a removal; when the hold is released, the worker's release l
 the evaluator registered for the deferral's cause. The `("*", "retention")` evaluator
 answers `remove` for a document still past its source's retention, `cancel` for one that
 is not (retention shortened away, the source gone, the head changed), and `keep` when
-the controls or the head cannot be read.
+the controls or the head cannot be read. The `("*", "rule")` evaluator answers `remove`
+while the rule its record names is active on the source, without judging the match
+again; when that rule is gone it judges the copy on the source's other rules whose
+change has applied, since the record names only the last of two rules that swept it,
+and answers `remove` on a match. It answers `cancel` once no rule holds (the rule
+removed, its change cancelled, the source gone, the copy no longer the source's), and
+`keep` when the rules, the head or the copy cannot be read. The
+`("recording", "store_deleted")` evaluator answers `remove` for a document whose head
+is gone, while the source follows the store, or when the record belongs to the check of
+an applied `store_check` change; `cancel` otherwise and once the source is gone; `keep`
+while the controls or the applied changes cannot be read. It never asks Zoom again.
 
-A hold's answers carry `conflicts.past_retention`: how many documents the hold keeps
-that their source's retention would delete. The dashboard and the CLI warn with it
-before a hold is placed.
+A hold's answers carry `conflicts.past_retention`, how many documents the hold keeps
+that their source's retention would delete, and `conflicts.rule_matched`, how many of
+the documents its targets cover an exclusion rule deletes once no hold covers them:
+the rule deferrals whose rule is still active on their live source. A deferral whose
+rule was removed is not counted, though the release removes it if another rule matches
+the copy then; that takes reading the copies, more than a count reads. The dashboard
+and the CLI warn with both before a hold is placed.
 
 ### Audit rows and pass ids
 
@@ -225,7 +354,7 @@ reads again.
 | ---------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- |
 | `retention_unreadable`       | the controls row, or an acting change row, does not decode | set the retention again, on or off, or cancel each unreadable change |
 | `holds_unreadable`           | the namespace's legal holds could not be read              | check again (a sync request)                                         |
-| `exclusion_rules_unreadable` | reserved for exclusion rules                               | —                                                                    |
+| `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read | remove the unreadable rules, named with `confirm`; check again       |
 | `suppression_unreadable`     | reserved for the words kept out after erasures             | —                                                                    |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
@@ -250,33 +379,254 @@ as it opens and names it by its name. Its Retention section moves through these 
 | turning off | what keeps the documents without retention, by kind                                                                                                                                                                            | `retention_days: 0`, with no dry run                                                                                                                  |
 | waiting     | a retention change already pending, when it applies, **Stop the deletion** and **Keep it**                                                                                                                                     | `cancel_pending`, or nothing                                                                                                                          |
 
+Its **Exclusion rules** section lists every rule with who added it, what it deleted and
+**Remove…**, which counts what comes back before the typed confirm (a `document` rule's
+asks to let its document back in). **Add a rule** offers the kinds the source takes,
+previews the matches and asks for the source's name when the rule deletes stored items;
+the row's **Cancel** of a rule's pending change removes the rule through `set_rules`, and
+a source blocked on unreadable rules offers **Save the exclusion rules again**.
+
+The Documents page's **Exclude from its source…** sends an admin's `document` rule as a dry run
+first, with the copy's title as the note; that one call says whether the source takes
+rules, what deleting the copy removes, whether a legal hold covers it, and a Zoom
+transcript's series (`meeting_id`). A source that takes none (`not_governable`,
+`kind_not_ready`), a server without the op, and a writer get the restorable exclusion's
+one-step confirm. Otherwise a dialog offers the restorable exclusion
+(`knowledge.source.exclude`), **Delete for good now** (the `document` rule with `confirm`
+and the dry run's hash) and, with a meeting id, **Never read this meeting series**, a
+`meeting` rule whose own dry run is sent only when it is picked. A held copy cannot be
+excluded, since excluding retires it and the hold refuses that, while a `document` rule's
+deletion waits for the hold: the dialog opens on **Delete for good now** with the
+restorable choice unavailable. A dry run that names a stored `document` rule for the copy
+counts nothing, and a copy that rule names is still listed only while a hold keeps it, so
+the dialog treats it as held, with nothing to add. A refused dry run leaves **Delete for
+good now** unavailable with its words.
+
 A recording source's dialog adds a Links section: turning **Recording links** on asks for
 the source's name under the number of transcripts the server counted; turning them off
-sends at once. The row of a served source with no retention and no pending deletion says
-what keeps its documents ("No retention: kept while Drive has them"), as `loom sources
-show` does, and Source details summarise the
-retention, the pending deletions and what removals did to the decisions mined from the
-source. The add form's **Delete automatically** sends `retention` with a shared
-credential; an answer whose `ignored_args` names it says that the server can't apply
-retention yet. Retiring a source without its documents says that its retention ends and
+sends at once. Its **Delete transcripts Zoom has deleted** switch moves through the store
+check: with no check, a failed or a stale one it offers **Check Zoom now**
+(`start_store_check`); while one runs it shows "Checked 512 of 1,030." and reads the
+source again every 10 seconds; from a done check, **Review and turn on…** sends the dry
+run and then the same typed confirm as a retention change. Another kind shows that
+documents deleted at the store are always removed. Each recording source's row shows the
+check to admins: running, done (with **Review and turn on…**), failed or stale (with
+**Check again**), and nothing once the source follows the store. The row of a served
+source with no retention and no pending deletion says what keeps its documents ("No
+retention: kept while Drive has them"), as `loom sources show` does, and Source details
+summarise the retention, the pending deletions and what removals did to the decisions
+mined from the source. The add form's **Delete automatically** sends `retention` with a
+shared credential; an answer whose `ignored_args` names it says that the server can't
+apply retention yet. The Zoom add form's **Delete transcripts Zoom has deleted** sends
+`retention.follow_store`, and the form reads the source back to say when the server did
+not apply it. Retiring a source without its documents says that its retention ends and
 that its pending deletions are cancelled.
+
+## Follow-the-store
+
+Zoom deletes cloud recordings after the account's retention period, and its listing shows
+only recent meetings, so a recording missing from a listing says nothing. A recording
+source that follows the store (`follow_store` on its controls row) asks Zoom about each
+stored transcript and removes those Zoom answers it deleted. Other kinds follow their
+store always: a document deleted in Drive, Notion, Linear or Slack is removed by the sync,
+and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`).
+
+### Evidence of deletion
+
+Loom acts on positive evidence only. The store check asks Zoom's "get meeting recordings"
+(`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for each stored
+transcript's meeting instance (`metadata.ingested_from`):
+
+| Zoom's answer                      | Series visible to the credential | Verdict                                                    |
+| ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |
+| a completed transcript file        | any                              | present                                                    |
+| recordings with no transcript file | yes                              | missing (the transcript file was deleted)                  |
+| 404                                | yes                              | missing                                                    |
+| 404 or no transcript file          | no, or not known                 | unknown                                                    |
+| 403 on the recording               | any                              | unknown                                                    |
+| a server error or a timeout        | any                              | unknown, asked once more at the end of the sweep           |
+| 429                                | any                              | none: the slice ends and the credential waits 60 s         |
+| 401, or a refused token exchange   | any                              | the check fails: "Zoom refused the credential: rotate it." |
+
+A series is visible when Zoom answers its instance listing for the meeting id. A
+transcript's meeting id is `metadata.source_meeting_id`, else the one its title names
+(`sources.meeting_id_of`), else the instance listings' uuid-to-id map, else the source's
+one configured id. A meeting id the source no longer configures is listed too, once a
+slice, the first time Zoom answers 404 or no transcript for one of its transcripts; a
+transcript with no meeting id is visible only when every configured id is. When no
+configured id is visible the check fails: "Zoom no longer shows this source's meetings
+to its credential." Only a missing verdict writes a candidate record
+(`document_removals`, cause `store_deleted`); the check itself never deletes.
+
+#### A recording in Zoom's trash
+
+Moving a recording to the trash is how its owner deletes it: Zoom deletes it for good 30
+days later with no further step, and the owner can restore it until then. What "get
+meeting recordings" answers for a trashed recording has not been checked on a live
+account. Either answer follows the store's deletion; only the timing differs:
+
+- 404 (code 3301): the check and the follow sweeps count the recording missing once it is
+  in the trash, so Loom removes its copy while the owner could still restore the
+  recording.
+- 200 with the files: the recording reads present while it is in the trash, so Loom
+  removes its copy at the first follow sweep after Zoom deletes it for good (30 days after
+  it was trashed), then the next governance pass. By then the meeting is more than 30 days
+  old and only the weekly sweep asks about it, so that is within a week of the deletion.
+
+An operator with a Zoom account finds out which applies:
+
+1. Record a test meeting to the cloud with the audio transcript on, wait until its
+   transcript is ready, and take the instance's `uuid` from Zoom's recording list
+   (`GET https://api.zoom.us/v2/users/{userId}/recordings`).
+2. Take a token of a server-to-server app with the recording read scope: a `POST` to
+   `https://zoom.us/oauth/token` with `grant_type=account_credentials` and the app's
+   `account_id`, its client id and secret as Basic auth.
+3. Call `GET https://api.zoom.us/v2/meetings/{uuid}/recordings`, the uuid URL-encoded
+   twice when it starts with `/` or holds `//`. It answers 200 with a `TRANSCRIPT` file.
+4. Move the recording to the trash in the Zoom web portal and call the same URL again. A
+   404 with code 3301, or a 200 with no completed `TRANSCRIPT` file, is the first case; a
+   200 with that file is the second.
+5. Delete the test recording from the trash.
+
+### The store check and its states
+
+`set_retention` with `start_store_check`, sent alone, starts a check (`sc_` and 12 hex
+characters): it writes the state row `running`, with `total` from the source's document
+count and the id of the check it replaces, under the sources lease (five statements). The
+new check's first slice cancels the replaced check's open candidates before it records
+any, since an open record of an address hides it from a new one; when that cancel fails,
+the id stays for the next slice. A running check is answered as is; a pending
+`store_check` change refuses with `change_pending`, since a new check would cancel the
+candidates that change is bound to; a source that follows the store refuses with
+`BAD_CONFIG` (`follow_store_on`), since its sweeps ask Zoom already and governance removes
+only the follow and confirmed candidates; source syncing off on the deployment refuses
+with `BAD_CONFIG` (`sync_off`). The answer's `store_check.check_id` is the id a later
+`store_check` change names in `next.check_id`; the audit row of a start has the action
+`store_check` and the same `check_id`, and a call answered with the running check reads
+`unchanged`.
+
+The state row in `loom.code_index_state` holds the source id in `state_value` and a JSON
+`detail`: the check's id, the id of the check it replaced until its first slice cancels
+that one's candidates, state, `checked`, `total`, `missing_at_store`, start and end,
+error, keyset cursor, the retry list (at most 200), `next_attempt_at`, and the two follow
+sweeps. A row of another source id reads as `none`; a row that does not decode reads
+`failed` ("Loom couldn't read this check; check again."), never `done`. Every write is a
+read, merge and write under the sources lease, so a start and a worker slice never write
+over each other. The answer's `stale` is computed at read: a `done` check whose
+`usable_until` (7 days after it finished) has passed.
+
+### Turning it on
+
+`follow_store: true` is saved in a change of its own (`one_change` with a retention
+field) and needs a done check: otherwise a dry run answers `store_check` with no
+`would_delete`, and a confirm answers 409 `PRECONDITION_FAILED` (`store_check_required`).
+From a done check, the plan is the check's candidates whose documents are still live
+copies of the source, the same at every `as_of`, so the preview hash and its buckets work
+as for retention. With no item it is on at once, and when the check found transcripts
+whose copies are gone already, the check id goes into `unsettled` under the lease and
+its candidates are cancelled after it: no change settles them, and their open records
+would hide those addresses from the follow sweeps. Otherwise the confirm opens a pending
+change of cause `store_check`, `previous` `{"follow_store": false}` and `next`
+`{"follow_store": true, "check_id": …}`. The confirm also re-reads the check under the
+lease, so a check replaced or gone stale after the preview refuses. The check wrote the
+candidate records, so the confirm writes none.
+
+Cancelling a pending `store_check` change cancels by its `pc_` id, which names no
+candidate: the check stays done with its candidates, and **Review and turn on…** previews
+the same documents until the check goes stale or is replaced. `follow_store: false` is in
+force at once. Under the lease it puts the follow id and the ids of the checks that turned
+the switch on into `unsettled`, then writes the controls; after the lease it cancels their
+candidates. Either switch, like a retention save, rewrites a controls row that does not
+decode with the defaults and clears `retention_unreadable`. A retry finds the switch off and answers unchanged, so governance finishes a
+cancel the op did not. A governance pass that reads the new controls removes nothing, and
+one that read the old ones stops at its next batch's version check. A held transcript that
+check found stays deferred and is removed when its hold is released
+([released holds](#released-holds)). Beside a pending retention change it answers
+`change_pending`, since that change's `next` carries `follow_store: true` and would turn it
+back on when it applies. A follow sweep reads the controls again when it ends, a failed one
+too (its records are written before a later page or its save can fail), and cancels the
+follow id's candidates when the source no longer follows, since the op's cancel may have
+run before its records.
+
+### The worker
+
+The `knowledge_store_check` worker (every 300 s, a pass of at most 240 s, 15 s after a
+pass that left work, `LOOM_KNOWLEDGE_STORE_CHECK_BEHIND_INTERVAL_SECONDS`) finds its
+sources with three statements: the controls rows with `follow_store` on, every store check
+row that names a source id, and the active sources. A served recording source with a
+running check or with `follow_store` on is due. A store check row no active source holds
+(a removal by a build without follow-the-store leaves one, as does a slice that saved
+after its source was removed) is settled first: under that name's store check lease, the
+candidates of its source's follow id, its check and the check that one replaced are
+cancelled, then the row is emptied unless it changed meanwhile. One statement more finds
+which of their namespaces are inactive, and those rows are left alone. A source added
+again under such a name waits until its row is settled. It serves the due sources in
+lanes, one
+per credential (the first 16 hex characters of the credential's sha256, held in memory
+only), at most 32 lanes side by side; with more credentials, those left out come first in
+the next pass, from a cursor that names a lane by its first source's id. The next pass
+starts at the lane that holds that source, else at the first lane named after it, so a
+lane whose sources changed between passes keeps its turn. Each lane asks
+Zoom twice a second (`PACE_S` 0.5 s), well under Zoom's per-account limit beside the
+sync's own calls, and stops at 80% of the pass. Within a lane the running checks go first,
+oldest first, each taking an equal share of the time left; follow sweeps keep at least a
+quarter of the lane's time (`FOLLOW_FLOOR`) while a check runs. A follow sweep reads the
+stored transcripts of the last 30 days every day and every stored transcript every week,
+each resuming from its cursor, and writes `store_deleted` candidates under the change id
+`follow_store:<source id>`.
+
+A source the store made wait has no slice and is not counted as work left, so it does not
+keep the worker on its 15 s cadence. A 429, or a server error on the token exchange or an
+instance listing, makes the credential wait 60 s: the slice ends, and the later sources of
+its lane take the same wait without asking Zoom. A follow source whose credential Zoom
+refused, or which sees none of its meetings, waits an hour (a check fails instead). The
+first pass after the wait takes it up. A slice that changed nothing writes no state row,
+and a slice that raised is noted as the pass's failure, which takes the supervisor's retry
+wait.
+
+The worker never deletes and never takes a source's turn lease: the governance pass
+removes the candidates (step 4 of [the pass](#the-governance-pass)), decided on each
+document's head. A document whose head is gone is removed (the record closes, with no
+tombstone); a live head is removed only when it still carries the source's tag and, if the
+record names a document id, that id; any other is cancelled, since the sync writes a
+transcript again only when Zoom lists it. A controls version that moved between batches
+stops the leg until the next pass.
+
+Each verdict counts on `loom.knowledge.store_check.checked`, by `mode` (`check` or
+`follow`) and `verdict`; the pass's public counts are `checked`, `missing` and `failed`
+([telemetry](../features/observability/telemetry.md)).
+
+### Throughput
+
+A lane serves about 0.8 × 240 / 0.5 ≈ 384 requests a pass. A busy cycle is 240 + 15 =
+255 s, about 14 passes an hour, so a lane asks about 5,400 times an hour; with more than
+32 credentials, each gets 5,400 × 32 / M. A check of 10,000 transcripts alone on its
+credential takes about 1.9 hours, about 2.5 hours beside follow sources, and two checks on
+one credential beside follow sources about 4.9 hours. Follow mode at 10,000 stored
+transcripts (1,000 of them recent) needs about 2,400 requests a day per source. The floor
+of a quarter of a lane, about 32,000 requests a day, keeps about 13 such sources per
+credential on schedule while a check runs and about 50 without one, so every stored
+transcript is asked about at least every 7 days.
 
 ## Rolling upgrades and the fleet gate
 
 Migration 254 adds the three tables. A build a release behind reads neither and never
 rewrites them, so it cannot drop a retention set here, and it never fetches by them. So
 that no such build syncs an item past a retention it does not read, every write of
-source controls (`set_retention` that writes, an add with `retention` or
-`recording_links`, an update of `recording_links`) answers `OVERLOADED` with
-`retry_after_s` 30 until every live replica runs migration 254; a dry run is answered.
-The governance worker runs on the leader only. The rule is
-[rolling upgrades](rolling-upgrades.md) rule 334.
+source controls (`set_retention` that writes or starts a store check, an add with
+`retention` or `recording_links`, an update of `recording_links`) answers `OVERLOADED`
+with `retry_after_s` 30 until every live replica runs migration 254; a dry run is
+answered. The governance worker runs on the leader only. The rule is
+[rolling upgrades](rolling-upgrades.md) rule 334. Migration 260 adds the rules table,
+and every rule write waits for it the same way (rule 367). A replica without
+follow-the-store keeps the switch as stored but neither checks Zoom nor removes what Zoom
+deleted (rule 401).
 
 ## Memory authorities
 
 Under the Postgres memory authority document lifetimes are bounded by source retention
 and namespace retention, never by table TTLs: governance removes through the document
-funnel (`knowledge_heads` first), and the purge worker finishes. The three tables and the
+funnel (`knowledge_heads` first), and the purge worker finishes. The four tables and the
 governance rows stay in ClickHouse in both modes, placed with `knowledge_sources` for the
 move to Postgres ([storage authority](storage-authority.md)).
 
@@ -285,25 +635,35 @@ move to Postgres ([storage authority](storage-authority.md)).
 Retiring or deactivating a source, under the sources lease, writes its pending changes
 `cancelled`, writes its controls back to the defaults (so a governance leg that is running
 stops before its next batch), and resets its governance row, keeping the `unsettled` ids
-and adding the changes just cancelled. A removal cancels those ids' candidate records
-after the lease; what it could not finish, and the ids of sources retired with their
-namespace or repository, the next governance pass settles while the namespace is active.
-A source added again under the name reads none of it: every row names the source id it
-was written for. Erasing the namespace deletes the three tables' rows once every sync
-turn and governance visit of its sources has ended.
+and adding the changes just cancelled. A recording source's row also gains its follow id
+(`follow_store:<source id>`, when it followed), its store check's id and the id of the
+check it replaced, when that check has not run yet, and its store check row is written
+empty. A removal cancels those ids' candidate records after the lease; what it could not
+finish, and the ids of sources retired with their namespace or repository, the next
+governance pass settles while the namespace is active. A store check row a removal left
+(by a build without follow-the-store) is settled by the store check worker
+([the worker](#the-worker)), and a check started on a source added again under the name
+cancels that row's candidates before it writes its own. A source added again under the
+name reads none of it: every row names the source id it was written for. Erasing the
+namespace deletes the four tables' rows once every sync turn and governance visit of its
+sources has ended.
 
 ## Every action on every surface
 
-| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                 | Dashboard                                                                  |
-| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`        | the source's row; Source details' **Privacy and retention**                |
-| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                            | **Privacy and retention…**; the row's **Cancel**                           |
-| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`   | the add form's **Delete automatically**                                    |
-| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links` | the Zoom add form's **Recording links** switch; **Privacy and retention…** |
-| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                        | the hold dialog and the hold page                                          |
-| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                 | Recently deleted (Restore unavailable)                                     |
-| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                               | Audit log, **Check a document**                                            |
+| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                                 | Dashboard                                                                                                   |
+| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`                        | the source's row; Source details' **Privacy and retention**                                                 |
+| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                                            | **Privacy and retention…**; the row's **Cancel**                                                            |
+| Add, preview, remove an exclusion rule        | `knowledge.source.set_rules`                              | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules`; `loom knowledge source add --rule-json`                       | **Privacy and retention…** → Exclusion rules; Source details' **Excluded**                                  |
+| Delete one document or its series for good    | `knowledge.source.set_rules` (`document`, `meeting`)      | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules add --document`, `--meeting`                                    | the Documents page's **Exclude from its source…**                                                           |
+| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`, `--follow-store` | the add form's **Delete automatically**; the Zoom add form's **Delete transcripts Zoom has deleted** switch |
+| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links`                 | the Zoom add form's **Recording links** switch; **Privacy and retention…**                                  |
+| Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`                            | **Privacy and retention…**; the row's **Review and turn on…**                                               |
+| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                                        | the hold dialog and the hold page                                                                           |
+| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                                 | Recently deleted (Restore unavailable)                                                                      |
+| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                                               | Audit log, **Check a document**                                                                             |
 
-`set_retention` is not served on MCP: it deletes documents for good, and only a person
-decides that, at a surface that shows the counts and asks for the source's name. An agent
-reads the retention through `knowledge.source.inspect`.
+`set_retention` and `set_rules` are not served on MCP: they delete documents for good, and
+only a person decides that, at a surface that shows the counts and asks for the source's
+name. An agent reads the retention and the rule counts through
+`knowledge.source.inspect`.

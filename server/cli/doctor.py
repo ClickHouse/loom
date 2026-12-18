@@ -7,6 +7,7 @@ import argparse
 import functools
 import json
 import sys
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server import __version__
@@ -222,19 +223,27 @@ def _doctor_preflight_check() -> tuple[str, str, str]:
 def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     """The `signing_keyring` doctor line, read with this host's root secret:
     the kid that signs, kids that do not unseal here, and whether the
-    keyring was recorded under another root (`server.auth.keyring`)."""
+    keyring was recorded under another root (`server.auth.keyring`). Under the
+    Postgres authority the keyring is read from Postgres."""
     from datetime import datetime
 
-    from server.auth import keyring
+    from server.auth import keyring, pg_keyring
+    from server.core import pg
 
-    try:
-        rows = _doctor_ch_query(settings, keyring.READ_SQL + " FORMAT JSONEachRow", {})
-    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return ("signing_keyring", WARN, f"could not read loom.signing_keys: {e}")
-    for r in rows:
-        r["activate_at"] = datetime.fromisoformat(r["activate_at"])
-        r["server_now"] = datetime.fromisoformat(r["server_now"])
-        r["retired"] = bool(int(r["retired"]))
+    if pg.enabled():
+        try:
+            rows = _doctor_pg_read(pg_keyring.rows)
+        except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+            return ("signing_keyring", WARN, f"could not read loom.signing_keys in Postgres: {e}")
+    else:
+        try:
+            rows = _doctor_ch_query(settings, keyring.READ_SQL + " FORMAT JSONEachRow", {})
+        except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+            return ("signing_keyring", WARN, f"could not read loom.signing_keys: {e}")
+        for r in rows:
+            r["activate_at"] = datetime.fromisoformat(r["activate_at"])
+            r["server_now"] = datetime.fromisoformat(r["server_now"])
+            r["retired"] = bool(int(r["retired"]))
     st = keyring.status(rows)
     problems = []
     if st["root_row"] == "other":
@@ -257,6 +266,9 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
 _ADDRESS_KINDS = ("login.address", "signup.human", "signup.agent")
 # Fewer address-keyed attempts than this in the window is too little to judge by.
 _PROXY_MIN_ATTEMPTS = 20
+# Under Postgres, the attempt buckets the doctor sums at most: the count only has to
+# reach _PROXY_MIN_ATTEMPTS.
+_PROXY_COUNT_ROWS = 1000  # not a setting: bounds a diagnostic read, not a pass
 _LOOPBACK = ("127.0.0.1", "::1")
 
 
@@ -284,14 +296,23 @@ def _doctor_scim_token_check(
 
 def _doctor_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
     """The `trusted_proxies` doctor line: WARN when LOOM_TRUSTED_PROXIES is the
-    default and the last day's address-keyed attempts all came from one
-    non-loopback peer, which is a load balancer whose X-Forwarded-For is ignored:
-    every client then shares one sign-in and sign-up limit."""
-    from server.auth.attempts import _digest
+    default and the last day's address-keyed attempts (under Postgres the last
+    hour's, which its retention keeps) all came from one non-loopback peer, which
+    is a load balancer whose X-Forwarded-For is ignored: every client then shares
+    one sign-in and sign-up limit."""
+    from server.core import pg
 
     trusted = str(settings.trusted_proxies).strip()
     if trusted != "127.0.0.1":
         return ("trusted_proxies", PASS, f"LOOM_TRUSTED_PROXIES={trusted}")
+    if pg.enabled():
+        return _doctor_pg_trusted_proxies_check()
+    return _doctor_ch_trusted_proxies_check(settings)
+
+
+def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
+    from server.auth.attempts import _digest
+
     sql = (
         "SELECT sum(c) AS n, max(c) AS top_n, argMax(k, c) AS top FROM ("
         "SELECT key_sha256 AS k, count() AS c FROM loom.auth_attempts "
@@ -313,6 +334,51 @@ def _doctor_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
         f"all {n} sign-in/sign-up attempts in 24 h came from one non-loopback address while "
         "LOOM_TRUSTED_PROXIES is the default: behind a load balancer every client shares its "
         "limits. Set LOOM_TRUSTED_PROXIES to the balancer's addresses or CIDRs.",
+    )
+
+
+def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
+    """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
+    import asyncio
+
+    from server.core import pg
+    from server.core.ch import get_client
+
+    async def go() -> T:
+        ch = get_client()
+        try:
+            await connect_declared(
+                ch, org_free=reads("loom doctor reads Postgres"), check_authority=True
+            )
+            async with pg.dedicated(statement_timeout_ms=5000) as conn:
+                return await read(conn)
+        finally:
+            await disconnect(ch)
+
+    return asyncio.run(asyncio.wait_for(go(), timeout=10))
+
+
+def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
+    """The line under Postgres: bounded probes of the last hour's address-keyed attempts
+    (`pg_attempts.address_spread`), on a session of this deployment's Postgres."""
+    from server.auth import pg_attempts
+    from server.auth.attempts import _digest
+
+    try:
+        n, top, other = _doctor_pg_read(
+            lambda conn: pg_attempts.address_spread(conn, _ADDRESS_KINDS, _PROXY_COUNT_ROWS)
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("trusted_proxies", WARN, f"could not read loom.auth_attempts in Postgres: {e}")
+    if n < _PROXY_MIN_ATTEMPTS or other or top in {_digest(a) for a in _LOOPBACK}:
+        return ("trusted_proxies", PASS, f"default; {n} address-keyed attempt(s) in the last hour")
+    return (
+        "trusted_proxies",
+        WARN,
+        f"all of the last hour's sign-in/sign-up attempts ({n} or more) came from one "
+        "non-loopback address while LOOM_TRUSTED_PROXIES is the default: behind a load "
+        "balancer every client shares its limits. Set LOOM_TRUSTED_PROXIES to the "
+        "balancer's addresses or CIDRs.",
     )
 
 
@@ -359,17 +425,20 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
     return ("keeper", PASS, "Keeper present; leases and claims are KeeperMap keys")
 
 
-# Tables whose guarantees rest on a sequentially consistent read seeing every
-# acknowledged insert: the sign-in/sign-up limits, the single signing-key retire,
-# task.create's idempotency key, the single coverage ready event, the bucket
-# walk and user erasure of document originals, and a knowledge delete's read after a
-# restore (under the Postgres authority also the read that drops a head ClickHouse no
-# longer holds, an erasure's read of the document ids it refuses afterwards and the
-# originals sweep's ClickHouse read after its read of the unpublished commits), a
-# skill save's compare-and-set and per-namespace bounds, the archive gate of a
-# skill fetch (an archive another replica acknowledged stops the fetch serving), and
-# the order of a namespace's vector index resets and the state read of a write an
-# erasure overtook.
+# Tables whose guarantees rest on a sequentially consistent read seeing every acknowledged
+# insert: the sign-in/sign-up limits and the single signing-key retire (under
+# ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
+# idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
+# the single coverage ready event, the bucket walk and user erasure of document originals,
+# and a knowledge delete's read after a restore (under the Postgres authority also the read
+# that drops a head ClickHouse no longer holds, an erasure's read of the document ids it
+# refuses afterwards and the originals sweep's ClickHouse read after its read of the
+# unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
+# gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),
+# and the order of a namespace's vector index resets and the state read of a write an
+# erasure overtook. Under the Postgres authority that state is Postgres's: the one
+# sequential read of its ClickHouse table left is the boot's copy, before any process
+# serves, which waits for the replica it reads.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -381,6 +450,17 @@ _SEQUENTIAL_TABLES = (
     "skills",
     "chunk_vector_state",
     "audit_log",
+)
+_POSTGRES_HELD = ("auth_attempts", "signing_keys", "tasks", "chunk_vector_state")
+# Under the Postgres authority also the code-link worker's: its rescans of loom.memory,
+# its first pass's read of the queue's tail, and its read of its cursors, rescan entries
+# and first-pass marker, each of which must see every row acknowledged before it; and the
+# conversation reads of a message's saved state and tombstone after a write.
+_SEQUENTIAL_TABLES_PG = (
+    "memory",
+    "memory_code_link_queue",
+    "code_index_state",
+    "conversation_states",
 )
 
 
@@ -394,32 +474,50 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     evidence read, the originals sweep's read, a skill save's compare-and-set and
     per-namespace bounds, a skill fetch's archive gate, a vector index reset, the
     state read of a write an erasure overtook or an audit verifier pass on one replica
-    can miss another's write. SharedMergeTree and one server are exact."""
+    can miss another's write; under the Postgres authority so can the code-link worker's
+    rescans and its reads of the queue's tail and of its cursors, which then leave a
+    write unlinked until it is rewritten, and a conversation read after a save or a
+    compaction. SharedMergeTree and one server are exact."""
+    from server.core import pg
+
+    # Under Postgres the sign-in limits, the keyring, the tasks and the vector index state
+    # live in Postgres.
+    ch_authority = not pg.enabled()
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
         "AND table IN {tables:Array(String)} AND total_replicas > 1 AND table IN ("
         "SELECT name FROM system.tables WHERE database = {db:String} "
         "AND engine LIKE 'Replicated%') FORMAT JSONEachRow"
     )
+    read = [t for t in _SEQUENTIAL_TABLES if ch_authority or t not in _POSTGRES_HELD]
+    if not ch_authority:
+        read += _SEQUENTIAL_TABLES_PG
     try:
-        rows = _doctor_ch_query(
-            settings, sql, {"db": database(), "tables": list(_SEQUENTIAL_TABLES)}
-        )
+        rows = _doctor_ch_query(settings, sql, {"db": database(), "tables": read})
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("replica_consistency", WARN, f"could not read system.replicas: {e}")
     if not rows:
         return ("replica_consistency", PASS, "sequential reads see every acknowledged insert")
     tables = ", ".join(f"loom.{r['table']} ({r['total_replicas']} replicas)" for r in rows)
+    limits, vector, worker = "", "", ""
+    if ch_authority:
+        limits = "a sign-in limit, a signing-key retire, a task.create retry, "
+        vector = ", a vector index reset, the state read of a write an erasure overtook"
+    else:
+        worker = (
+            "; the code-link worker's rescans and its reads of the queue's tail and of its "
+            "cursors can miss one and leave a write unlinked, and so can a conversation "
+            "read after a save or a compaction"
+        )
     return (
         "replica_consistency",
         WARN,
-        f"{tables}: a sign-in limit, a signing-key retire, a task.create retry, a "
-        "coverage ready event, the document bucket's walk or user erasure, a knowledge "
-        "delete's read after a restore, a knowledge head's check, an erasure's evidence "
-        "read, the originals sweep's read, a skill save's compare-and-set and "
-        "per-namespace bounds, a skill fetch's archive gate, a vector index reset, the "
-        "state read of a write an erasure overtook or an audit verifier pass on one "
-        "replica can miss another's write. Send every Loom process to one replica.",
+        f"{tables}: {limits}a coverage ready event, the document bucket's walk or user "
+        "erasure, a knowledge delete's read after a restore, a knowledge head's check, an "
+        "erasure's evidence read, the originals sweep's read, a skill save's compare-and-set "
+        f"and per-namespace bounds, a skill fetch's archive gate{vector} or an audit "
+        f"verifier pass on one replica can miss another's write{worker}. Send every Loom "
+        "process to one replica.",
     )
 
 
@@ -448,6 +546,35 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
         "migration is pending. On a ClickHouse that sets them only at creation, a table "
         "that held rows keeps its layout: a retention restamp of it runs as an ALTER UPDATE "
         "mutation, as on a server without lightweight updates, and no action is needed.",
+    )
+
+
+def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
+    """The `restore_backlog` doctor line: WARN while `loom.restore_backlog`, the scratch
+    table of a reconcile after a ClickHouse restore, is left: the run stopped before its
+    end, and the table still holds the memory rows it copied
+    (`server/memory/store/restore_backlog.py`). Only the Postgres authority creates it."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return ("restore_backlog", PASS, "no reconcile republishes on this deployment")
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            "SELECT name FROM system.tables WHERE database = {db:String} "
+            "AND name = 'restore_backlog' FORMAT JSONEachRow",
+            {"db": database()},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("restore_backlog", WARN, f"could not read system.tables: {e}")
+    if not rows:
+        return ("restore_backlog", PASS, "no reconcile's scratch table is left")
+    return (
+        "restore_backlog",
+        WARN,
+        "loom.restore_backlog is left by a `loom reconcile --restored clickhouse` that did "
+        "not finish, and holds the memory rows it copied: run the reconcile again, which "
+        "drops it when it ends (a server's boot drops it too)",
     )
 
 
@@ -509,6 +636,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "keeper",
                 "replica_consistency",
                 "block_number_columns",
+                "restore_backlog",
                 "session_search",
             )
         ]
@@ -519,6 +647,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
         _doctor_block_columns_check(settings),
+        _doctor_restore_backlog_check(settings),
         *_doctor_session_search_checks(),
     ]
 

@@ -658,6 +658,41 @@ describe("AddSourceDialog's kinds", () => {
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Retention 30 days"), expect.anything());
   });
 
+  // Fails when a Zoom add drops `follow_store`, keeps saying the transcripts stay until
+  // someone deletes them, or misreports the reloaded source: an older server drops the
+  // nested field without naming it, so only the read-back says it was not applied.
+  it.each([
+    [false, true],
+    [true, false],
+  ])("sends follow_store on a Zoom add; the source read back follows: %s, noted: %s", async (following, noted) => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    expect(screen.getByText("Transcripts are kept until someone deletes them in Loom.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Delete transcripts Zoom has deleted" }));
+    expect(screen.getByText("Transcripts are kept while Zoom has them.")).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({ follow_store: following } as Awaited<
+      ReturnType<typeof inspectKnowledgeSource>
+    >);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(0)).toMatchObject({ retention: { follow_store: true }, dry_run: true });
+    expect(sentBody(1)).toMatchObject({ retention: { follow_store: true }, dry_run: false });
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs"));
+    await act(async () => {
+      await vi.mocked(inspectKnowledgeSource).mock.results[0]?.value;
+    });
+    const note =
+      "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.";
+    if (noted) expect(toast).toHaveBeenCalledWith(note, "info");
+    else expect(toast).not.toHaveBeenCalledWith(note, expect.anything());
+  });
+
   it("adds a source without retention and warns of nothing", async () => {
     renderAdd();
     await fill();
@@ -668,7 +703,7 @@ describe("AddSourceDialog's kinds", () => {
 
   // Fails when a Notion source's retention leaves out `all`, or a Slack source can turn on a
   // retention this build does not apply.
-  it("names every document on a Notion source and keeps a Slack source's retention off", async () => {
+  it("names every document on a Notion source and offers a Slack source's retention", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
     fireEvent.click(screen.getByRole("switch", { name: "Delete automatically" }));
@@ -678,10 +713,8 @@ describe("AddSourceDialog's kinds", () => {
       ),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
-    expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeDisabled();
-    expect(
-      screen.getByText("This Loom version does not apply retention or exclusion rules to Slack sources yet."),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeEnabled();
+    expect(screen.queryByText(/does not apply retention or exclusion rules/)).toBeNull();
   });
 
   it("routes Meet notes and transcripts through the shared folder form", async () => {

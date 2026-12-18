@@ -436,7 +436,7 @@ async def test_a_pass_claims_one_job_at_a_time_and_runs_each_under_its_lease(
     runs: list[tuple[Any, ...]] = []
 
     async def rerun(check: dict[str, Any], **kw: Any) -> Any:
-        runs.append((check["memory_key"], kw["deadline"], rmt_carry._lease_end.get()))
+        runs.append((check["memory_key"], kw["deadline"], rmt_carry._lease_end()))
         return STANDS
 
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
@@ -591,4 +591,5 @@ async def test_each_sweeps_backlog_is_read_from_its_cursor(monkeypatch: pytest.M
     after = datetime(2026, 1, 1, tzinfo=UTC)
     assert await pg_delete_checks.finished_age(after) == 0
     assert await pg_delete_checks.expired_age(after) == 0
-    assert sent == [(80.0, after), (30 * 86400.0, after)]
+    finished = list(jobs.FINISHED)
+    assert sent == [(pg_delete_checks.KIND, 80.0, finished, 0.0, after), (30 * 86400.0, after)]

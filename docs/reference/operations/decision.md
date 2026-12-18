@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `decision.chain`
 
-Trace a decision's chain: upstream (what caused or influenced it, and what it depends_on or is derived_from) and/or downstream (what it went on to cause, and what rests on it), up to 4 hops over the…
+Replaced by memory.chain; removed in the next release.
 
 `POST /v1/decision.chain` · MCP `loom_decision_chain` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -48,6 +48,9 @@ Close the loop on a decision once reality has answered: record what actually hap
 | `memory_key` | `str` | The decision's key, echoed. |
 | `updated` | `bool` | Always true: a missing decision answers 404 instead. |
 | `memories_credited` | `int` | memories credited through the run ledger (run.complete memories_used). |
+| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on this decision, when the recorded outcome changed. |
+| `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on this decision, in (namespace, source_uri) order. |
+| `next` | `str` | Plain-text hint naming the documents that rest on this decision, '' when none. |
 
 ## `decision.pr_block`
 
@@ -146,6 +149,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this decision was derived from other content (`derived`) or came from outside (`external`, `imported`). |
 | `source_resource_id` | `str` | `''` | The file path, document id or URL this decision was taken from, cited on its hits. |
 | `answered_via` | `str` | `''` | How the person answered, `in_session` for a question your person answered in this session (needs your own run in `run_id`); any other value is not stored as given. |
+| `supersedes` | `list[str]` | *(computed)* | Keys of decisions in this namespace that this one replaces, at most 5: each leaves `superseded` with this decision as its successor, unless `supersedes_skipped` names it; refused with stage `proposed` (422 `supersedes_proposed`). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -160,6 +164,10 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `notes_settled` | `list[SettledNote]` | Each upstream change this call cleared, with every row it cleared it on: a depends_on edge written again clears its note on every row at the decision's key, and new decision text clears every note on the decision's own row. |
 | `answered_via` | `str` | How the answer came, as stored: `in_session` when the call's run is the caller's own, `mcp` over MCP, `agent_http` for a call whose consumer is `loom-cli-agent`; '' otherwise. |
 | `addressed_to` | `str` | The person the decision is for, set by the server (the run's person for an `in_session` decision); '' for anyone. |
+| `superseded_keys` | `list[str]` | The `supersedes` keys superseded behind this decision, in the order sent; the same call sent again answers them here again. |
+| `supersedes_skipped` | `list[SupersedeSkipped]` | The `supersedes` keys not superseded, each with why. |
+| `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on a decision this call changed (one it superseded, or this key when its claims changed). |
+| `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on those decisions, in (namespace, source_uri) order. |
 | `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 

@@ -35,9 +35,10 @@ from pydantic import BaseModel, Field
 
 from server.auth import attempts, org_host
 from server.auth.attempts import Attempts, address_key, client_address
-from server.auth.claim_codes import UNCLAIMED_SQL
+from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 
 log = logging.getLogger(__name__)
@@ -176,6 +177,20 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
         log.warning("login: could not release a crashed attempt: %s", e)
 
 
+async def _head_credentials(ident: str, org: str) -> list[dict[str, Any]]:
+    """`_check_credentials`' rows from the Postgres head: the active password accounts of
+    `org` whose email is `ident`, else the one it names, but an unclaimed agent's."""
+    columns = ("namespace", "owner_email", "org", "password_hash", "contact_email", "tags")
+    for column in ("contact_email", "namespace"):
+        rows = await pg_registry.select(
+            columns, f"org = $1 AND {column} = $2 AND active AND password_hash <> ''", org, ident
+        )
+        rows = [r for r in rows if not is_unclaimed(r)]
+        if rows:
+            return rows
+    return []
+
+
 async def _check_credentials(ident: str, password: str, org: str) -> Identity | None:
     if not ident:
         # Agent accounts name no email: a blank identifier would test the
@@ -189,25 +204,28 @@ async def _check_credentials(ident: str, password: str, org: str) -> Identity | 
     # Both reads name the org, so another org's row is never read, nor picked when the same
     # password verifies it; the name fallback is then a primary-key read.
     params = {"ident": ident, "org": org}
-    rows = await ch.query_all(
-        """
-        SELECT namespace, owner_email, org, password_hash, contact_email
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND contact_email = {ident:String} AND active = 1
-          AND password_hash != '' AND NOT {unclaimed}
-        """.replace("{unclaimed}", UNCLAIMED_SQL),
-        params=params,
-    )
-    if not rows:  # fallback: identifier is a namespace name
+    if pg.enabled():
+        rows = await _head_credentials(ident, org)
+    else:
         rows = await ch.query_all(
             """
             SELECT namespace, owner_email, org, password_hash, contact_email
             FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ident:String} AND active = 1
+            WHERE org = {org:String} AND contact_email = {ident:String} AND active = 1
               AND password_hash != '' AND NOT {unclaimed}
             """.replace("{unclaimed}", UNCLAIMED_SQL),
             params=params,
         )
+        if not rows:  # fallback: identifier is a namespace name
+            rows = await ch.query_all(
+                """
+                SELECT namespace, owner_email, org, password_hash, contact_email
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ident:String} AND active = 1
+                  AND password_hash != '' AND NOT {unclaimed}
+                """.replace("{unclaimed}", UNCLAIMED_SQL),
+                params=params,
+            )
     if not rows:
         await verify_as_unknown(password)
         return None
@@ -269,7 +287,8 @@ async def roles_at_issue(
 
 async def _holds_org_admin(subject: str, org: str) -> bool:
     """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
-    docs/architecture/cells.md "Owner claims"), read as of every removal that returned.
+    docs/architecture/cells.md "Owner claims", or an org admin or platform admin made it
+    one), read as of every removal that returned.
     A failed read raises."""
     from server.core import org_admins
 
@@ -303,22 +322,23 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
         subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
         # LIVE_GRANT's columns are the grant row's: the namespaces side
         # selects none of them.
-        rows = await ch.query_all(
-            """
-            SELECT g.namespace AS namespace
-            FROM (SELECT * FROM loom.namespace_grants FINAL) AS g
-            INNER JOIN (SELECT org, namespace, classification, active
-                        FROM loom.namespaces FINAL) AS n
-                ON n.org = g.org AND n.namespace = g.namespace
-            WHERE g.org = {org:String}
-              AND lower(g.subject) IN {subs:Array(String)}
-              AND {live}
-              AND toString(n.classification) = 'restricted'
-              AND (ifNull(n.active, true) = true OR g.role = 'admin')
-            ORDER BY g.namespace
-            """.replace("{live}", LIVE_GRANT),
-            params={"org": org, "subs": subjects},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            rows = await ch.query_all(
+                """
+                SELECT g.namespace AS namespace
+                FROM (SELECT * FROM loom.namespace_grants FINAL) AS g
+                INNER JOIN (SELECT org, namespace, classification, active
+                            FROM loom.namespaces FINAL) AS n
+                    ON n.org = g.org AND n.namespace = g.namespace
+                WHERE g.org = {org:String}
+                  AND lower(g.subject) IN {subs:Array(String)}
+                  AND {live}
+                  AND toString(n.classification) = 'restricted'
+                  AND (ifNull(n.active, true) = true OR g.role = 'admin')
+                ORDER BY g.namespace
+                """.replace("{live}", LIVE_GRANT),
+                params={"org": org, "subs": subjects},
+            )
     except Exception:
         log.warning(
             "login: restricted-grant lookup failed for %r in %r; token names owned namespaces only",
@@ -381,16 +401,17 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     (`platform_roles`)."""
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
-    row = await get_client().query_one(
-        """
-        SELECT count() AS accounts,
-               -- an owner's other rows (a personal namespace) name no email
-               anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND owner_email = {sub:String} AND active = 1
-        """.replace("{verified}", VERIFIED_EMAIL_SQL),
-        params={"org": org, "sub": subject},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await get_client().query_one(
+            """
+            SELECT count() AS accounts,
+                   -- an owner's other rows (a personal namespace) name no email
+                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND owner_email = {sub:String} AND active = 1
+            """.replace("{verified}", VERIFIED_EMAIL_SQL),
+            params={"org": org, "sub": subject},
+        )
     row = row or {}  # typed optional; the aggregate answers one row, a count of 0 for none
     if not int(row.get("accounts") or 0):
         return None
@@ -421,19 +442,33 @@ async def resolve_identity_for_email(
         return None
     ch = get_client()
     seen = await sso_links.scope(org, platform_org=platform_org)
-    rows = await ch.query_all(
-        f"""
-        SELECT namespace, owner_email, org, password_hash, contact_email
-        FROM loom.namespaces FINAL
-        WHERE contact_email = {{ident:String}} AND active = 1{seen.rows}
-          AND (password_hash = '' OR (org, namespace) IN (
-              SELECT org, namespace FROM loom.sso_links FINAL
-              WHERE email = {{ident:String}} AND linked = 1{seen.links}
-          ))
-        ORDER BY org, namespace
-        """,
-        params={"ident": ident, **seen.params},
+    # Every org's accounts decide (two orgs naming the email refuse), so an org that owes
+    # the mirror its row is read from the head instead.
+    columns = (
+        "namespace",
+        "owner_email",
+        "org",
+        "password_hash",
+        "contact_email",
+        "active",
+        "tags",
     )
+    with pg_registry.patching(columns, "contact_email = $2 AND active", ident) as patch:
+        params = {"ident": ident, **seen.params}
+        source = await patch.source(params)
+        rows = await ch.query_all(
+            f"""
+            SELECT namespace, owner_email, org, password_hash, contact_email
+            FROM {source}
+            WHERE contact_email = {{ident:String}} AND active = 1{seen.rows}
+              AND (password_hash = '' OR (org, namespace) IN (
+                  SELECT org, namespace FROM loom.sso_links FINAL
+                  WHERE email = {{ident:String}} AND linked = 1{seen.links}
+              ))
+            ORDER BY org, namespace
+            """,
+            params=params,
+        )
     if not rows:
         return None
     # Fail closed on cross-org ambiguity: an externally-verified email must map

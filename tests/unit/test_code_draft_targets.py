@@ -159,6 +159,15 @@ async def test_reader_gets_unknown_states(world: World) -> None:
     assert world.states_read == []  # a reader's answer never says whether a draft waits
 
 
+async def test_a_narrowed_maintainer_may_not_draft(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handler, "request_narrowed", lambda: True)
+    answer = await _call()
+    assert answer.may_draft is False
+    assert [t.state for t in answer.targets] == ["none", "none"]
+
+
 async def test_drafts_read_failure_degrades(world: World) -> None:
     world.drafts_fail = True
     answer = await _call()
@@ -199,6 +208,16 @@ async def test_unreadable_repository_is_404(world: World) -> None:
     with pytest.raises(NotFoundError) as missing:
         await _call(repo="acme/secret")
     assert missing.value.message == "No repository acme/secret here, or you can't read it."
+
+
+async def test_a_missing_repository_whose_reduction_holds_an_at_sign_is_not_named(
+    world: World,
+) -> None:
+    """Fails when the refusal names a reference by a reduction that holds an `@`: the
+    text before it can be a part of a user info."""
+    with pytest.raises(NotFoundError) as missing:
+        await _call(repo="ci:made/up@git.example/acme/nothing")
+    assert missing.value.message == "No repository of that name here, or you can't read it."
 
 
 @pytest.mark.parametrize("path", [".", "/", "src/../a.py"])

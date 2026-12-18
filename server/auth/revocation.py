@@ -33,12 +33,13 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import readiness
+from server.core.principals import ID_PATTERN, USER
 
 log = logging.getLogger(__name__)
 
@@ -593,20 +594,54 @@ async def _read_revocations(keys: list[str]) -> list[dict[str, Any]]:
         )
 
 
-async def list_active(
-    subject: str | None = None, *, since: datetime | None = None, limit: int | None = None
-) -> list[dict[str, Any]]:
-    """The unexpired revocations, newest first — the same rows the refresh
-    worker reads every `jwt_revocation_cache_ttl_seconds`, so this read is
-    already paid for at that cadence. It grows with the revoked tokens not yet
-    expired and with every subject an operator or SCIM cut off, whose row never
-    expires. An operator cutoff's row says `kind: cutoff`, SCIM's `kind: scim`, an org
-    admin removal's `kind: org_admin` with its `org`, and each names its subject. With
-    `subject`, only the rows of that subject (its own, an operator cutoff's, SCIM's and
-    its org admin removals in every org); with `since`, only those written since; at most
-    `limit`."""
-    from server.core.ch import get_client
+def _as_pattern(prefix: str) -> str:
+    """`prefix` inside a pattern, its NUL as the pattern's own escape, so the bound value
+    holds no NUL."""
+    return prefix.replace("\x00", r"\x00")
 
+
+# The org a stored key names, over `jti`: the org of an org admin removal, else the org of
+# an end user's key (`<org>/user:<id>`, under its own key, an operator cutoff's or SCIM's),
+# else ''. It answers what `list_active` gives a row as `org` and what
+# `principals.org_of_end_user_revocation` gives its subject. An org admin removal's key
+# with no org to read, which no writer stores, answers NULL: it equals no org, so a
+# listing kept to a caller's orgs leaves the row out.
+_NAMED_ORG = (
+    "if(match(jti, {oa:String}), nullIf(extract(jti, {oa_re:String}), ''),"
+    " extract(jti, {user_re:String}))"
+)
+_NAMED_ORG_PARAMS = {
+    "oa": f"^{_as_pattern(CUTOFF_PREFIX + ORG_ADMIN_PREFIX)}",
+    "oa_re": f"^{_as_pattern(CUTOFF_PREFIX + ORG_ADMIN_PREFIX)}([^/]*)/",
+    "user_re": (
+        f"(?s)^(?:{_as_pattern(CUTOFF_PREFIX)}|{_as_pattern(SCIM_PREFIX)})?(.+)/{USER}{ID_PATTERN}$"
+    ),
+}
+
+
+# The bot a stored key names, over `jti`: the name of `sa:<name>` and of its agents'
+# `sa:<name>:<agent>`, in any letter case, under its own key, an operator cutoff's or
+# SCIM's, else ''. It answers the bot the acted-for gate reads from a subject
+# (`authz.check_acted_for`). A row follows the org of the bot's registry row
+# (`loom.machine_identities`). An `sa:` subject the registry holds no row for is no bot's
+# and names no org: a person's own token is `sa:<name>-<6 hex>`, a name no bot may take.
+_NAMED_BOT = "extract(lower(jti), {bot_re:String})"
+_NAMED_BOT_PARAMS = {
+    "bot_re": f"^(?:{_as_pattern(CUTOFF_PREFIX)}|{_as_pattern(SCIM_PREFIX)})?sa:([^:]+)"
+}
+
+# The bot a row's revoker is, over `revoked_by`: the bot of an `sa:` subject as `_NAMED_BOT`
+# reads one, else ''. The subject is stored bare by a token that ends itself (a bot's or an
+# agent's own, `/oauth/revoke`), after `admin:` by the platform-admin routes and after
+# `process:` or `human:` by an op (`trust.actor_for`). Such a row follows the org of the
+# revoker's registry row too, whatever its key names.
+_REVOKER_BOT = "extract(lower(revoked_by), {by_re:String})"
+_REVOKER_BOT_PARAMS = {"by_re": "^(?:admin:|process:|human:)?sa:([^:]+)"}
+
+
+def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dict[str, Any]]:
+    """The `WHERE` of the unexpired revocations and its parameters, narrowed to
+    `subject`'s rows and to those written since `since`."""
     where = "expires_at > now()"
     params: dict[str, Any] = {}
     if subject is not None:
@@ -622,12 +657,121 @@ async def list_active(
         # clickhouse-connect binds naive datetimes as client-local; pin UTC.
         where += " AND revoked_at >= {since:DateTime64(3)}"
         params["since"] = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+    return where, params
+
+
+async def _bots_named(where: str, params: dict[str, Any]) -> list[str]:
+    """The bots the rows of `where` name or were revoked by (`_NAMED_BOT`, `_REVOKER_BOT`)."""
+    from server.core.ch import get_client
+
+    rows = await get_client().query_all(
+        f"SELECT DISTINCT arrayJoin([{_NAMED_BOT}, {_REVOKER_BOT}]) AS bot"
+        f" FROM loom.revoked_tokens FINAL WHERE {where}",
+        params={**params, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS},
+    )
+    return [str(r["bot"]) for r in rows if r["bot"]]
+
+
+async def _of_orgs(rows: list[dict[str, Any]], orgs: Sequence[str]) -> list[dict[str, Any]]:
+    """`rows` without those whose bot or revoker's bot (`bot`, `by_bot`) the Postgres
+    registry holds in an org not of `orgs`, each without those two columns."""
+    from server.auth import pg_machines
+
+    named = {r[column] for r in rows for column in ("bot", "by_bot")} - {""}
+    held = await pg_machines.orgs_of(sorted(named))
+    kept = []
+    for r in rows:
+        bots = (r.pop("bot"), r.pop("by_bot"))
+        if all(b not in held or held[b] in orgs for b in bots):
+            kept.append(r)
+    return kept
+
+
+async def named_orgs(subject: str | None = None, *, since: datetime | None = None) -> list[str]:
+    """The orgs of the rows `list_active` reads for the same `subject` and `since`, for a
+    caller that lists only the rows of the orgs it may read: the org a key names
+    (`_NAMED_ORG`), and the org of each registered bot a key names (`_NAMED_BOT`) or a
+    revoker is (`_REVOKER_BOT`)."""
+    from server.core import pg
+    from server.core.ch import get_client
+
+    where, params = _active_where(subject, since)
+    if pg.enabled():
+        from server.auth import pg_machines
+
+        rows = await get_client().query_all(
+            f"SELECT DISTINCT {_NAMED_ORG} AS org FROM loom.revoked_tokens FINAL"
+            f" WHERE {where} AND {_NAMED_ORG} != ''",
+            params={**params, **_NAMED_ORG_PARAMS},
+        )
+        bots = await pg_machines.orgs_of(await _bots_named(where, params))
+        return sorted({str(r["org"]) for r in rows} | set(bots.values()))
+    rows = await get_client().query_all(
+        f"""
+        SELECT DISTINCT org FROM (
+            SELECT {_NAMED_ORG} AS org
+            FROM loom.revoked_tokens FINAL
+            WHERE {where} AND {_NAMED_ORG} != ''
+            UNION ALL
+            SELECT org FROM loom.machine_identities FINAL
+            WHERE name IN (
+                SELECT arrayJoin([{_NAMED_BOT}, {_REVOKER_BOT}])
+                FROM loom.revoked_tokens FINAL WHERE {where}
+            )
+        )
+        """,
+        params={**params, **_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS},
+    )
+    return [str(r["org"]) for r in rows]
+
+
+async def list_active(
+    subject: str | None = None,
+    *,
+    since: datetime | None = None,
+    limit: int | None = None,
+    orgs: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The unexpired revocations, newest first — the same rows the refresh
+    worker reads every `jwt_revocation_cache_ttl_seconds`, so this read is
+    already paid for at that cadence. It grows with the revoked tokens not yet
+    expired and with every subject an operator or SCIM cut off, whose row never
+    expires. An operator cutoff's row says `kind: cutoff`, SCIM's `kind: scim`, an org
+    admin removal's `kind: org_admin` with its `org`, and each names its subject. With
+    `subject`, only the rows of that subject (its own, an operator cutoff's, SCIM's and
+    its org admin removals in every org); with `since`, only those written since; with
+    `orgs`, the rows that name no org and those that name one of them (`_NAMED_ORG`),
+    without the rows of a registered bot, or of its agents, of another org (`_NAMED_BOT`:
+    an `sa:` subject the registry holds no row for names no org and is listed) and
+    without the rows such a bot or agent revoked (`_REVOKER_BOT`); at most `limit` of
+    the rows left."""
+    from server.core import pg
+    from server.core.ch import get_client
+
+    where, params = _active_where(subject, since)
+    columns = "jti, revoked_at, expires_at, reason, revoked_by, issued_before"
+    # Under the Postgres authority the bot registry is a Postgres table: the rows are read
+    # whole with their bots, then judged against these orgs and cut to `limit` here, so the
+    # rows judged are the rows listed.
+    judged = orgs if pg.enabled() else None
+    if orgs is not None:
+        where += f" AND ({_NAMED_ORG} = '' OR {_NAMED_ORG} IN {{orgs:Array(String)}})"
+        params |= {**_NAMED_ORG_PARAMS, **_NAMED_BOT_PARAMS, **_REVOKER_BOT_PARAMS}
+        params["orgs"] = list(orgs)
+        if judged is not None:
+            columns += f", {_NAMED_BOT} AS bot, {_REVOKER_BOT} AS by_bot"
+        else:
+            others = (
+                "(SELECT name FROM loom.machine_identities FINAL"
+                " WHERE org NOT IN {orgs:Array(String)})"
+            )
+            where += f" AND {_NAMED_BOT} NOT IN {others} AND {_REVOKER_BOT} NOT IN {others}"
     bound = ""
-    if limit is not None:
+    if limit is not None and judged is None:
         bound, params["lim"] = "LIMIT {lim:UInt32}", int(limit)
     rows = await get_client().query_all(
         f"""
-        SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before
+        SELECT {columns}
         FROM loom.revoked_tokens FINAL
         WHERE {where}
         ORDER BY revoked_at DESC
@@ -635,6 +779,8 @@ async def list_active(
         """,
         params=params,
     )
+    if judged is not None:
+        rows = (await _of_orgs(rows, judged))[:limit]
     out = []
     for r in rows:
         key = str(r["jti"])

@@ -24,7 +24,9 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, shown_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
+from server.core.nesting import MAX_NESTING, nests_past
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -33,12 +35,7 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
-from server.transport.arg_check import (
-    NAME_NOT_SHOWN,
-    SEARCH_NAMESPACE_DROPPED,
-    quoted_name,
-    shown_name,
-)
+from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -132,8 +129,9 @@ def _not_accessible_result(
         if needs:
             return _refusal_body(
                 f"collection {ns!r} is not in your accessible list: {needs}, and"
-                f" {getattr(auth, 'subject', '')!r} must hold a grant of at least viewer on it or"
-                f" a collection above it (directly, through a group or to everyone).{creator}",
+                f" {quoted_name(getattr(auth, 'subject', ''))} must hold a grant of at least viewer"
+                f" on it or a collection above it (directly, through a group or to everyone)."
+                f"{creator}",
                 ns,
                 auth,
                 org,
@@ -584,6 +582,11 @@ async def _screen_tool_call(
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if op is not None and nests_past(args.get("namespace"), MAX_NESTING):
+        # A namespace nested too deep is no name to screen: dispatch refuses it by name
+        # before validation (`named_argument_error`), as HTTP does before its gates, and
+        # no step before that rewrites a namespace the call names.
+        return None
     acting = acting_org(op, args, auth) if op is not None else req_org
     # The namespace is read in the org the handler runs in, as the gate reads it: the one
     # the defaults fill in (an org-wide token's sign-up org), or a plane's.

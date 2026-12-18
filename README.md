@@ -27,8 +27,11 @@
   <a href="#what-loom-is-for">What Loom is for</a> ·
   <a href="#measured-results">Benchmarks</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory">Compare memory tools</a> ·
   <a href="https://loom.clickhouse.com/docs">Documentation</a>
 </p>
+
+> **This is not an officially supported ClickHouse product.** [Details](#support)
 
 <p align="center">
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
@@ -130,7 +133,10 @@ Run it from your home directory, or another
 The installer starts Loom and ClickHouse, applies migrations and prints the dashboard URL:
 **http://localhost:7777/**; on a new install it then checks that a memory saves and reads
 back. On a terminal it also offers to connect Claude Code, Codex and the VS Code editor
-profile when it finds them and, on a new install, opens the dashboard. The image includes
+profile when it finds them and, on a new install, opens the dashboard. It says
+[adoption telemetry](./docs/features/observability/telemetry.md#self-hosted-adoption) is
+on before the server starts; `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of
+`sh loom-install.sh` installs with it off. The image includes
 the server, workers, dashboard and Python, TypeScript and Go compiler indexers, plus the
 C++ one on `amd64`; TypeScript dependencies are prepared automatically.
 [Quickstart and pinned releases](./docs/getting-started/quickstart.md)
@@ -199,7 +205,7 @@ short-lived memory, nor an agent framework.
 <p>
   <img src="./docs/assets/screenshots/code-callers.webp" width="32%" alt="A repository's Explore tab: payments.fx.convert with its definition and callers">
   <img src="./docs/assets/screenshots/memories.webp" width="32%" alt="Loom dashboard showing shared agent memories, a pinned fact and flagged conflicts">
-  <img src="./docs/assets/screenshots/document-search.webp" width="32%" alt="Library search: three passages from a refunds policy, an on-call runbook and an FX note, each cited by document, revision and lines">
+  <img src="./docs/assets/screenshots/document-search.webp" width="32%" alt="Find a passage on the Documents page: three passages from a refunds policy, an on-call runbook and an FX note, each cited by document, revision and lines">
 </p>
 
 ## Measured results
@@ -253,6 +259,20 @@ upgrades in place and keeps your `.env` settings.
 
 Keep single-user mode localhost-only. For shared access, follow the
 [team deployment guide](./docs/operations/deployment.md#identity-modes), including TLS.
+
+**Adoption telemetry is on by default.** A self-hosted server sends ClickHouse an
+adoption report for each completed 12-hour UTC window, plus activity snapshots every 30
+minutes: an installation UUID, the Loom, ClickHouse and Postgres versions and hosting
+labels, request and active-user counts, and the email domains of namespace contact
+addresses with their activity. That domain activity feeds the public
+[adoption page](https://loom.clickhouse.com/adoption). Full email addresses, names,
+customer content and credentials are not sent. The installer says so before the server
+starts. To install with it off, put `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of
+`sh loom-install.sh`, which keeps it in `~/.loom/.env`. On a running install, add that
+line to `~/.loom/.env` and recreate the server
+(`docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`): running
+the install command again would also install the release it names.
+[What is sent and how to disable it](./docs/features/observability/telemetry.md#self-hosted-adoption).
 
 ### 2. Configure models and API keys
 
@@ -405,5 +425,9 @@ For shared agent context, code intelligence and permissioned retrieval, start wi
 [Contributing](./CONTRIBUTING.md) · [Security reporting](./SECURITY.md) ·
 [`llms.txt`](https://loom.clickhouse.com/docs/llms.txt) ·
 [`llms-full.txt`](https://loom.clickhouse.com/docs/llms-full.txt)
+
+## Support
+
+This is not an officially supported ClickHouse product, and ClickHouse support does not cover it. It is provided on an "AS IS" basis, without warranty, under the [Apache License 2.0](./LICENSE); see Sections 7 (Disclaimer of Warranty) and 8 (Limitation of Liability). Bug reports and questions can be filed in [GitHub issues](https://github.com/ClickHouse/loom/issues); responses are not guaranteed. Report security issues as described in [SECURITY.md](./SECURITY.md).
 
 Apache-2.0 · [License](./LICENSE) · [Notice](./NOTICE)

@@ -14,6 +14,8 @@ import json
 import os
 import shutil
 import subprocess
+import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,8 @@ pytestmark = pytest.mark.asyncio
 ORG = unique_org("repodocs")
 REMOTE = "https://github.com/acme/handbook.git"
 TEMPLATE = "https://github.com/acme/handbook/blob/{commit}/{path}"
+# The remote the entry is edited to: another owner, so another repository id.
+MOVED = "https://git.example/acme-renamed/handbook.git"
 _FIRST_DAY = 1_709_294_400  # 2024-03-01T12:00:00Z, the first commit's time
 RUNBOOK = "# Runbook\n\nRestart the ingest worker, then read its pass log for the cut point.\n"
 README = "# Handbook\n\nHow the team reviews a change before it merges.\n"
@@ -115,6 +119,44 @@ class _Env:
         from server.knowledge.app import address_copies
 
         return await address_copies.held(ORG, self.trunk, uri)
+
+    async def edit(self, uri: str, **switches: bool) -> None:
+        """`knowledge.update_metadata` on the trunk's document at `uri`, by a writer of
+        the namespace."""
+        from server.auth.context import set_current_auth
+        from server.auth.jwt import AuthInfo
+        from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+        from server.knowledge.app.writes import handle_knowledge_update_metadata
+        from server.operations.base import Role
+
+        set_current_auth(
+            AuthInfo(
+                subject="writer@example.com",
+                org=ORG,
+                namespaces=(self.trunk,),
+                roles=(Role.WRITER,),
+                is_service_account=False,
+            )
+        )
+        try:
+            await handle_knowledge_update_metadata(
+                KnowledgeUpdateMetadataInput(
+                    org=ORG, namespace=self.trunk, source_uri=uri, **switches
+                )
+            )
+        finally:
+            set_current_auth(None)
+
+    async def add(self, namespace: str, uri: str, content: str) -> None:
+        """A document a caller of the API writes, not the leg."""
+        from server.knowledge.api.models_knowledge import KnowledgeAddInput
+        from server.knowledge.app.writes import handle_knowledge_add
+
+        await handle_knowledge_add(
+            KnowledgeAddInput(
+                org=ORG, namespace=namespace, source_uri=uri, title=uri, content=content
+            )
+        )
 
     async def search(self, query: str, namespace: str, namespaces: list[str]) -> list[Any]:
         from server.auth.context import set_current_auth
@@ -268,6 +310,250 @@ async def test_a_search_scoped_to_the_repository_returns_the_file_with_its_link(
     await env.run_leg(gone)
     assert await env.document(docs.address(rid, "README.md")) is None
     assert await address_copies.page(ORG, env.trunk, docs.address_prefix(rid), "", 10) == []
+
+
+async def test_a_changed_remote_leaves_one_document_a_file(env: Any) -> None:
+    """Fails when the documents written under the id the entry held before its remote
+    changed stay live: a search for a file's text answers the former address at the
+    unchanged commit and two documents after the next one. Fails too when the move
+    retires a document another writer holds under the former id."""
+    from server.code.app.index import repo_documents as leg
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import set_registry_repos
+    from server.knowledge.app import address_copies
+
+    first = docs.repo_id(REMOTE, "acme/handbook")
+    head = env.repository.commit({"README.md": README, "docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+    theirs = docs.address(first, "notes.md")
+    await env.add(env.trunk, theirs, "# Notes\n\nA person's own note on the handbook.\n")
+
+    async def runbooks(text: str) -> list[tuple[str, bool]]:
+        """(address, whether it holds `text`) of each hit that is a document of the runbook."""
+        hits = await env.search("restart the ingest worker", env.trunk, [])
+        return [
+            (h.source_uri, text in h.content)
+            for h in hits
+            if h.source_uri.endswith(":docs/runbook.md")
+        ]
+
+    assert await runbooks("pass log") == [(docs.address(first, "docs/runbook.md"), True)]
+
+    env.cfg = dataclasses.replace(env.cfg, git_remote=MOVED)
+    set_registry_repos([env.cfg], frozenset())
+    rid = docs.repo_id(MOVED, "acme/handbook")
+    assert rid and rid != first
+    await env.run_leg(head)  # the same commit
+
+    current = [docs.address(rid, "README.md"), docs.address(rid, "docs/runbook.md")]
+    assert await runbooks("pass log") == [(current[1], True)]
+    # Every document the leg holds in the namespace is under the new id.
+    root = docs.ADDRESS_ROOT
+    assert await address_copies.outside(ORG, env.trunk, root, "", leg.ACTOR, "", 10) == current
+    kept = docs.address_prefix(rid)
+    assert await address_copies.outside(ORG, env.trunk, root, kept, leg.ACTOR, "", 10) == []
+    for path in ("README.md", "docs/runbook.md"):
+        assert await env.document(docs.address(first, path)) is None
+    moved = await env.document(current[1])
+    assert (moved.actor, moved.tags) == (leg.ACTOR, ["source-kind:repo_file", f"repo:{rid}"])
+    person = await env.document(theirs)
+    assert person is not None and person.actor != leg.ACTOR and "own note" in person.content
+    brought = await env.brought()
+    assert (brought.head, brought.count, brought.repo_id) == (head, 2, rid)
+
+    # The next commit changes the file: still one document of it, with the new text.
+    changed = env.repository.commit({"docs/runbook.md": RUNBOOK + "\nThen drain the queue.\n"})
+    await env.run_leg(changed)
+    assert await runbooks("drain the queue") == [(current[1], True)]
+    assert await address_copies.outside(ORG, env.trunk, root, "", leg.ACTOR, "", 10) == current
+
+
+async def test_a_changed_remote_keeps_what_was_set_on_a_files_document(env: Any) -> None:
+    """Fails when the document a file gets under the entry's new id loses the `check`
+    and `auto_anchors` switches set on its former document, when a file nobody set
+    anything on gets one, or when a later pass sets a switch back that was changed on
+    the new document."""
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import set_registry_repos
+    from server.knowledge.store.documents import STICKY_COLUMNS
+
+    def settings_of(doc: Any) -> dict[str, Any]:
+        return {c: getattr(doc, c) for c in STICKY_COLUMNS}
+
+    first = docs.repo_id(REMOTE, "acme/handbook")
+    head = env.repository.commit({"README.md": README, "docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+    former = docs.address(first, "docs/runbook.md")
+    unset = settings_of(await env.document(former))
+    await env.edit(former, check=False, auto_anchors=False)
+    held = settings_of(await env.document(former))
+    assert held == {**unset, "check_off": 1, "auto_anchors_off": 1}
+
+    env.cfg = dataclasses.replace(env.cfg, git_remote=MOVED)
+    set_registry_repos([env.cfg], frozenset())
+    rid = docs.repo_id(MOVED, "acme/handbook")
+    await env.run_leg(head)  # the same commit
+
+    uri = docs.address(rid, "docs/runbook.md")
+    moved = await env.document(uri)
+    assert moved is not None and moved.revision == 1 and moved.content == RUNBOOK
+    assert settings_of(moved) == held
+    assert settings_of(await env.document(docs.address(rid, "README.md"))) == unset
+    assert await env.document(former) is None
+
+    # The check is turned on again on the new document, then the file changes: the
+    # pass keeps the document's own switches.
+    await env.edit(uri, check=True)
+    changed = env.repository.commit({"docs/runbook.md": RUNBOOK + "\nThen drain the queue.\n"})
+    await env.run_leg(changed)
+    again = await env.document(uri)
+    assert again is not None and "drain the queue" in again.content
+    assert settings_of(again) == {**unset, "auto_anchors_off": 1}
+
+
+async def test_a_former_document_an_erasure_waits_on_gives_no_setting(env: Any) -> None:
+    """Fails when the document a file gets under the entry's new id takes a switch from
+    its former document while a waiting row of `loom.erasure_hold_waits` names that
+    document and no legal hold covers it, when a file whose former document no erasure
+    waits on loses its switch, or when either former document stays once the pass
+    ends."""
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import set_registry_repos
+    from server.erasure.app import hold_waits
+    from server.erasure.store import hold_waits as waits_store
+    from server.knowledge.store.documents import STICKY_COLUMNS
+
+    def settings_of(doc: Any) -> dict[str, Any]:
+        return {c: getattr(doc, c) for c in STICKY_COLUMNS}
+
+    first = docs.repo_id(REMOTE, "acme/handbook")
+    head = env.repository.commit({"README.md": README, "docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+    owed, free = (docs.address(first, path) for path in ("docs/runbook.md", "README.md"))
+    unset = settings_of(await env.document(owed))
+    for uri in (owed, free):
+        await env.edit(uri, check=False)
+    # An erasure skipped the runbook's document under a hold that is released since.
+    erasure = str(uuid.uuid4())
+    held = {owed: (1,)}
+    assert await hold_waits.record_waits(ORG, env.trunk, erasure, "user_id", held, reference="")
+    try:
+        env.cfg = dataclasses.replace(env.cfg, git_remote=MOVED)
+        set_registry_repos([env.cfg], frozenset())
+        rid = docs.repo_id(MOVED, "acme/handbook")
+        await env.run_leg(head)  # the same commit
+
+        new = await env.document(docs.address(rid, "docs/runbook.md"))
+        assert new is not None and new.revision == 1 and settings_of(new) == unset
+        carried = settings_of(await env.document(docs.address(rid, "README.md")))
+        assert carried == {**unset, "check_off": 1}
+        assert await env.document(owed) is None and await env.document(free) is None
+    finally:  # no release pass of another test finds the row waiting
+        rows = await waits_store.stored_rows(ORG, env.trunk, erasure, [owed])
+        done = hold_waits._done_row(rows[owed], datetime.now(UTC).replace(tzinfo=None))
+        await waits_store.write([done])
+
+
+@pytest.fixture
+def unmerged(ch_client: Any) -> Iterator[Any]:
+    """The ClickHouse client, with the background merges of `loom.documents` stopped for
+    the test: every version the test writes stays on disk, so a read that picks a row
+    before the newest version of its address is chosen sees the older one."""
+    ch_client.command("SYSTEM STOP MERGES loom.documents")
+    try:
+        yield ch_client
+    finally:
+        ch_client.command("SYSTEM START MERGES loom.documents")
+
+
+async def test_the_read_outside_a_kept_prefix_lists_the_legs_live_documents_in_pages(
+    env: Any, unmerged: Any
+) -> None:
+    """Fails when the read of the leg's documents outside a kept prefix returns one
+    under that prefix, a retired one, one another writer holds or took over, or one of
+    another namespace or of another org, when it is not in address order, or when its
+    second page does not start past the last address of the first."""
+    from server.code.app.index import repo_documents as leg
+    from server.code.domain.index import repo_documents as docs
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import address_copies, writes
+    from server.knowledge.store import documents as documents_repo
+
+    rid = docs.repo_id(REMOTE, "acme/handbook")
+    other_rid = docs.repo_id(MOVED, "acme/handbook")
+    names = ("a", "b", "gone", "taken")
+    files = {f"docs/{name}.md": f"# {name}\n\nText of {name}.\n" for name in names}
+    head = env.repository.commit({"README.md": README, **files})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+    # Retired by the leg, so its newest version is a tombstone the leg wrote.
+    await env.run_leg(env.repository.commit({"docs/gone.md": None}))
+    assert await env.document(docs.address(rid, "docs/gone.md")) is None
+    # Taken over: the leg's live version, then a newer live one of another writer. The
+    # row is built in the store, since a caller's write of new text there is refused.
+    taken = docs.address(rid, "docs/taken.md")
+    written = await env.document(taken)
+    assert written is not None and written.actor == leg.ACTOR
+    theirs = documents_repo.build_document_row(
+        written,
+        version=documents_repo.version_past(written.version),
+        actor="human:alice@example.com",
+        source_class="asserted",
+    )
+    await documents_repo.insert_one(theirs, admission=admitting(theirs), over=written.version)
+    held = await env.document(taken)
+    assert held is not None and held.actor == "human:alice@example.com"
+    # Both versions are on disk: the leg's live one under the other writer's.
+    stored = unmerged.query(
+        "SELECT actor, superseded_at IS NULL FROM loom.documents WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri = {uri:String} ORDER BY version",
+        parameters={"org": ORG, "ns": env.trunk, "uri": taken},
+    ).result_rows
+    assert [tuple(r) for r in stored] == [(leg.ACTOR, 1), ("human:alice@example.com", 1)]
+    # Another writer's, under the same id and under another.
+    await env.add(env.trunk, docs.address(rid, "notes.md"), "# Notes\n\nA person's note.\n")
+    await env.add(env.trunk, docs.address(other_rid, "notes.md"), "# Notes\n\nAnother note.\n")
+    # The leg's own, at one of the same addresses: in another namespace of the org, and
+    # in the namespace of the same name in another org.
+    elsewhere = f"{env.trunk}-elsewhere"
+    other_org = unique_org("repodocs-other")
+    for org, namespace in ((ORG, elsewhere), (other_org, env.trunk)):
+        with leg._as_pipeline():
+            await writes.handle_knowledge_upsert(
+                KnowledgeUpsertInput(
+                    org=org,
+                    namespace=namespace,
+                    source_uri=docs.address(rid, "README.md"),
+                    content=README,
+                    title="Handbook",
+                    source_class="imported",
+                ),
+                duplicate_hints=False,
+                review_route="internal:repo-documents",
+            )
+        there = await address_copies.held(org, namespace, docs.address(rid, "README.md"))
+        assert there is not None and there.actor == leg.ACTOR
+
+    async def read(
+        keep: str, after: str = "", limit: int = 10, ns: str = env.trunk, org: str = ORG
+    ) -> list[str]:
+        return await address_copies.outside(
+            org, ns, docs.ADDRESS_ROOT, keep, leg.ACTOR, after, limit
+        )
+
+    live = [docs.address(rid, path) for path in ("README.md", "docs/a.md", "docs/b.md")]
+    assert await read("") == live
+    assert await read(docs.address_prefix(other_rid)) == live
+    assert await read(docs.address_prefix(rid)) == []
+    assert await read(docs.address(rid, "docs/")) == live[:1]  # any prefix is kept whole
+    assert await read("", limit=2) == live[:2]
+    assert await read("", after=live[1], limit=2) == live[2:]
+    assert await read("", after=live[2]) == []
+    assert await read("", ns=elsewhere) == [docs.address(rid, "README.md")]
+    assert await read("", org=other_org) == [docs.address(rid, "README.md")]
 
 
 async def test_a_path_the_entrys_deny_rules_refuse_is_not_a_document(env: Any) -> None:

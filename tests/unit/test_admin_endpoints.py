@@ -146,6 +146,34 @@ def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp
     assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
 
 
+@pytest.mark.parametrize(
+    ("postgres", "missing"), [(True, []), (False, ["memory_code_link_queue_mv"])]
+)
+def test_schema_status_counts_a_missing_link_queue_view_as_drift_only_in_clickhouse_only(
+    client, monkeypatch, tmp_path, postgres, missing
+):
+    # The Postgres authority drops the view once the code-link worker's first pass has run.
+    from server.core import pg
+    from server.insights.app import admin_routes
+    from server.insights.domain.analysis import EVENT_VIEWS
+
+    (tmp_path / "001_base.sql").write_text(
+        "CREATE TABLE loom.memory (value UInt8);\n"
+        "CREATE TABLE loom.memory_code_link_queue (value UInt8);\n"
+        "CREATE MATERIALIZED VIEW loom.memory_code_link_queue_mv TO loom.memory_code_link_queue"
+        " AS SELECT value FROM loom.memory;"
+    )
+    monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+
+    async def listed():
+        return ["memory", "memory_code_link_queue", "_migration_lock", *EVENT_VIEWS]
+
+    monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
+    body = client.get("/v1/admin/schema.status").json()
+    assert (body["missing"], body["extra"], body["drift"]) == (missing, [], bool(missing))
+
+
 def test_audit_summary_default_window(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -197,6 +225,7 @@ def test_events_tail_filters_thread_through(
         limit: int,
         *,
         orgs: list[str] | None = None,
+        hidden: Any = (),
         filters: dict[str, Any] | None = None,
         operator: bool = False,
     ) -> list[dict[str, Any]]:
@@ -549,13 +578,13 @@ def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
     admin of it: adopting it would install one past the restricted gate. It gets
     the very answer a name with no directory row gets, before any write, so the
     answer tells neither apart."""
-    from fastapi import HTTPException
+    from server.core.errors import NamespaceNotFoundError
 
     answers = []
     for namespace in ("repo-secret", "never-registered", "col-u-alice", "just-restricted"):
-        with pytest.raises(HTTPException) as err:
+        with pytest.raises(NamespaceNotFoundError) as err:
             _adopt(monkeypatch, namespace)
-        detail = dict(err.value.detail)  # type: ignore[call-overload]
+        detail = err.value.to_detail()
         detail["message"] = detail["message"].replace(namespace, "<ns>")
         answers.append((err.value.status_code, detail))
     assert answers[0] == answers[1] == answers[2] == answers[3]
@@ -566,12 +595,11 @@ def test_namespace_adopt_with_an_unreadable_classification_answers_not_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Counted as restricted: no answer during an outage tells the names apart."""
-    from fastapi import HTTPException
+    from server.core.errors import NamespaceNotFoundError
 
-    with pytest.raises(HTTPException) as err:
+    with pytest.raises(NamespaceNotFoundError) as err:
         _adopt(monkeypatch, "ops", directory="unreadable")
-    assert err.value.status_code == 404
-    assert err.value.detail["code"] == "NAMESPACE_NOT_FOUND"  # type: ignore[index]
+    assert (err.value.status_code, err.value.code) == (404, "NAMESPACE_NOT_FOUND")
 
 
 def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -581,12 +609,13 @@ def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch
     same grant behind a `*` token gets the 404."""
     from fastapi import HTTPException
 
+    from server.core.errors import NamespaceNotFoundError
+
     with pytest.raises(HTTPException) as err:
         _adopt(monkeypatch, "repo-secret", granted=True, claim=("ops", "repo-secret"))
     assert err.value.status_code == 409
-    with pytest.raises(HTTPException) as err:
+    with pytest.raises(NamespaceNotFoundError):
         _adopt(monkeypatch, "repo-secret", granted=True)
-    assert err.value.status_code == 404
 
 
 def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_row(
@@ -594,6 +623,7 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
 ) -> None:
     from fastapi import HTTPException
 
+    from server.core.errors import NamespaceNotFoundError
     from server.identity.app import namespace_classification as nc
     from server.settings import settings
 
@@ -606,7 +636,7 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr(settings, "restricted_audit_inline", True)
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == "repo-secret")
-    with pytest.raises(HTTPException):  # refused: nothing was reached
+    with pytest.raises(NamespaceNotFoundError):  # refused: nothing was reached
         _adopt(monkeypatch, "repo-secret", granted=True)
     assert rows == []
     with pytest.raises(HTTPException):  # admitted; the caller's own grant answers 409

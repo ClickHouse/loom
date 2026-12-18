@@ -25,6 +25,8 @@
 // closed sets the verdicts name in code-contract.mjs, the GitHub issue search
 // in tracker-shunt.mjs.
 
+import { INVISIBLE_RANGES } from "./invisible-ranges.mjs";
+
 export const DEFAULT_MAX_LINES = 800;
 
 // Read-window cap. A RANGED read (offset/limit given) of an indexed file,
@@ -92,26 +94,93 @@ const BINARY_EXT = new Set([
   ".ttf",
 ]);
 
-// The user info of a URL with a scheme: its authority up to the last `@`, after any
-// remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
-// SSH login name alone.
-const USER_INFO = /^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i;
+// The server's rule for a repository reference (`without_user_info` in
+// server/code/domain/index/remote.py), pattern for pattern; each is matched at
+// a position (sticky), as the server matches it. tests/fixtures/
+// repo_reference_rows.json holds both to one table of forms.
+//
+// A URL's scheme, after any remote-helper prefixes (`<helper>::`).
+// `user@host:path` has no scheme and holds an SSH login name alone. The four
+// letters past `a-z` are the ones the server's case-insensitive `[a-z]` takes.
+const LETTER = "a-z\\u0130\\u0131\\u017f\\u212a";
+const SCHEME = new RegExp(`(?:[${LETTER}0-9+.-]+::)*[${LETTER}][${LETTER}0-9+.-]*://`, "iy");
+// The user info of the authority that follows: all of it up to its last `@`.
+const USER = /[^/?#]*@/y;
+// A host and a `:` followed by anything but a port (a run of digits, an empty
+// one too, that ends the authority): the `:` stands inside a user info that
+// holds a raw `/`, `?` or `#`, which ends at the next `@`. A `[` that opens
+// the authority starts a host in brackets, read whole with the `:` it holds;
+// anywhere else it is a character of the run.
+const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/y;
+// The characters that render as nothing, as the body of a character class
+// for a pattern with the `u` flag.
+const classRange = ([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`;
+export const INVISIBLE_CLASS = INVISIBLE_RANGES.map(classRange).join("");
+// They are removed wherever they stand.
+const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
+// The white space the server strips at the ends: `\s` without U+FEFF, which is
+// removed above, and with the five separators `\s` lacks.
+const SPACE = "[\\s\\x1c-\\x1f\\x85]";
+const LEADING_SPACE = new RegExp(`^${SPACE}+`);
+const A_SPACE = new RegExp(SPACE);
+const A_SLASH = /\//;
 
-/** A git remote as the plugin's reductions read it (`repoSlug`, `repoIdentity`
- *  in lib/loom-client.mjs, the candidates of lib/repo-scope.mjs): trimmed, and
- *  without the user info of a URL with a scheme, which can be a credential. */
+/** `value` without the run of characters `one` matches at its end. An index
+ *  walks back from the end: a pattern anchored at the end is tried again from
+ *  each character of a run that does not end the value, which costs the
+ *  square of that run. */
+function withoutTrailing(value, one) {
+  let end = value.length;
+  while (end > 0 && one.test(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+
+/** `value` without the slashes at its end. */
+export function withoutTrailingSlashes(value) {
+  return withoutTrailing(value, A_SLASH);
+}
+
+/** The end of `pattern` matched at `at` in `value`, -1 when it does not match there. */
+function endAt(pattern, value, at) {
+  pattern.lastIndex = at;
+  return pattern.test(value) ? pattern.lastIndex : -1;
+}
+
+/** A repository address (a checkout's git remote, or a value a person set or
+ *  typed) as Loom reads it, by the server's rule: every character that renders
+ *  as nothing removed wherever it stands, the white space around the value
+ *  stripped, then the user info of a URL with a scheme, which can be a
+ *  credential, cut after any remote-helper prefixes. The cut takes the
+ *  authority up to its last `@`; while what remains holds a `:` followed by
+ *  anything but a port, it takes the text through the next `@` (a user info
+ *  that holds a raw `/`, `?` or `#`). A value that does not start with a
+ *  scheme is read as given, the login of `user@host:path` included. The
+ *  plugin's reductions (`repoSlug`, `repoIdentity` in lib/loom-client.mjs, the
+ *  candidates of lib/repo-scope.mjs) reduce the value read here. */
 export function withoutUserInfo(remoteUrl) {
-  return String(remoteUrl || "")
-    .trim()
-    .replace(USER_INFO, "$1");
+  const value = withoutTrailing(
+    String(remoteUrl || "")
+      .replace(INVISIBLE, "")
+      .replace(LEADING_SPACE, ""),
+    A_SPACE,
+  );
+  const scheme = endAt(SCHEME, value, 0);
+  if (scheme < 0) return value;
+  // Each cut starts where the last one ended: the value is never rebuilt.
+  let at = scheme;
+  for (;;) {
+    let cut = endAt(USER, value, at);
+    if (cut < 0) cut = endAt(NO_PORT, value, at);
+    if (cut < 0) break;
+    at = cut;
+  }
+  return value.slice(0, scheme) + value.slice(at);
 }
 
 /** owner/name from any git remote URL shape, read without its user info,
  *  lower-cased, without a trailing `/` or `.git`; "" if unparseable. */
 export function repoSlug(remoteUrl) {
-  const u = withoutUserInfo(remoteUrl)
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "");
+  const u = withoutTrailingSlashes(withoutUserInfo(remoteUrl)).replace(/\.git$/, "");
   const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
 }
@@ -246,8 +315,9 @@ function declarationLines(declarations) {
 // way to the original call. The adapter places it in its client's reply.
 
 // Not a setting: Claude Code keeps 10,000 characters of a hook's text and
-// Codex spills hook text over 2,500 tokens to a file, so the whole refusal
+// Codex spills hook text over 2,500 tokens to a file, so the refusal as built
 // stays under both; a read answer's declarations are cut from the end to fit.
+// The escapes of lib/host-text.mjs are written after the count.
 export const MAX_REFUSAL_CHARS = 9_000;
 
 const REPEAT_LINE = "To run the original anyway, repeat the identical call once.";

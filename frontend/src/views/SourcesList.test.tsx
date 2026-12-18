@@ -35,6 +35,7 @@ const sources = vi.hoisted(() => ({
   assignSource: vi.fn(),
   removeKnowledgeSource: vi.fn(),
   setSourceRetention: vi.fn(),
+  setSourceRules: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
   workerCapabilities: vi.fn(),
@@ -1335,14 +1336,14 @@ describe("SourcesList", () => {
   // another value opens it, or when the key shows a section its caller is not shown.
   it("the address parameter opens the section", async () => {
     sources.listKnowledgeSources.mockResolvedValue(LISTED);
-    history.replaceState(null, "", "/library?namespace=docs&sources=open");
+    history.replaceState(null, "", "/documents?namespace=docs&sources=open");
     let panel = section();
     expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sources (1)" })).toHaveAttribute("aria-expanded", "true");
     panel.remove();
     cleanup();
 
-    history.replaceState(null, "", "/library?sources=closed");
+    history.replaceState(null, "", "/documents?sources=closed");
     panel = section();
     expect(await screen.findByRole("button", { name: "Sources (1)" })).toHaveAttribute("aria-expanded", "false");
     expect(panel).toBeEmptyDOMElement();
@@ -1350,7 +1351,7 @@ describe("SourcesList", () => {
     cleanup();
 
     // A failed read hides the section from a reader, whatever the address says.
-    history.replaceState(null, "", "/library?sources=open");
+    history.replaceState(null, "", "/documents?sources=open");
     sources.listKnowledgeSources.mockRejectedValue(failure());
     panel = section();
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
@@ -1366,7 +1367,7 @@ describe("SourcesList", () => {
   // the section in another state, or when the toggle drops a key that is not its own.
   it("closing the section drops the address parameter", async () => {
     sources.listKnowledgeSources.mockResolvedValue(LISTED);
-    history.replaceState(null, "", "/library?collection=c1");
+    history.replaceState(null, "", "/documents?collection=c1");
     const panel = section();
     const toggle = await screen.findByRole("button", { name: "Sources (1)" });
     await userEvent.click(toggle);
@@ -1393,7 +1394,7 @@ describe("SourcesList", () => {
       async (_name, answer) => {
         sources.listKnowledgeSources.mockResolvedValue(LISTED);
         sources.listWorkerAccounts.mockImplementation(answer);
-        history.replaceState(null, "", "/library?namespace=docs&sources=open");
+        history.replaceState(null, "", "/documents?namespace=docs&sources=open");
         const panel = section(true);
         await within(panel).findByRole("button", { name: "design-docs" });
         await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1));
@@ -1413,7 +1414,7 @@ describe("SourcesList", () => {
     it("the entry is shown to a reader when the probe answers ok, and opens the dialog", async () => {
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
       sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
-      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open");
       const panel = section();
       const entry = await within(panel).findByRole("button", { name: "Worker accounts" });
       expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
@@ -1452,7 +1453,7 @@ describe("SourcesList", () => {
     it("the Library's closed section asks for no worker account until it is opened", async () => {
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
       sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
-      history.replaceState(null, "", "/library");
+      history.replaceState(null, "", "/documents");
       const panel = section();
       const toggle = await screen.findByRole("button", { name: "Sources (1)" });
       expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
@@ -1471,7 +1472,7 @@ describe("SourcesList", () => {
           ? Promise.reject(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
           : Promise.resolve({ status: "ok", profiles: [] }),
       );
-      history.replaceState(null, "", "/library");
+      history.replaceState(null, "", "/documents");
       const panel = section();
       const toggle = await screen.findByRole("button", { name: "Sources (1)" });
       act(() => useStore.setState({ sessionExpired: true }));
@@ -1491,7 +1492,7 @@ describe("SourcesList", () => {
       useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
       sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
       sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
-      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open");
       const panel = section();
       expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Sources" })).toHaveAttribute("aria-expanded", "true");
@@ -1501,8 +1502,8 @@ describe("SourcesList", () => {
     // Fails when an empty place a reader cannot add to shows a section that holds nothing,
     // or asks for the accounts while its section is closed.
     it.each([
-      ["/library?namespace=docs&sources=open", 1],
-      ["/library?namespace=docs", 0],
+      ["/documents?namespace=docs&sources=open", 1],
+      ["/documents?namespace=docs", 0],
     ])(
       "an empty place stays hidden when the accounts are refused or its section is closed: %s",
       async (address, asked) => {
@@ -1554,7 +1555,7 @@ describe("SourcesList", () => {
         useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
         sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], ...listed });
         sources.listWorkerAccounts.mockImplementation(answer);
-        history.replaceState(null, "", `/library?namespace=docs&sources=open&worker_account=${word}`);
+        history.replaceState(null, "", `/documents?namespace=docs&sources=open&worker_account=${word}`);
         const panel = section(manageable);
         const said = await within(panel).findByText(sentence);
         expect(said.closest('[role="status"]')).not.toBeNull();
@@ -1575,7 +1576,7 @@ describe("SourcesList", () => {
     // whose list read failed is shown no section, and the reload would say nothing.
     it("the returned answer stays in the address until its sentence is on the page", async () => {
       sources.listKnowledgeSources.mockRejectedValue(failure());
-      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open&worker_account=connected");
       let panel = section();
       await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1));
       await act(async () => {
@@ -1601,7 +1602,7 @@ describe("SourcesList", () => {
       ["unavailable", "The account could not be connected."],
     ])("the section words a returned answer once and removes it from the address: %s", async (word, sentence) => {
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
-      history.replaceState(null, "", `/library?namespace=docs&sources=open&worker_account=${word}`);
+      history.replaceState(null, "", `/documents?namespace=docs&sources=open&worker_account=${word}`);
       let panel = section();
       const said = await within(panel).findByText(sentence);
       expect(said.closest('[role="status"]')).not.toBeNull();
@@ -1617,7 +1618,7 @@ describe("SourcesList", () => {
 
     it("another value of the returned answer says nothing and leaves the address", async () => {
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
-      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=expired");
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open&worker_account=expired");
       const panel = section();
       expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
       expect(within(panel).queryByRole("status")).toBeNull();
@@ -1647,7 +1648,7 @@ describe("SourcesList", () => {
           },
         ],
       });
-      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open");
       const panel = section(manageable);
       await userEvent.click(await within(panel).findByRole("button", { name: "Worker accounts" }));
       const dialog = await screen.findByRole("dialog", { name: "Worker accounts" });
@@ -1660,7 +1661,7 @@ describe("SourcesList", () => {
     // when the caller's role arrives, after the key left the address.
     it("the returned answer outlives the caller's role arriving", async () => {
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
-      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open&worker_account=connected");
       const panel = document.createElement("div");
       document.body.append(panel);
       const list = (manageable: boolean) => (
@@ -3016,7 +3017,7 @@ describe("a source's retention", () => {
       [
         "exclusion_rules_unreadable",
         "Sync stopped: Loom couldn't read the exclusion rules, so it reads nothing that a rule might exclude.",
-        null,
+        "Save the exclusion rules again",
       ],
     ];
     for (const [reason, line, action] of cases) {
@@ -3073,6 +3074,59 @@ describe("a source's retention", () => {
     for (const radio of within(dialog).getAllByRole("radio")) expect(radio).not.toBeChecked();
     expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(sources.setSourceRetention).not.toHaveBeenCalled();
+  });
+
+  // Fails when Save the exclusion rules again writes anything by itself, or opens anything
+  // but Privacy and retention… at its Exclusion rules section with the rules Loom couldn't
+  // read and their removal.
+  it("Save the exclusion rules again opens Privacy and retention… at the exclusion rules", async () => {
+    admin();
+    const blocked = listed({
+      sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "exclusion_rules_unreadable" },
+    });
+    sources.listKnowledgeSources.mockResolvedValue(blocked);
+    const unread = {
+      rule_id: "r_9",
+      kind: "unreadable",
+      value: {},
+      note: "",
+      created_by: "",
+      created_at: null,
+      removed: 0,
+      excluded: 0,
+      unchecked: 0,
+      pending_change: "",
+    };
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...blocked.sources[0]!, documents: [], rules: [unread] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(within(await row()).getByRole("button", { name: "Save the exclusion rules again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    const heading = await within(dialog).findByRole("heading", { name: "Exclusion rules" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(within(dialog).getByRole("button", { name: "Remove the rules Loom couldn't read" })).toBeInTheDocument();
+    expect(sources.setSourceRules).not.toHaveBeenCalled();
+  });
+
+  // Fails when an exclusion rule's pending change offers no Cancel, is stopped through
+  // set_retention (which refuses it), or its dialog says retention goes back.
+  it("a rule's pending change is stopped through set_rules", async () => {
+    admin();
+    const change = { ...PENDING, id: "pc_40", cause: "rule:r_14", previous: null, next: null };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ pending_changes: [change] }));
+    sources.setSourceRules.mockResolvedValue({ removed: "Removed rule r_14; nothing is deleted." });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(within(await row()).getByRole("button", { name: /^Cancel the deletion/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Stop the pending deletion?" });
+    expect(dialog).toHaveTextContent("The rule is removed, and nothing is deleted.");
+    await user.click(within(dialog).getByRole("button", { name: "Stop the deletion" }));
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    expect(sources.setSourceRules).toHaveBeenCalledExactlyOnceWith({ org: "acme", namespace: "docs" }, "board-calls", {
+      cancel_pending: "pc_40",
+    });
+    expect(sources.setSourceRetention).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("Removed rule r_14; nothing is deleted.", "ok");
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, says

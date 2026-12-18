@@ -11,32 +11,64 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Iterable, Mapping, Sequence
+import time
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
+from server.auth.context import current_auth_var
 from server.clients import slack
-from server.knowledge.app import discussion_reads
+from server.core.ch import sequential_reads
+from server.core.pg_lease import PublicationPending
+from server.erasure.domain.person_hash import key_prefix
+from server.erasure.domain.speaker_match import (
+    DocMatch,
+    HashedPerson,
+    leaked_windows,
+    turn_body,
+)
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+from server.knowledge.app import (
+    discussion_reads,
+    document_removals,
+    document_state,
+    removal_audit,
+    writes,
+)
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
+from server.knowledge.domain import access_list, convert, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind
-from server.knowledge.domain.legal_holds import source_name_of, source_names_of
+from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
+from server.knowledge.domain.removals import Removal, privacy_removal
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
+    SOURCE_METADATA_OWNERS,
     KnowledgeSource,
     json_object,
     served,
+    turn_lease_name,
 )
-from server.knowledge.domain.speaker_text import paragraph_turn_map
+from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR, paragraph_turn_map
 from server.knowledge.domain.transcripts import drive_export_turn_map
+from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches as store
+from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.pg_documents import HeadMoved
 from server.knowledge.store.speaker_matches import LabelCount, Pending, TitleHit
+from server.llm import customer
 from server.memory.domain.lineage import item_time_of, item_type_of
+from server.memory.domain.provenance import pipeline_actor
+from server.observability import audit
 
 log = logging.getLogger(__name__)
+
+REWRITTEN_EVENT = "knowledge.document.rewritten"
 
 SlackMissReason = Literal["slack_email_scope_missing", "slack_unreachable"]
 
@@ -196,6 +228,7 @@ async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     one, else one read from the text (a Meet export's markers, or `<label>: ` paragraphs);
     a document with neither is left out. Two statements; the head read answers a
     Postgres head ClickHouse does not have yet."""
+    # person-only: an admin's speaker preview and erasure read the person's turns in the text
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), own_write=True)
@@ -204,6 +237,7 @@ async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
 
 async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
     """`load_current` for heads that are tombstones (still restorable)."""
+    # person-only: an admin's speaker preview and erasure read the person's turns in the text
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), include_superseded=True)
@@ -437,3 +471,365 @@ __all__ = [
     "top_labels",
     "unchecked_counts_org",
 ]
+
+
+# ---- What a speaker erasure's saga and release do to the documents it found ----
+
+
+class SpeakerTurnsRunning(Exception):
+    """Sync turns that read the suppression entries before the saga wrote them still run
+    past the wait's bound: the step runs again."""
+
+
+@dataclass(frozen=True, slots=True)
+class Rewritten:
+    written: bool  # a new revision stored (or committed, its publication pending)
+    conflict: bool  # the head moved since the load: nothing stored
+    revision: int
+    turns_removed: int
+    participants_removed: int
+    retitled: bool
+    leaked: bool = False  # the post-condition refused the write
+
+
+async def matching_by_hash(
+    org: str,
+    ns: str,
+    person: HashedPerson,
+    *,
+    name_only: bool,
+    deleted: bool = False,
+    limit: int,
+) -> list[str]:
+    """S6: the heads of `ns` whose map names the person by email or Slack id, or
+    (`name_only`) by a name alone, by address."""
+    found = await store.matching_by_hash(
+        org,
+        ns,
+        prefix=key_prefix(org),
+        emails=person.emails,
+        slack_ids=person.slack_ids,
+        names=person.names,
+        name_only=name_only,
+        deleted=deleted,
+        limit=limit,
+    )
+    return [u for u, _ in found]
+
+
+async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
+    """Each address's head revision, which the versions below it are purged under; an
+    address with no row is absent."""
+    if not uris:
+        return {}
+    facts = await document_state.head_facts(org, ns, uris)
+    return {u: f.revision for u, f in facts.items()}
+
+
+async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
+    """The title of each live head of `uris`; [] reads nothing."""
+    # not served: only each head's title leaves it
+    out: dict[str, str] = {}
+    wanted = sorted(set(uris))
+    for i in range(0, len(wanted), 20):
+        rows = await documents_store.get_many_by_uris(org, ns, wanted[i : i + 20], own_write=True)
+        out.update({r.source_uri: r.title for r in rows if r.superseded_at is None})
+    return out
+
+
+def _as_writer(actor: str) -> AbstractContextManager[None]:
+    """Writes in the block are the erasure's own: `actor`, and no end user."""
+
+    @contextmanager
+    def _block() -> Iterator[None]:
+        bound = current_auth_var.set(None)
+        try:
+            with pipeline_actor(actor):
+                yield
+        finally:
+            current_auth_var.reset(bound)
+
+    return _block()
+
+
+def _bodies(d: LoadedDoc, turn_ids: Collection[int]) -> tuple[list[str], list[str]]:
+    """The bodies of the removed turns and of the kept ones."""
+    wanted = set(turn_ids)
+    removed = [turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in wanted]
+    kept = [turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id not in wanted]
+    return removed, kept
+
+
+async def rewrite_document(
+    org: str,
+    ns: str,
+    d: LoadedDoc,
+    m: DocMatch,
+    retitle_at: datetime | None,
+    *,
+    erasure_id: str,
+    actor: str,
+) -> Rewritten:
+    """A new revision of `d` without the person's turns and participants (and with a
+    neutral title when `retitle_at`), stored through the document funnel as the writer it
+    had: unguarded, so a participant-only plan stores its reduced map, and checked against
+    the version loaded (`read_version`), so a write since is never overwritten: that, or
+    an answer that stored nothing, is a `conflict`, audited as nothing. Nothing is stored
+    when the new text, title or topic still holds a removed turn's 8-word run."""
+    r = speaker_text.remove_turns(
+        d.text,
+        d.turn_map,
+        d.row.title,
+        turn_ids=m.turn_ids,
+        participants=m.participants,
+        retitle_at=retitle_at,
+    )
+    removed, kept = _bodies(d, m.turn_ids)
+    leaks = leaked_windows([r.text, r.title, r.turn_map.topic], removed, kept)
+    if leaks:
+        log.warning(
+            "speaker rewrite refused: %d removed windows survive (erasure %s)", leaks, erasure_id
+        )
+        return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
+    row = d.row
+    body = KnowledgeUpsertInput(
+        org=org,
+        namespace=ns,
+        source_uri=d.source_uri,
+        content=r.text,
+        title=r.title,
+        description=convert.description_of(r.text),
+        tags=list(row.tags),
+        metadata=json_object(row.metadata),
+        agent=row.agent,
+        session_id=row.session_id,
+        source_class=row.source_class or None,
+    )
+    stamp = {
+        "agent": row.agent or "-",
+        "user_id": row.user_id or "-",
+        "session_id": row.session_id or "-",
+        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else SPEAKER_ERASURE_ACTOR,
+        "source_class": row.source_class or "asserted",
+    }
+    try:
+        with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
+            out = await writes.handle_knowledge_upsert(
+                body,
+                stamp=stamp,
+                carry_original=False,
+                turn_map=r.turn_map,
+                read_version=row.version,
+                permissions=access_list.from_json(row.access_json),
+                duplicate_hints=False,
+                review_route="internal:erasure",
+            )
+    except HeadMoved:
+        return Rewritten(False, True, row.revision, 0, 0, False)
+    except PublicationPending:
+        revision = row.revision + 1  # committed over the version read; the worker publishes it
+    else:
+        if not out.written:
+            # Stored nothing (a writer won the source, or the write was held): the caller
+            # reads the head again, as after a move.
+            return Rewritten(False, True, int(out.revision or row.revision), 0, 0, False)
+        revision = int(out.revision or row.revision + 1)
+    await audit_rewritten(org, ns, d, r, erasure_id=erasure_id, actor=actor)
+    return Rewritten(True, False, revision, r.turns_removed, r.participants_removed, r.retitled)
+
+
+async def audit_rewritten(
+    org: str,
+    ns: str,
+    d: LoadedDoc,
+    r: speaker_text.Rewrite,
+    *,
+    erasure_id: str,
+    actor: str,
+) -> None:
+    """One `knowledge.document.rewritten` row for a stored rewrite; never a title or a
+    word of the text."""
+    await audit.emit_many(
+        REWRITTEN_EVENT,
+        org=org,
+        namespace=ns,
+        actor=actor,
+        subjects=[
+            {
+                "address_sha256": address_sha256(d.source_uri),
+                "cause": "erasure",
+                "erasure_id": erasure_id,
+                "turns": r.turns_removed,
+                "participants": r.participants_removed,
+                "retitled": r.retitled,
+            }
+        ],
+    )
+
+
+async def purge_older_versions(
+    org: str, ns: str, below: Mapping[str, int], *, erasure_id: str, actor: str
+) -> PurgeResult:
+    """Every version below each address's head (`below`), clean later ones included, and
+    a `knowledge.document.purged` row for each address done."""
+    if not below:
+        return PurgeResult(done=[], left=[], statements=0)
+    res = await document_purge.purge_documents(
+        org, ns, sorted(below), below_revision=dict(below), vectors="now"
+    )
+    await removal_audit.audit_removed(
+        [_removed_row(org, ns, u) for u in res.done],
+        event_type=removal_audit.PURGED,
+        pass_id=erasure_id,
+        actor=actor,
+    )
+    return res
+
+
+async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[str, int]:
+    """The rows still stored below each address's head, per table."""
+    if not below:
+        return {}
+    return await document_purge.residue(org, ns, sorted(below), below_revision=dict(below))
+
+
+def _removed_row(org: str, ns: str, uri: str) -> removal_audit.RemovedRow:
+    return removal_audit.RemovedRow(
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        item_type="",
+        item_time=None,
+        cause="erasure",
+        source_name="",
+    )
+
+
+async def remove_deleted(
+    org: str, ns: str, uris: Sequence[str], *, erasure_id: str, held: HeldSet
+) -> document_removals.RemoveResult:
+    """A privacy removal record (cause `erasure`) for each deleted document of `uris`, so
+    `knowledge.restore` answers it purged and the whole purge may run."""
+    if not uris:
+        return document_removals.RemoveResult()
+    return await document_removals.privacy_remove(
+        org,
+        ns,
+        list(uris),
+        cause="erasure",
+        source=None,
+        pass_id=erasure_id,
+        actor=SPEAKER_ERASURE_ACTOR,
+        held=held,
+    )
+
+
+def _erasure_records(
+    records: Mapping[str, Sequence[Removal]], docs: Mapping[str, str]
+) -> dict[str, Removal]:
+    out: dict[str, Removal] = {}
+    for uri, doc_id in docs.items():
+        r = privacy_removal(records.get(uri, ()), doc_id)
+        if r is not None:
+            out[uri] = r
+    return out
+
+
+async def purge_deleted(
+    org: str, ns: str, docs: Mapping[str, str], *, erasure_id: str, actor: str
+) -> PurgeResult:
+    """The whole purge of each deleted document (address -> the doc_id its removal record
+    names): every version and copy of that document, what was written at the address
+    since kept. Records go `purged` and each address done gets a purged audit row; an
+    address restored before its record joins `left` after a tombstone again."""
+    if not docs:
+        return PurgeResult(done=[], left=[], statements=0)
+    records = await document_removals.removed_records_of(org, ns, sorted(docs))
+    by_uri = _erasure_records(records, docs)
+    wanted = sorted(by_uri)
+    if not wanted:
+        return PurgeResult(done=[], left=sorted(docs), statements=0)
+    removed_at = {u: r.changed_at for u, r in by_uri.items() if r.changed_at is not None}
+    removed_ids = {u: {docs[u]} for u in wanted}
+    res = await document_purge.purge_documents(
+        org,
+        ns,
+        wanted,
+        removed_doc_ids=removed_ids,
+        removed_at=removed_at,
+        vectors="now",
+    )
+    if res.unremoved:
+        again = [by_uri[u] for u in res.unremoved if u in by_uri]
+        await document_removals.tombstone_again(
+            org, ns, again, actor=SPEAKER_ERASURE_ACTOR, pass_id=erasure_id
+        )
+    done = [u for u in res.done if u not in set(res.unremoved)]
+    open_records = [by_uri[u] for u in done if by_uri[u].state == "removed"]
+    await document_removals.set_state(org, ns, open_records, "purged", pass_id=erasure_id)
+    await removal_audit.audit_removed(
+        [_removed_row(org, ns, u) for u in done],
+        event_type=removal_audit.PURGED,
+        pass_id=erasure_id,
+        actor=actor,
+    )
+    left = sorted({*res.left, *res.unremoved, *(set(docs) - set(wanted))})
+    return PurgeResult(done=done, left=left, statements=res.statements)
+
+
+async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
+    """What a deleted document's removal left: `loom.documents` counts an address with no
+    privacy record of its doc_id (restorable still), and each table the rows of that
+    document still stored."""
+    if not docs:
+        return {}
+    records = await document_removals.removed_records_of(org, ns, sorted(docs))
+    by_uri = _erasure_records(records, docs)
+    out: dict[str, int] = {}
+    if missing := len(set(docs) - set(by_uri)):
+        out["loom.documents"] = missing
+    if by_uri:
+        removed_at = {u: r.changed_at for u, r in by_uri.items() if r.changed_at is not None}
+        left = await document_purge.residue(
+            org,
+            ns,
+            sorted(by_uri),
+            removed_doc_ids={u: {docs[u]} for u in by_uri},
+            removed_at=removed_at,
+        )
+        for table, n in left.items():
+            if n:
+                out[f"versions:{table}"] = out.get(f"versions:{table}", 0) + n
+    return out
+
+
+async def running_turns(org: str, namespaces: Sequence[str]) -> dict[str, tuple[str, datetime]]:
+    """The turn lease of every source of `namespaces` (any kind, active or not) a live
+    holder keeps now: lease name -> (holder, acquired_at)."""
+    out: dict[str, tuple[str, datetime]] = {}
+    with sequential_reads():
+        found = await sources_store.sources_in(org, sorted(set(namespaces)))
+        for ns, name in found:
+            lease = turn_lease_name(org, ns, name)
+            h = await sources_store.turn_holder(lease)
+            if h is not None and not h.stale:
+                out[lease] = (h.holder, h.acquired_at)
+    return out
+
+
+async def wait_turns_end(
+    running: Mapping[str, tuple[str, datetime]], *, deadline: float, poll_s: float
+) -> None:
+    """Return once none of `running` is still held by the same turn (ended, lapsed, or
+    taken by a later one, which read the entries); SpeakerTurnsRunning past `deadline`."""
+    left = dict(running)
+    while left:
+        for lease, held in list(left.items()):
+            h = await sources_store.turn_holder(lease)
+            if h is None or h.stale or (h.holder, h.acquired_at) != held:
+                del left[lease]
+        if not left:
+            return
+        if time.monotonic() >= deadline:
+            raise SpeakerTurnsRunning(f"{len(left)} sync turns still running")
+        await asyncio.sleep(poll_s)

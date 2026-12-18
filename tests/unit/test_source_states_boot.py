@@ -265,7 +265,7 @@ def test_loom_migrate_runs_the_copy_once_its_files_applied(monkeypatch: pytest.M
     copied: list[bool] = []
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(migrate, "main", lambda *a, **k: 0)
-    monkeypatch.setattr(_ch, "run_source_states_copy", lambda: copied.append(True) or 0)
+    monkeypatch.setattr(_ch, "run_postgres_copies", lambda **_: copied.append(True) or 0)
 
     def args(**kw: Any) -> argparse.Namespace:
         base = {

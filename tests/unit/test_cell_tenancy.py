@@ -669,18 +669,9 @@ def _acted_for_refused_in(monkeypatch: pytest.MonkeyPatch, refused_in: str) -> l
     return asked
 
 
-def _refused_or_run(call: Any, refused: bool) -> Any:
-    from fastapi import HTTPException
-
-    if not refused:
-        return asyncio.run(call)
-    with pytest.raises(HTTPException) as e:
-        asyncio.run(call)
-    assert e.value.status_code == 403 and "refused" in e.value.detail["message"]
-    return None
-
-
-# An SSO account route naming no org acts in every org that holds the email's accounts.
+# An SSO account route naming no org acts in every org that holds the email's accounts and
+# admits the caller: the accounts of an org that refuses it are passed over, as if it held
+# none.
 @pytest.mark.parametrize("refused", [True, False])
 def test_an_sso_unlink_naming_no_org_checks_each_org_it_unlinks_in(
     monkeypatch: pytest.MonkeyPatch, refused: bool
@@ -697,11 +688,12 @@ def test_an_sso_unlink_naming_no_org_checks_each_org_it_unlinks_in(
     monkeypatch.setattr(sso_links, "unlink", unlinked)
     monkeypatch.setattr(audit, "emit", AsyncMock())
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    out = _refused_or_run(routes.sso_unlink(routes.EmailInput(email="lee@acme.io"), admin), refused)
+    out = asyncio.run(routes.sso_unlink(routes.EmailInput(email="lee@acme.io"), admin))
     assert asked == [None, "acme", "beta"]
-    assert unlinked.await_count == (0 if refused else 1)
-    if not refused:
-        assert [a["org"] for a in out["unlinked"]] == ["acme", "beta"]
+    orgs = ["acme"] if refused else ["acme", "beta"]
+    assert [a["org"] for a in out["unlinked"]] == orgs
+    (call,) = unlinked.await_args_list  # every org answered before the one write
+    assert [org for org, _ in call.args[1]] == orgs
 
 
 @pytest.mark.parametrize("orgs", [["beta"], ["acme", "beta"]])
@@ -709,8 +701,9 @@ def test_an_sso_unlink_naming_no_org_checks_each_org_it_unlinks_in(
 def test_an_sso_password_link_naming_no_org_checks_the_org_it_links(
     monkeypatch: pytest.MonkeyPatch, refused: bool, orgs: list[str]
 ) -> None:
-    """Each org of the email's accounts is admitted before the code is made, and before
-    the refusal of accounts in several orgs names them."""
+    """Each org of the email's accounts is asked before the code is made, and the
+    accounts of an org that refuses the caller do not count: none left answers as an
+    email with no SSO account, one org the link, several the refusal that lists them."""
     from fastapi import HTTPException
 
     from server.identity.app import admin_account_routes as routes
@@ -724,17 +717,17 @@ def test_an_sso_password_link_naming_no_org_checks_the_org_it_links(
     monkeypatch.setattr(routes.oauth.settings, "oauth_issuer", "https://loom.example")
     admin = _auth("ops", Role.PLATFORM_ADMIN)
     call = routes.sso_password_link(routes.EmailInput(email="lee@acme.io"), admin, None)  # type: ignore[arg-type]
-    if refused or len(orgs) == 1:
-        out = _refused_or_run(call, refused)
+    counted = [org for org in orgs if not (refused and org == "beta")]
+    if len(counted) == 1:
+        assert asyncio.run(call)["namespaces"] == [f"lee-{counted[0]}"]
     else:
         with pytest.raises(HTTPException) as e:
             asyncio.run(call)
-        assert e.value.status_code == 422 and "name the org" in e.value.detail["message"]
-        out = None
+        message = e.value.detail["message"]
+        assert e.value.status_code == 422 and "beta" not in message.replace(str(orgs), "")
+        assert ("name the org" if counted else "has no SSO account") in message
     assert asked == [None, *orgs]
-    assert made.await_count == (1 if out else 0)
-    if out:
-        assert out["namespaces"] == ["lee-beta"]
+    assert made.await_count == (1 if len(counted) == 1 else 0)
 
 
 @pytest.mark.parametrize("apply", [True, False])
@@ -742,24 +735,33 @@ def test_an_sso_password_link_naming_no_org_checks_the_org_it_links(
 def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
     monkeypatch: pytest.MonkeyPatch, refused: bool, apply: bool
 ) -> None:
+    """Each org the domain's accounts are in is asked before the plan is made: the plan
+    holds the accounts of the orgs that admit the caller, and only those are adopted. It
+    is applied with the tokens kept, which asks no other org."""
+    from server.auth import sso_links
     from server.identity.app import account_admin
     from server.identity.app import admin_account_routes as routes
 
     asked = _acted_for_refused_in(monkeypatch, "beta" if refused else "")
-    plan = [
-        {"email": "lee@acme.io", "org": "beta", "namespace": "lee-b", "skip": ""},
-        {"email": "kim@acme.io", "org": "acme", "namespace": "kim", "skip": ""},
+    rows = [
+        {"contact_email": f"{who}@acme.io", "org": org, "namespace": ns, "owner_email": who}
+        for who, org, ns in (("lee", "beta", "lee-b"), ("kim", "acme", "kim"))
     ]
-    monkeypatch.setattr(account_admin, "adopt_plan", AsyncMock(return_value=plan))
+    for row in rows:
+        row["created_at"] = "2026-01-01 00:00:00"
+    monkeypatch.setattr(sso_links, "unlinked_in_domain", AsyncMock(return_value=rows))
+    monkeypatch.setattr(sso_links, "reached_by_sso", AsyncMock(return_value=set()))
     adopted = AsyncMock(return_value=2)
     monkeypatch.setattr(account_admin, "adopt", adopted)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    body = routes.AdoptInput(domain="acme.io", apply=apply)
-    out = _refused_or_run(routes.sso_adopt(body, admin), refused)
+    body = routes.AdoptInput(domain="acme.io", apply=apply, keep_tokens=apply)
+    out = asyncio.run(routes.sso_adopt(body, admin))
     assert asked == [None, "acme", "beta"]
-    assert adopted.await_count == (1 if apply and not refused else 0)
-    if not refused:
-        assert out["accounts"] == plan
+    planned = ["acme"] if refused else ["beta", "acme"]
+    assert [a["org"] for a in out["accounts"]] == planned
+    assert adopted.await_count == (1 if apply else 0)
+    if apply:
+        assert [a["org"] for a in adopted.await_args.args[0]] == planned
 
 
 @pytest.mark.parametrize("mode", ["enforced", "recording"])
@@ -805,7 +807,9 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
 ) -> None:
     """`bots.disable` and `bots.provision_agent` name a bot, not an org: the org its row
     names is checked once the bot is read, before it is disabled or an agent's namespace
-    is made there."""
+    is made there. A bot of an org that refuses the caller is answered as no bot."""
+    from fastapi import HTTPException
+
     from server.auth import agents, machines, revocation
     from server.identity.app import account_admin
     from server.identity.app import admin_account_routes as routes
@@ -821,18 +825,25 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
     monkeypatch.setattr(revocation, "wait_out", AsyncMock())
     monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    disable = routes.bots_disable(routes.NameInput(name="fleet"), admin)
+    disabled = asyncio.run(routes.bots_disable(routes.NameInput(name="fleet"), admin))
     agent = routes.ProvisionAgentInput(name="fleet", agent="a1")
-    out = [_refused_or_run(disable, refused)]
-    out.append(_refused_or_run(routes.bots_provision_agent(agent, admin), refused))
+    provision = routes.bots_provision_agent(agent, admin)
+    if refused:
+        assert disabled == {"disabled": False}
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(provision)
+        assert e.value.status_code == 422
+        assert e.value.detail["message"] == "no active bot 'fleet' with an agent claim"
+    else:
+        subject = agents.subject("fleet", "a1")
+        assert disabled == {"disabled": True}
+        assert asyncio.run(provision) == {
+            "org": "beta",
+            "namespace": "fleet-a1",
+            "subject": subject,
+        }
     assert asked == ["beta", "beta"]
     assert saved.await_count == made.await_count == (0 if refused else 1)
-    if not refused:
-        subject = agents.subject("fleet", "a1")
-        assert out == [
-            {"disabled": True},
-            {"org": "beta", "namespace": "fleet-a1", "subject": subject},
-        ]
 
 
 @pytest.mark.parametrize("active", [True, False])
@@ -843,9 +854,7 @@ def test_a_bot_create_checks_the_org_it_moves_the_bot_out_of(
     """`bots.create` names the org it saves the bot in. The bot saved under the name in
     another org, active or disabled, leaves that org and has its tokens cut off, so that
     org is checked too, before anything is saved: a generated key is not handed out for a
-    refused one."""
-    from fastapi import HTTPException
-
+    refused one, and the refusal names the bot and not the org that holds it."""
     from server.auth import machines, revocation
     from server.identity.app import account_admin
     from server.identity.app import admin_account_routes as routes
@@ -875,9 +884,9 @@ def test_a_bot_create_checks_the_org_it_moves_the_bot_out_of(
     )
     call = routes.bots_create(body, _auth("ops", Role.PLATFORM_ADMIN))
     if refused:
-        with pytest.raises(HTTPException) as e:
+        with pytest.raises(errors.AuthInsufficientError) as e:
             asyncio.run(call)
-        assert e.value.status_code == 403 and "org 'beta'" in e.value.detail["message"]
+        assert "'triage'" in str(e.value) and "beta" not in str(e.value)
     else:
         assert "PRIVATE KEY" in asyncio.run(call)["private_key_pem"]
     assert asked == ["acme", "beta"]
@@ -915,6 +924,13 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
 }
 # The reads above that read the orgs of their window before their own statements.
 _ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
+# The listings that read every org and take no input model: the case of
+# `test_admin_listings_keep_to_admitted_orgs.py` that lists each with an org refusing the
+# admin.
+_EVERY_ORG_LISTINGS = {
+    "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
+    "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
+}
 
 
 class _Counted:
@@ -1122,6 +1138,68 @@ def test_an_unreadable_check_ends_the_other_checks_of_the_read(
     asyncio.run(_read())
 
 
+def test_the_restricted_sets_of_an_org_less_read_are_read_side_by_side_under_a_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each org's restricted set is a statement on a cold snapshot: one diagnostic reads
+    those of `_ORG_CHECKS_AT_ONCE` orgs at a time, not one after another."""
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    running = peak = 0
+
+    async def _restricted(org: str) -> frozenset[str]:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return frozenset()
+
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    orgs = [f"org-{i:02}" for i in range(3 * admin_routes._ORG_CHECKS_AT_ONCE)]
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    assert asyncio.run(admin_routes.hidden_namespaces(admin, orgs)) == []
+    assert peak == admin_routes._ORG_CHECKS_AT_ONCE
+
+
+def test_an_unreadable_restricted_set_ends_the_other_reads_of_the_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first restricted set that cannot be read fails the diagnostic with its 503 and
+    cancels the reads still running, which would otherwise go on for an answer nobody
+    gets."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    waiting: list[str] = []
+    cancelled: list[str] = []
+
+    async def _restricted(org: str) -> frozenset[str]:
+        if org == "a-unreadable":
+            raise ClassificationUnavailable("the directory cannot be read")
+        waiting.append(org)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(org)
+            raise
+        return frozenset()
+
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
+
+    async def _read() -> None:
+        with pytest.raises(errors.BackendUnavailableError):
+            await admin_routes.hidden_namespaces(_auth("ops", Role.PLATFORM_ADMIN), orgs)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert waiting and cancelled == waiting
+
+    asyncio.run(_read())
+
+
 def test_the_org_checks_of_one_read_share_one_scim_read_of_the_subject(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1245,10 +1323,10 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 #   "token": it acts only in the verified token's own org, which the middleware checks;
 #   "named": its request names the org, or a row it names does (a bot's, an SSO
 #            account's), and its module checks that org itself through a check that
-#            runs the gate's order (check_authorized, admit_org or acted_for_and_held)
-#            and calls no cell check of its own, or, on a route with no verified
-#            principal (`_NO_PRINCIPAL`), with the cell check alone (ensure_held with
-#            none, or a fail-closed is_held);
+#            runs the gate's order (check_authorized, admit_org, admits_found_row or
+#            acted_for_and_held) and calls no cell check of its own, or, on a route with
+#            no verified principal (`_NO_PRINCIPAL`), with the cell check alone
+#            (ensure_held with none, or a fail-closed is_held);
 #   "every org": it names no org and reads the rows of every org, keeping to the orgs
 #            in which `admitted_orgs` passes the subject the token acts for, as a
 #            "named" route `_ORG_OPTIONAL` lists as "every org" does when its body
@@ -1264,6 +1342,7 @@ ROUTES: dict[str, str] = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "named",
     "/mcp DELETE": "ends an MCP session: no org's data",
     "/mcp POST": "op transport: the op gate checks each call's org",
+    "/mcp/server-card GET": "discovery document: no data",
     "/oauth/agent-claim GET": "the claim page: no data",
     "/oauth/agent-claim POST": "named",
     "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds (`jit._provision_jit`)",
@@ -1299,7 +1378,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
     "/v1/admin/bots.disable POST": "named",
-    "/v1/admin/bots.list POST": "lists this cell's bots",
+    "/v1/admin/bots.list POST": "every org",
     "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
     "/v1/admin/budget.violations POST": "named",
@@ -1329,7 +1408,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/namespace.adopt POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
     "/v1/admin/ratelimit.set POST": "named",
-    "/v1/admin/revocations GET": "lists this cell's revocations",
+    "/v1/admin/revocations GET": "every org",
     "/v1/admin/revoke_subject POST": "named",
     "/v1/admin/schema.status GET": "the cell's schema",
     "/v1/admin/settings.history POST": "the cell's settings",
@@ -1342,7 +1421,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/sso.password_link POST": "named",
     "/v1/admin/sso.unlink POST": "named",
     "/v1/admin/token.mint POST": "named",
-    "/v1/admin/workers.status GET": "the cell's workers",
+    "/v1/admin/workers.status GET": "the cell's workers; its repositories keep to the orgs "
+    "the caller may read, and the text of a pass is served where every org admits the caller",
     "/v1/api/openapi.json GET": "the API description",
     "/v1/assistant/chat/completions POST": "token",
     "/v1/auth/agent-signup POST": "named",
@@ -1373,7 +1453,7 @@ ROUTES: dict[str, str] = {
 # org it was attached with (`oidc_jit_org`, placed at attach).
 SCIM_USERS = "server.auth.scim_routes"
 # A route that verifies a bearer checks the subject it acts for before the org's cell.
-_GATE_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org"}
+_GATE_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org", "admits_found_row"}
 _CELL_CHECKS = {"ensure_held", "is_held"}
 # The "named" routes with no verified principal, which check the org's cell alone.
 _NO_PRINCIPAL = {
@@ -1388,8 +1468,8 @@ _NO_PRINCIPAL = {
 # Each "named" route whose body may leave the org out, and what it does then: "every org"
 # (it reads every org, as an "every org" route does), or why it reads no org's rows.
 _ACTION_ON_EACH_ORG = (
-    "an action, not a read: each org it finds rows in passes admit_org before anything is "
-    "written, or the whole action is refused"
+    "an action, not a read: each org it finds rows in answers admits_found_row before "
+    "anything is written, and the rows of an org that refuses the caller are passed over"
 )
 _SIGN_UP = "a sign-up, which lands in `self_signup_org`"
 _ORG_OPTIONAL = {
@@ -1397,12 +1477,24 @@ _ORG_OPTIONAL = {
     "/v1/admin/budget.violations POST": "every org",
     "/v1/admin/consumers POST": "every org",
     "/v1/admin/events.tail POST": "every org",
-    "/v1/admin/ratelimit.set POST": "it then sets a namespace's limit, reading no rows",
+    "/v1/admin/ratelimit.set POST": "it then sets a namespace's limit, which reads no rows "
+    "and applies to that name in every org: every_org_admits passes the caller first",
     "/v1/admin/sso.adopt POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.password_link POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.unlink POST": _ACTION_ON_EACH_ORG,
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
+}
+# The routes that serve, set or register what holds for every org (the text of a
+# worker's pass, a namespace's rate limit, a subject's revocation, the cutoff of the
+# owners an adopt links, a bot whose tokens carry platform_admin): only where every org
+# admits the caller.
+_WHERE_EVERY_ORG_ADMITS = {
+    "/v1/admin/bots.create POST",
+    "/v1/admin/ratelimit.set POST",
+    "/v1/admin/revoke_subject POST",
+    "/v1/admin/sso.adopt POST",
+    "/v1/admin/workers.status GET",
 }
 
 
@@ -1529,9 +1621,23 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     )
     unchecked = [key for key in every if not _checks(endpoints[key], {"admitted_orgs"})]
     assert not unchecked, f"these routes read every org but keep to none: {unchecked}"
+    unasked = [
+        key
+        for key in sorted(_WHERE_EVERY_ORG_ADMITS)
+        if not _checks(endpoints[key], {"every_org_admits"})
+    ]
+    assert not unasked, f"these routes hold for every org but ask not every org: {unasked}"
     # The tests that read every org with an org refusing the admin drive each such route.
-    undriven = {endpoints[key].__name__ for key in every} - set(_EVERY_ORG_READS)
-    assert not undriven, f"add these routes to _EVERY_ORG_READS: {sorted(undriven)}"
+    from tests.unit import test_admin_listings_keep_to_admitted_orgs as listings
+
+    driven = set(_EVERY_ORG_READS) | {
+        route for route, case in _EVERY_ORG_LISTINGS.items() if hasattr(listings, case)
+    }
+    undriven = {endpoints[key].__name__ for key in every} - driven
+    assert not undriven, (
+        f"add these routes to _EVERY_ORG_READS, or to _EVERY_ORG_LISTINGS with the case "
+        f"that lists each: {sorted(undriven)}"
+    )
     # The cell check, called beside a gate check, could run before the subject check.
     bare = [key for key in gated if _checks(endpoints[key], _CELL_CHECKS)]
     assert not bare, (
@@ -1711,6 +1817,7 @@ ORG_FIELDS = {
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "org.update.add_org_admin": "a subject, not an org: the field's name says what it adds",
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
     "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
     "rows alone, so an org with none here answers an empty month",

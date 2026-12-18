@@ -46,6 +46,7 @@ from server.auth.context import caller_org
 from server.core import admission, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
+from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
 from server.observability.consumer import (
@@ -58,7 +59,7 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
-from server.transport.arg_check import quoted_name, shown_name, unencodable_identity
+from server.transport.arg_check import unencodable_identity
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
     _echo_request_id,
@@ -129,6 +130,7 @@ from server.transport.mcp_tools import (
     _tools_descriptor,
     assistant_connection,
     code_only_listing,
+    forget_reading_rule,
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
@@ -276,7 +278,7 @@ async def _dispatch_request(
     """Process one JSON-RPC request. Returns response or None (notification).
 
     ``client_name`` is the resolved MCP `clientInfo.name` for this request
-    (inline on `initialize`, else cached against `Mcp-Session-Id`). Threaded
+    (inline on `initialize`, else kept for the caller's session). Threaded
     into the write/observability paths so provenance is attributed to the
     actual client rather than the default agent.
 
@@ -547,16 +549,39 @@ async def _admitted_entry(
         return _busy_answer(req, e)
 
 
-def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
-    """An entry the process could not admit: a tool result for a `tools/call`, which MCP
-    hosts show the model, a JSON-RPC error frame for any other method, nothing for an
-    entry that is no object."""
+def _busy_answer(req: Any, e: LoomServerError) -> dict[str, Any] | None:
+    """An entry refused before it ran, for a full pool or its caller's rate limit: a tool
+    result for a `tools/call`, which MCP hosts show the model, a JSON-RPC error frame for
+    any other method, nothing for an entry that is no object."""
     if not isinstance(req, dict):
         return None
     if req.get("method") == "tools/call":
         return classify_tool_errors(_ok(req["id"], refusal_result(e)))
     body = {**e.to_detail(), "status": e.status_code}
     return classify_tool_errors(_err(req["id"], SERVER_ERROR, e.message, body))
+
+
+def _initialize_refusal(req: dict[str, Any], auth: Any) -> dict[str, Any] | None:
+    """The answer to an `initialize` entry past its caller's rate limit
+    (`gates.initialize_rate_limit`), None for one that is admitted. The refusal is sent
+    at once, with no server-side wait: MCP hosts do not retry a handshake."""
+    limited = gates.initialize_rate_limit(auth, caller_org(auth) or "")
+    if limited is None or limited.allowed:
+        return None
+    wait = gates.retry_after_s(limited)
+    return _busy_answer(req, RateLimitedError("initialize rate limit exceeded", retry_after_s=wait))
+
+
+def _opened_session(req: dict[str, Any], auth: Any, session_id: str | None) -> str:
+    """The session an admitted `initialize` opens: the id its client sent, else one
+    assigned here, since a client that is given none never sends the header back and the
+    session→agent cache could never be read. The client's self-reported name is kept for
+    the caller's session, so later `tools/call` POSTs, which do not repeat `clientInfo`,
+    inherit it."""
+    client = client_name_of(req)
+    session_id = session_id or new_session_id(client)
+    _remember_client_for_session(_mcp_runs.caller_session(auth, session_id), client)
+    return session_id
 
 
 def _tool_name(req: dict[str, Any], op: Operation | None) -> str:
@@ -810,19 +835,14 @@ def attach(app: FastAPI) -> None:
             if not isinstance(req, dict):
                 return await _dispatch_request(req)  # Invalid Request, per entry
             method = req.get("method", "")
-            # Capture the client's self-reported name from the initialize
-            # handshake and cache it against this session so later
-            # tools/call POSTs (which don't repeat clientInfo) inherit it.
             if method == "initialize":
-                # Session ids are server-assigned at initialize; without
-                # issuing one here clients never send the header back and the
-                # session→agent cache can never be read.
-                client = client_name_of(req)
-                if not session_id:
-                    session_id = new_session_id(client)
+                # Charged before an id is assigned, an agent kept or anything read.
+                refused = _initialize_refusal(req, auth)
+                if refused is not None:
+                    return refused
+                session_id = _opened_session(req, auth, session_id)
                 response.headers["Mcp-Session-Id"] = session_id
-                _remember_client_for_session(session_id, client)
-            client_name = _resolve_client_name(req, session_id)
+            client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
@@ -904,6 +924,7 @@ def attach(app: FastAPI) -> None:
         if mode != "open" and auth is None:
             return _reject_unauthenticated(request, response, None, message="missing bearer token")
         from server.auth.context import set_current_auth
+        from server.identity.domain.read_scope import pinned_user
 
         set_current_auth(auth)  # the run's close counts against the caller's quota
         org = caller_org(auth) or ""
@@ -915,9 +936,14 @@ def attach(app: FastAPI) -> None:
             msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
             return classified({"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait}, 429)
         session_id = session_id_of(request.headers.get("mcp-session-id"))
-        closed = await _mcp_runs.close_session(session_id, org, _mcp_runs.subject_of(auth))
+        closed = await _mcp_runs.close_session(
+            session_id, org, _mcp_runs.subject_of(auth), pinned_user(auth)
+        )
         if session_id:
-            _MCP_AGENT_BY_SESSION.pop(session_id, None)
+            # The caller's own kept agent and reading-rule mark, no other caller's.
+            ended = _mcp_runs.caller_session(auth, session_id)
+            _MCP_AGENT_BY_SESSION.pop(ended, None)
+            forget_reading_rule(ended)
         return {"session_id": session_id or "", "run_closed": closed}
 
     app.include_router(router)

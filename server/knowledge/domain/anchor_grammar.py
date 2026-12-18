@@ -133,9 +133,10 @@ class Declared:
 class RepoScope:
     repo_ids: tuple[str, ...]
     via: ScopeVia
-    # the reference as written when via is frontmatter (the `loom-repo:` value) or default
-    # (the namespace's `document_repo`): it names the repository to a reader who cannot
-    # read it
+    # how a reader who cannot read the repository is told of it: the `loom-repo:` value
+    # as written when via is frontmatter; when via is default, the name the administrator
+    # used for the namespace's `document_repo`, when the code registry holds that name
+    # for the repository, else ''
     ref: str = ""
 
 

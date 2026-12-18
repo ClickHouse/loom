@@ -35,7 +35,14 @@ flowchart LR
 | Conversations | `conversation.search` over every author, words and meaning fused; with `phrase` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                            | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
-A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
+A memory, knowledge, profile or conversations leg that fails returns `{"error": ..., "results": []}` under its own
+key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason; the other sections still
+answer. A tracker leg that fails, times out or finds its tracker unavailable leaves `tracker` out and is named only
+in `degraded`, as `loom_search: tracker_dropped` with the reason, such as `(TimeoutError)` or
+`(tracker_unavailable)` ([degraded answers](../reference/http-api.md#degraded-answers)). The text summary adds a
+`Degraded:` line that lists these notes. In a general search over several tracker namespaces, one that fails or is
+unavailable adds the same `tracker_dropped` entry, which names no namespace; the `tracker` section's `namespaces`
+lists the ones that answered, and their matches stay.
 
 | Argument        | Meaning                                                                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -79,9 +86,13 @@ The tool has no `namespace` argument; the server picks. A call that sends one an
 and its result names `namespace` in `ignored_args`, beside any other argument the op has no field for, and on an
 `Ignored arguments:` line of the text summary.
 
-- **Fan-out:** the caller's namespaces of the kinds in `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default `memory`). Code and
-  tracker namespaces have separate legs. Tracker search reads up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
-  readable records (default 4, general-search ceiling 8). Under a code scope (`X-Loom-Code-Scope`), the memory and
+- **Fan-out:** the memory, profile and conversation legs read the caller's namespaces of the kinds in
+  `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default `memory`), up to `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32)
+  besides the addressed one, and the result's `namespaces_skipped` names the rest. The knowledge leg reads those of
+  `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default `memory,collection,personal`), up to
+  `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000), and names the rest in the knowledge section's
+  `namespaces_skipped`. Code and tracker namespaces have separate legs. Tracker search reads up to
+  `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` readable records (default 4, general-search ceiling 8). Under a code scope (`X-Loom-Code-Scope`), the memory and
   knowledge legs also read the scoped repository's trunk decisions and documents when authorized. A
   namespace with no recorded kind counts as memory. The fan-out and the tracker sweep skip soft-deleted
   namespaces.
@@ -93,8 +104,9 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
 - **Capture consent:** tracker targets are resolved before any parallel leg starts. Prompt capture uses the most
   restrictive policy across memory, scoped repository and planned tracker namespaces. Execution cannot add targets.
 - **Tracker budget:** general search uses lexical, field, frame and mention matching without embeddings or model
-  calls. No match, failure or timeout leaves the other sections as they were. The result has `mode="search"` and
-  `results` with `namespace`, `kind`, `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
+  calls. No match, failure or timeout leaves the other sections as they were; a failure, timeout or unavailable
+  tracker is also named in `degraded`. The result has `mode="search"` and `results` with `namespace`, `kind`,
+  `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
 
 ### What it withholds
 
@@ -111,7 +123,9 @@ block too. `explain=true` keeps everything these rules withhold.
    `recipe` `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
    similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
    its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
-   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
+   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included. A
+   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
+   recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -390,7 +404,7 @@ plugins' session primer and per-prompt recall call it.
 | ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
 | `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces` and `taken_up_memories` sections are served on top of it: `rendered` is longer by them, at most 200, 400 and 300 tokens and their tags.                                                           |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces` and `taken_up_memories` sections are served on top of it: `rendered` is longer by them, at most 200, 400 (plus 500 its guides share) and 300 tokens and their tags.                               |
 | `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
 | `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
@@ -416,8 +430,9 @@ working memory, profile, pins or a guide change.
   ([what a session is given from other namespaces](./namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)).
   It is served on top of `token_budget`: the pack is cut at `token_budget * 4` characters plus the section's
   `section_meta.other_namespaces.added_chars`, so every other section is the same bytes with and without it. The
-  addition is the section's length with its tags, and never more than its default budget of 400 tokens:
-  `section_token_budgets` can raise the section, and what it holds past 400 tokens is spent from `token_budget`. A
+  addition is the section's length with its tags, and never more than its default budget of 400 tokens and the
+  guides it serves beside it, which share 2,000 characters: `section_token_budgets` can raise the section, and what
+  it holds past those is spent from `token_budget`. A
   `block_order` that puts a home section ahead of `skills` or `other_namespaces` gives the guarantee up: the
   pack's cut can then fall inside the section.
 - `taken_up_memories` is printed for a pack that sends `namespace_scope: "taken_up"` with a `query`: the hits its
@@ -477,6 +492,9 @@ working memory, profile, pins or a guide change.
   entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
   The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
+- A session's hint note (`hint:<session>`) is a line of the `memories` section like a fact; of the hints the vector
+  search finds, at most one is kept ([fact quality on the read side](./memory/extraction.md#fact-quality-on-the-read-side)).
+  A hint line that does not fit is left out and the list goes on.
 - A definition of the `memories` section whose dispute object lists other definitions
   ([reading the memory section](#reading-the-memory-section)) is followed by each of them as a line of its own,
   `- [memory:<namespace>/<other key> by=<writer>] <lead> <text>`, directly after the definition's line and never under
@@ -511,8 +529,10 @@ working memory, profile, pins or a guide change.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a
-  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `mentor` is never rendered for a request narrowed to
-  one user or session ([the mentor](./namespaces-and-sharing.md#the-mentor)). `other_namespaces` renders only when
+  [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for
+  a request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
+  ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls
+  in the namespace. `other_namespaces` renders only when
   one of the first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for
   a token narrowed to one user or session.
 
@@ -589,13 +609,14 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 
 ## Settings
 
-| Setting                                    | Effect                                                                                                                                      |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MCP_LOOM_SEARCH_*`                   | Legs, floors and withholding rules ([Mcp](../reference/configuration.md#mcp)).                                                              |
-| `LOOM_MEMORY_SEARCH_FANOUT_KINDS`          | Namespace kinds a fan-out spans ([MemorySearch](../reference/configuration.md#memorysearch)).                                               |
-| `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` | How many of the caller's namespaces a fan-out reads besides the addressed one ([MemorySearch](../reference/configuration.md#memorysearch)). |
-| `LOOM_MCP_TOOLSET`                         | Which tools `tools/list` shows ([toolsets](../reference/mcp.md#toolsets)).                                                                  |
-| `LOOM_CONTEXT_OFFLOAD_MAX_BYTES`           | The largest body `context.offload` stores ([Context](../reference/configuration.md#context)).                                               |
+| Setting                                                                      | Effect                                                                                                                                      |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MCP_LOOM_SEARCH_*`                                                     | Legs, floors and withholding rules ([Mcp](../reference/configuration.md#mcp)).                                                              |
+| `LOOM_MEMORY_SEARCH_FANOUT_KINDS`                                            | Namespace kinds the memory, profile and conversation legs span ([MemorySearch](../reference/configuration.md#memorysearch)).                |
+| `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`                                   | How many of the caller's namespaces those legs read besides the addressed one ([MemorySearch](../reference/configuration.md#memorysearch)). |
+| `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`, `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` | The knowledge leg's kinds and cap ([Knowledge → Search](../reference/configuration.md#search)).                                             |
+| `LOOM_MCP_TOOLSET`                                                           | Which tools `tools/list` shows ([toolsets](../reference/mcp.md#toolsets)).                                                                  |
+| `LOOM_CONTEXT_OFFLOAD_MAX_BYTES`                                             | The largest body `context.offload` stores ([Context](../reference/configuration.md#context)).                                               |
 
 ## Limits
 
@@ -608,9 +629,9 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
   the up-front read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs
   no re-read of its own, and the home search re-reads only the home namespaces, so a decision written through another
   replica can be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped
-  search would cost more than it saves. Under the Postgres authority the decision search waits at the barrier for the
-  repository namespace's owed deliveries and reads sequentially after one or while an unconfirmed marker of it stands,
-  so its legs find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
+  search would cost more than it saves. Under the Postgres authority the decision search scores the repository
+  namespace's owed deliveries from Postgres and reads sequentially while an unconfirmed marker of it stands, so its legs
+  find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
 - **One call per question.** Repeating the same question repeats the ranking; call again only with `page`.
 - **Paging handles expire** (`abstain_code="page_expired"`); search again.
 - **Offloaded blobs expire.** A pointer in an old transcript can outlive its blob (`found: false`).

@@ -36,6 +36,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from server.core.listed_names import quoted_name, shown_name
+
 if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
     from server.code.domain.index.repos import RepoConfig
 
@@ -188,7 +190,7 @@ async def resolve_branch(
         from server.auth.fail_closed import note_answered_unverified
 
         note_answered_unverified()
-        refused = PermissionError(f"the branches {name!r} names could not be checked")
+        refused = PermissionError(f"the branches {quoted_name(name)} names could not be checked")
         setattr(refused, "unverified", True)  # noqa: B010 — PermissionError declares no field
         raise refused
     if not readable:
@@ -196,10 +198,10 @@ async def resolve_branch(
     if hit is None:
         names = [m.git_branch for m in readable]
         raise UnknownBranchError(
-            f"{cfg.repo!r} indexes no branch {branch!r} that you can read. "
+            f"{cfg.repo!r} indexes no branch {quoted_name(branch)} that you can read. "
             f"Readable branches: {', '.join(names)}.",
             repository=cfg.repo,
-            branch=branch,
+            branch=shown_name(branch) or "",
             branches=names,
         )
     RESOLVED.set({"from": name, "to": hit.namespace})

@@ -15,7 +15,7 @@ export const ACCESS_LOADING = "Your access is still loading.";
 /** The namespace-gated ops only in-page controls gate: a page's writes, and the reads a page,
  *  a tab or a section makes when it opens (the Review queue's Duplicates, Definitions,
  *  Stewardship, Reports, Curator and Corrections tabs, the Regression suites page, Health's
- *  Namespace tab, the Audit log's Exposure tab, Settings' Webhooks and Structure, the Graph
+ *  namespace section, the Audit log's Exposure tab, Settings' Webhooks and Structure, the Graph
  *  view's Identity section). Each has the
  *  registry's role (`callReason.test.ts` checks them against
  *  sdk/typescript/src/generated/ops.ts). Here, not in canCall.ts's table, which the boot chunk
@@ -44,6 +44,9 @@ export const PAGE_OP_MIN_ROLE = {
   // The speaker erasure page's preview: the registry's writer; the handler asks admin on
   // each namespace it names.
   "erasure.speaker_preview": "writer",
+  // The Erasures tab's Words kept out after erasures panel and its Remove: namespace admins.
+  "erasure.suppressions_list": "admin",
+  "erasure.suppressions_remove": "admin",
   // A legal hold's panel and its writes: namespace admins only.
   "knowledge.legal_hold.get": "admin",
   "knowledge.legal_hold.place": "admin",
@@ -124,7 +127,7 @@ export const PAGE_OP_MIN_ROLE = {
   // A question's panel: its answer, and the decisions it shows (its own answer, precedents).
   "question.answer": "writer",
   "decision.precedents": "viewer",
-  "decision.chain": "viewer",
+  "memory.chain": "viewer",
   // The memory drawer's Confirm and Withdraw my confirmation: which of them the caller may
   // take on a decision is the server's answer (`review_actions`).
   "decision.review": "viewer",
@@ -137,10 +140,10 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.get": "viewer",
   "skill.check": "viewer",
   "skill.usage": "viewer",
-  // The Audit log's Exposure tab reads on open; the Agents page's "Forget its memories".
+  // The Audit log's Exposure tab reads on open; Usage's Clients tab's "Forget its memories".
   "memory.exposure_summary": "admin",
   "memory.clear": "admin",
-  // Setup's "Never save" panel and the Guardrails page: a pattern's Delete matches.
+  // Settings' "Never save" panel: a pattern's Delete matches.
   "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.
   "webhook.list": "admin",
@@ -149,7 +152,7 @@ export const PAGE_OP_MIN_ROLE = {
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
-  // Health's Repairs tab shows every role the repairs, unavailable to one below admin.
+  // Health's Repairs section shows every role the repairs, unavailable to one below admin.
   "memory.sweep_expired": "admin",
   // Health's User corrections list reads the caller's own on open; a writer dismisses one.
   "memory.user_corrections.list": "viewer",
@@ -232,6 +235,9 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // Ask to remove… on a meeting, a thread or a decision from one: any reader of the item
+  // asks its namespace's admins.
+  "knowledge.reports.request_removal": "viewer",
   // The Review queue's Corrections tab reads the list on open and one correction when it is
   // opened; its opener or an administrator cancels an open one.
   "knowledge.corrections.list": "writer",

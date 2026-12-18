@@ -273,10 +273,15 @@ def test_a_refusal_points_at_the_library_and_confirms_nothing(
         messages.append(str(refused.value).replace(name, "<name>"))
     assert "a grant of at least viewer" in messages[0]
     # No tool route: the gate knows no transport (an assistant connection has no loom_op).
-    assert "collection.list (or the dashboard's Library) lists the ones you can read" in messages[0]
+    assert (
+        "collection.list (or the dashboard's Documents page) lists the ones you can read"
+        in messages[0]
+    )
     assert messages[0] == messages[1], "an existing and a missing collection read the same"
     # It names a collection, from the reserved prefix alone, never a namespace.
-    assert messages[0].startswith("principal 'user:alice' cannot access the collection acme/<name>")
+    assert messages[0].startswith(
+        "principal 'user:alice' cannot access the collection 'acme/<name>'"
+    )
     # Someone else's personal collection takes no grant: no advice to ask for one.
     with pytest.raises(PermissionError) as refused:
         asyncio.run(sharing.check(_user("alice"), Role.VIEWER, ORG, "col-me-0123456789abcdef"))
@@ -421,6 +426,40 @@ def test_a_knowledge_search_reads_up_to_its_own_cap(monkeypatch: pytest.MonkeyPa
     assert {"collection", "personal"} <= set(settings.knowledge_search_fanout_kinds.split(","))
 
 
+def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.codegen.docs_reference import _class_comments
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.app import knowledge_search
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.settings import settings
+
+    passed: list[tuple[int | None, str | None]] = []
+
+    async def split(
+        org: str, namespace: str, scope: str | None, *, cap: int | None, kinds: str | None
+    ) -> tuple[list[str], list[str]]:
+        passed.append((cap, kinds))
+        return [namespace], []
+
+    monkeypatch.setattr(settings, "knowledge_search_max_namespaces", 40)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", split)
+    asyncio.run(
+        knowledge_search.resolve_search(KnowledgeSearchInput(org=ORG, namespace="col-0", query="q"))
+    )
+    assert passed == [(40, settings.knowledge_search_fanout_kinds)], (
+        "an all_mine search sweeps the knowledge kinds up to knowledge_search_max_namespaces"
+    )
+    # The reference page renders this comment as the field's description.
+    described = _class_comments(KnowledgeSearchOutput)["namespaces_skipped"]
+    assert "`knowledge_search_max_namespaces`" in described
+    # loom_search lists what its memory fan-out cut; its knowledge leg is this search.
+    unified = _class_comments(SearchOutput)["namespaces_skipped"]
+    assert "`memory_search_fanout_max_namespaces`" in unified
+    assert "`knowledge_search_max_namespaces`" in unified
+
+
 # ── personal collections, scoped and delegated tokens ─────────────────────
 
 
@@ -520,6 +559,29 @@ def test_a_trusted_caller_cannot_become_a_grant_principal(monkeypatch: pytest.Mo
         with pytest.raises(PermissionError):
             gateway.effective_auth(proxy, header)
     assert gateway.effective_auth(proxy, "bob@acme.io").subject == "bob@acme.io"
+
+
+def test_a_trusted_caller_cannot_act_for_the_sentinel_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a trusted caller that names `-` is acted for under it, or served as
+    itself: `-` stands for no caller, so the header is refused with the subject rule's
+    reason. A name that only holds a hyphen is acted for, and a blank header names no one."""
+    from server.core.principals import RESERVED_SUBJECT
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "trusted_callers", "sa:proxy")
+    proxy = _person(subject="sa:proxy", namespaces=("*",), roles=(Role.WRITER,))
+    for header in ("-", " - "):
+        with pytest.raises(PermissionError, match="which stands for no caller$"):
+            gateway.effective_auth(proxy, header)
+    for header in ("--", "a-b"):
+        acted = gateway.effective_auth(proxy, header)
+        assert (acted.subject, acted.impersonated_by) == (header, "sa:proxy")
+    assert gateway.effective_auth(proxy, "  ") is proxy
+    with pytest.raises(PermissionError) as principal:
+        gateway.effective_auth(proxy, "user:u-1")
+    assert str(principal.value).endswith(RESERVED_SUBJECT)
 
 
 def test_an_end_user_gets_no_directory_self_service() -> None:
@@ -1124,7 +1186,9 @@ def test_an_unreadable_grant_refuses_with_the_short_words(
     monkeypatch.setattr(sharing, "tree", _broken)
     with pytest.raises(PermissionError) as refused:
         asyncio.run(sharing.check(_user("alice"), Role.WRITER, ORG, "col-hr"))
-    assert str(refused.value) == f"principal 'user:alice' cannot access the collection {ORG}/col-hr"
+    assert (
+        str(refused.value) == f"principal 'user:alice' cannot access the collection '{ORG}/col-hr'"
+    )
 
 
 def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
@@ -1428,6 +1492,57 @@ def test_a_token_with_ns_write_creates_no_collection_outside_it() -> None:
     try:
         with pytest.raises(AuthInsufficientError, match="may not write"):
             asyncio.run(handle_collection_create(CollectionCreateInput(org=ORG, namespace="col-x")))
+    finally:
+        context.set_current_auth(None)
+
+
+@pytest.mark.parametrize(
+    ("ns_roles", "creates"),
+    [
+        ((("col-x", "writer"),), True),
+        ((("ns-a", "writer"),), False),
+        ((("col-x", "viewer"), ("ns-a", "writer")), False),
+    ],
+    ids=["named-writer", "unnamed", "named-viewer"],
+)
+def test_a_scoped_token_creates_a_collection_only_by_a_name_its_map_writes(
+    monkeypatch: pytest.MonkeyPatch, ns_roles: tuple[tuple[str, str], ...], creates: bool
+) -> None:
+    """A token with a role map is its own ceiling, as `namespace.register` holds it: refused
+    before anything about the name is read, by its own name or one a title derives."""
+    from contextlib import asynccontextmanager
+
+    from server.auth import context
+    from server.core.errors import AuthInsufficientError
+    from server.identity.api.models_collections import CollectionCreateInput
+    from server.identity.app import collections
+    from server.identity.app.collections import handle_collection_create
+
+    class _PastTheToken(Exception):
+        pass
+
+    @asynccontextmanager
+    async def _claimed(*_a: Any) -> Any:
+        raise _PastTheToken
+        yield
+
+    monkeypatch.setattr(collections, "account_change", _claimed)
+    monkeypatch.setattr(collections, "resolve_subject", lambda *_a, **_k: "sa:ci")
+    context.set_current_auth(_person(namespaces=tuple(n for n, _ in ns_roles), ns_roles=ns_roles))
+    # The refusal says what the token's claim must say.
+    bound = r"its role map \(ns_roles\) must name it as writer"
+    try:
+        named = handle_collection_create(CollectionCreateInput(org=ORG, namespace="col-x"))
+        with (
+            pytest.raises(_PastTheToken)
+            if creates
+            else pytest.raises(AuthInsufficientError, match=f"may not write '{ORG}/col-x': {bound}")
+        ):
+            asyncio.run(named)
+        if not creates:
+            titled = CollectionCreateInput(org=ORG, title="Q4 plans", derive_name=True)
+            with pytest.raises(AuthInsufficientError, match=bound):
+                asyncio.run(handle_collection_create(titled))
     finally:
         context.set_current_auth(None)
 

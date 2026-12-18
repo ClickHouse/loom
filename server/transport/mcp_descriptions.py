@@ -263,11 +263,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory to scope=shared so other agents in the same "
-        "namespace can see it. Call on 'share this with the team' / 'make "
-        "this visible to other bots'. A definition: promote its namespace-wide "
-        "row (agent='-') with approved_sha256 set to the content_sha256 "
-        "memory.get served."
+        "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
+        "Call on 'share this with the team', not so another agent finds it: loom_search "
+        "already finds a private memory for every agent of the namespace. A definition: "
+        "promote its namespace-wide row (agent='-') with approved_sha256 set to the "
+        "content_sha256 memory.get served, "
+        "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
         "Revert a shared memory back to private. Call on 'unshare X' / 'make X private again'."
@@ -315,7 +316,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "any descriptive slug), optional `title`/`description`/`tags`. "
         "`expected_revision: 0` stores only when no document is live at `source_uri`. "
         "To attach the original binary file: tell the user to open the "
-        "Library page, find the row at the returned `source_uri`, and "
+        "Documents page, find the row at the returned `source_uri`, and "
         "click 'Attach file'."
     ),
     "knowledge.search": (
@@ -424,11 +425,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A person's own namespace takes only `off`."
     ),
     "namespace.list": (
-        "Enumerate every namespace the caller can see (own + granted + "
-        "public). Use this when the user wants the full inventory with "
-        "metadata; prefer namespace.list_mine when they only want what "
-        "they're a member of, or namespace.browse when they're looking "
-        "for namespaces to join."
+        "List the org's namespaces with their settings, but for the "
+        "collections and the restricted namespaces the caller cannot "
+        "read. Use this when the user wants every namespace they may "
+        "read, with metadata; prefer namespace.list_mine when they only "
+        "want what they're a member of, or namespace.browse when they're "
+        "looking for namespaces to join."
     ),
     "namespace.get": (
         "Fetch one namespace's metadata + settings (owner, visibility, "
@@ -451,7 +453,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with grants.create."
     ),
     "namespace.join": (
-        "Self-join a namespace or ask its admins for a role, writer unless "
+        "Self-join a namespace or ask its admins for a role, viewer unless "
         "role names another. Viewer on an "
         "open namespace that is not restricted is granted at "
         "once, and a join for more than the caller holds waits for an admin's "
@@ -1043,7 +1045,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "that must stay true for it to hold, and when one changes the decision "
         "is flagged. Loom stores a typed record, a searchable memory and "
         "the edges under one key. Re-recording the same category + "
-        "scenario supersedes the earlier decision (history is kept). Naming a "
+        "scenario supersedes the earlier decision (history is kept); supersedes "
+        "names up to 5 other decision keys it replaces, answered in superseded_keys "
+        "or, with why, in supersedes_skipped. Naming a "
         "depends_on key again, or recording a flagged decision again with new "
         "text, settles its note; do that only on the user's answer. If a reply's "
         "notes_settled is not empty and the user did not ask you to settle, tell "
@@ -1051,6 +1055,32 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A key in upstream_not_live was replaced or removed: rest on its "
         "successor_key instead. A key in depends_on_unknown was never written: "
         "check it for a typo."
+    ),
+    "hypothesis.record": (
+        "Record a hypothesis: a claim the team expects to test, with what would show it "
+        "wrong. Re-recording the key revises it; pass status only to change its status. "
+        "Experiments set its status through supports, validates or refutes links."
+    ),
+    "requirement.record": (
+        "Record a standing requirement with its reasons, source and exception. Not a run's "
+        "requirement (run.begin): this one stays until it is revised or deleted."
+    ),
+    "memory.set_aside": (
+        "Set aside a requirement, hypothesis, experiment or decision the team no longer "
+        "pursues, with a reason (priority, constraint, scope, premise, other) and a note. The "
+        "row stays served and findable with a set-aside label; it is not deleted and not "
+        "refuted. restore: true takes it back."
+    ),
+    "experiment.record": (
+        "Record an experiment: what was tried, under which conditions, and its result. tests "
+        "links it to each hypothesis it tests with supports, refutes or inconclusive; a "
+        "supports or refutes outcome sets the hypothesis's status, naming this experiment."
+    ),
+    "memory.chain": (
+        "Read the typed path behind a memory (why: what it rests on and the evidence "
+        "for and against it) or in front of it (impact: what rests on it), up to 4 "
+        "edges, with each row's kind, status and label. Suggestions come apart and "
+        "are never reasons."
     ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
@@ -1060,10 +1090,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "precedents whose outcome was later recorded. " + UNCONFIRMED_LEADS
     ),
     "decision.chain": (
-        "Trace a decision's chain: upstream (what caused or influenced it, and "
-        "what it depends_on or is derived_from) and/or downstream (what it went "
-        "on to cause, and what rests on it), up to 4 hops over the authored "
-        "graph. Nodes that are decisions come with their record."
+        "Replaced by memory.chain; removed in the next release. Trace a "
+        "decision's chain: upstream (what caused or influenced it, and what it "
+        "depends_on or is derived_from) and/or downstream (what it went on to "
+        "cause, and what rests on it), up to 4 hops. Nodes that are decisions "
+        "come with their record."
     ),
     "decision.outcome": (
         "Close the loop on a decision once reality has answered: record what "
@@ -1094,8 +1125,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
-        "here is what lets it evolve. loom fills "
-        "in what the run wrote and recalled from the run_id itself. Add a "
+        "here is what lets it evolve. loom fills in what the run wrote from "
+        "the run_id itself, and what it recalled only where the search trace "
+        "log is on. A second call keeps your first close's status and credits "
+        "only memories that close did not report, as used. Add a "
         "`reflection` (what_worked / what_failed / assumptions / lessons / "
         "improvements) for PROCESS learning: it is stored apart from facts "
         "and never surfaces in a plain memory search — ask for it with "
@@ -2416,10 +2449,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
-        "(listed to an admin), rows whose verification went stale, rows past their "
-        "writer's recheck time, reviews that need a person, proposals, the curator's "
-        "drafted answers (to an admin), skill drafts, then corrections that stopped or "
-        "whose plan waits (a writer's own; all to an admin). A kind gives its total, why its "
+        "(listed to an admin), rows whose verification went "
+        "stale, rows past their writer's recheck time, reviews that need a person, "
+        "meeting and chat decisions, proposals, "
+        "duplicates (to an admin), learnings, the curator's drafted answers (to "
+        "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
+        "writer's own; all to an admin). A kind gives its total, why its "
         "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
@@ -2435,7 +2470,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "recorded no served read, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
-        "number was not recorded; it is not 0."
+        "number was not recorded; it is not 0. Conflicts carry `open_conflicts`: two rows "
+        "that name each other are one."
     ),
     "namespace.findings_history": (
         "A namespace's stored finding counts by day, newest first, read-only: what the "
@@ -2538,7 +2574,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.write": (
         "Write one typed record (schema name + fields, optional validity "
-        "window); a newer record for the same key supersedes the old."
+        "window); a newer record for the same key supersedes the old. Under the decision, "
+        "requirement, hypothesis and experiment schemas it restates the record from the "
+        "call, so a field left out is cleared, and under the last three it supersedes only "
+        "the same writer's (agent, user, session) record."
     ),
     "memory.record.query": (
         "Typed records of one schema by field filters and predicates, as of a time."
@@ -2576,6 +2615,49 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "policy.check": (
         "Dry run a hypothetical call against the policy rules: the decision "
         "and what enforce mode would do. Blocks nothing."
+    ),
+    "org.sso.get": (
+        "The org's own OIDC sign-in connections, each with whether it signs people in now "
+        "and never its client secret; for the org's admins."
+    ),
+    "org.sso.delete": (
+        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
+        "admin on a token of their own, may call it."
+    ),
+    "org.sso.set": (
+        "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
+        "an org admin on a token of their own, may call it."
+    ),
+    "admin.users": (
+        "The org's users, each with their namespace grants, last activity and whether they "
+        "are an org or platform admin; for the org's admins."
+    ),
+    "calibration.get": (
+        "The search and write thresholds calibration gives this namespace, and whether its "
+        "own, the deployment's or the settings set them. The namespace's "
+        "`conflict_threshold` or a duplicate threshold stored on its row, a memory type's "
+        "`dedup_threshold` (its conflict threshold) and a search's `min_similarity`, or "
+        "the namespace's default for it, outrank them."
+    ),
+    "facts.related": (
+        "The entities that share a relation with `entity` in the namespace's fact graph, "
+        "ranked by how often the two occur together."
+    ),
+    "memory.import_curated": (
+        "Save each section of a curated markdown document as a memory, with a verdict per "
+        "section; a section a pinned memory contradicts is refused."
+    ),
+    "task.unblock": (
+        "Move a blocked task back to todo; the inbox's owner side, or the poster when the "
+        "task is blocked on the sender, may call it."
+    ),
+    "task.cancel": (
+        "Cancel an unfinished task with a reason and drop its lease; the inbox's owner "
+        "side, or the poster while nobody owns it, may call it."
+    ),
+    "task.reopen": (
+        "Move a failed, wont_do or cancelled task back to todo with a reason; only the "
+        "inbox's owner side may call it."
     ),
 }
 
@@ -2864,10 +2946,12 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
-        "(listed to an admin), rows whose verification went stale, rows past their "
-        "writer's recheck time, reviews that need a person, proposals, the curator's "
-        "drafted answers (to an admin), skill drafts, then corrections that stopped or "
-        "whose plan waits (a writer's own; all to an admin). A call lists one kind at most: "
+        "(listed to an admin), rows whose verification went "
+        "stale, rows past their writer's recheck time, reviews that need a person, "
+        "meeting and chat decisions, proposals, "
+        "duplicates (to an admin), learnings, the curator's drafted answers (to "
+        "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
+        "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
         "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "

@@ -20,6 +20,7 @@ import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
+import { learningSource } from "../../../lib/learningWords";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
 import { useStore, type View } from "../../../lib/state";
@@ -57,7 +58,9 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate, a skill draft opens its skill's page on Changes, a suite whose draft cases
+ * candidate and any other learning the tab, a duplicate opens the Duplicates tab, a meeting
+ * or chat decision opens the Meetings and chat tab at the decision, a skill draft opens
+ * its skill's page on Changes, a suite whose draft cases
  * wait opens on Regression suites, a correction opens its record on the queue's
  * Corrections tab, and a possibly stale section opens its document in the Library at the
  * section's callout. A kind the answer did not read for the caller is
@@ -87,7 +90,7 @@ interface EntryLink {
  *  here. `namespace` is the one the worklist was read in. */
 interface KindSpec {
   label: string;
-  opens?: "drawer" | "proposal";
+  opens?: "drawer" | "proposal" | "duplicate";
   link?: (entry: WorklistEntry, namespace: string) => EntryLink | null;
   name?: (entry: WorklistEntry) => string;
   labelWords?: (label: string) => string;
@@ -100,6 +103,13 @@ interface KindSpec {
 const DISPUTE_STATE: Record<string, string> = {
   suspected: "Needs review",
   confirmed: "Disagreement confirmed",
+};
+
+/** Where a meeting or chat decision was taken, in the Meetings and chat tab's words; an
+ *  origin a later server answers shows as its own word. */
+const DISCUSSION_ORIGIN: Record<string, string> = {
+  meeting: "From a meeting",
+  chat: "From a Slack conversation",
 };
 
 /** What happened to the document a fact cites, in words; a state a later server answers
@@ -159,8 +169,41 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
   },
+  discussion_decision: {
+    label: "Meeting and chat decisions",
+    // The Meetings and chat tab pinned to the decision's key, whatever its date.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat", key: e.target_key },
+      name: `Open the decision ${e.label} in the Review queue`,
+    }),
+    stateWords: (state) => (Object.hasOwn(DISCUSSION_ORIGIN, state) ? DISCUSSION_ORIGIN[state] : kindWords(state)),
+  },
+  // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
+  duplicate: { label: "Duplicates", opens: "duplicate" },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },
+  learning: {
+    label: "Learnings",
+    // The Learnings tab, which lists every producer's candidates; only a drafted answer's
+    // review opens at its candidate.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "learnings" },
+      name: `Open the learning ${e.label} in the Review queue`,
+    }),
+    // The state is the producer, in the Learnings tab's words.
+    stateWords: learningSource,
+  },
   proposal: { label: "Proposals", opens: "proposal" },
+  // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
+  // answers it.
+  question: {
+    label: "Questions",
+    link: (e) =>
+      e.ref
+        ? { view: "tasks", query: { inbox: e.label, task: e.ref }, name: `Open the question in ${e.label} on Tasks` }
+        : null,
+  },
   recheck_due: { label: "Due for a recheck", opens: "drawer" },
   report: {
     label: "Reports",
@@ -430,11 +473,6 @@ export function WorklistBody({
       {notListed.map((k) => (
         <NotListedLine key={k.kind} kind={k} />
       ))}
-      {waiting.length > 0 && (
-        <p className="text-xs text-text-muted leading-relaxed">
-          Learnings other than drafted answers and duplicates are decided in the Review queue and are not listed here.
-        </p>
-      )}
       {admin ? (
         linked && (
           <Link component="button" type="button" size="sm" onClick={() => openQueue({ tab: "conflicts" })}>
@@ -520,7 +558,7 @@ function countOf(k: WorklistKind): { count?: number; caption?: string } {
  *  the answer that lands replaces the section's entry, rows and the fields a row reads from
  *  its answer, and a read that fails replaces nothing. The read is the section's own state
  *  and is stopped when the section leaves. */
-function KindSection({
+export function KindSection({
   kind: first,
   namespace,
   answer: firstAnswer,
@@ -667,13 +705,23 @@ function Row({
   rowKey: string;
   item: WorklistItem;
   /** Where the key opens; null for a kind the card does not know. */
-  opens: "drawer" | "proposal" | null;
+  opens: KindSpec["opens"] | null;
   answer: NamespaceWorklist;
   /** The window the served count covers, in words; null when no served read is recorded. */
   served: string | null;
 }) {
   const inspect = useStore((s) => s.inspect);
   const linked = useCardLinked();
+  // A proposal opens at its key on the Proposals tab, a duplicate on the Duplicates tab.
+  const queued: { query: Record<string, string>; name: string } | null =
+    opens === "proposal"
+      ? {
+          query: { tab: "proposals", key: item.memory_key },
+          name: `Open proposal ${item.memory_key} in the Review queue`,
+        }
+      : opens === "duplicate"
+        ? { query: { tab: "duplicates" }, name: `Open the duplicate ${item.memory_key} in the Review queue` }
+        : null;
   const total = answer.served_total;
   // The window's numbers, which are the key's: its served reads, then the runs they
   // belonged to.
@@ -724,14 +772,14 @@ function Row({
             memoryKey={item.memory_key}
             onInspect={(k) => inspect(k, { agent: item.agent, userId: item.user_id, sessionId: item.session_id })}
           />
-        ) : opens === "proposal" && linked ? (
+        ) : queued && linked ? (
           <Link
             component="button"
             type="button"
             size="sm"
             className="min-h-9 max-w-full pointer-coarse:min-h-11"
-            onClick={() => openQueue({ tab: "proposals", key: item.memory_key })}
-            aria-label={`Open proposal ${item.memory_key} in the Review queue`}
+            onClick={() => openQueue(queued.query)}
+            aria-label={queued.name}
           >
             <span className="font-mono text-xs break-all text-left">{item.memory_key}</span>
           </Link>

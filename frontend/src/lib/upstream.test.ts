@@ -115,8 +115,25 @@ describe("upstream words", () => {
     ])[0].steps;
     expect(U.stepsNeedTime(steps)).toBe(true);
     expect(U.stepLabel(steps[0], false)).toBe("Stood behind the text of 3 Dec by alice · 1 memory");
-    expect(U.stepLabel(steps[1], true)).toBe("Stood behind the text of 3 Dec 15:30 by alice · 1 memory");
+    expect(U.stepLabel(steps[1], true)).toBe("Stood behind the text of 3 Dec 15:30 UTC by alice · 1 memory");
     expect(U.revisedSides(change())).toEqual(["the text of 3 Dec by alice", "the text of 12 Dec by bob"]);
+  });
+
+  // Fails when two revisions of one day by one writer read the same: each then names its time.
+  it("tells a revision's two texts of one day apart by their times", () => {
+    const sameDay = change({
+      version_then_at: "2026-12-17 09:05:00",
+      version_then_by: "human:wes",
+      changed_at: "2026-12-17 14:32:00",
+      changed_by: "human:wes",
+    });
+    expect(U.revisedSides(sameDay)).toEqual([
+      "the text of 17 Dec 09:05 UTC by wes",
+      "the text of 17 Dec 14:32 UTC by wes",
+    ]);
+    expect(U.confirmOf("still", sameDay, 1, { rows: 1, others: 0 }).message).toContain(
+      "changed from the text of 17 Dec 09:05 UTC by wes to the text of 17 Dec 14:32 UTC by wes.",
+    );
   });
 
   it("names each action with the row's key and the upstream", () => {

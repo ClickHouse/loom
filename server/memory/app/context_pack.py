@@ -13,6 +13,7 @@ import copy
 import json
 import logging
 import string
+import sys
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -72,6 +73,7 @@ from server.memory.domain import (
     served_label,
     session_change,
 )
+from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_TOKENS,
@@ -115,6 +117,7 @@ from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
+from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
 from server.observability import degradations
@@ -186,10 +189,12 @@ async def _advisory_health(
 ) -> None:
     """The store tells the agent when its namespace is being used as something other than a
     memory, at session start, without being asked. Cached per (org, namespace); nothing
-    rendered when healthy; a failed lookup is an empty section, never an error."""
+    rendered when healthy; a failed lookup is an empty section, never an error. Nothing for
+    a request narrowed to one user or session: the audit counts every user's rows and calls."""
+    from server.identity.app.request_scope import request_narrowed
     from server.memory.app import namespace_health as _nh
 
-    if not wanted("namespace_health"):
+    if not wanted("namespace_health") or request_narrowed():
         return
     health = await _nh.namespace_health(input.org, input.namespace)
     if health is None:
@@ -247,16 +252,25 @@ async def _advisory_mentor(
     input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
-    session start. Cached per (org, namespace, agent); nothing rendered when no rule fires; a
-    failed read is an empty section, never an error. Nothing for a request narrowed to one
-    user or session: the profile counts every user's calls under the agent."""
+    session start. Cached per (org, namespace, agent) and calling token; nothing rendered
+    when no rule fires; a failed read is an empty section, never an error. Nothing for a
+    request narrowed to one user or session: the profile counts every user's calls under
+    the agent."""
+    from server.auth.context import current_auth
     from server.identity.app.request_scope import request_narrowed
     from server.insights.app import mentor as _mentor_svc
 
     if not wanted("mentor") or request_narrowed():
         return
-    profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
-    body = _mentor_svc.render_pack_section(profile)
+    profile = await _mentor_svc.mentor_profile(
+        input.org, input.namespace, input.agent or "-", auth=current_auth()
+    )
+    # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
+    # for is left out whole, so `shown` names the hints the pack's section holds.
+    budget = _section_budget(
+        input, "mentor", _DEFAULT_SECTION_TOKENS[input.mode].get("mentor", 300)
+    )
+    body, shown = _mentor_svc.pack_section(profile, cap=min(_mentor_svc.PACK_CHARS, budget))
     if body and profile is not None:
         put(
             "mentor",
@@ -264,7 +278,7 @@ async def _advisory_mentor(
             source_count=len(profile.hints),
             extra_meta={
                 "codes": [h.code for h in profile.hints],
-                "shown": [h.code for h in profile.hints[: _mentor_svc.PACK_MAX_HINTS]],
+                "shown": shown,
                 "sessions": profile.sessions,
             },
         )
@@ -283,6 +297,9 @@ class _PackState:
     truncated: bool = False
     shown_procedures: list[str] = field(default_factory=list)
     withheld_procedures: list[str] = field(default_factory=list)
+    # Per section, the characters it holds past its budget (`put`'s `extra_chars`): the
+    # guides `other_namespaces` serves beside its share.
+    extra_chars: dict[str, int] = field(default_factory=dict)
     # Per section, the stored row (namespace, memory_key) behind each item line, in line
     # order; None for an item that is no stored row. The rows whose line the rendered pack
     # still holds are what the op records as served (`served_rows`).
@@ -347,13 +364,16 @@ class _PackState:
         guidance: list[UseGuidance | None] | None = None,
         kinds: list[KindState | None] | None = None,
         discussion: list[DiscussionHit | None] | None = None,
+        extra_chars: int = 0,
     ) -> None:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
         notes of its read. `kinds` names, beside `guidance`, the kind state of each line's
         row, by line and never by key: two rows of one key share a citation. `discussion`
-        names, in line order, who said each line cited from a meeting or chat."""
+        names, in line order, who said each line cited from a meeting or chat.
+        `extra_chars` is what the section holds past its budget, which it is cut to with
+        them and, when served on top of `token_budget`, adds to the pack's."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -389,13 +409,13 @@ class _PackState:
             ]
         if name in RECALLED_SECTIONS:
             body = escape_data(body)
-        trimmed, was_truncated = _trim(
-            body,
-            _section_budget(input, name, default_section_tokens.get(name, 300)),
+        _budget_chars = (
+            _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
+        trimmed, was_truncated = _trim(body, _budget_chars)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
-        _budget_chars = _section_budget(input, name, default_section_tokens.get(name, 300))
+        self.extra_chars[name] = extra_chars
         meta = {
             "source_count": source_count,
             "citations": citations or [],
@@ -437,10 +457,27 @@ def _start_out_of_date(st: _PackState) -> None:
     st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
 
-def _slot_keys(slot: OutOfDateSlot | None) -> set[str]:
-    """The keys of the memories slot 1 prints, in the pack's namespace: they leave the
-    pack's own sections, so each prints once. None for no slot."""
-    return {item.memory_key for item in slot.items} if slot else set()
+@dataclass(frozen=True)
+class _SlotMemories:
+    """The memories slot 1 prints, in the pack's namespace, by id and by key: they leave
+    the pack's own sections, so each prints once. Empty for no slot."""
+
+    ids: frozenset[str]
+    keys: frozenset[str]
+
+    def holds(self, memory_id: str, memory_key: str) -> bool:
+        """Whether a section's row is a memory the slot prints. A row is told by its
+        memory id, so another memory stored under a listed key stays in its section; a
+        row whose id the section did not read ("") is told by its key."""
+        return memory_id in self.ids if memory_id else memory_key in self.keys
+
+
+def _slot_memories(slot: OutOfDateSlot | None) -> _SlotMemories:
+    """The memories `slot` lists; none for no slot."""
+    items = slot.items if slot else []
+    return _SlotMemories(
+        frozenset(item.memory_id for item in items), frozenset(item.memory_key for item in items)
+    )
 
 
 async def _pack_working_memory(st: _PackState) -> None:
@@ -504,13 +541,13 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     kinds: list[KindState | None] = []
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
-    printed = _slot_keys(st.out_of_date_slot)  # slot 1's memories print there alone
+    printed = _slot_memories(st.out_of_date_slot)  # slot 1's memories print there alone
     for entry in out.entries:
         layer = entry.section
         if (
             layer in _SLOT_STACK_LAYERS
             and (entry.namespace or input.namespace) == input.namespace
-            and entry.memory_key in printed
+            and printed.holds(getattr(entry, "_memory_id", ""), entry.memory_key)
         ):
             continue
         if layer not in layers:
@@ -701,10 +738,11 @@ async def _pack_startup_recall(st: _PackState) -> None:
         input.org, input.namespace, hits, op="context.pack", surface="startup"
     )
     # A memory slot 1 prints leaves before the cut too, so the listing still shows k rows.
-    printed = _slot_keys(await st.slot_result())
+    # Another memory stored under its key stays, one row a key.
+    printed = _slot_memories(await st.slot_result())
     by_key: dict[str, Any] = {}
     for h in hits:
-        if h.memory_key not in printed:
+        if not printed.holds(str(getattr(h.row, "memory_id", "") or ""), h.memory_key):
             by_key.setdefault(h.memory_key, h)
     hits = list(by_key.values())[:k]
     if not hits:
@@ -735,7 +773,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             text=_code_now(h, flag or changed) + memory_stage.decided_value(_value_text(r.value)),
             served_label=label,
             source="fact",
-            group=f"fact:{input.namespace}",
+            group=_line_group(h, input.namespace),
             score=float(r.confidence or 0.0),
             temporal_anchor=(
                 r.valid_at.isoformat()
@@ -755,6 +793,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             kind_state=kind_state(r.memory_type, r.tags),
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
             discussion_labels=_gone_label(use_guidance),
+            skip_if_unfit=is_hint_key(r.memory_key),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
@@ -792,7 +831,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
 
 # The other namespaces one pack serves, and the pinned rows of each. The section's budget
 # is split between the namespaces served: one served alone has room for five one-line
-# rows beside its guide, and each of three that have a guide for about two.
+# rows, and each of three for about two.
 _OTHER_NAMESPACES = 3  # not a setting: the section's token budget is the caller's knob
 _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the caller's knob
 # The taken-up namespaces one pack reads to find the ones to serve, at a guide read and
@@ -800,6 +839,9 @@ _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the ca
 _OTHER_NAMESPACES_READ = 9  # not a setting: bounds the guide and pin reads at eighteen statements
 # The namespaces the section's last line names of those it does not serve.
 _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section short
+# The characters the section's guides share, head lines and joining newlines included
+# (`_other_guide_items`): a team's guide of a few sections whole when it is the only one.
+_OTHER_GUIDES_CHARS = 2_000  # not a setting: bounds the section at its budget plus this
 
 
 async def _taken_up_others(input: ContextPackInput) -> list[str]:
@@ -863,6 +905,31 @@ async def _other_namespaces_to_serve(
     return found[:_OTHER_NAMESPACES], rest
 
 
+def _other_guide_items(served: list[_OtherNamespace]) -> list[str]:
+    """Each served namespace's guide item ('' for none), in served order, from the one
+    allowance the guides share (`_OTHER_GUIDES_CHARS`), split evenly between the guides
+    left from the shortest up: a guide that fits its share is served whole, what it leaves
+    goes to the longer ones, and one past its share is cut with the call that reads it
+    whole."""
+    whole = {
+        i: _other_guide_item(other.namespace, other.guide, sys.maxsize)
+        for i, other in enumerate(served)
+        if other.guide.found
+    }
+    items = [""] * len(served)
+    left, guides = _OTHER_GUIDES_CHARS, len(whole)
+    for i in sorted(whole, key=lambda i: len(whole[i])):
+        # A share ends with the newline that joins the item to the next part.
+        room = left // guides - 1
+        cut = len(whole[i]) > room
+        items[i] = (
+            _other_guide_item(served[i].namespace, served[i].guide, room) if cut else whole[i]
+        )
+        left -= len(items[i]) + 1 if items[i] else 0
+        guides -= 1
+    return items
+
+
 def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
     """Another namespace's guide as one item of at most `room` characters: a head line
     naming the namespace, the revision, the writer and the summary, with the text
@@ -918,6 +985,7 @@ def _other_pins(
             use_guidance=use_guidance,
             kind_state=kind_state(r.memory_type, r.tags),
             discussion_labels=_gone_label(use_guidance),
+            skip_if_unfit=is_hint_key(r.memory_key),
         )
         for r, use_guidance, flag, changed, t in zip(
             pins, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
@@ -942,11 +1010,12 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     what a shared namespace's members agreed every session starts with. Pins only, never the
     newest rows, so the bytes change only when someone pins, unpins or edits a guide, a
     pin lapses, or a PR or issue a pin names merges or closes. The section's budget is
-    split evenly between the namespaces served, and a guide takes at most half of its
-    namespace's share; the namespaces whose pinned rows did not all fit are named in the
-    section's `pins_cut`. Nothing for a request narrowed to one user or session. A failed
-    guide or pin read raises, and the section is left out whole. A failed guidance read
-    leaves the pin's guidance `unknown` and is named in `degraded`."""
+    split evenly between the namespaces served for their pinned rows, and the guides are
+    served beside it from one allowance they share (`_other_guide_items`); the namespaces
+    whose pinned rows did not all fit are named in the section's `pins_cut`. Nothing for a
+    request narrowed to one user or session. A failed guide or pin read raises, and the
+    section is left out whole. A failed guidance read leaves the pin's guidance `unknown`
+    and is named in `degraded`."""
     from server.identity.app.request_scope import request_narrowed
 
     input = st.input
@@ -971,8 +1040,9 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     # One guidance read for the pins of every namespace served.
     listed = await _listed_guidance(input.org, [pin for other in served for pin in other.pins])
     start = 0
-    for other in served:
-        guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
+    # The guide items and the newline after each, served beside the shares.
+    guides_chars = 0
+    for other, guide in zip(served, _other_guide_items(served), strict=True):
         end = start + len(other.pins)
         packed = _other_pins(
             other.namespace,
@@ -983,10 +1053,11 @@ async def _pack_other_namespaces(st: _PackState) -> None:
                 listed.upstream[start:end],
                 listed.trust[start:end],
             ),
-            room - (len(guide) + 1 if guide else 0),
+            room,
         )
         start = end
         if guide:
+            guides_chars += len(guide) + 1
             parts.append(guide)
             citations.append(f"guide:{other.namespace}/{other.guide.revision}")
             rows.append(None)  # a guide is no memory row: it has no receipt
@@ -1019,6 +1090,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         kinds=kinds,
         source_count=len(rows),
         extra_meta={"namespaces": shown, "pins_cut": pins_cut},
+        extra_chars=guides_chars,
     )
 
 
@@ -1294,7 +1366,10 @@ async def _pack_decisions_from_hits(
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
         line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
         line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
-        lines.append(one_item(line))
+        # A cut of the section or the pack never leaves the line without its check lines
+        # (`context_layout.item_safe_cut`).
+        checks = check_lines(t.check_flags) if t is not None else []
+        lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
     # Every decision line names its writer (`by=`), so the said part says whose that is.
     opening = [
@@ -1441,6 +1516,9 @@ def _hit_evidence(
         changed_in=changed_in,
         rest_call=rest_call(h),
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
+        # A meeting decision's words to check, which the item drops with rather than lose.
+        after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
+        skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
     )
 
 
@@ -1647,13 +1725,15 @@ async def _pack_memories(st: _PackState) -> None:
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
-    # A memory slot 1 prints leaves both the memories and the decisions sections.
-    if printed := _slot_keys(await st.slot_result()):
-        hits = [
-            h
-            for h in hits
-            if (h.namespace or input.namespace) != input.namespace or h.memory_key not in printed
-        ]
+    # A memory slot 1 prints leaves both the memories and the decisions sections. A hit is
+    # told by the id of the head it was served from, and by its key when none was read.
+    printed = _slot_memories(await st.slot_result())
+    hits = [
+        h
+        for h in hits
+        if (h.namespace or input.namespace) != input.namespace
+        or not printed.holds(getattr(h, "_memory_id", ""), h.memory_key)
+    ]
     actors = await _hit_actors(input, hits) if hits else {}
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
@@ -1667,6 +1747,19 @@ async def _pack_memories(st: _PackState) -> None:
     if taken := _without_transcript_rows(taken_up_found):
         _put_taken_up(st, taken, out)
     _put_memories(st, out, hits, actors, tags_of)
+
+
+def _line_group(h: Any, namespace: str) -> str:
+    """The packing group of a hit's line: its resource, else its source and namespace. A
+    governed definition is a group of its own, so the per-group cap never moves one below
+    another row, and so is a hint note, so one skipped as too long holds no fact slot."""
+    if getattr(h, "governed", None):
+        return f"governed:{h.memory_key}"
+    if is_hint_key(h.memory_key):
+        return str(h.memory_key)
+    source = getattr(h, "source", "fact") or "fact"
+    ns = getattr(h, "namespace", "") or namespace
+    return getattr(h, "source_resource_id", "") or f"{source}:{ns}"
 
 
 def _put_memories(
@@ -1691,20 +1784,10 @@ def _put_memories(
         return
     section = _MemoryLines(input.namespace)
     for h in hits:
-        ns = h.namespace or input.namespace
-        source = getattr(h, "source", "fact") or "fact"
-        resource = getattr(h, "source_resource_id", "") or ""
-        # A governed definition is its own group, so the per-group cap never moves one
-        # below another row.
-        group = (
-            f"governed:{h.memory_key}"
-            if getattr(h, "governed", None)
-            else resource or f"{source}:{ns}"
-        )
         item = _hit_evidence(
             h,
             input.namespace,
-            group=group,
+            group=_line_group(h, input.namespace),
             score=float(getattr(h, "rank_score", 0.0) or 0.0),
             author=_hit_author(actors, input, h, label=_writer_label),
             changed_in=session_change.changed_in(tags_of[id(h)]),
@@ -2279,6 +2362,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         truncated=prefix.truncated,
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
+        extra_chars=dict(prefix.extra_chars),
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
         item_receipts={name: list(items) for name, items in prefix.item_receipts.items()},
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
@@ -2329,7 +2413,7 @@ def _render_checked_pack(
     blocks = _context_blocks(ordered, section_meta)
     # The sections served on top of `token_budget` lengthen the pack by what they hold,
     # so the home sections are cut where they are cut without them.
-    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens)
+    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens, st.extra_chars)
     for name, chars in added.items():
         section_meta[name]["added_chars"] = chars
     char_budget = int(input.token_budget) * 4 + sum(added.values())

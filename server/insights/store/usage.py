@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
-from server.core import ch_names, pg
+from server.core import ch_names, pg, pg_mirrors
 from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
@@ -274,21 +274,32 @@ async def write(
 
 async def held_ch_bytes(ch: _CHClient) -> dict[str, int]:
     """Each org's bytes in the schema's tables: per table, its rows by org times the
-    table's mean bytes a row on disk. Rows of no org count under UNATTRIBUTED."""
+    table's mean bytes a row on disk. Rows of no org count under UNATTRIBUTED. A security
+    mirror is counted as it stands, with no barrier: a stale row holds as many bytes."""
     db = ch_names.database()
     held: dict[str, float] = {}
-    for t in await ch.query_all(_ORG_TABLES_SQL, {"db": db}):
-        per_row = int(t["bytes"]) / int(t["rows"])
-        table = f"{ch_names.quote(db)}.{ch_names.quote(str(t['table']))}"
-        for r in await ch.query_all(f"SELECT org, count() AS n FROM {table} GROUP BY org"):
-            org = _org(str(r["org"]))
-            held[org] = held.get(org, 0.0) + int(r["n"]) * per_row
+    tables = await ch.query_all(_ORG_TABLES_SQL, {"db": db})
+    with pg_mirrors.source_read():
+        for t in tables:
+            per_row = int(t["bytes"]) / int(t["rows"])
+            table = f"{ch_names.quote(db)}.{ch_names.quote(str(t['table']))}"
+            for r in await ch.query_all(f"SELECT org, count() AS n FROM {table} GROUP BY org"):
+                org = _org(str(r["org"]))
+                held[org] = held.get(org, 0.0) + int(r["n"]) * per_row
     return {org: round(n) for org, n in held.items()}
+
+
+# Under the Postgres authority the catalog is Postgres's, one row per original.
+_PG_BUCKET_SQL = (
+    "SELECT org, sum(size)::bigint AS bytes FROM loom.document_catalog "
+    "WHERE location <> '' GROUP BY org"
+)
 
 
 async def held_bucket_bytes(ch: _CHClient) -> dict[str, int]:
     """Each org's originals in the document bucket, bytes."""
-    return {_org(str(r["org"])): int(r["bytes"]) for r in await ch.query_all(_BUCKET_SQL)}
+    rows = await (pg.fetch(_PG_BUCKET_SQL) if pg.enabled() else ch.query_all(_BUCKET_SQL))
+    return {_org(str(r["org"])): int(r["bytes"]) for r in rows}
 
 
 async def held_pg_bytes(timeout_s: float) -> dict[str, int]:

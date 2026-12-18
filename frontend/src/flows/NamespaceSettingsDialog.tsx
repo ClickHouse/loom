@@ -275,7 +275,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       !(await confirmAction({
         title: `Delete namespace "${namespace}"?`,
         message:
-          "The namespace is deactivated. Existing memories and grants stay queryable for forensics. To erase its data, switch to it and use Erase data on Audit log → Erasures before you delete it.",
+          "The namespace is deactivated. Existing memories and grants stay queryable for forensics. To erase its data, switch to it and use Erase data on Holds and erasures → Erasures before you delete it.",
         confirmLabel: "Delete namespace",
         danger: true,
       }))
@@ -535,7 +535,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     <em>search wording</em> plus the memory text and conversation turns it sends to the model while
                     answering &mdash; which is what makes a bad recall diagnosable afterwards. When an operator of this
                     deployment turns on unanswered questions, questions several people asked that nothing answered are
-                    listed in the Library for this namespace's admins. Counts, cost, latency, recall and quality scores
+                    listed in Documents for this namespace's admins. Counts, cost, latency, recall and quality scores
                     are kept either way; those carry no text. Applies to this namespace only; takes effect within a
                     minute.
                   </p>
@@ -616,7 +616,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
               <div className="flex items-start justify-between gap-3">
                 <p className="text-xs text-text-muted">
                   Delete deactivates the namespace. Existing data stays queryable for forensics. To erase its data,
-                  switch to it and use Erase data on Audit log → Erasures before you delete it.
+                  switch to it and use Erase data on Holds and erasures → Erasures before you delete it.
                 </p>
                 <Unavailable reason={canDelete ? null : lockedReason}>
                   <Button

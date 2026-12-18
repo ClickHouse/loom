@@ -237,7 +237,7 @@ describe("LibraryPassages", () => {
     expect(every).toHaveAccessibleDescription("billing, specs");
     await user.click(every);
     await waitFor(() => expect(sentFields()).toEqual({ tags: ["billing", "specs"], tags_every: true }));
-    expect(screen.getByText(/^Searches the documents in this library that carry every tag chosen\./)).toBeVisible();
+    expect(screen.getByText(/^Searches the documents in this place that carry every tag chosen\./)).toBeVisible();
   });
 
   // Fails when the order by date is offered in a mode with a vector leg, which the server

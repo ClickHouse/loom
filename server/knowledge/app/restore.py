@@ -1,4 +1,6 @@
-"""knowledge.restore: undo a `knowledge.delete` or `knowledge.bulk_delete`.
+"""knowledge.restore: undo a `knowledge.delete` or `knowledge.bulk_delete`. A document a
+`knowledge.move` took elsewhere answers `moved` with where it went, its one restore point:
+restoring it here would leave it live in both places.
 
 It restores only what carries a delete's signature (the revision's chunks listed in
 `loom.chunk_supersessions` at the row's own `superseded_at`), never what an erasure
@@ -22,6 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from server.auth.authz import row_in_scope
 from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
@@ -36,7 +39,7 @@ from server.core.logging_config import request_id_var
 from server.core.pg_lease import PublicationPending
 from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.scopes import may_cover_documents
 from server.knowledge.api.models_knowledge import (
     DecisionsNotRestored,
     KnowledgeRestoreInput,
@@ -54,7 +57,7 @@ from server.knowledge.app import (
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.removals import privacy_removal, record_doc_id
-from server.knowledge.store import blobs
+from server.knowledge.store import blobs, deletions
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import restore as restore_repo
@@ -152,6 +155,10 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             return _answer(doc, restored=False, reason="revision_mismatch")
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
+        # Before the rules and the claim, which a moved document does not need; _claimed
+        # reads it again.
+        if (moved_to := await _moved_to(doc)) is not None:
+            return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # An agent's restore of a protected document (a tombstone keeps its protection);
         # the claim's re-read refuses a version other than this one.
         await document_rules.judge(
@@ -251,6 +258,10 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"
             )
+        # A move writes its row under this claim, right after its tombstone: a restore that
+        # read the tombstone before that row lands finds it here.
+        if (moved_to := await _moved_to(doc)) is not None:
+            return _answer(doc, restored=False, reason="moved", moved_to=moved_to)
         # A delete's retirement of the chunks still to land would retire them again after
         # this restore brought them back.
         if await documents_repo.publication_may_land(org, ns, uri):
@@ -412,6 +423,20 @@ async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None
         )
 
 
+async def _moved_to(doc: DocumentRow) -> str | None:
+    """Where a move took the document, when its tombstone is a move's (a `knowledge.move`
+    row counts for it): the namespace, its one restore point, or '' when the caller may not
+    read it, so the answer names no place it cannot see. None for a delete."""
+    if doc.superseded_at is None:
+        return None
+    there = await deletions.moved_to(doc.org, doc.namespace, doc.source_uri, doc.superseded_at)
+    if there is None:
+        return None
+    if there and await row_in_scope(doc.org, there, hides_answer=False):
+        return there
+    return ""
+
+
 def _answer(doc: DocumentRow, **fields: Any) -> KnowledgeRestoreOutput:
     return KnowledgeRestoreOutput(doc_id=doc.doc_id, revision=doc.revision, **fields)
 
@@ -438,7 +463,9 @@ async def _ledger_covering(doc: DocumentRow, *, signed: bool) -> list[dict[str, 
         doc.org, doc.namespace, user, since, ledger_reads.LEDGER_CLOCK_MARGIN_S
     )
     return [
-        r for r in rows if may_cover(str(r["scope_type"]), str(r["scope_value"]), doc.namespace)
+        r
+        for r in rows
+        if may_cover_documents(str(r["scope_type"]), str(r["scope_value"]), doc.namespace)
     ]
 
 

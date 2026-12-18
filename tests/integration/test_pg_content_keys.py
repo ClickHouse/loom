@@ -83,7 +83,8 @@ async def conn(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 async def _memory(
     conn: Any, key: tuple[str, ...], memory_id: uuid.UUID, *, seq: int, **over: Any
 ) -> None:
-    """A head and its revision as a commit stores them, with a delivery parked or due."""
+    """A head and its journal row as a commit stores them, with a delivery pointing at that
+    row, parked or due."""
     org, namespace, agent, user_id, session_id, memory_key = key
     row = pg_memory.sparse_row(
         pg_memory.encode_row(
@@ -117,36 +118,40 @@ async def _memory(
         SHA,
         row,
     )
+    committed_at = await conn.fetchval("SELECT now()")
     await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) "
-        "VALUES ($1, $2, $3, $4, $5, 3, $6, 'user:a', 'user', $7, '{}'::jsonb)",
+        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) VALUES "
+        "($1, $2, $3, $4, $5, $6, $7, $8, $9, 3, $10, 'user:a', 'user', '', $11)",
         org,
         namespace,
         seq,
+        committed_at,
         user_id,
+        agent,
+        session_id,
+        memory_key,
         memory_id,
         SHA,
-        row,
+        {"row": pg_memory.slim_row(row), "audit": {}},
     )
     # The first memory's delivery is parked, the others' are due.
     lease = "'infinity'" if seq == 1 else "now() - interval '1 second'"
     await conn.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
-        f"fenced_until) VALUES ($1, $2, $3, $4, {lease}, now())",
+        f"fenced_until, committed_at) VALUES ($1, $2, $3, $4, {lease}, now(), $5)",
         org,
         namespace,
         seq,
         pg_memory.MEMORY_ROW,
+        committed_at,
     )
 
 
 async def _seal(conn: Any) -> None:
-    """Every head's and revision's row sealed under a new key of its memory; a cleared
-    revision holds none."""
+    """Every head's and journal row's row sealed under a new key of its memory."""
     memories = await conn.fetch(
         "SELECT org, namespace, memory_id FROM loom.memory_current "
-        "UNION SELECT org, namespace, memory_id FROM loom.memory_revisions"
+        "UNION SELECT org, namespace, memory_id FROM loom.memory_journal"
     )
     for m in memories:
         key = os.urandom(32)
@@ -157,22 +162,40 @@ async def _seal(conn: Any) -> None:
             m["memory_id"],
             key,
         )
-        for table, pk in (("memory_current", "memory_key"), ("memory_revisions", "seq")):
-            for r in await conn.fetch(
-                f"SELECT {pk} AS pk, row FROM loom.{table} "
-                "WHERE org = $1 AND namespace = $2 AND memory_id = $3 AND row IS NOT NULL",
+        for r in await conn.fetch(
+            "SELECT agent, user_id, session_id, memory_key, row FROM loom.memory_current "
+            "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
+            m["org"],
+            m["namespace"],
+            m["memory_id"],
+        ):
+            await conn.execute(
+                "UPDATE loom.memory_current SET row = $7 WHERE org = $1 AND namespace = $2 "
+                "AND agent = $3 AND user_id = $4 AND session_id = $5 AND memory_key = $6",
                 m["org"],
                 m["namespace"],
-                m["memory_id"],
-            ):
-                await conn.execute(
-                    f"UPDATE loom.{table} SET row = $4 "
-                    f"WHERE org = $1 AND namespace = $2 AND {pk} = $3",
-                    m["org"],
-                    m["namespace"],
-                    r["pk"],
-                    seal_row(r["row"], key),
-                )
+                r["agent"],
+                r["user_id"],
+                r["session_id"],
+                r["memory_key"],
+                seal_row(r["row"], key),
+            )
+        for r in await conn.fetch(
+            "SELECT seq, committed_at, payload->'row' AS row FROM loom.memory_journal "
+            "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
+            m["org"],
+            m["namespace"],
+            m["memory_id"],
+        ):
+            await conn.execute(
+                "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', $5::jsonb) "
+                "WHERE org = $1 AND namespace = $2 AND seq = $3 AND committed_at = $4",
+                m["org"],
+                m["namespace"],
+                r["seq"],
+                r["committed_at"],
+                seal_row(r["row"], key),
+            )
     plain = await conn.fetchval(
         f"SELECT count(*) FROM loom.memory_current WHERE NOT row ? '{SEALED}' OR row ? 'value'"
     )
@@ -195,17 +218,6 @@ async def _claimed(conn: Any) -> list[dict[str, Any]]:
         "WHERE lease_until <> 'infinity'"
     )
     return sorted((c.row for c in claimed), key=lambda r: r["memory_key"])
-
-
-async def _claimed_from_head(conn: Any) -> list[dict[str, Any]]:
-    """The claim of a delivery whose revision's payload was cleared: it sends the head's
-    row, opened with the key it reads through the revision."""
-    await conn.execute("UPDATE loom.memory_revisions SET row = NULL WHERE seq = 1")
-    await conn.execute(
-        "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 s' WHERE seq = 1"
-    )
-    claimed = await pg_memory.claim_due(10, refused=[], scope=("o", "n"), seqs=[1])
-    return [c.row for c in claimed]
 
 
 async def _locked(conn: Any) -> dict[Any, dict[str, Any]]:
@@ -257,7 +269,6 @@ _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]]
     ),
     "revisions_since": lambda c, _m: pg_memory.revisions_since("o", "n", 0, 10),
     "claim_due": lambda c, _m: _claimed(c),
-    "claim_due of a cleared revision": lambda c, _m: _claimed_from_head(c),
     "the commit's locked heads": lambda c, _m: _locked(c),
     "export_memory_heads": lambda c, _m: exports.export_memory_heads(
         "o", "namespace", "n", include_tombstoned=False, limit=10
@@ -304,11 +315,18 @@ async def test_a_sealed_procedure_classifies_as_a_plain_one(conn: Any) -> None:
 async def test_a_redaction_clears_a_sealed_row_as_a_plain_one(conn: Any) -> None:
     await _seal(conn)
     await pg_memory.redact(
-        KEY, str(MEMORY_ID), 3, when=CREATED, reason_blob="", head=(str(MEMORY_ID), 3)
+        KEY,
+        str(MEMORY_ID),
+        3,
+        when=CREATED,
+        reason_blob="",
+        head=(str(MEMORY_ID), 3),
+        delivered=[],
+        profiles=[],
     )
-    for table in ("memory_current", "memory_revisions"):
+    for table, column in (("memory_current", "row"), ("memory_journal", "payload->'row'")):
         row = await conn.fetchval(
-            f"SELECT row FROM loom.{table} WHERE org = 'o' AND memory_id = $1", MEMORY_ID
+            f"SELECT {column} FROM loom.{table} WHERE org = 'o' AND memory_id = $1", MEMORY_ID
         )
         assert SEALED not in row and "value_len" not in row
         assert row["value"] == pg_memory.REDACTED_VALUE and row["evidence"] == ""

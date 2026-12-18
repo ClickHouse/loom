@@ -88,6 +88,11 @@ class HealthState:
     repo_sandbox: bool | None = None
     # Why the host layout refuses sandboxed jobs ('' = it does not).
     repo_sandbox_refusal: str = ""
+    # Whether ClickHouse answered `/v1/health`'s ping: None = not pinged (`loom doctor`,
+    # the `loom.health.problems` gauge).
+    ch_ok: bool | None = None
+    # The ping's error kind when it failed ('' when it named none).
+    ch_error: str = ""
     # Whether a read as LOOM_CH_READER_USER worked: None = not probed or unset.
     ch_reader_ok: bool | None = None
     # ClickHouse's answer when that read failed.
@@ -101,8 +106,12 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
-    # Whether a sign-in lately found loom.oauth_signin_state at its key limit.
+    # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
+    # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
+    # Under the Postgres authority, the attempt kinds whose new keys this process was
+    # refused lately (`attempts.full_kinds()`).
+    auth_attempts_full: tuple[str, ...] = ()
     # Provider participants this process's last sweep could not retire
     # (`provider_barrier.stale_participants()`): None = not swept yet.
     stale_participants: tuple[Mapping[str, str], ...] | None = None
@@ -399,6 +408,24 @@ def _revocation_problems(settings: Any, state: HealthState) -> list[Problem]:
     return []
 
 
+# The Postgres migration that creates the keyring's table under the Postgres authority.
+_KEYRING_PG_MIGRATION = "080_signing_keys.sql"
+
+
+def _keyring_read_fix() -> str:
+    """What to check when the keyring was never read: the store that holds it."""
+    if pg.enabled():
+        return (
+            "Check that this process reaches Postgres (LOOM_PG_DSN) and that its Postgres "
+            f"migration {_KEYRING_PG_MIGRATION}, which creates loom.signing_keys, is applied; "
+            "the server log names the read error."
+        )
+    return (
+        "Check that this process's ClickHouse user can SELECT loom.signing_keys "
+        "and that migration 033 is applied; the server log names the read error."
+    )
+
+
 def _keyring_problems(state: HealthState) -> list[Problem]:
     """A keyring this process never read, keys it cannot open (another root
     secret sealed them) and a keyring that leaves it nothing to sign with."""
@@ -412,8 +439,7 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
                 "error",
                 "This process has not read loom.signing_keys since it started: every token "
                 "it is shown answers 503 and nothing can be signed.",
-                "Check that this process's ClickHouse user can SELECT loom.signing_keys "
-                "and that migration 033 is applied; the server log names the read error.",
+                _keyring_read_fix(),
                 source="runtime",
             )
         ]
@@ -985,6 +1011,34 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
+def _clickhouse_problems(state: HealthState) -> list[Problem]:
+    """The failed ping a 503 reports, so a degraded `status` never lists only the
+    warnings it does not cause. ClickHouse may be up and busy: the ping is refused
+    OVERLOADED or BACKEND_TIMEOUT like any statement. ClickHouse's query limit (202)
+    reaches it as a DatabaseError: the client leaves 202 unmapped, since a user's own
+    limit answers it too (`insights.query` reads the analyst's as a rate limit)."""
+    if state.ch_ok is not False:
+        return []
+    kind = f" ({state.ch_error})" if state.ch_error else ""
+    return [
+        Problem(
+            "clickhouse_unreachable",
+            "error",
+            f"ClickHouse did not answer this server's ping{kind}: reads and writes that "
+            "need it fail until it does.",
+            "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
+            "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
+            "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
+            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
+            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
+            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
+            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
+            "the error.",
+            source="runtime",
+        )
+    ]
+
+
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
     memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
@@ -1046,8 +1100,8 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "(LOOM_ASSISTANT_PRICE_MODEL), to answer through the gateway. "
             "With auth off, revocation_list_unready clears once this process next reads "
             "loom.revoked_tokens from ClickHouse, and signing_keyring_unready once it reads "
-            "loom.signing_keys. No database deletion or service restart is needed to inspect "
-            "configuration.",
+            f"loom.signing_keys{' from Postgres' if pg.enabled() else ''}. No database "
+            "deletion or service restart is needed to inspect configuration.",
             source="runtime",
         )
     ]
@@ -1090,12 +1144,26 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 
 def _oauth_claim_problems(settings: Any, state: HealthState) -> list[Problem]:
-    """A full claims table turns new sign-ins away until the sweep frees keys.
-    Nothing to say where sign-in is not mounted (auth off, no MCP connect)."""
+    """A full claims table turns new sign-ins away until the sweep frees keys; under the
+    Postgres authority, device starts past their bound are turned away instead. Nothing
+    to say where sign-in is not mounted (auth off, no MCP connect)."""
     if not (settings.auth_actually_required() or settings.oauth_enabled):
         return []
     if not state.oauth_signin_state_full:
         return []
+    if pg.enabled():
+        return [
+            Problem(
+                "oauth_signin_state_full",
+                "warn",
+                "device sign-ins reached LOOM_OAUTH_DEVICE_STARTS_PER_WINDOW (seen by this "
+                "process within 15 minutes), so new ones answer 429 until older starts leave "
+                "the window; codes, sessions and browser sign-ins are not refused.",
+                "Rate-limit /oauth/device_authorization by network at the proxy, or raise "
+                "LOOM_OAUTH_DEVICE_STARTS_PER_WINDOW when the traffic is real.",
+                source="runtime",
+            )
+        ]
     return [
         Problem(
             "oauth_signin_state_full",
@@ -1105,6 +1173,28 @@ def _oauth_claim_problems(settings: Any, state: HealthState) -> list[Problem]:
             "swept every five minutes.",
             "Rate-limit /oauth/device_authorization, /oauth/device and /oauth/callback by "
             "network at the proxy; the server log names an address it refused each minute.",
+            source="runtime",
+        )
+    ]
+
+
+def _auth_attempt_problems(state: HealthState) -> list[Problem]:
+    """Under the Postgres authority, attempts from keys with no attempt in their window
+    are bounded per kind; past the bound such attempts answer 429."""
+    if not state.auth_attempts_full:
+        return []
+    kinds = ", ".join(state.auth_attempts_full)
+    return [
+        Problem(
+            "auth_attempts_full",
+            "warn",
+            f"attempts from keys with no attempt in their window (an address, identifier or "
+            f"workload trust) reached their bound for {kinds} (seen by this process within "
+            "15 minutes), so every such attempt answers 429 until older ones leave the "
+            "window, even from a person who has signed in before; only keys that made an "
+            "attempt within the window are let in.",
+            "Rate-limit the sign-in, sign-up and token routes by network at the proxy, or "
+            "raise LOOM_AUTH_ATTEMPTS_NEW_KEYS_PER_WINDOW when the traffic is real.",
             source="runtime",
         )
     ]
@@ -1380,6 +1470,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
         + _oauth_claim_problems(settings, st)
+        + _auth_attempt_problems(st)
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
@@ -1388,8 +1479,9 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _out_of_date_problems(st)
         + _audit_problems(st)
     )
-    # within a severity, the deployment's own problems first
-    return sorted(
+    # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
+    # the deployment's own problems first.
+    return _clickhouse_problems(st) + sorted(
         problems,
         key=lambda p: (SEVERITY_RANK.get(p.severity, 9), p.code in NOT_DEPLOYMENT_FAULTS, p.code),
     )

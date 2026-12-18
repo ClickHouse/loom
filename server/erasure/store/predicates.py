@@ -217,6 +217,21 @@ COMMUNITY_ROWS_IN = (
 
 # The user-scope predicate of a table with a user_id column.
 UID = "user_id = {uid:String}"
+# Under the Postgres authority, the message keys a user erasure took from the heads
+# (`steps_pg.erased_messages`): the rows of the keys the user saved or claimed, whatever
+# user they name; their embeddings, keyed without the agent; and the unowned rows of the
+# keys the user released, up to each release, which the removing unsave had deleted.
+_MESSAGE_KEY = "(namespace, thread_id, agent, msg_id)"
+ERASED_SAVED = f"{_MESSAGE_KEY} IN {{saved:Array(Tuple(String, String, String, String))}}"
+ERASED_SAVED_EMBEDDINGS = (
+    "(namespace, thread_id, msg_id) IN {saved3:Array(Tuple(String, String, String))}"
+)
+_RELEASED = "{released:Array(Tuple(String, String, String, String))}"
+ERASED_RELEASED = (
+    f"{_MESSAGE_KEY} IN {_RELEASED} AND user_id IN ('-', '') "
+    "AND ts <= arrayElement({released_ts:Array(DateTime64(3, 'UTC'))}, "
+    f"indexOf({_RELEASED}, {_MESSAGE_KEY}))"
+)
 # The namespaces where a search row of the user is still live at its latest version: their
 # spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count it.
 # `memory.retire` rebuilds them after the user's search rows are deleted, and owns both such
@@ -248,7 +263,7 @@ USER_SHARED_COPY_ROWS = (
 )
 # A version of a shared copy that a re-verify of a completed erasure counts and deletes
 # from the history of shared copies: one stamped before the second the census finished in
-# (`verified_at`). The census found no live row in the scope, so a copy stamped from that
+# (`verified_at`). The census found no row in the scope, so a copy stamped from that
 # second on was promoted from a row written after the erasure.
 SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
 # A miss the user asked, as its asker or as the end user it was filed under, under any

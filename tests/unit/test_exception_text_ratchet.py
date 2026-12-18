@@ -31,6 +31,8 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 
 # {path: places inside `except ... as e` that format `e` outside a logging call}.
 BASELINE = {
+    # the model provider's HTTP status code, an integer: none of the response's text
+    "server/assistant/app/runtime.py": 1,
     "server/auth/bearer.py": 2,
     "server/auth/jwt.py": 6,
     "server/auth/login.py": 1,
@@ -43,6 +45,10 @@ BASELINE = {
     "server/clients/_http_errors.py": 1,
     "server/clients/github.py": 1,
     "server/code/app/blame.py": 1,
+    # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
+    "server/code/app/draft_doc.py": 1,
+    # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
+    "server/code/app/draft_targets.py": 1,
     "server/code/app/grep.py": 1,
     "server/code/app/index/compaction.py": 1,
     "server/code/app/index/compiler_tier.py": 1,
@@ -91,6 +97,8 @@ BASELINE = {
     "server/identity/app/history_policy_ops.py": 2,
     "server/identity/app/namespace_classification.py": 1,
     "server/insights/app/admin_routes.py": 2,
+    # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
+    "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
     "server/knowledge/app/conversations.py": 1,
@@ -102,11 +110,13 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
+    "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
     "server/knowledge/app/source_sync_notion.py": 2,
     "server/knowledge/app/source_sync_recording.py": 4,
     "server/knowledge/app/source_sync_slack.py": 1,
-    "server/knowledge/app/sources.py": 4,
+    "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,

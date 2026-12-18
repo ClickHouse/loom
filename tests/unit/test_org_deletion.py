@@ -26,7 +26,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
+from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app import org_delete
 from server.erasure.store import org_deletions, org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
@@ -38,6 +38,7 @@ from server.knowledge.app.mcp_worker_credentials import CleanupIncomplete, Clean
 from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
+from tests.unit._pg_tables import migrated_sql
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
 from tests.unit.test_org_suspension import _Reads, _Suspending, _Table
@@ -88,16 +89,15 @@ def test_the_org_less_tables_named_by_the_design_keep_their_class() -> None:
 def _pg_tables() -> dict[str, list[str]]:
     """Every Postgres table and its primary key's columns."""
     out: dict[str, list[str]] = {}
-    for f in sorted(PG_MIGRATIONS_DIR.glob("*.sql")):
-        for name, body in re.findall(
-            r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+) \((.*?)\n\)[^;\n]*;",
-            f.read_text(),
-            re.S,
-        ):
-            key = re.search(r"PRIMARY KEY \(([^)]*)\)", body)
-            inline = re.findall(r"^\s*(\w+) [^,\n]*PRIMARY KEY", body, re.M)
-            cols = [c.strip() for c in key.group(1).split(",")] if key else inline
-            out[name] = cols if re.search(r"^\s*org ", body, re.M) else []
+    for name, body in re.findall(
+        r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+) \((.*?)\n\)[^;\n]*;",
+        migrated_sql(),
+        re.S,
+    ):
+        key = re.search(r"PRIMARY KEY \(([^)]*)\)", body)
+        inline = re.findall(r"^\s*(\w+) [^,\n]*PRIMARY KEY", body, re.M)
+        cols = [c.strip() for c in key.group(1).split(",")] if key else inline
+        out[name] = cols if re.search(r"^\s*org ", body, re.M) else []
     return out
 
 
@@ -115,17 +115,76 @@ def test_every_org_keyed_postgres_table_has_an_org_scope_class() -> None:
 
 
 def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
-    revisions = org_scope.PG_ORG_BATCHES[0]
-    first = org_scope._batch_sql(revisions, None)
+    deliveries = org_scope.PG_ORG_BATCHES[0]
+    first = org_scope._batch_sql(deliveries, None)
     assert "WHERE org = $1 ORDER BY org, namespace, seq LIMIT $2" in first
     assert "make_interval(secs => greatest(left_s, 0) + $3)" in first
-    after = org_scope._batch_sql(revisions, ["ns", "7"])
+    after = org_scope._batch_sql(deliveries, ["ns", "7"])
     assert "(namespace, seq) > ($3::text::text, $4::text::bigint)" in after
     assert "+ $5)" in after  # the insert bound follows the cursor
+    # Only the journal, partitioned by time, compares its cursor with a subquery's row.
+    for batch in org_scope.PG_ORG_BATCHES:
+        if batch.keys:
+            picked = org_scope._next_keys(batch, ["x"] * len(batch.keys))
+            subquery = batch.table == "loom.memory_journal"
+            assert ("> (SELECT $3::text::" in picked) == subquery, batch.table
     fences = next(b for b in org_scope.PG_ORG_BATCHES if not b.keys)
     assert "DELETE FROM loom.idempotency_fences WHERE org = $1" in org_scope._batch_sql(
         fences, None
     )
+
+
+def test_a_deliveries_batch_moves_the_audit_row_of_the_journal_row_each_points_at() -> None:
+    """No foreign key deletes a delivery with its revision: the deliveries' own batch does,
+    first, and each one owing its audit row moves the row its journal row holds, or else
+    the one of the revision an older build wrote, to the outbox. The revisions' batch after
+    it is a plain delete."""
+    deliveries, revisions = org_scope.PG_ORG_BATCHES[:2]
+    assert deliveries.table == "loom.memory_deliveries" and deliveries.leased
+    sql = org_scope._batch_sql(deliveries, ["ns", "7"])
+    assert "DELETE FROM loom.memory_deliveries d USING batch b" in sql
+    assert "coalesce(j.payload->'audit', r.audit) AS audit" in sql
+    assert (
+        "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
+        "= (gone.org, gone.namespace, gone.seq, gone.committed_at)"
+    ) in sql
+    assert "INSERT INTO loom.audit_outbox" in sql
+    assert "+ $5)" in sql  # the insert bound follows the cursor
+    assert revisions.table == "loom.memory_revisions" and not revisions.leased
+    assert "audit_outbox" not in org_scope._batch_sql(revisions, ["ns", "7"])
+
+
+async def test_a_journal_batch_locks_its_rows_before_it_deletes_them() -> None:
+    """A partition drop copies a late-stamped journal row of any org forward under a share
+    lock on it, in key order: the journal's batch locks the rows it deletes first, in that
+    order, so no copy lands behind the walk. Every other batch sends its delete alone."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append((sql, args))
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            sent.append((sql, args))
+            return {"n": 0, "left_s": None, "last": None}
+
+    journal = next(b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.memory_journal")
+    after = ["ns", "7", "2030-01-01 00:00:00+00"]
+    await org_scope.delete_pg_batch(_Conn(), "o", journal, after, 10)
+    [(lock, lock_args), (delete, delete_args)] = sent
+    assert lock == (
+        "SELECT count(*) FROM (SELECT namespace, seq, committed_at FROM loom.memory_journal "
+        "WHERE org = $1 AND (namespace, seq, committed_at) > (SELECT $3::text::text, "
+        "$4::text::bigint, $5::text::timestamptz) ORDER BY org, namespace, seq, committed_at "
+        "LIMIT $2 FOR UPDATE) k"
+    )
+    assert delete == org_scope._batch_sql(journal, after)
+    assert lock_args == delete_args == ("o", 10, *after)
+    sent.clear()
+    for batch in org_scope.PG_ORG_BATCHES:
+        if batch.table != "loom.memory_journal":
+            await org_scope.delete_pg_batch(_Conn(), "o", batch, None, 10)
+    assert len(sent) == len(org_scope.PG_ORG_BATCHES) - 1
 
 
 def test_the_batch_moves_audit_rows_by_the_deliveries_audit_bit() -> None:

@@ -22,7 +22,7 @@ test("a library row's More menu shows without a hover, with a pointer or a touch
       viewport: { width: 1400, height: 900 },
     });
     const page = await context.newPage();
-    await open(page, "/library");
+    await open(page, "/documents");
     const row = page.locator("main [data-doc-row]").first();
     await expect(row.getByRole("button", { name: /^Actions for / })).toBeVisible();
     await context.close();
@@ -33,7 +33,7 @@ test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
 
   test("a library card keeps its metadata and tags inside the card", async ({ page }) => {
-    await open(page, "/library");
+    await open(page, "/documents");
     const cards = page.locator("main [data-doc-row]");
     await expect(cards.first()).toBeVisible();
     const outside = await page.evaluate(() =>
@@ -63,7 +63,7 @@ test("a sort over a partly loaded library says it covers the loaded documents", 
     has_blob: false,
   }));
   await page.route("**/v1/knowledge.list", (route) => route.fulfill({ json: { rows, next_cursor: "more" } }));
-  await page.goto("/library");
+  await page.goto("/documents");
   const bar = page.getByRole("search", { name: "Search and filters" });
   await expect(bar).toContainText("3 shown");
   await page.getByLabel("Sort documents").first().click();
@@ -96,7 +96,7 @@ test("a passage search that found nothing offers a report, and a partial answer 
           : { results: [] },
     }),
   );
-  await page.goto("/library");
+  await page.goto("/documents");
   await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
   await page.getByRole("button", { name: "Find a passage" }).click();
   const panel = page.getByRole("region", { name: "Find a passage" });
@@ -181,7 +181,7 @@ test("an opened document offers a report, and its schema check shows what it dec
       },
     }),
   );
-  await page.goto(`/library?doc=${encodeURIComponent(uri)}`);
+  await page.goto(`/documents?doc=${encodeURIComponent(uri)}`);
   const preview = page.getByRole("dialog", { name: title });
   const report = preview.getByRole("button", { name: /^Report a problem…/ });
   await expect(report).toBeVisible();
@@ -233,7 +233,7 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
       ...Array.from({ length: 8 }, (_, i) => entry(`col-notes-${i}`, "col-notes", `Session ${i + 1} notes`)),
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-notes");
+    await page.goto("/documents?collection=col-notes");
     const back = page.getByRole("button", { name: "Back to Customer interviews" });
     await expect(back).toBeVisible();
     const box = await boxOf(back);
@@ -248,7 +248,7 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
   });
 
-  test("goes back to the namespace when the parent is one the person cannot read", async ({ page }) => {
+  test("says what a parent the person cannot read is, with no way back to the namespace", async ({ page }) => {
     await installApi(page, { knowledgeRows: 4 });
     const collections = [
       {
@@ -261,13 +261,15 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
       },
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-shared");
-    const back = page.getByRole("button", { name: /^Back to Namespace / });
+    await page.goto("/documents?collection=col-shared");
+    // A collection sits in no namespace: the namespace picked at the top is no place above it.
+    const back = page.getByRole("button", { name: "Back: a collection you can't open" });
     await expect(back).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Back to Namespace / })).toHaveCount(0);
     const box = await boxOf(back);
     expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
     await back.tap();
-    await expect(page).not.toHaveURL(/collection=/);
+    await expect(page.getByText(/^col-hidden: a collection you can't open/)).toBeVisible();
   });
 });
 
@@ -296,7 +298,7 @@ test.describe("a collection's path at 1400 px", () => {
       ...Array.from({ length: 8 }, (_, i) => entry(`col-notes-${i}`, "col-notes", `Session ${i + 1} notes`)),
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-notes");
+    await page.goto("/documents?collection=col-notes");
     const path = page.getByRole("navigation", { name: "Collection path" });
     await expect(path).toBeVisible();
     // The path and the chips share one line; the tree stands in for the select.
@@ -314,7 +316,7 @@ test.describe("a collection's path at 1400 px", () => {
       "Customer interviews from the third quarter's discovery round",
     );
     await page.keyboard.press("Escape");
-    await path.getByRole("link", { name: /^Namespace / }).focus();
+    await chips.getByRole("link", { name: "Session 1 notes" }).focus();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     const first = page.locator("main [data-doc-row]").first();
     await expect(first).toBeVisible();

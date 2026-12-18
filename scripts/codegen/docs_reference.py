@@ -129,6 +129,20 @@ def _mcp_address(op: Operation) -> str:
     return "not served over MCP"
 
 
+NO_REPLAY_KIND = "idempotent, no replay"
+
+
+def _kind(op: Operation) -> str:
+    """An op's kind, the same text in the index's Kind cell and on its address line.
+    `idempotent` alone is an op whose answer the replay cache keeps
+    (`gates.idempotency_check`)."""
+    if op.read_only:
+        return "read"
+    if not op.idempotent:
+        return "write"
+    return "idempotent" if op.replays else NO_REPLAY_KIND
+
+
 def _op_groups() -> dict[str, list[Operation]]:
     """The registry's ops by group (the part of the name before the first dot), groups and
     their ops sorted by name."""
@@ -151,9 +165,12 @@ def render_operations() -> str:
         "the MCP tool `loom_<op>` (dots become underscores).\n",
         "Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < "
         "`org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, "
-        "unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry) "
-        "or `write`; **Listed under `all`** says whether an MCP connection on the `all` "
-        "toolset lists the op in `tools/list` (`code.*` ops only with "
+        "unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), "
+        f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it) or "
+        "`write`; only an `idempotent` op answers a call repeated with one "
+        "[idempotency key](http-api.md#idempotency) from its stored answer, and an op of "
+        "any other kind runs again; **Listed under `all`** says whether an MCP "
+        "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "
         "`LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or "
         "through `loom_op`; an op marked `hidden` is not served over MCP, except where "
         "its line on its group's page names the one place that serves it; **Audit** "
@@ -167,14 +184,13 @@ def render_operations() -> str:
         out.append("| Operation | Summary | Role | Kind | Listed under `all` | Audit |")
         out.append("| --- | --- | --- | --- | --- | --- |")
         for op in ops:
-            kind = "read" if op.read_only else ("idempotent" if op.idempotent else "write")
             listed = "yes" if _listed_under_all(op) else "no"
             if _mcp_hidden(op):
                 listed = "hidden"
             out.append(
                 f"| [`{op.name}`](operations/{group}.md#{_op_anchor(op.name)}) | "
                 f"{_cell(_op_summary(op, _TOOL_DESCRIPTIONS))} | "
-                f"{op.required_role.name.lower()} | {kind} | {listed} | "
+                f"{op.required_role.name.lower()} | {_kind(op)} | {listed} | "
                 f"{'yes' if op.audit else ''} |"
             )
         out.append("")
@@ -390,7 +406,6 @@ def render_group(group: str, ops: list[Operation]) -> str:
         "<!-- prettier-ignore-start -->\n",
     ]
     for op in ops:
-        kind = "read" if op.read_only else ("idempotent" if op.idempotent else "write")
         out.append(f"## `{op.name}`\n")
         summary = _op_summary(op, _TOOL_DESCRIPTIONS)
         if summary:
@@ -402,7 +417,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"
         out.append(
             f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
-            f"{kind}{audited}{unlisted}\n"
+            f"{_kind(op)}{audited}{unlisted}\n"
         )
         out.append("| Input field | Type | Default | Meaning |")
         out.append("| --- | --- | --- | --- |")
@@ -617,6 +632,12 @@ def _error_class_text(code: str, status: int) -> str:
         answer += (
             "; when the check could not run, `dependency` and yes"
             " ([the error envelope](#the-error-envelope-over-http))"
+        )
+    if code == "ASSISTANT_UPSTREAM_FAILED":
+        # server.core.errors.AssistantUpstreamError(configuration=True)
+        answer += (
+            "; a model provider's refusal of the request itself is `configuration` and not"
+            " retryable"
         )
     return f" Category `{category}`, retryable: {answer}."
 

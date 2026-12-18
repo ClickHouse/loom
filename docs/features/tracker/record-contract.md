@@ -76,12 +76,17 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    Each entry of `namespaces` is `{namespace, repos, restricted, join_policy}`: `repos` are
    the `Org/repo` prefixes of `source_id` the namespace may read (a repository not listed is
    never read); `restricted` makes it a private record; `join_policy` is `open` (default) or
-   `approval` for a standard namespace. Self-service registration needs `LOOM_TRACKER_ORG`
-   and is on by default (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most
-   `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per org, default 10;
-   `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local development
-   ClickHouse). The password is stored encrypted and never returned. `inspect` by
-   name needs `admin` on one of the source's namespaces; `set_mapping`, `rotate` and
+   `approval` for a standard namespace. An entry of `repos` is `Org/repo`, each part at most
+   100 characters of ASCII letters, digits, `_`, `.` and `-`; the white space around an
+   entry is stripped and an empty entry is dropped. `tracker.source.add` and
+   `tracker.source.inspect` refuse any other entry with `BAD_REPO` and name its position in
+   the list as sent, counted from 0 (`namespaces.0.repos.2`, or `repos.2` for `inspect`),
+   without quoting it; the dashboard's mapping editor sends only the entries the rule
+   accepts. Self-service registration needs `LOOM_TRACKER_ORG` and is on by default
+   (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per
+   org, default 10; `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local
+   development ClickHouse). The password is stored encrypted and never returned. `inspect`
+   by name needs `admin` on one of the source's namespaces; `set_mapping`, `rotate` and
    `remove` need it on every one, since each changes what every namespace of the source
    reads. A standard namespace is decided by the gate at `admin`, and a restricted one
    by the restricted gate's rules except that the token need not name it; registering
@@ -252,12 +257,12 @@ A source without these does not serve.
 
 **`edges`**: links between items.
 
-| Column                 | Family   | Meaning                                                                                                   |
-| ---------------------- | -------- | --------------------------------------------------------------------------------------------------------- |
-| `from_id`, `to_id`     | UUID     | item ids as above                                                                                         |
-| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `github_issue_private`, `github_pr_private`, `core_incident`, `support_case` |
-| `rel_type`             | String   | `fixes`, `related_to`, `duplicate_of`, `caused_by`, `backport_of`, `reverts`, …                           |
-| `created_at`           | DateTime |                                                                                                           |
+| Column                 | Family   | Meaning                                                                                                                   |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `from_id`, `to_id`     | UUID     | item ids as above                                                                                                         |
+| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `github_issue_private`, `github_pr_private`, `core_incident`, `support_case`                 |
+| `rel_type`             | String   | `fixes`, `related_to`, `duplicate_of`, `caused_by`, `backports` (from the backport PR to the PR it repeats), `reverts`, … |
+| `created_at`           | DateTime |                                                                                                                           |
 
 Loom derives an item's `id` locally and joins `edges` on it, so a view must produce exactly
 that value. ClickHouse has no `uuid5()`; the `loom_uuid5` function `tracker.contract`
@@ -265,9 +270,36 @@ returns is the RFC 4122 version-5 construction in SQL, equal to Python's `uuid.u
 
 ### Optional tables
 
-An absent table makes the ops that need it answer `not_provided`; a present table missing
-one of its minimum columns (`OPTIONAL` in `contract.py`) is reported `incomplete` and
-treated as absent.
+A present table missing one of its minimum columns (`OPTIONAL` in `contract.py`) is
+reported `incomplete` and treated as absent. A present table needs only its minimum: any
+other column a statement reads on it (`columns.py`) that the source lacks reads its alias,
+or else a typed default, and `tracker.source.check` lists it under `defaulted`.
+
+These reads answer `not_provided` when the source lacks their table or reads a column
+they decide on as a default:
+
+- the `tracker.similar` incident frames leg, without `core_incidents`;
+- the `tracker.answer` templates `prs_touching` (`github_prs.affected_file_paths`),
+  `test_gaps` and `component_risk` (`component_risk_snapshot.total_bugs` and
+  `gap_ratio`), without a read;
+- `incident_context`, when it can read neither the incident (`core_incidents`, under
+  the repository `LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident` names) nor the incident
+  lifecycle table.
+
+A `not_provided` section of `tracker.answer` lists what its read needs and does not have
+under `lacking`, and its line names them.
+
+These parts of a read are left out when their table is absent, and the read answers
+without them:
+
+- the release health row (`tracker.release`, `memory.ask`) and the component risk row
+  (`tracker.component`, `memory.ask`), also when their counts are defaults;
+- the instance mentions (`rel_instance_mentions`) of the incident and escalation context
+  reads;
+- the incident lifecycle row of `incident_context`, which still answers with the incident.
+
+The other reads of an optional table answer `tracker_unavailable` when it is absent, and
+read its defaults when it holds only its minimum.
 
 | Table                                        | Minimum columns                                                                                                                                                                                        |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -342,6 +374,7 @@ alias with no columns of its own is a **default** (`defaulted`): every row reads
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `github_issues`                                  | `severity_level`                                                                             | `severity`                                                                 |
 | `github_issues`, `core_incidents`                | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)` (a JSON `metadata` column), else `NULL` |
+| `support_cases`                                  | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `NULL`                            |
 | `github_issues`                                  | `triage_bisect_outcome`, `triage_introduced_commit`, `triage_component`, `triage_confidence` | `''`                                                                       |
 | `github_issues`                                  | `triage_reproduces_on`, `triage_clean_on`                                                    | `[]`                                                                       |
 | `github_prs`                                     | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `toUInt8(tests_added > 0)`        |
@@ -420,7 +453,13 @@ schema through the source's own credential (`system.columns`, or `DESCRIBE` per 
 that is hidden) and caches the verdict for `LOOM_TRACKER_CONTRACT_TTL_S` (3,600 s), a
 failed one for 60 s so a fixed view is picked up within a minute. A source that fails
 answers every read `tracker_unavailable` naming what is missing, never a partial answer.
-`tracker.source.check` runs the check on demand.
+When a `DESCRIBE` of an optional table fails for a reason other than its absence, the
+check describes no further table. A table the credential is refused is not provided, as
+if absent, and the report lists it under `refused`. A table whose `DESCRIBE` failed
+another way, such as a timeout, and the tables not yet described are unknown, listed
+under `undescribed`: a `tracker.answer` section that needs one is read, not answered
+`not_provided`, and the parts of a read listed under [optional tables](#optional-tables)
+are left out. `tracker.source.check` runs the check on demand.
 
 ## Related
 

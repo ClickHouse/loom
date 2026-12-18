@@ -34,6 +34,7 @@ from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthInfo
+from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
@@ -86,6 +87,7 @@ from server.transport._common import (
     ledger_arguments,
     ledger_identity,
     ledger_keeps_error_message,
+    ledger_keeps_result_names,
     op_audit_actor,
     request_id_from,
     sli_columns,
@@ -364,7 +366,12 @@ async def _idempotency_gate(
     with its headers."""
     request_id, raw_body = call.request_id, call.raw_body
     replay = await gates.idempotency_check(
-        op, call.auth, target, request.headers.get("Idempotency-Key") or "", payload
+        op,
+        call.auth,
+        target,
+        request.headers.get("Idempotency-Key") or "",
+        payload,
+        transport="http",
     )
     if replay.conflict:
         # Each code a literal: the errors reference finds the codes the server answers by them.
@@ -720,9 +727,21 @@ async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
     genai.set_capture_level(level)
 
 
+async def _call_handler(op: Operation, payload: Any, call: _HttpCall) -> Any:
+    """The handler's result, with what its handler's own admission leaves
+    (`gates.handled`); a provider's refused key or unknown model is raised as the
+    PROVIDER_REFUSED it is answered as, as the MCP transport answers it
+    (`gates.handler_refusal`)."""
+    try:
+        return await gates.handled(op, call.auth, call.target, payload, transport="http")
+    except ConfigurationRefused as refused:
+        raise provider_refusal(refused) from refused
+
+
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int, int]:
-    """The handler call. A failure leaves its ledger row (which ticks the request
-    metrics), and answers with its status: the handler's own
+    """The handler call, then the audit row of the restricted namespace the handler's own
+    check admitted the caller on (`gates.handled`). A failure leaves its ledger row (which
+    ticks the request metrics), and answers with its status: the handler's own
     HTTPException as raised, a LoomServerError as its code, anything else a
     500 INTERNAL_ERROR. Returns the result, the request's milliseconds from the
     outermost ASGI layer (what its budget and ledger row count) and the handler's."""
@@ -732,7 +751,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     ratelimit.keep_charge()  # the handler runs: the early charge is spent
     try:
         with llm_free.serving(op):
-            result = await op.handler(payload)
+            result = await _call_handler(op, payload, call)
     except HTTPException as he:
         elapsed_ms = request_work.ms_since(began)
         _emit_event(
@@ -911,8 +930,10 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # error: token, body parse, early rate charge and the org's in-flight slot,
         # session protection, body checks, validation, authorization, namespace rate
         # tier, what an admitted call leaves, read scope and policy, idempotency replay,
-        # then the handler. Nothing after a gate runs when it refuses; a replay is
-        # served only to an admitted caller.
+        # then the handler. Nothing after a gate runs when it refuses; a replay is served
+        # only to an admitted caller who holds each role its stored answer records, and
+        # that of a call by a row's id only to one who also holds the op's role on the
+        # namespace it records.
         call = _HttpCall(request_id=_begin_request(op, request, response))
         request_id = call.request_id
 
@@ -940,6 +961,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # sweep draws the bench bucket. Nothing before the charge reads a store.
         body = await _parse_body(op, request, request_id)
         with ExitStack() as slots:
+            slots.callback(request_work.drop_policy_call)  # the call ends with this block
             slots.enter_context(ratelimit.charged(_charge(op, response, call, body)))
             token_org = ratelimit.caller_org(auth)
             if token_org:
@@ -1042,6 +1064,7 @@ def _mentor_headers(
             namespace=present(tenant["namespace"]) or "",
             agent=tenant["agent"] or "-",
             user_id=tenant["user_id"] or "-",
+            scope_completes=gates.scope_completes,
         )
         set_hint_context(hint[0] if hint else "")
         if hint is not None:
@@ -1099,6 +1122,7 @@ def _emit_event(
         result=result,
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
+        keep_result_names=ledger_keeps_result_names(op.name),
         answered=answered,
         server_fault=answered_unverified(),
         **sli_columns(op.name, "http"),

@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { invalidateShared, shared } from "./sharedReads";
+import { invalidateShared, resetReviewWork, shared } from "./sharedReads";
 import { setPageOwner, setToken } from "../api";
 
 afterEach(() => {
   invalidateShared();
+  resetReviewWork();
   vi.useRealTimers();
 });
 
@@ -97,7 +98,7 @@ describe("sharedHealth", () => {
 
   it("answers null for a failure status or a body that is not an object", async () => {
     const { sharedHealth } = await import("./sharedReads");
-    const bodies = [new Response("{}", { status: 503 }), new Response("[1]", { status: 200 })];
+    const bodies = [new Response("{}", { status: 500 }), new Response("[1]", { status: 200 })];
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => bodies.shift() ?? new Response("null", { status: 200 })),
@@ -108,6 +109,22 @@ describe("sharedHealth", () => {
       expect(await sharedHealth()).toBeNull();
       invalidateShared();
       expect(await sharedHealth()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Fails if a 503 is read as no answer: it says only that ClickHouse does not answer, and
+  // its body still carries the deployment's fields (the policy mode, the problems).
+  it("answers a 503's body", async () => {
+    const { sharedHealth } = await import("./sharedReads");
+    const body = { status: "degraded", policy_mode: "shadow" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(body), { status: 503 })),
+    );
+    try {
+      expect(await sharedHealth()).toEqual(body);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -145,6 +162,67 @@ describe("sharedTagVocabulary", () => {
       expect(posts[0]).toContain('"top_n_tags":500');
       expect(posts[0]).toContain('"top_n_communities":0');
       expect(posts.some((p) => p.startsWith("/v1/memory.list"))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("sharedReviewWork", () => {
+  // Fails if the sidebar and the page each read the counts, if a decision leaves the cached
+  // answer in place, or if the read after it is not fresh, or every later one is.
+  it("shares one count, and reads it again fresh once after a decision", async () => {
+    const { invalidateReviewWork, sharedReviewWork } = await import("./sharedReads");
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ kinds: [] }), { status: 200 });
+      }),
+    );
+    try {
+      const id = { org: "acme", namespace: "team" };
+      await Promise.all([sharedReviewWork(id), sharedReviewWork(id)]);
+      invalidateReviewWork();
+      await Promise.all([sharedReviewWork(id), sharedReviewWork(id)]);
+      invalidateShared("review_work:");
+      await sharedReviewWork(id);
+      expect(bodies.map((b) => b.fresh ?? false)).toEqual([false, true, false]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Fails if a failed fresh read, or a read of another namespace, takes the fresh read away
+  // from the namespace whose count a decision changed.
+  it("keeps the fresh read for each namespace until one of its reads answers", async () => {
+    const { invalidateReviewWork, sharedReviewWork } = await import("./sharedReads");
+    const sent: [string, boolean][] = [];
+    let fail = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        sent.push([body.namespace, body.fresh ?? false]);
+        if (fail && body.namespace === "team") return new Response("{}", { status: 503 });
+        return new Response(JSON.stringify({ kinds: [] }), { status: 200 });
+      }),
+    );
+    try {
+      invalidateReviewWork();
+      await sharedReviewWork({ org: "acme", namespace: "other" });
+      await expect(sharedReviewWork({ org: "acme", namespace: "team" })).rejects.toThrow();
+      fail = false;
+      await sharedReviewWork({ org: "acme", namespace: "team" });
+      invalidateShared("review_work:");
+      await sharedReviewWork({ org: "acme", namespace: "team" });
+      expect(sent).toEqual([
+        ["other", true],
+        ["team", true],
+        ["team", true],
+        ["team", false],
+      ]);
     } finally {
       vi.unstubAllGlobals();
     }

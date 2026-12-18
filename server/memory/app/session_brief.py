@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.auth import machines
+from server.code.domain.index.remote import stored_reference
 from server.core import leases
 from server.core.ch import get_client
 from server.core.datetimes import ago, naive_utc_now, naive_utc_now_ms
@@ -477,7 +478,9 @@ def _next_row(
         session_id=session_id,
         source_sessions=sessions,
         project=meta.project,
-        repo=inp.repo or (live or {}).get("repo", ""),
+        # A stored value is carried forward as the wire type reads it, as a sent one is:
+        # one the type refuses is carried as ''.
+        repo=inp.repo or stored_reference(str((live or {}).get("repo", ""))),
         branch=meta.branch,
         head_sha=meta.head_sha,
         revision=revision,
@@ -762,7 +765,7 @@ async def _listed(
                 updated_at=h["updated_at"],
                 age_seconds=_age(h["updated_at"]),
                 brief_chars=int(h["brief_chars"]),
-                repo=str(h["repo"]),
+                repo=stored_reference(str(h["repo"])),
                 branches_count=len(branches),
                 branches=branches[:_LIST_BRANCHES],
                 repos=repos[:_LIST_REPOS],
@@ -823,6 +826,8 @@ async def handle_session_brief_delete(inp: SessionBriefDeleteInput) -> SessionBr
             tombstoned_at=stamp,
             updated_at=stamp,
             actor=writer_actor(fallback="process:session_brief"),
+            # The row copies the head's columns: its repository is written as read.
+            repo=stored_reference(str(row.get("repo") or "")),
         ),
     )
     return SessionBriefDeleteOutput(

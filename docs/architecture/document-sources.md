@@ -41,7 +41,9 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took. A worker source registration goes inactive with its config and items unchanged,
+took. `code.repo.remove` also writes the repository's own `loom.code_repos` row inactive
+with its fetch token cleared, so a removed repository keeps no sealed token either.
+A worker source registration goes inactive with its config and items unchanged,
 its credentials cleared, as are a crawl row's selected addresses, approval and
 registrant, and its copies queued for retirement like a mirrored source's: they carry
 the sync worker's actor and the source's `source-id` tag, which mirror retirement finds
@@ -137,7 +139,7 @@ a marker lost, or a pass cut inside a turn after the marker was cleared, the req
 stays in the sync state and the poll pass serves it. An erasure of the namespace purges
 the markers with the table's other rows.
 
-On the dashboard, the Library's Sources button opens the sources of the namespace or
+On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
 ### A file a required suite holds
@@ -750,8 +752,8 @@ burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of age
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
 names no namespace, so its handler draws the poll's buckets before it reads anything.
 An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
-a subject that is no agent's draws it on a slot per subject, `source-worker:<subject>`,
-a name no namespace can have, so one worker's polls spend no other's. The other three
+a subject that is no agent's draws a slot of the caller's own in its place, keyed on
+the token's org and subject, so one worker's polls spend no other's. The other three
 ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
@@ -1204,8 +1206,8 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   (below). Every read of an
   agent's `claim` names its caller's home namespace; it still reads the whole index
   granule those rows are in, which the org's other sources share. The `claim` of a
-  subject that is no agent's reads the org's registry rows once and draws the
-  namespace tier on a slot of its own per subject.
+  subject that is no agent's reads the org's registry rows once and draws a slot of
+  the caller's own where the namespace tier would be.
 - **Sources that expire together are retired a page of the queue a pass.** The scan
   queues what it reaches in its 15 seconds, each expiry under its namespace's source
   lease, and the queue then retires 40 entries. An entry queued behind the queue's
@@ -2032,7 +2034,9 @@ History predicates cannot use a marked call's outcome or projected arguments. A
 potentially matching marked event in a rule's identity, operation and time scope makes
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
-under the same principal pin because marked reads write no exposure row. The compiler
+because marked reads write no exposure row: a leaf keyed by `actor` under the same
+principal pin, and a leaf keyed by agent, user or session under the label the judged
+call's exposure rows carry and the label its ledger row is filed under. The compiler
 reads coarse participation and the ordinary aggregate in one statement. Protected
 unknown carries one fixed reason and no count or timestamp; every affected enforcing
 operation refuses, reads included. Shadow rules retain their non-enforcing behavior.
@@ -2827,16 +2831,63 @@ request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable c
 walk started after it. A generic `complete` would never settle while one channel lacks
 the app.
 
-Within the turn only a channel change and a deleted item remove a document, each on
-Slack's own answers. A turn evaluates no document rule and no retention period: it sees
-one share-bounded listing of a channel at a time, and a removal on a rule or an age needs
-every stored copy, never part of a channel. Like every served source's turn, a Slack
-turn starts behind the [sync gate](source-governance.md#the-sync-gate): when the
-namespace's legal holds or the source's retention settings cannot be read, nothing is
-listed or written and the source reads `blocked` until a turn reads them. The turn
-records no `blocked` state of its own: when its own read of the holds, made once the
-token is checked, fails, it skips only the removal legs, the one act a hold can forbid,
-while listing and writing go on.
+### Governance on a Slack turn
+
+A Slack turn starts behind the [sync gate](source-governance.md#the-sync-gate) like every
+served source's: when the namespace's legal holds, the source's controls, its exclusion
+rules or the namespace's speaker suppression cannot be read, nothing is listed or written
+and the source reads `blocked`. The turn reads none of them itself: it takes the bound
+gate (`source_gate.current()`), its held set and its cut-off, and fails `gate_missing`
+before any request when none is bound. A token that lost `reactions:read` while an
+opt-out reaction is set ends the turn `credential_invalid` before any read, since every
+listing would then answer no reaction.
+
+Each listed thread parent is admitted in one order before anything is fetched:
+
+1. The opt-out reaction on the first message: the thread is not read, and a stored copy
+   is removed through `privacy_remove` with cause `optout` (deferred while held).
+2. The gate's check of the listing (`slack_domain.listing_meta`): the retention cut-off
+   on the thread's last message, then each rule, on the first line, the parent's author
+   and the repliers Slack lists, and the thread's ts. A thread a check keeps out is
+   recorded with `Gate.kept` and not fetched; a stored copy a rule now matches is the
+   governance worker's to remove, through the stored-item hook below.
+3. Names and emails (`users.info`) are read only for threads that will be fetched, and
+   only when a rule matches people by email or name; such a rule makes the turn read the
+   replies first when the listing does not name every replier. When a name cannot be
+   read the thread waits (`participants_unreadable`) rather than pass a rule unchecked.
+
+A channel-day is checked whole against the cut-off, then message by message (`_Drops`):
+a message with the opt-out reaction is left out at once; one a rule matches is left out
+at once unless the stored day may hold it and the rule is younger than the hour in which
+its writer may cancel it, in which case the day waits for the next turn. A day whose
+every message is left out is removed (cause `optout` or `rule`). The walk lists no day
+before the cut-off's. A reply round reads a stored thread again only when its stored
+listing still passes the gate, and removes it when the re-read shows the reaction.
+
+**Retention returns.** A thread removed for retention that gets a new reply is new
+content, but the walk never lists the days before the cut-off again. With retention set,
+a round reads again, about once every `RETURNS_ROUND_S` (7 days), each day whose Slack
+documents the source removed for retention (`slack_removals.retention_removed_days`, over
+`loom.document_removals`, whose records are kept 120 days): one history read per day, at
+most `RETURNS_PER_TURN` a turn, paced by the turns' measured spacing. A parent whose last
+reply is past the cut-off and of which Loom holds no copy is handed to the thread path,
+where the gate admits it and it is written as a new item. The round only admits; its
+cursor lives in the sync state as `slack_retention_returns` (`after`, `started`,
+`prev_started`). A thread Loom never held is never read this way.
+
+**Hooks.** The governance worker's stored sweeps and a rule's preview read Slack copies
+through two hooks registered in `server/knowledge/app/source_rules.py`:
+`STORED_ITEM_META["slack"]` (`slack_domain.stored_item_meta`, from the stored metadata
+and turn map) and `STORED_PART_METAS["slack"]` (`slack_domain.stored_part_metas`, one meta
+per message of a channel-day), so a rule empties a stored day whole (`matches`) or
+shortens it (`partial`). A thread's first line comes from the stored text's first turn,
+never from metadata; a message past the text the sweep reads counts unchecked for a
+`title_contains` rule (`text_not_read`).
+
+**At a hold's release.** The `("slack", "optout")` evaluator in
+`server/knowledge/app/slack_release.py` removes a deferred opt-out removal while the
+source's reaction is still set, or when the source is gone or no longer active, cancels
+it once the reaction was cleared, and keeps it waiting while the controls cannot be read.
 
 ### Token lanes
 
@@ -2921,15 +2972,15 @@ requests. That design has to answer what this page found:
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
   of each mirrored source (for a platform admin; a connected owner reads the listing
   state as a code with `loom call knowledge.source.inspect`).
-- **Dashboard.** The Library's Sources section: paste many links, a preview of what each
+- **Dashboard.** The Documents page's Sources section: paste many links, a preview of what each
   resolves to and which could not be read, Check, Add, edit items, who reads a source's
   copies in the words of its `access_rule` (Add waits for a check that states one), and
   each source's last sync (a mirrored source's status code only). Its add dialog picks
   the destination among the place in view and the collections the person writes, says
   who can see the pick from `grants.list` on it and on each collection above it, sends
   every call to the pick, and reads that audience again before Add, adding nothing when
-  it changed or could not be read. A person's own Library, which holds no source, opens
-  the dialog with no pick, after one `knowledge.source.list` on that place for whether
+  it changed or could not be read. On a person's **My files**, which hold no source, Add
+  a source opens the dialog with no pick, after one `knowledge.source.list` on that place for whether
   the deployment adds sources. The dialog's New collection sends `collection.create` and
   picks what it answers; the first `grants.list` and `knowledge.source.list` on that
   collection are read again while they are refused or name no grant. It calls
@@ -2941,7 +2992,7 @@ requests. That design has to answer what this page found:
   reads who connected such a source on its card and in its details, and the Permissions
   row of a source no person owns. An assigned source whose copies are
   withheld says so on its row, with how many, since when and when they are deleted; the
-  Library's Sources button carries a warning mark while a source of the place is
+  Documents page's Sources button carries a warning mark while a source of the place is
   withheld, and `?sources=open` opens the section. The subject that assigned a source
   edits its items and its document limit from the row's Edit assignment, which saves
   only an assignment the preview answered.
@@ -3178,7 +3229,12 @@ statements and census keys against these, and its tests pin each one:
   namespace.
 - **A Slack source waits for N everywhere.** `add` and `update` of a `slack` source
   answer 503 `OVERLOADED` until every live process runs `237_slack_source_gate.sql`
-  (rule 284 of [rolling upgrades](rolling-upgrades.md)).
+  (rule 284 of [rolling upgrades](rolling-upgrades.md)). An `optout_reaction` is written
+  only once every live process also runs the controls migration. A build that does not
+  know Slack retention, rules or the reaction reads such a source's controls or rules as
+  unreadable, so its turns of that source end `blocked` and read, write and remove
+  nothing until it is replaced; one that does not know `optout_reaction` serves an update
+  without it and names it in `ignored_args`.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process of any
   deployment on the ClickHouse service reports a schema version below the migration that
@@ -3384,8 +3440,23 @@ Each implementing pull request lists its own; these pin the model:
     update; a lost config written back.
   - The turn's status table, its `next_due_at`, and the workspace check after an older
     build's rewrite of the row.
-  - MCP refusing `members_notified: true` before the handler
+  - MCP refusing `members_notified: true` and `optout_reaction` before the handler
     (`tests/unit/test_hidden_op_says_why.py`).
+- Unit: governance on a Slack source (`tests/unit/test_knowledge_source_slack_gate.py`,
+  `tests/unit/test_knowledge_source_slack_optout.py`, `tests/unit/test_slack_rule_meta.py`,
+  `tests/unit/test_slack_speaker_suppression.py`, `tests/unit/test_slack_release.py`):
+  - A turn with no gate bound failing before any request; retention on a thread's last
+    message and on a day; the walk bounded by the cut-off; the retention-returns round,
+    its quota and cursor.
+  - The opt-out reaction on a thread, a day's message and a re-read thread; a token
+    without `reactions:read`; thread, participant and title rules on the listing, with
+    names read only for fetched threads and a thread waiting when one is unread; a
+    channel-day's young and old rule drops.
+  - `optout_reaction` on update: the typed confirm, the scope check, the controls write,
+    the notice, the audit subject and the fleet gate; the rule-scope check on `add` and
+    `set_rules`; the `("slack", "optout")` release evaluator.
+  - The stored-item and per-message metas the governance worker reads, and speaker
+    erasure by member ID and email on a rendered thread.
 - Unit: the mirror and its gate:
   - The `acl-` gate in `check_authorized` and `CachedGate`, with auth on and off, and
     for a platform admin on a read op.

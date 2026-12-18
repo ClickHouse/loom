@@ -472,6 +472,24 @@ body {
     border-color: transparent;
     color: var(--click-button-iconButton-color-disabled-text-default);
   }
+  /* An unavailable ChoiceGroup option (components/ui/ChoiceGroup): Click UI's radio and
+     label disabled look, which Click UI keys on Radix's `data-disabled`. */
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) {
+    border-color: var(--click-radio-color-stroke-disabled);
+    background: var(--click-radio-color-background-disabled);
+    cursor: not-allowed;
+  }
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) > span {
+    background: var(--click-radio-color-background-disabled);
+  }
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) > span::after {
+    background: var(--click-radio-color-indicator-disabled);
+  }
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) ~ label {
+    color: var(--click-field-color-genericLabel-disabled);
+    font: var(--click-field-typography-genericLabel-disabled);
+    cursor: not-allowed;
+  }
 }
 
 /* A button whose read is in flight stays focusable (components/ui/BusyButton) and shows
@@ -2190,9 +2208,9 @@ textarea[aria-invalid="true"]:focus-visible {
     background: var(--color-accent);
     pointer-events: none;
   }
-  /* The tune card's Draft entity types while on (aria-pressed): Click UI's secondary
-     button has no selected state, so it takes that button's :active tokens. Unavailable,
-     it keeps the unavailable look. */
+  /* The tune card's Draft entity types and the Why panel's Show what rests on it while on
+     (aria-pressed): Click UI's secondary button has no selected state, so it takes that
+     button's :active tokens. Unavailable, it keeps the unavailable look. */
   .tune-toggle[aria-pressed="true"]:not([data-unavailable]) {
     border-color: var(--click-button-basic-color-secondary-stroke-active);
     background-color: var(--click-button-basic-color-secondary-background-active);

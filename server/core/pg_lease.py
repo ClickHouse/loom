@@ -16,7 +16,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from server.core import pg, rmt_carry
 from server.core.error_summary import error_summary
@@ -25,8 +25,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The `last_error` of a delivery `loom reconcile` holds parked until the erasures it
-# predates ran again (memory's and knowledge's alike).
+# The `last_error` of a knowledge delivery `loom reconcile` holds parked until the erasures
+# it predates ran again.
 HELD_BY_RECONCILE = "held by loom reconcile"
 
 
@@ -73,14 +73,14 @@ def check_lease_after_durable_read(deadline: float) -> None:
 
 
 @contextlib.contextmanager
-def leased(deadline: float | None) -> Iterator[None]:
-    """ClickHouse writes made under the lease ending at `deadline` (None: under none):
-    refused once the lease is about to end, and every insert they send starts within
-    the transit allowance of that end however long it waits (`rmt_carry.under_lease`),
-    which an erasure waits out."""
+def leased(deadline: float | Callable[[], float] | None) -> Iterator[None]:
+    """ClickHouse writes made under the lease ending at `deadline` (None: under none; a
+    callable, read at each send, for a lease its holder renews): refused once the lease is
+    about to end, and every insert they send starts within the transit allowance of that
+    end however long it waits (`rmt_carry.under_lease`), which an erasure waits out."""
     if deadline is None:
         yield
         return
-    check_lease(deadline)
+    check_lease(deadline() if callable(deadline) else deadline)
     with rmt_carry.under_lease(deadline):
         yield

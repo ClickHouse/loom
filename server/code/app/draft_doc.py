@@ -37,7 +37,7 @@ from server.code.domain.draft_doc import DecisionLine, DocText, Fact, IndexEntry
 from server.code.domain.index import citations as cit
 from server.code.domain.index.remote import written_ref
 from server.code.store.index import CodeRepo
-from server.core import ch, cursors
+from server.core import ch, cursors, request_work
 from server.core.background import bounded_gather
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import (
@@ -50,6 +50,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy
 from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
@@ -73,18 +74,18 @@ from server.settings import settings
 CODE_DRAFT_GATE_MIGRATION: Final = max(
     DECISION_LINKS_MIGRATION, code_drafts.CODE_DRAFT_READER_MIGRATION
 )
-# Not a setting: the longest a tree call is expected to run (START_CUTOFF_S plus one
-# document); the SDK timeout is set from it.
-CALL_BUDGET_S: Final = 120
+# The longest a tree call is expected to run (START_CUTOFF_S plus one document).
+CALL_BUDGET_S: Final = 120  # not a setting: the SDK timeout is set from it
 START_CUTOFF_S: Final = 90  # not a setting: no document starts after it; one takes <= 30 s
 PURPOSE_TIMEOUT_S: Final = 30  # not a setting: the bound START_CUTOFF_S assumes
 DECISIONS_READ_MAX: Final = 200  # not a setting: the decided decisions one document reads
-VERIFY_PATHS_MAX: Final = 50  # the verifier reads 2,000 functions a call: 50 paths a group
-VERIFY_GROUPS_AT_ONCE: Final = 2
+# not a setting: the verifier reads 2,000 functions a call: 50 paths a group
+VERIFY_PATHS_MAX: Final = 50
+VERIFY_GROUPS_AT_ONCE: Final = 2  # not a setting: one draft's verifier calls in flight
 PROMPT_FACTS_MAX: Final = 150  # not a setting: the facts a purpose prompt sends
 PROMPT_CHARS_MAX: Final = 6_000  # not a setting: their text, in characters
-SCENARIO_CHARS_MAX: Final = 120
-OUTCOME_CHARS_MAX: Final = 200
+SCENARIO_CHARS_MAX: Final = 120  # not a setting: a listed decision's scenario, in characters
+OUTCOME_CHARS_MAX: Final = 200  # not a setting: and its outcome
 # A tree's modules read a call: one more than 2,000 says there are more.
 TREE_GROUPS_READ: Final = 2_001
 
@@ -147,12 +148,14 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         raise ValidationError("Name the repository with repo (owner/name).")
     rr = await repo_scope.readable_repository(org, repo=ref, namespace="")
     if rr is None:
-        raise NotFoundError(f"No repository {written_ref(ref)} here, or you can't read it.")
+        named = written_ref(ref) or "of that name"
+        raise NotFoundError(f"No repository {named} here, or you can't read it.")
     trunk = rr.repository.code_namespace
     # The namespace the request named: the transport fills an absent one with the code
     # plane's default, which is no target here.
     target = input.named_namespace or trunk
     await _require_target(org, target, rr=rr)
+    await gate_row("code.draft_doc")
     try:
         path = dd.normalize_path(input.path)
     except ValueError as e:
@@ -218,7 +221,9 @@ async def _require_gate() -> None:
 async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepository) -> None:
     """Refuse a target that is another code index, or that the caller may not write, in
     the target's own role words: a repository's trunk needs a maintainer (its admin: a
-    code namespace has no writer role), any other namespace a writer."""
+    code namespace has no writer role), any other namespace a writer. A target the caller
+    may write is the namespace the call's ledger row is filed in and whose history rules
+    judge it (`request_work.note_row_namespace`)."""
     trunk, label = rr.repository.code_namespace, rr.repository.name
     tag = repo_scope.namespace_repo_tag(org, target)
     if tag and target != trunk:
@@ -248,6 +253,7 @@ async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepos
                 f"you write>, or ask an admin of {target}."
             )
         raise AuthInsufficientError(msg, reason="namespace_role", namespace=target) from None
+    request_work.note_row_namespace(org, target)
 
 
 def _model() -> LLMClient | None:

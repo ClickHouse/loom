@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from server.core import llm_free, request_work
+from server.core.invisible_chars import json_literal
 from server.core.naming import present
 from server.observability import degradations, genai
 from server.transport._common import ledger_identity
@@ -18,6 +19,7 @@ from server.transport.arg_check import _note, attach, search_ignored_block, serv
 from server.transport.lean_results import keep_coverage, mcp_op_result, tool_text
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
+from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
 
 if TYPE_CHECKING:
@@ -123,7 +125,12 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     nothing usable ends with the call's request id, as a text line and as a key."""
     from server.transport.mcp_tools import search_answer
 
-    answer = search_answer(result.model_dump(), call.arguments, call.rl_ns, call.mcp_session_id)
+    answer = search_answer(
+        result.model_dump(),
+        call.arguments,
+        call.rl_ns,
+        caller_session(call.auth, call.mcp_session_id),
+    )
     structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
     if notes := structured.get("degraded"):
         # The text summary a client reads first says so too.
@@ -305,7 +312,7 @@ def _handler_failed(
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps(refused)
+                            "text": json_literal(refused)
                             if refused.get("mirrored") is True
                             else refusal_text(refused),
                         }
@@ -375,6 +382,7 @@ def _mentor_hint(
     try:
         from server.insights.app import mentor as _mentor
         from server.observability.ledger import set_hint_context
+        from server.transport import gates
 
         # The tenant the call's ledger row names. The mentor is handed that row's
         # namespace, which the gate checked or a handler's check noted: none for a call
@@ -389,6 +397,7 @@ def _mentor_hint(
             namespace=present(tenant["namespace"]) or "",
             agent=tenant["agent"] or "-",
             user_id=tenant["user_id"] or "-",
+            scope_completes=gates.scope_completes,
         )
         set_hint_context("")
         if hint is None:

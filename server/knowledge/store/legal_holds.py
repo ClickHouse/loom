@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params
+from server.core import ch_params, pg_mirrors
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import (
@@ -392,7 +392,7 @@ async def on_hold_by_source(
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """The namespace's own `retention_days`, 0 with no directory row. Read here: a
     knowledge module may not import the identity store."""
-    with sequential_reads():
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         got = await _ch(ch).query_one(
             "SELECT retention_days FROM loom.namespaces FINAL WHERE org = {org:String} "
             "AND namespace = {ns:String} LIMIT 1",
@@ -567,20 +567,20 @@ async def waiting_erasure_counts(
 
 
 async def waiting_erasure_of(
-    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str, namespaces: Sequence[str], uris: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """The erasure (its reference, else its id) the earliest waiting row of each address
-    of `uris` belongs to."""
-    if not uris:
+    """The erasure (its reference, else its id) the earliest waiting row of each of
+    `uris` belongs to, over its addresses in `namespaces`: one statement for them all."""
+    if not namespaces or not uris:
         return {}
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
             "SELECT source_uri, argMin(if(reference != '', reference, toString(erasure_id)), "
             "created_at) AS erasure FROM loom.erasure_hold_waits FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
-            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
-            {"org": org, "ns": namespace, "uris": list(uris)},
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+            "AND state = 'waiting' AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
+            {"org": org, "nss": sorted(set(namespaces)), "uris": list(uris)},
             "uris",
         )
     return {str(r["source_uri"]): str(r["erasure"]) for r in rows}

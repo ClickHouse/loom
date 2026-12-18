@@ -37,7 +37,7 @@ from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mappi
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
@@ -58,6 +58,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
+from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import (
@@ -638,6 +639,10 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row = await _reviewed_row(input.org, input.memory_id)
+    await gate_row("decision.review")
+    if row.memory_type != "decision":
+        message = ERROR_COPY[NOT_A_DECISION].format(memory_type=row.memory_type)
+        raise ValidationError(message, reason=NOT_A_DECISION)
     actor = trust.fold_principal(deciding_actor())
     if not actor:
         reason = PERSON_REQUIRED
@@ -664,15 +669,13 @@ def _not_found(memory_id: str) -> NotFoundError:
 
 
 async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
-    """The decision `memory_id` names, in the one namespace holding it that the caller
-    reads: a row the caller cannot read answers as a missing one."""
+    """The row `memory_id` names, in the one namespace holding it that the caller
+    reads: a row the caller cannot read answers as a missing one. It answers nothing the
+    row holds: the rules of the row's namespace judge the call before its type is named."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
     if row is None:
         raise _not_found(memory_id)
-    if row.memory_type != "decision":
-        message = ERROR_COPY[NOT_A_DECISION].format(memory_type=row.memory_type)
-        raise ValidationError(message, reason=NOT_A_DECISION)
     return row
 
 
@@ -1321,7 +1324,7 @@ def _usable(state: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _once_a_day(what: str, memory_id: str) -> bool:
-    return _logged.first((what, memory_id, date.today()))
+    return _logged.first((what, memory_id, utc_now().date()))
 
 
 async def review_records_leg(org: str, refused: Collection[str], *, stop_at: float) -> LegCounts:

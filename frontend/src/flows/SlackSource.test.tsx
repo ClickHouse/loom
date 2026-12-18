@@ -375,6 +375,33 @@ describe("editing a slack source's channels", () => {
     });
   });
 
+  // Fails when a switch alone that rewrote the notice closes without the new text, or one
+  // that left it as it was keeps the dialog open.
+  it("shows the notice a mining switch rewrote, with Done, and closes when it did not change", async () => {
+    const plain = NOTICE.replace(/ A language model[^.]*\./, "");
+    vi.mocked(updateKnowledgeSource)
+      .mockResolvedValueOnce({ ...UPDATED, notice: `${plain} Mining is off.` } as never)
+      .mockResolvedValueOnce({ ...UPDATED, notice: NOTICE } as never);
+    const { onClose, onUpdated } = editSlack();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
+    expect(screen.getByText(`${plain} Mining is off.`)).toBeInTheDocument();
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const again = editSlack();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(again.onClose).toHaveBeenCalled());
+    expect(screen.queryByText(/^The notice changed/)).toBeNull();
+  });
+
   it("checks added links with a changed switch, so the notice is the one the save makes true", async () => {
     const mined = `${NOTICE} A language model reads them to find decisions.`;
     vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
@@ -631,7 +658,8 @@ describe("a slack source's stopped channels", () => {
   });
 
   it("says up to when Slack's deletions and edits are reflected", async () => {
-    const walked = "2026-12-15T02:00:00+00:00";
+    // An hour ago: past `SLACK_BEHIND_MS` the line says "Behind" instead.
+    const walked = new Date(Date.now() - 3600 * 1000).toISOString();
     const old = "2026-12-01T00:00:00+00:00";
     vi.mocked(inspectKnowledgeSource).mockResolvedValue({
       ...STOPPED,

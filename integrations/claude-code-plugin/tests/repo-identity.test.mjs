@@ -6,7 +6,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { repoSlug } from "../lib/code-shunt.mjs";
 import { repoHeader, repoIdentity, resolveRelDir, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
+import { checkoutRemotes, remoteAt } from "../lib/repo-scope.mjs";
 import { beginBody } from "../lib/run-hook.mjs";
 import { intentBody } from "../lib/run-intent.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -94,6 +96,67 @@ test("resolveScope carries repo + relDir and the repo tag beside the project tag
   }
 });
 
+test("resolveScope writes where the token's saves_to claim says, and LOOM_NAMESPACE still wins", () => {
+  const dir = tmpRepo(null);
+  const saved = { ...process.env };
+  const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  delete process.env.LOOM_NAMESPACE;
+  delete process.env.LOOM_PROJECT_SCOPE;
+  try {
+    // A personal-first token: the team namespace is listed first, the writes go to u-me.
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    assert.equal(resolveScope(dir).namespace, "u-me");
+    // No claim, or one that is no name: the first namespace other than `*`.
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["*", "team", "u-me"] });
+    assert.equal(resolveScope(dir).namespace, "team");
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: 7 });
+    assert.equal(resolveScope(dir).namespace, "team");
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    process.env.LOOM_NAMESPACE = "scratch";
+    assert.equal(resolveScope(dir).namespace, "scratch");
+    // A blank LOOM_NAMESPACE is unset, as the doctor reads it (intended_namespace).
+    process.env.LOOM_NAMESPACE = "  ";
+    assert.equal(resolveScope(dir).namespace, "u-me");
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("resolveScope: the config file's namespace beats saves_to, and a blank, false or 0 one or blank env value is unset", async () => {
+  const dir = tmpRepo(null);
+  const saved = { ...process.env };
+  const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  const cfgFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "loom-cfg-")), "config.json");
+  // A module of its own: loomConfig reads the file once per module.
+  const scopeWith = async (cfg) => {
+    fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+    const m = await import(`../lib/loom-client.mjs?cfg=${Date.now()}-${Math.random()}`);
+    return m.resolveScope(dir);
+  };
+  for (const k of ["LOOM_NAMESPACE", "LOOM_ORG", "LOOM_AGENT", "LOOM_PROJECT_SCOPE", "LOOM_CLIENT_ID"]) {
+    delete process.env[k];
+  }
+  try {
+    process.env.LOOM_CONFIG_FILE = cfgFile;
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    assert.equal((await scopeWith({ namespace: "ns-cfg" })).namespace, "ns-cfg");
+    assert.equal((await scopeWith({ namespace: "  " })).namespace, "u-me");
+    // false and 0 are no namespace, as the doctor reads them (`or ""`): never "false" or "0".
+    assert.equal((await scopeWith({ namespace: false })).namespace, "u-me");
+    assert.equal((await scopeWith({ namespace: 0 })).namespace, "u-me");
+    // The same for the org and the agent: a blank value falls through to the next source.
+    process.env.LOOM_ORG = " ";
+    process.env.LOOM_AGENT = " ";
+    const blank = await scopeWith({ org: " ", agent: "cfg-agent" });
+    assert.equal(blank.org, "acme");
+    assert.equal(blank.agent, "cfg-agent");
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
 test("observations and runs record the repository by its remote", () => {
   const scope = {
     org: "o",
@@ -154,6 +217,58 @@ test("repoIdentity reads a remote without the user info of its URL", () => {
   }
   // A path of one part names no owner, so no identity.
   assert.equal(repoIdentity("https://ci@corp.example:made-up@git.example/api.git"), null);
+});
+
+// The table that holds the server's rule and the Python SDK's: [typed, read] rows.
+const REFERENCE_ROWS = JSON.parse(
+  fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
+).rows;
+
+test("no reduction of a remote holds a part of the user info the rule cuts", () => {
+  // Every row whose user info holds `made`: the value read holds none of it.
+  const rows = REFERENCE_ROWS.filter(([typed, read]) => typed.includes("made") && !read.includes("made"));
+  assert.ok(rows.length >= 30);
+  let candidates = 0;
+  for (const [typed, read] of rows) {
+    const shown = JSON.stringify(typed);
+    assert.deepEqual(repoIdentity(typed), repoIdentity(read), shown);
+    assert.equal(repoSlug(typed), repoSlug(read), shown);
+    // The same value as the origin of a checkout: git stores and prints it as typed.
+    const remotes = checkoutRemotes(tmpRepo(typed), {});
+    candidates += remotes.length;
+    // A candidate's host and path are those of the value read.
+    for (const candidate of remotes) assert.equal(candidate.at, remoteAt(read), shown);
+    const reduced = JSON.stringify([repoIdentity(typed), repoSlug(typed), remotes]);
+    assert.doesNotMatch(reduced, /made|ci[:@[%]/, shown);
+  }
+  // git prints most of the rows as one word, which is what a candidate is read from.
+  assert.ok(candidates >= 25, String(candidates));
+});
+
+test("a URL the rule reads down to a host alone names no repository: the checkout carries the project tag alone", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    // A port that is no number with an `@` after it, and several user infos in a row.
+    for (const url of [
+      "https://git.example:made-up/acme/api@v2.git",
+      "ssh://git@git.example:acme/api@v2.git",
+      "https://a:b@c:d@e:f/g@h",
+    ]) {
+      assert.equal(repoIdentity(url), null, url);
+      assert.equal(repoSlug(url), "", url);
+      const root = tmpRepo(url);
+      assert.deepEqual(checkoutRemotes(root, {}), [], url);
+      const scope = resolveScope(root);
+      assert.equal(scope.repo, null, url);
+      assert.deepEqual(scope.tags, [`project:${scope.project}`], url);
+    }
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
 });
 
 test("a checkout whose remote holds user info is tagged, sent and shown by the remote without it", () => {

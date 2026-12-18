@@ -256,6 +256,25 @@ def test_a_refusal_prints_the_servers_sentence(
     )
 
 
+def test_a_typed_repository_url_is_sent_and_printed_without_its_user_info(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--repo` sends the user info of a URL as `repo` of `code.draft_doc`, or
+    when the command printed to continue a tree holds a part of it."""
+    typed = "https://ci:made-up@git.example/acme/api.git"
+    answer = _answer([_row("code-doc:services/auth", "unchanged")], next_cursor=RESUME, remaining=3)
+    server = wired(ScriptedServer(code_draft_doc=[answer]))
+    code, out, err = docs(capsys, "from-code", "services", "--tree", "--repo", typed)
+    assert (code, err) == (0, "")
+    (sent,) = server.sent("code.draft_doc")
+    assert sent["repo"] == "https://git.example/acme/api.git"
+    assert out.endswith(
+        "3 modules left: loom docs from-code services --tree --repo "
+        "https://git.example/acme/api.git --resume c-91e2\n"
+    )
+    assert "ci:" not in out and "made-up" not in out
+
+
 def test_no_repository_outside_a_checkout(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     server = wired(ScriptedServer())
     code, out, err = docs(capsys, "from-code", "src")

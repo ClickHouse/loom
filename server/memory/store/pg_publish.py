@@ -18,7 +18,7 @@ import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -134,7 +134,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 368 says loses the times.
+# afterwards is a rollback, which rule 451 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -152,7 +152,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment sharing this ClickHouse
     runs such a build, a commit of a row with a recheck time is refused (503, retry in
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
-    worker's version (docs/architecture/rolling-upgrades.md, rule 368). The live processes
+    worker's version (docs/architecture/rolling-upgrades.md, rule 451). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
     `.env` has none); a read that fails, or finds no live process because none runs,
     refuses too. A process of such a build that beat within `older_build_margin_s` may
@@ -310,9 +310,11 @@ async def publish(committed: Committed, *, wait: bool = True) -> None:
     if not wait:
         _own_write.set((list(committed.seqs), committed.deadline))
         return
-    # No lane claims a delivery before it is due: the first read waits until then.
-    due_s = pg_memory.DUE_AFTER_S
-    if not await _published(list(committed.seqs), committed.deadline, after_s=due_s):
+    # A lane claims a delivery once it is due, DUE_AFTER_S after its transaction began,
+    # and only then sends it, so a read at the due time finds it still owed: the first
+    # read comes one POLL_S after the due time, or after the return of a slower commit.
+    after_s = max(committed.due - time.monotonic(), 0.0) + POLL_S
+    if not await _published(list(committed.seqs), committed.deadline, after_s=after_s):
         raise pg_lease.PublicationPending()
 
 
@@ -519,7 +521,7 @@ async def insert_audit_rows(
         return
     if start_by is not None and time.monotonic() > start_by:
         raise ClaimExpired
-    await _queue_late_windows(rows, ch)
+    await queue_late_windows([r["ts"] for r in rows], ch)
     if start_by is not None and time.monotonic() > start_by:
         raise ClaimExpired
     # Durable in Postgres already: ClickHouse's copy shares a flush with other writes,
@@ -530,18 +532,18 @@ async def insert_audit_rows(
         pg_pipeline.record_insert("audit_log", len(rows))
 
 
-async def _queue_late_windows(rows: Sequence[Mapping[str, Any]], ch: _CHClient) -> None:
-    """Queue the windows of rows that land after the audit verifier may have verified
-    them (a parked row retried by hand, a restore's row published again with the ts of
-    its first commit) for it to verify again. Written before the rows: until they land,
-    Postgres owes them, which keeps the verifier off their windows."""
+async def queue_late_windows(times: Iterable[datetime], ch: _CHClient) -> None:
+    """Queue the windows of audit rows of these `ts` that land after the audit verifier
+    may have verified them (a parked row retried by hand, a restore's row published again
+    with the ts of its first commit) for it to verify again. Written before the rows:
+    until they land, Postgres owes them, which keeps the verifier off their windows."""
     from server.observability.audit import emit_strict
 
     window = int(settings.audit_checkpoint_window_seconds)
     closed_by = time.time() - settings.audit_checkpoint_grace_seconds
     starts = set()
-    for r in rows:
-        ts = r["ts"] if r["ts"].tzinfo else r["ts"].replace(tzinfo=UTC)
+    for at in times:
+        ts = at if at.tzinfo else at.replace(tzinfo=UTC)
         start = int(ts.timestamp()) // window * window
         if start + window <= closed_by:
             starts.add(start)

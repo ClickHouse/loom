@@ -1,5 +1,5 @@
-"""Decisions as first-class records: key derivation, field shaping, the causal walk and
-the four handlers over stubbed planes. The clickhouse-local tests of the record's
+"""Decisions as first-class records: key derivation, field shaping and the four handlers
+over stubbed planes (the chain's walk is tested in test_memory_chain_walk.py). The clickhouse-local tests of the record's
 retirement and the outcome's write are in test_decision_retirement.py."""
 
 from __future__ import annotations
@@ -106,35 +106,6 @@ def test_influenced_is_a_canonical_verb_and_influenced_by_flips() -> None:
     assert canonical_link_relation("influenced_by") == ("influenced", True)
 
 
-@pytest.mark.asyncio
-async def test_walk_chain_follows_direction_and_dedupes() -> None:
-    # a -caused-> d ; b -influenced-> d ; d -caused-> e ; e -caused-> f ; a -caused-> e
-    edges = [
-        ("a", "d", "caused"),
-        ("b", "d", "influenced"),
-        ("d", "e", "caused"),
-        ("e", "f", "caused"),
-        ("a", "e", "caused"),
-    ]
-
-    async def fetch(frontier, direction):
-        if direction == "upstream":
-            return [e for e in edges if e[1] in frontier]
-        return [e for e in edges if e[0] in frontier]
-
-    up = await svc.walk_chain("d", fetch=fetch, direction="upstream", max_hops=3)
-    assert [(n.memory_key, n.hop, n.relation) for n in up] == [
-        ("a", 1, "caused"),
-        ("b", 1, "influenced"),
-    ]
-    down = await svc.walk_chain("d", fetch=fetch, direction="downstream", max_hops=3)
-    assert [(n.memory_key, n.hop) for n in down] == [("e", 1), ("f", 2)]
-    both = await svc.walk_chain("d", fetch=fetch, direction="both", max_hops=1)
-    assert {n.memory_key for n in both} == {"a", "b", "e"}
-    capped = await svc.walk_chain("d", fetch=fetch, direction="downstream", max_hops=3, max_nodes=1)
-    assert len(capped) == 1
-
-
 class _CH:
     def __init__(self) -> None:
         self.records: dict[str, dict[str, Any]] = {}
@@ -151,6 +122,10 @@ class _CH:
         self.deleted: set[str] = set()
         # when each key's decision took effect, as its record's valid_at; absent = unset
         self.valid_at: dict[str, datetime] = {}
+        # what resting_documents answers for any keys
+        from server.knowledge.app.resting_documents import NONE_RESTING
+
+        self.resting = NONE_RESTING
 
     async def query_all(self, sql, params=None):
         self.queries.append(sql)
@@ -170,17 +145,24 @@ class _CH:
                 for k, v in self.records.items()
                 if k in (params or {}).get("keys", [])
             ]
-        if "FROM loom.operator_edges" in sql and "keys" in (params or {}):
-            # The chain fetch: walking upstream, a causal edge is matched on its to_key and
-            # a dependency edge on its from_key; downstream the other way round. The causal
-            # side's SELECT comes first.
+        if "FROM loom.operator_edges" in sql and "from_skip" in (params or {}):
+            # The chain fetch: the edges out of the frontier but its from_skip relations,
+            # then those into it but its to_skip ones, each of `only` when it is given.
             p = params or {}
-            upward = sql.index("to_key IN") < sql.index("from_key IN")
-            keys, rests = set(p["keys"]), set(p["rests"])
+            keys, only = set(p["keys"]), p.get("only")
+
+            def row(leg: str, a: str, b: str, r: str) -> dict[str, Any]:
+                edge = {"leg": leg, "from_key": a, "to_key": b, "relation": r, "author": ""}
+                return edge | {"created_at": datetime(2026, 1, 1), "declared_at": None}
+
+            kept = [(a, b, r) for a, b, r in self.edges if only is None or r in only]
             return [
-                {"from_key": a, "to_key": b, "relation": r}
-                for a, b, r in self.edges
-                if (a if (r in rests) == upward else b) in keys and r in {*p["causal"], *rests}
+                *(
+                    row("from", a, b, r)
+                    for a, b, r in kept
+                    if a in keys and r not in p["from_skip"]
+                ),
+                *(row("to", a, b, r) for a, b, r in kept if b in keys and r not in p["to_skip"]),
             ]
         return []
 
@@ -192,7 +174,12 @@ class _CH:
             key = (params or {}).get("key")
             if key not in self.records:
                 return None
-            return {"rid": "rec-1", "mid": None, "record_json": json.dumps(self.records[key])}
+            return {
+                "rid": "rec-1",
+                "mid": None,
+                "record_json": json.dumps(self.records[key]),
+                "created_at": datetime(2026, 1, 1),
+            }
         live_rows = "FROM loom.memory FINAL" in sql and "memory_type = {schema:String}" in sql
         if live_rows and (params or {}).get("schema") == "decision":
             (key,) = (params or {})["keys"]
@@ -222,6 +209,7 @@ def env(monkeypatch):
         "search": [],
         "outcome_run": [],
         "schema": [],
+        "resting": [],
     }
 
     async def fake_schema_by_name(org, ns, name):
@@ -252,7 +240,9 @@ def env(monkeypatch):
             ch.proposed.add(inp.memory_key)
         else:
             ch.proposed.discard(inp.memory_key)
-        return SimpleNamespace(version=1)
+        mid = f"mem-{inp.memory_key}"
+        row = {"memory_id": mid, "source_class": inp.source_class or "asserted"}
+        return SimpleNamespace(version=1, memory_id=mid, _row=row)
 
     async def fake_link(inp):
         calls["link"].append(inp)
@@ -351,7 +341,14 @@ def env(monkeypatch):
 
     monkeypatch.setattr(blacklist, "find_match", fake_find_match)
     monkeypatch.setattr(blacklist, "note_hit", fake_note_hit)
+
+    async def fake_resting(org, ns, keys, *, cap=20):
+        # The documents resting on the keys a call changed: none unless a test sets them.
+        calls["resting"].append(list(keys))
+        return ch.resting
+
     monkeypatch.setattr(h, "tombstone_kind_records", fake_tombstone)
+    monkeypatch.setattr(h, "resting_documents", fake_resting)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
     monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", fake_rows_by_identity)
     from server.memory.store import operator_edges
@@ -513,6 +510,70 @@ def test_chain_walks_a_dependency_from_the_key_that_rests_on_it(env) -> None:
     assert walk("downstream") == {("plan", "derived_from"), ("incident", "caused")}
 
 
+def test_decision_chain_walks_only_its_four_relations(env) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _, h = env
+    # The fake keeps an edge only when the fetch names its relation in `only`; without it,
+    # `supersedes` and `contradicts` would reach both answers.
+    ch.edges += [
+        ("seed", "older", "supersedes"),
+        ("seed", "rival", "contradicts"),
+        ("newer", "seed", "supersedes"),
+        ("seed", "base", "depends_on"),
+    ]
+    seen: list[Any] = []
+    real = ch.query_all
+
+    async def recording(sql, params=None):
+        if "from_skip" in (params or {}):
+            seen.append(params["only"])
+        return await real(sql, params)
+
+    ch.query_all = recording
+    out = asyncio.run(
+        h.handle_decision_chain(
+            DecisionChainInput(org="o", namespace="n", memory_key="seed", direction="both")
+        )
+    )
+    assert {(n.memory_key, n.direction, n.relation) for n in out.nodes} == {
+        ("base", "upstream", "depends_on")
+    }
+    assert seen and all(only == sorted(svc.CHAIN_RELATIONS) for only in seen)
+
+
+def test_decision_chain_shares_one_node_cap_and_reads_past_a_full_leg(env, monkeypatch) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+    from server.memory.app import chain
+    from server.memory.store import operator_edges
+
+    ch, _, h = env
+    # seed rests on base, which rests on root; seed caused two incidents.
+    ch.edges += [
+        ("seed", "base", "depends_on"),
+        ("base", "root", "depends_on"),
+        ("seed", "inc:1", "caused"),
+        ("seed", "inc:2", "caused"),
+    ]
+
+    def walked(max_nodes: int) -> list[tuple[str, str]]:
+        monkeypatch.setattr(chain, "MAX_CHAIN_NODES", max_nodes)
+        out = asyncio.run(
+            h.handle_decision_chain(
+                DecisionChainInput(org="o", namespace="n", memory_key="seed", direction="both")
+            )
+        )
+        return [(n.memory_key, n.direction) for n in out.nodes]
+
+    # A leg of one row reads full: the walk reads on past it to root all the same.
+    monkeypatch.setattr(operator_edges, "CHAIN_LEG_ROWS", 1)
+    up = [("base", "upstream"), ("root", "upstream")]
+    assert walked(200) == [*up, ("inc:1", "downstream"), ("inc:2", "downstream")]
+    # The downstream walk gets what the upstream walk left of the cap, none once it is spent.
+    assert walked(3) == [*up, ("inc:1", "downstream")]
+    assert walked(2) == up
+
+
 def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
     from server.memory.api.models_decision import DecisionOutcomeInput
 
@@ -544,6 +605,173 @@ def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
         "runbook:rollback",
     ]
     assert run_call.run_id == "r1"
+
+
+def _resting_one() -> Any:
+    from server.knowledge.app.resting_documents import RestingDocuments
+    from server.memory.api.models_decision import RestingDocumentOut
+
+    doc = RestingDocumentOut(namespace="docs", source_uri="runbook.md", title="Rollback runbook")
+    return RestingDocuments([doc], 1)
+
+
+def test_record_answers_resting_documents_for_superseded_and_revised_keys(env, monkeypatch) -> None:
+    from server.memory.app.decision_supersede import SupersedeResult
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    named: list[list[str]] = []
+
+    async def supersede(input, *, new_key, new_row, follows):
+        named.append(list(input.supersedes))
+        assert new_row == {"memory_id": f"mem-{new_key}", "source_class": "asserted"}
+        return SupersedeResult([old], [])
+
+    monkeypatch.setattr(h, "supersede_keys", supersede)
+    first = asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["resting"] == [] and first.resting_documents == []
+    ch.resting = _resting_one()
+    out = asyncio.run(
+        h.handle_decision_record(record_input(reasoning="The fix failed review.", supersedes=[old]))
+    )
+    # The key it superseded, then its own key, whose claims the second call revised.
+    assert named == [[old]] and calls["resting"] == [[old, first.memory_key]]
+    assert out.superseded_keys == [old] and out.resting_documents_total == 1
+    assert [d.title for d in out.resting_documents] == ["Rollback runbook"]
+    assert out.next.endswith(
+        f"1 document rests on {old} and {first.memory_key}, which this call changed: "
+        "Rollback runbook. Tell the user; update the ones you wrote with knowledge.upsert."
+    )
+    # The same text again, superseding nothing: no key changed, so no document is named.
+    again = asyncio.run(h.handle_decision_record(record_input(reasoning="The fix failed review.")))
+    assert calls["resting"] == [[old, first.memory_key]]
+    assert again.resting_documents == [] and "rests on" not in again.next
+
+
+@pytest.mark.parametrize("step", ["depends_on", "supersedes"])
+def test_a_failure_after_a_revision_names_the_documents_resting_on_it(
+    env, monkeypatch, step: str
+) -> None:
+    # The same call sent again finds the revised claims stored and names no document
+    # resting on them, so the failure names them.
+    from server.core.errors import LoomServerError
+    from server.memory.app.decision_supersede import SupersedeResult
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    first = asyncio.run(h.handle_decision_record(record_input()))
+    ch.resting = _resting_one()
+    linked = h.link_structural
+
+    async def unlinked(*_a: Any, **_k: Any) -> dict[str, BaseException]:
+        return {"assumption/ledger": TimeoutError("ClickHouse did not answer")}
+
+    async def unsuperseded(input, *, new_key, new_row, follows):
+        raise TimeoutError("ClickHouse did not answer")
+
+    if step == "depends_on":
+        monkeypatch.setattr(h, "link_structural", unlinked)
+    else:
+        monkeypatch.setattr(h, "supersede_keys", unsuperseded)
+
+    def failure(inp: Any) -> LoomServerError:
+        with pytest.raises(LoomServerError) as failed:
+            asyncio.run(h.handle_decision_record(inp))
+        assert failed.value.status_code == 503
+        return failed.value
+
+    # The same claims: nothing is revised, so nothing is read or named.
+    same = failure(record_input(supersedes=[old]))
+    assert calls["resting"] == [] and "rests on" not in same.message
+    assert same.extra.items() >= {"resting_documents": [], "resting_documents_total": 0}.items()
+    revised = record_input(reasoning="The fix failed review.", supersedes=[old])
+    failed = failure(revised)
+    assert calls["resting"] == [[first.memory_key]]
+    assert failed.extra["resting_documents"] == [
+        {"namespace": "docs", "source_uri": "runbook.md", "title": "Rollback runbook"}
+    ]
+    assert failed.extra["resting_documents_total"] == 1
+    assert failed.message.endswith(
+        f". 1 document rests on {first.memory_key}, which this call changed: Rollback "
+        "runbook. Tell the user; update the ones you wrote with knowledge.upsert."
+    )
+
+    # Sent again, the call names only what it changes now: the key it supersedes.
+    async def superseded(input, *, new_key, new_row, follows):
+        return SupersedeResult([old], [])
+
+    monkeypatch.setattr(h, "link_structural", linked)
+    monkeypatch.setattr(h, "supersede_keys", superseded)
+    again = asyncio.run(h.handle_decision_record(revised))
+    assert again.superseded_keys == [old] and calls["resting"][-1] == [old]
+
+
+def test_outcome_answers_resting_documents_when_the_outcome_digest_moves(env) -> None:
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    ch.resting = _resting_one()
+
+    def outcome() -> Any:
+        return asyncio.run(
+            h.handle_decision_outcome(
+                DecisionOutcomeInput(
+                    org="o",
+                    namespace="n",
+                    memory_key=d.memory_key,
+                    realized_outcome="rollback took 90s",
+                    success=True,
+                )
+            )
+        )
+
+    out = outcome()
+    assert calls["resting"] == [[d.memory_key]]
+    assert out.resting_documents_total == 1 and out.next.startswith(
+        f"1 document rests on {d.memory_key}"
+    )
+    # The same outcome sent again changes nothing a document rests on.
+    again = outcome()
+    assert calls["resting"] == [[d.memory_key]]
+    assert again.resting_documents == [] and again.next == ""
+
+
+def test_a_failed_resting_read_lists_none_and_the_decision_stands(env, monkeypatch) -> None:
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app.decision_supersede import SupersedeResult
+    from server.observability import degradations
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+
+    async def supersede(input, *, new_key, new_row, follows):
+        return SupersedeResult([old], [])
+
+    async def unread(org, ns, keys, *, cap=20):
+        raise TimeoutError("the link table did not answer")
+
+    monkeypatch.setattr(h, "supersede_keys", supersede)
+    monkeypatch.setattr(h, "resting_documents", unread)
+    degradations.begin()
+    out = asyncio.run(h.handle_decision_record(record_input(supersedes=[old])))
+    assert out.superseded_keys == [old] and out.record_id
+    assert out.resting_documents == [] and out.resting_documents_total == 0
+    assert "rests on" not in out.next
+    outcome = asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o",
+                namespace="n",
+                memory_key=out.memory_key,
+                realized_outcome="rollback took 90s",
+                success=True,
+            )
+        )
+    )
+    assert outcome.updated and outcome.resting_documents == []
+    assert outcome.resting_documents_total == 0 and outcome.next == ""
+    assert degradations.current() == ["decision: resting_documents_unread (TimeoutError)"]
 
 
 def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
@@ -728,6 +956,50 @@ def test_ops_registered_and_search_accepts_decision_type() -> None:
         MemorySearchInput(org="o", namespace="n", query="q", memory_type="decision").memory_type
         == "decision"
     )
+
+
+def test_record_checks_its_depends_on_edges_as_relation_pairs(env, monkeypatch) -> None:
+    import server.memory.app.ops as mops
+    from server.memory.app import upstream_settle
+
+    _, _, h = env
+    seen: list[tuple[list[tuple[str, str]], str]] = []
+
+    async def check_edges(org, writer, wanted, statement, *, op):
+        seen.append((list(wanted), op))
+        return upstream_settle.DependsOnCheck()
+
+    async def linked(*rows):
+        return None
+
+    monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
+    monkeypatch.setattr(mops, "link_edge", linked)
+    asyncio.run(h.handle_decision_record(record_input(depends_on=["fact:a", "fact:b"])))
+    assert seen == [([("fact:a", "depends_on"), ("fact:b", "depends_on")], "decision.record")]
+
+
+def test_a_failed_depends_on_edge_answers_the_decisions_refusal(env, monkeypatch) -> None:
+    import server.memory.app.ops as mops
+    from server.core.errors import DependsOnNotLinkedError
+    from server.memory.app import upstream_settle
+
+    _, _, h = env
+
+    async def check_edges(*_a, **_k):
+        return upstream_settle.DependsOnCheck()
+
+    async def refused(*rows):
+        raise TimeoutError("ClickHouse did not answer")
+
+    monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
+    monkeypatch.setattr(mops, "link_edge", refused)
+    with pytest.raises(DependsOnNotLinkedError) as e:
+        asyncio.run(h.handle_decision_record(record_input(depends_on=["fact:a"])))
+    assert e.value.status_code == 503
+    assert (
+        e.value.message.startswith("decision ") and "call decision.record again" in e.value.message
+    )
+    assert e.value.extra["depends_on_failed"] == ["fact:a"]
 
 
 def test_a_failing_closing_check_still_records_the_decision(env, monkeypatch) -> None:
@@ -1235,7 +1507,7 @@ def test_a_refused_decision_is_counted_as_blacklisted(monkeypatch, env) -> None:
 
     ch, _, h = env
     counted: list[str] = []
-    monkeypatch.setattr(h, "count_write", counted.append)
+    monkeypatch.setattr(kind_records, "count_write", counted.append)
     ch.blocked = ["do-not-store-this-phrase"]
     with pytest.raises(HTTPException):
         asyncio.run(h.handle_decision_record(record_input(reasoning="do-not-store-this-phrase")))
@@ -1277,7 +1549,7 @@ def test_a_failed_blacklist_read_is_counted_as_an_error(monkeypatch, env) -> Non
 
     _, calls, h = env
     counted: list[str] = []
-    monkeypatch.setattr(h, "count_write", counted.append)
+    monkeypatch.setattr(kind_records, "count_write", counted.append)
 
     async def unreadable(*, org, namespace, value, policy=None):
         raise RuntimeError("ClickHouse is down")

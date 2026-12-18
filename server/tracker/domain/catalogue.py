@@ -320,6 +320,14 @@ class Template:
     reader: str  # TrackerSource method
     title: str  # section heading
     cites: str  # what a row cites: source_id/url
+    # The tables and deciding columns (`table.column`) without which the read
+    # answers nothing true: absent, or a default, the section is `not_provided`
+    needs: tuple[str, ...] = ()
+
+
+# A snapshot row without its counts reads as zero bugs and no gap: the
+# columns both snapshot templates, and the risk reader itself, need
+RISK_SNAPSHOT = ("component_risk_snapshot.total_bugs", "component_risk_snapshot.gap_ratio")
 
 
 TEMPLATES: dict[str, Template] = {
@@ -382,7 +390,12 @@ TEMPLATES: dict[str, Template] = {
             "issues",
         ),
         Template(
-            "component_risk", PUBLIC, "component_risk_latest", "Component risk snapshot", "snapshot"
+            "component_risk",
+            PUBLIC,
+            "component_risk_latest",
+            "Component risk snapshot",
+            "snapshot",
+            needs=RISK_SNAPSHOT,
         ),
         Template(
             "release_blockers",
@@ -393,7 +406,12 @@ TEMPLATES: dict[str, Template] = {
         ),
         Template("changelog", PUBLIC, "changelog_entries", "Changelog entries", "PRs"),
         Template(
-            "prs_touching", PUBLIC, "prs_touching_prefix", "Merged PRs touching this path", "PRs"
+            "prs_touching",
+            PUBLIC,
+            "prs_touching_prefix",
+            "Merged PRs touching this path",
+            "PRs",
+            needs=("github_prs.affected_file_paths",),
         ),
         Template(
             "person_activity",
@@ -408,6 +426,7 @@ TEMPLATES: dict[str, Template] = {
             "test_gap_components",
             "Components by untested-bug ratio",
             "snapshot",
+            needs=RISK_SNAPSHOT,
         ),
         Template(
             "flaky", PUBLIC, "flaky_issues_matching", "Flaky-test issues naming this test", "issues"

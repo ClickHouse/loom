@@ -54,7 +54,12 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/app/projections.py", "entity_triples", "UPDATE"): 3,
         # In-place retries and refusal termination never copy an erased transcript.
         ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "UPDATE"): 2,
+        # The first boot under the Postgres authority empties the queue once its open
+        # requests are jobs, not waited for: no path of that authority reads it.
+        ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "DELETE"): 1,
         ("server/memory/store/blacklist.py", "blacklist", "UPDATE"): 1,
+        # conflicts.allowlist_remove's tombstone, under the ClickHouse authority alone: under
+        # the Postgres authority the remove deletes the Postgres row and sends no mutation.
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
         # conversation.compact's tombstone_messages.
         ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
@@ -88,11 +93,11 @@ _EXPECTED_MUTATIONS = Counter(
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
-        # Sign-in state, a KeeperMap key per pending login: a compare-and-swap
-        # on the key's value under strict mode, its drop when the login ends,
-        # and the sweep of expired keys.
+        # Sign-in state, a KeeperMap key per pending login: a compare-and-swap on the key's
+        # value under strict mode, its drop when the login ends, the sweep of expired keys,
+        # and the drop of the keys the copy into Postgres moved.
         ("server/auth/claims.py", "oauth_signin_state", "UPDATE"): 1,
-        ("server/auth/claims.py", "oauth_signin_state", "DELETE"): 2,
+        ("server/auth/claims.py", "oauth_signin_state", "DELETE"): 3,
         # Conditional Keeper key recovery, only after a kernel death proof and
         # a server-side quiescence check; not a MergeTree data mutation.
         # memory.redact scrubs the named historical version and the profile
@@ -120,6 +125,19 @@ _EXPECTED_MUTATIONS = Counter(
         # The repair's operator queue, narrow by failure id: one UPDATE resolves, one
         # abandons a failure no retry can repair, one carries a failed replay's closes.
         ("server/memory/app/projection_failures.py", "memory_projection_failures", "UPDATE"): 3,
+        # The first boot under the Postgres authority deletes the table's rows once its
+        # active and abandoned failures are jobs, but for those of an unfinished erasure,
+        # which its step deletes; not waited for: no path of that authority reads them.
+        ("server/memory/app/projection_failures.py", "memory_projection_failures", "DELETE"): 1,
+        # The first boot under the Postgres authority empties the outbox and its attempts
+        # once the events not delivered are jobs, not waited for: no path of that
+        # authority reads either.
+        ("server/memory/store/webhooks.py", "memory_webhook_outbox", "DELETE"): 1,
+        ("server/memory/store/webhooks.py", "memory_webhook_attempts", "DELETE"): 1,
+        # The first boot under the Postgres authority empties the watch table once its
+        # undelivered watches are in Postgres, not waited for: no path of that authority
+        # reads it.
+        ("server/code/store/coverage_watches.py", "code_coverage_watches", "DELETE"): 1,
         # A row's edge links, by link and by the values of rows with the entities each
         # keeps: after the write's response, in the sensitivity sweep and in the replay
         # of an owed drop, where `ops.projection_failures.retry` waits for it in its

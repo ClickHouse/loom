@@ -5,7 +5,9 @@ require "uri"
 module ClickHouse
   module Loom
     # Logging with one redaction point, the same lines and rules as the TypeScript
-    # (logging.ts) and Python (_logging.py) SDKs.
+    # (logging.ts) and Python (_logging.py) SDKs. Two rows differ by design: a binary
+    # String is text here, where those two show a value of bytes as "…" alone, and the
+    # last four characters of a secret are shown only when they are ASCII.
     #
     # Logging is opt-in: a client logs only when it is given a logger (Client.new(logger:)
     # or ClickHouse::Loom.configure), any object with debug, info, warn and error, such as
@@ -15,11 +17,13 @@ module ClickHouse
     # level (log_level:, else LOOM_LOG_LEVEL, else warn) are dropped before they reach the
     # logger.
     #
-    # Credentials never reach the logger: header values go through redact_headers, and
-    # every line goes through redact_text, so a bearer token that ends up in a message by
-    # mistake still shows only its last four characters, and a URL loses its user
-    # information (user:password@). A text that names the server names it through
-    # server_shown: without user information, query or fragment.
+    # Credentials never reach the logger: header values go through redact_headers, where a
+    # header is a credential by the end of its name (CREDENTIAL_SUFFIXES) or when its name
+    # is not an HTTP token (HEADER_NAME), and every line goes through redact_text, so a
+    # bearer token that ends up in a message by mistake still shows only its last four
+    # characters, and a URL loses its user information (user:password@). A text that
+    # names the server names it through server_shown: without user information, query or
+    # fragment.
     module Logging
       LEVELS = %i[debug info warn error off].freeze
       DEFAULT_LEVEL = :warn
@@ -30,12 +34,21 @@ module ClickHouse
       # level names.
       STDLIB_ALIASES = { "warning" => :warn, "critical" => :error, "fatal" => :error, "notset" => :debug }.freeze
 
-      # Credential headers: at most the last four characters of the last word of the
-      # value survive, and for the authorization headers a scheme word of SCHEMES
-      # ("Bearer"). A cookie or an API key has no scheme, so its first word is part of
-      # the secret.
-      CREDENTIAL_HEADERS = %w[authorization proxy-authorization x-api-key cookie set-cookie].freeze
-      SCHEME_HEADERS = %w[authorization proxy-authorization].freeze
+      # A credential header is one whose name, in lower case, ends in one of these words
+      # ("X-Api-Key", "Proxy-Authorization", "X-Auth-Token", "apikey"), or whose name is
+      # not an HTTP token (HEADER_NAME): at most the last four characters of the last word
+      # of its value survive, and for a name that ends in "authorization" a scheme word of
+      # SCHEMES ("Bearer"). A cookie or an API key has no scheme, so its first word is part
+      # of the secret. A name is read as given: its ends are not stripped, so a name with a
+      # space at an end is not a token.
+      CREDENTIAL_SUFFIXES = %w[authorization cookie key secret token].freeze
+
+      # A header name: one or more HTTP token characters.
+      HEADER_NAME = /\A[!\#\$%&'*+\-.^_`|~0-9A-Za-z]+\z/
+
+      # The one name that ends in such a word and is shown: a replay label, read to tell
+      # which send a retry repeats.
+      NOT_A_CREDENTIAL = "idempotency-key"
 
       # The scheme words a line keeps, in lower case, in a header and in free text. Any
       # other first word of a header is part of the secret.
@@ -62,10 +75,12 @@ module ClickHouse
         raise ArgumentError, "#{source}: invalid log level; expected one of #{LEVELS.join(", ")}"
       end
 
-      # A secret as a log line may show it: "…" and, past 8 characters, its last four.
+      # A secret as a log line may show it: "…" and, past 8 characters, its last four
+      # when they are ASCII: a binary string joins the line's text only where it is.
       def redact_secret(secret)
         secret = secret.to_s.strip
-        secret.length > 8 ? "…#{secret[-4..]}" : "…"
+        tail = secret[-4..] if secret.length > 8
+        tail&.ascii_only? ? "…#{tail}" : "…"
       end
 
       # +secret+ behind its scheme word. A Basic credential decodes to a user name and a
@@ -75,14 +90,25 @@ module ClickHouse
       end
       private_class_method :after_scheme
 
-      # The value of header +name+ as it may appear in a log line.
+      # The value of header +name+ as it may appear in a log line. A name that is neither
+      # a String nor a Symbol is a credential header, as is one that is not an HTTP token:
+      # what cannot be read as a header name is not shown. A credential that is not a
+      # String is never converted: no character of it is shown.
       def redact_header_value(name, value)
-        name = name.to_s.strip.downcase
-        return value unless CREDENTIAL_HEADERS.include?(name)
+        return "…" unless name.is_a?(String) || name.is_a?(Symbol)
+
+        name = name.to_s
+        lower = name.downcase
+        shown = lower == NOT_A_CREDENTIAL || !lower.end_with?(*CREDENTIAL_SUFFIXES)
+        return value if shown && name.match?(HEADER_NAME)
+        return "…" unless value.is_a?(String)
 
         # The eight characters are counted on the last word, so a short one shows no character.
-        words = value.to_s.split
-        scheme = words.first if words.size > 1 && SCHEME_HEADERS.include?(name)
+        words = value.split
+        scheme = words.first if words.size > 1 && lower.end_with?("authorization")
+        # A Basic credential decodes to a user name and a password: it shows no character
+        # under any credential header, and its scheme word only where a name keeps one.
+        return "…" if words.size > 1 && words.first.downcase == "basic" && !scheme
         return redact_secret(words.last) unless scheme && SCHEMES.include?(scheme.downcase)
 
         after_scheme(scheme, words.last)
@@ -151,6 +177,10 @@ module ClickHouse
           @level = level
         end
 
+        # Whether a debug line is written: a client builds one, with its copy of the
+        # headers, only then.
+        def debug? = RANK[:debug] >= RANK[@level]
+
         %i[debug info warn error].each do |at|
           define_method(at) do |message|
             @sink.public_send(at, Logging.redact_text(message)) if RANK[at] >= RANK[@level]
@@ -161,6 +191,7 @@ module ClickHouse
 
       # Logs nothing.
       class Null
+        def debug? = false
         def debug(_message) = nil
         def info(_message) = nil
         def warn(_message) = nil

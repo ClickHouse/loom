@@ -247,7 +247,13 @@ once (state that moves between builds), add `--set strategy.rollingUpdate.maxSur
 and set it back on the next upgrade: `--reuse-values` keeps it.
 
 The upgrade to the first release after 1.4 does not roll: every pod stops before the new
-ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)).
+ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). It publishes
+nothing: leave `mustMatchChange.publish` and `LOOM_JWT_SECRET` as they are. Under the
+Postgres authority a pre-upgrade publish Job ([changing what cannot
+roll](#changing-what-cannot-roll)) that runs before the new build's `loom migrate` or first
+boot has copied the signing keys into Postgres fails: its `loom secrets reseal --dry-run`
+and `loom signing-key record-root` refuse until then. Publish a root change with a later
+upgrade, once the new build serves.
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to
@@ -330,6 +336,10 @@ the publish revision brings that strategy back too: follow it the same way. Then
   opens: they are not rewritten, and expire within minutes; the check names when the last
   one does. A value it lists as opening with neither root was lost before this rotation:
   enter it again. Without it, the stored credentials stop opening: enter them again.
+  Neither the reseal nor its check reaches a tracker feed's token or API key, which is
+  kept in the team's own record database: a successful `loom tracker-feed sync` turn
+  seals it again, so let one finish for every feed repository with a sealed credential
+  before removing the previous root.
   If the old root leaked, also rotate the signing keys and retire the old kids
   ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
 - **New embedding model:** run `loom reembed` in a pod
@@ -799,11 +809,12 @@ apart. Spans, logs and metric rows carry the same `ServiceName`.
 The thresholds are starting values. The ones taken from `alerts.prometheusRule` state their
 formula beside them in `values.yaml`: `deliveryOldestPendingSeconds` (2 s, held for a
 minute: a write's flush lands within `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert),
-`backlogNotReadSeconds` (three `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods),
-`sweepRescanAlertSeconds` (twice `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`;
-change them with those settings. The code-index rules' ratios and floors are the
-`codeTier*` and `codeLinksBehindRiseRatio` values; when an entry counts as failing is the
-`LOOM_CODE_TIER_FAILING_*` settings
+`taskEventsOldestPendingSeconds` (twice the sum of `LOOM_TASK_EVENT_SEND_LEASE_SECONDS` and
+the insert bound, 15 + `LOOM_CH_TIMEOUT_WRITE_S` + 5), `backlogNotReadSeconds` (three
+`LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods), `sweepRescanAlertSeconds` (twice
+`LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`; change them with those settings.
+The code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
+values; when an entry counts as failing is the `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
 `documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document
 searches may average, one for each part whose graph a search loads, `signupOrgsPerHour`

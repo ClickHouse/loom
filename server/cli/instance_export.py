@@ -13,15 +13,17 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from server.auth import pg_machines, pg_service_accounts
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
+from server.core import pg, pg_code_repos, pg_registry
 from server.core.ch import sequential_reads
+from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
@@ -64,35 +66,6 @@ _RESYNCED = (
     "FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} "
     "AND (active OR pending_delete)))"
 )
-_STREAM_SETTINGS = {
-    "max_execution_time": 0,
-    # UTC with its zone: a plain DateTime would read in the source server's time zone.
-    "date_time_output_format": "iso",
-    "output_format_json_quote_64bit_integers": 0,
-    "output_format_json_named_tuples_as_objects": 0,
-}
-
-
-async def stream_rows(
-    ch: Any, sql: str, params: dict[str, Any], *, settings: dict[str, Any] | None = None
-) -> AsyncIterator[dict[str, Any]]:
-    """A SELECT's rows one at a time off one streamed JSONEachRow response: a table of
-    millions of rows is read once, never paged and never held, with no time limit. A
-    short keyed lookup takes `ch.query_all` and its limits instead."""
-    buf = bytearray()
-    async with ch.raw_stream(
-        f"{sql}\nFORMAT JSONEachRow", params, settings={**_STREAM_SETTINGS, **(settings or {})}
-    ) as stream:
-        async for chunk in stream:
-            buf += chunk
-            start = 0
-            while (end := buf.find(b"\n", start)) >= 0:
-                if end > start:
-                    yield json.loads(buf[start:end])
-                start = end + 1
-            del buf[:start]
-    if buf.strip():
-        yield json.loads(buf)
 
 
 async def _deployment_id(ch: Any) -> str:
@@ -235,10 +208,20 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
 
     emails = [k for k in keys if is_email(k)]
     naming: dict[str, list[tuple[bool, set[str]]]] = {}
-    for part in chunks(emails):
-        for r in await ch.query_all(_NAMING, params={"emails": part}):
-            subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
-            naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
+    found: list[Mapping[str, Any]] = []
+    if pg.enabled():
+        # Folded here: Postgres' lower() under the "C" collation folds ASCII letters only.
+        wanted_emails = set(emails)
+        named = pg_registry.walk(("contact_email", "owner_email", "active"), "contact_email <> ''")
+        async for head in named:
+            if (email := str(head["contact_email"]).lower()) in wanted_emails:
+                found.append({**head, "email": email})
+    else:
+        for part in chunks(emails):
+            found += await ch.query_all(_NAMING, params={"emails": part})
+    for r in found:
+        subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
+        naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
     reached = set().union(*(s for rows in naming.values() for _, s in rows))
     revoked = await revoked_among(ch, sorted(set(keys) | reached))
     gone = {str(r["subject"]) for r in revoked}
@@ -276,6 +259,8 @@ async def _identity_sections(
 ) -> set[tuple[str, str]]:
     """The deployment's identity and settings rows of the orgs; returns each (org, subject)
     that wrote a policy, a guide revision or an identity decision the bundle carries."""
+    from server.core import pg
+
     p: dict[str, Any] = {"orgs": orgs}
     in_orgs = "org IN {orgs:Array(String)}"
     # The namespaces of the orgs, kept here: a list of them could pass what one parameter
@@ -351,23 +336,32 @@ async def _identity_sections(
     )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
-    await _table(
-        w,
-        ch,
-        "service_accounts",
-        "SELECT org, name, sa_subject, kind, created_by, namespaces, roles "
-        f"FROM loom.service_accounts FINAL WHERE {in_orgs} AND revoked_at IS NULL "
-        "AND (expires_at IS NULL OR expires_at > now())",
-        p,
-    )
-    await _table(
-        w,
-        ch,
-        "bots",
-        "SELECT org, name, issuer, ns_roles, updated_by FROM loom.machine_identities FINAL "
-        f"WHERE {in_orgs} AND active",
-        p,
-    )
+    if pg.enabled():
+        for section, rows in (
+            ("service_accounts", pg_service_accounts.export_rows(orgs)),
+            ("bots", pg_machines.export_rows(orgs)),
+        ):
+            with w.section(section) as sink:
+                async for r in rows:
+                    sink.write(r)
+    else:
+        await _table(
+            w,
+            ch,
+            "service_accounts",
+            "SELECT org, name, sa_subject, kind, created_by, namespaces, roles "
+            f"FROM loom.service_accounts FINAL WHERE {in_orgs} AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > now())",
+            p,
+        )
+        await _table(
+            w,
+            ch,
+            "bots",
+            "SELECT org, name, issuer, ns_roles, updated_by FROM loom.machine_identities FINAL "
+            f"WHERE {in_orgs} AND active",
+            p,
+        )
     await _table(
         w,
         ch,
@@ -624,6 +618,14 @@ _LEFT_BEHIND = (
     ("dataset_approvals", "loom.datasets FINAL", "approved_at IS NOT NULL"),
 )
 
+# The kinds of `_LEFT_BEHIND` whose live rows are Postgres's under the Postgres authority,
+# each with its Postgres table, which holds no tombstone.
+_PG_LEFT_BEHIND = {
+    "working_memory": "loom.working_memory",
+    "tasks": "loom.tasks",
+    "conflict_allowlist": "loom.conflict_allowlist",
+}
+
 
 async def _left_behind(
     ch: Any, orgs: list[str], only: dict[str, list[str]] | None
@@ -636,23 +638,51 @@ async def _left_behind(
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
     )
-    repos = await ch.query_all(
-        f"SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE {scope} "
-        "AND active",
-        params=p,
-    )
+    if pg.enabled():
+        repos = await pg_code_repos.active_entries(orgs, keys if only is not None else None)
+    else:
+        repos = await ch.query_all(
+            f"SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE {scope} "
+            "AND active",
+            params=p,
+        )
     to_register = await ch.query_all(
         "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
         f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
     )
+    # Under the Postgres authority these kinds are counted in Postgres.
+    moved = _PG_LEFT_BEHIND if pg.enabled() else {}
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
+        if kind not in moved
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    for kind, table in moved.items():
+        counted = await _pg_counts(table, orgs, None if only is None else keys)
+        rows += [{"kind": kind, **r} for r in counted]
+    if moved:
+        rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
+
+
+async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
+    """The rows of the Postgres `table` per (org, namespace) of `orgs`, of the
+    `org/namespace` pairs `keys` only when given."""
+    from server.core import pg
+
+    args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
+    where = "org = ANY($1::text[])"
+    if keys is not None:
+        args.append([k for k in keys if not pg.unstorable(k)])
+        where += " AND org || '/' || namespace = ANY($2::text[])"
+    rows = await pg.fetch(
+        f"SELECT org, namespace, count(*) AS n FROM {table} WHERE {where} GROUP BY org, namespace",
+        *args,
+    )
+    return [dict(r) for r in rows]
 
 
 async def export(
@@ -676,7 +706,12 @@ async def _export(
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"
-    rows = [r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)]
+    if pg.enabled():
+        rows = [r async for r in pg_registry.walk(pg_registry.NAMES, "org = ANY($1::text[])", orgs)]
+    else:
+        rows = [
+            r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
+        ]
     grants = [
         r
         async for r in stream_rows(

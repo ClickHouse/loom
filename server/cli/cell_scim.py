@@ -11,10 +11,19 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import claims, oauth_store, revocation, scim, scim_people, subject_revocation
+from server.auth import (
+    claims,
+    oauth_store,
+    pg_machines,
+    pg_service_accounts,
+    revocation,
+    scim,
+    scim_people,
+    subject_revocation,
+)
 from server.auth.scim_routes import scim_settings_problem
 from server.cli import cell_control
-from server.core import cell, ch, principals
+from server.core import cell, ch, mode_steps, pg, pg_registry, principals
 from server.core.cell_ch import WHOLE_SQL, Refusal, Refused
 from server.core.datetimes import as_aware_utc
 from server.settings import settings
@@ -144,6 +153,25 @@ def _page_sql(kind: str) -> str:
     )
 
 
+async def _services_page(after: tuple[str, str] | None, deadline: float) -> dict[str, Any]:
+    """Under the Postgres authority, the services page from Postgres, where the tokens
+    live, shaped as `_page_sql`'s: each field bounded, and no identity past the bytes."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("SCIM provisioning census exhausted its scan budget")
+    async with asyncio.timeout(min(left, scim_people._decision_seconds())):
+        rows = await pg_service_accounts.live_page(after, _PAGE)
+    most = scim_people.MAX_BYTES
+    identities, size = [], 0
+    for r in rows:
+        fields = (r["org"], r["name"], r["org"], r["sa_subject"], "", "")
+        size += sum(len(f.encode()) for f in fields)
+        created = int(as_aware_utc(r["created_at"]).timestamp())
+        bounded = tuple(f if len(f.encode()) <= most else "" for f in fields)
+        identities.append((*bounded, 0, created))
+    return {"n": len(rows), "bytes": size, "identities": identities if size <= most else []}
+
+
 async def _query(client: Any, sql: str, params: dict[str, Any], deadline: float) -> Any:
     if scim_people._encoded(params) > scim_people.MAX_BYTES:
         raise _refuse("a census cursor exceeds its supported parameter size")
@@ -154,6 +182,46 @@ async def _query(client: Any, sql: str, params: dict[str, Any], deadline: float)
     async with asyncio.timeout(seconds):
         with ch.statement_timeout(seconds):
             return await client.query_one(sql + " " + WHOLE_SQL, params=params)
+
+
+async def _page(client: Any, kind: str, params: dict[str, Any], deadline: float) -> Any:
+    """One census page of `kind` after the cursor in `params`; under the Postgres authority
+    the accounts are the registry's head, and the services the tokens Postgres holds."""
+    if kind == "services" and pg.enabled():
+        after = (params["after0"], params["after1"]) if params["started"] else None
+        return await _services_page(after, deadline)
+    if kind == "accounts" and pg.enabled():
+        return await _head_accounts_page(params, deadline)
+    return await _query(client, _page_sql(kind), params, deadline)
+
+
+async def _head_accounts_page(params: dict[str, Any], deadline: float) -> dict[str, Any]:
+    """Under the Postgres authority the accounts are the registry's head: one page in key
+    order, folded into identities and bounded as `_page_sql` folds the ClickHouse rows."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("SCIM provisioning census exhausted its scan budget")
+    async with asyncio.timeout(min(left, scim_people._decision_seconds())):
+        rows = await pg_registry.select(
+            ("org", "namespace", "owner_email", "created_at"),
+            "active AND (org, namespace) > ($1, $2)",
+            params["after0"],
+            params["after1"],
+            order=("org", "namespace"),
+            limit=_PAGE,
+        )
+    limit = int(params["bytes"])
+    identities, total = [], 0
+    for r in rows:
+        fields = (r["org"], r["namespace"], r["org"], r["owner_email"], "", "")
+        sizes = [len(field.encode()) for field in fields]
+        total += sum(sizes)
+        bounded = (
+            field if size <= limit else "" for field, size in zip(fields, sizes, strict=True)
+        )
+        created = int(r["created_at"].replace(tzinfo=UTC).timestamp())
+        identities.append((*bounded, 0, created))
+    return {"n": len(rows), "bytes": total, "identities": identities if total <= limit else []}
 
 
 async def _refuses_person(org: str, subject: str, email: str, deadline: float) -> bool:
@@ -218,12 +286,18 @@ async def _cutoff(
             raise _refuse("an unprovisioned account has no revocable subject")
         if subject.lower().startswith("sa:"):
             name = subject.lower().removeprefix("sa:").partition(":")[0]
-            registered = await ch.get_client().query_one(
-                "SELECT active FROM loom.machine_identities FINAL "
-                "WHERE name = {name:String} LIMIT 1",
-                params={"name": name},
-            )
-            if registered is not None:
+            if pg.enabled():
+                registered = await pg_machines.active(name) is not None
+            else:
+                registered = (
+                    await ch.get_client().query_one(
+                        "SELECT active FROM loom.machine_identities FINAL "
+                        "WHERE name = {name:String} LIMIT 1",
+                        params={"name": name},
+                    )
+                    is not None
+                )
+            if registered:
                 raise _refuse("a registered machine identity cannot be revoked by SCIM attach")
         await cell_control.check_lock(conn)
         cutoff = revocation.from_now_on()
@@ -308,6 +382,8 @@ async def check(
                 status["complete"] = True
     except Refused:
         raise
+    except mode_steps.StepOpen as error:  # says what to run first
+        raise _refuse(f"{error}; {status['revoked']} accepted cutoffs remain") from error
     except Exception as error:  # Incomplete identity reads never establish provisioning.
         raise _refuse(
             f"the provisioning census is unavailable ({type(error).__name__}); "
@@ -329,17 +405,13 @@ async def _source(
     cursor = ("", "")
     started = False
     while True:
-        page = await _query(
-            client,
-            _page_sql(kind),
-            {
-                "started": int(started),
-                "after0": cursor[0],
-                "after1": cursor[1],
-                "bytes": scim_people.MAX_BYTES,
-            },
-            deadline,
-        )
+        params = {
+            "started": int(started),
+            "after0": cursor[0],
+            "after1": cursor[1],
+            "bytes": scim_people.MAX_BYTES,
+        }
+        page = await _page(client, kind, params, deadline)
         if page is None or int(page["n"]) > _PAGE or int(page["bytes"]) > scim_people.MAX_BYTES:
             raise _refuse(f"the {kind} census page exceeds its supported metadata size")
         values = sorted(tuple(value) for value in page["identities"])

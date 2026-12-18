@@ -268,7 +268,17 @@ def test_a_key_running_on_one_replica_is_in_progress_on_the_next(cluster: FakeCl
         busy = await on_b()
         assert busy.conflict and busy.in_progress
         with cluster.on(a):
-            await idempotency.store("k1", "h", "memory.set", 200, {"ok": 1}, org="o", subject="s")
+            await idempotency.store(
+                "k1",
+                "h",
+                "memory.set",
+                200,
+                {"ok": 1},
+                org="o",
+                subject="s",
+                row_namespace="",
+                handler_checks={},
+            )
             await request_tail.settle(tail_a)  # the answer starts: the claim is released
         replay = await on_b()
         assert replay.hit is not None and replay.hit.body == {"ok": 1}

@@ -222,6 +222,12 @@
           "type": "integer",
           "description": "Sign-ins, sign-ups and workload-token exchanges one process counts at once (each costs ClickHouse statements, a sign-in a password hash); past it a caller waits up to a second, then gets 429 (an exchange 503), so a burst cannot take the shared connection pool."
         },
+        "auth_attempts_new_keys_per_window": {
+          "default": 500000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the attempts of one kind (a sign-in, sign-up, OIDC start or workload exchange) that keys with no attempt in the kind's window may make, deployment-wide, per window. Past it every such attempt answers 429, even from a person who has signed in before, and /v1/health reports `auth_attempts_full`; only a key that made an attempt within the window is let in. It bounds the rows unseen keys write; ClickHouse-only has no such bound."
+        },
         "auth_machine_discovery_ttl_s": {
           "default": 3600,
           "exclusiveMinimum": 0,
@@ -460,7 +466,7 @@
           "default": 1440,
           "minimum": 1,
           "type": "integer",
-          "description": "Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is never under it plus 60."
+          "description": "Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is never under it plus 60."
         },
         "ch_batched_insert_background_wait_max_ms": {
           "default": 200,
@@ -558,12 +564,12 @@
         "ch_read_your_writes": {
           "default": true,
           "type": "boolean",
-          "description": "A point lookup that MISSES right after a write (get after set, verify, update_by_id, delete) re-reads once with select_sequential_consistency=1. Costs only on a miss; a no-op on single-node MergeTree."
+          "description": "A point lookup that may follow a write (memory.get_by_id, memory.bulk_get) re-reads a miss once with select_sequential_consistency=1; a read that feeds a write (verify, update_by_id, delete) reads that way at once. memory.get reads in its own-write scope, sequential whatever this setting says. Off also turns off memory.search's re-reads after a write and facts.traverse's sequential walk. A no-op on single-node MergeTree."
         },
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way. Under Postgres a search reads no window: its barrier decides from the owed deliveries and unconfirmed markers. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
+          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way. Under Postgres a search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -1210,6 +1216,12 @@
           "type": "integer",
           "description": "Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests."
         },
+        "code_doc_decision_links_interval_seconds": {
+          "default": 20,
+          "minimum": 5,
+          "type": "integer",
+          "description": "Seconds between decision-link passes, which mark documents resting on a decision that changed (enabled with code_doc_anchors_enabled)."
+        },
         "code_draft_doc_model": {
           "default": "",
           "type": "string",
@@ -1502,6 +1514,13 @@
           "default": false,
           "type": "boolean",
           "description": "Shell inside CI/build files (Actions `run:`, GitLab `script:`, Dockerfile `RUN`, Makefile recipes, Jenkinsfile `sh`) is parsed for facets, script `includes` edges and SQL; jobs, targets and stages become symbols, and extensionless Dockerfile / Makefile / Jenkinsfile index as config. Needs a `--paths-file` backfill."
+        },
+        "code_ingest_cpu_threads": {
+          "default": 2,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in threads at once on one running event loop (one gate per loop; workers multiply that number across processes). More threads do not make a file faster, they only queue the event loop's own steps behind more of them for the interpreter lock."
         },
         "code_ingest_denylist_builtin": {
           "default": false,
@@ -1802,11 +1821,23 @@
           "type": "number",
           "description": "Score at or above which a candidate is `related`."
         },
+        "code_pr_decisions_interval_seconds": {
+          "default": 300,
+          "minimum": 30,
+          "type": "integer",
+          "description": "Seconds between passes of the code_pr_decisions worker, which reads the merged PR descriptions the PR history pass queued; it runs while PR history is on."
+        },
+        "code_pr_decisions_max_per_day": {
+          "default": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Merged PRs whose descriptions read-back reads per repository per UTC day; the rest wait for a later day, for at most 7 days after they were queued."
+        },
         "code_pr_decisions_min_chars": {
           "default": 280,
           "minimum": 0,
           "type": "integer",
-          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model."
+          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model, unless it read an earlier text of the PR."
         },
         "code_pr_history_enabled": {
           "default": false,
@@ -2109,7 +2140,7 @@
         "code_scip_go_modcache": {
           "default": "var/gocache",
           "type": "string",
-          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_jvm_cache."
+          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Give it its own directory, not one that holds HOME, the Loom install or the env file, nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir, a tier checkout beside it (<code_scip_checkout_dir>.<tier>) or code_scip_jvm_cache."
         },
         "code_scip_go_path": {
           "default": "scip-go",
@@ -2129,17 +2160,17 @@
         "code_scip_jvm_bin_dir": {
           "default": "",
           "type": "string",
-          "description": "Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only."
+          "description": "Directory holding java, javac, mvn, sbt and scip-java, searched before PATH; empty = PATH only."
         },
         "code_scip_jvm_cache": {
           "default": "var/jvmcache",
           "type": "string",
-          "description": "Root of the JVM build caches kept across passes: one directory per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
+          "description": "Root of the JVM build caches kept across passes: one directory per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that holds HOME, the Loom install or the env file, nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir, a tier checkout beside it (<code_scip_checkout_dir>.<tier>) or code_scip_go_modcache."
         },
         "code_scip_jvm_delta_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
+          "description": "JVM compiler-tier deltas: the repository's Maven, Gradle or sbt build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml, settings.gradle(.kts), build.gradle(.kts) or build.sbt). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java, and sbt for sbt builds (scripts/install-jvm-toolchain.sh; in the image)."
         },
         "code_scip_jvm_delta_interval_seconds": {
           "default": 900,
@@ -2155,12 +2186,18 @@
           "default": 4096,
           "minimum": 512,
           "type": "integer",
-          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
           "type": "string",
           "description": "Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock."
+        },
+        "code_scip_max_batch_bytes": {
+          "default": 268435456,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, max bytes of the parts one code.scip_ingest batch has recorded; a part that would take the batch past it is refused. The apply worker holds a batch whole while it parses it, about 20 times this in memory. The ClickHouse authority bounds a batch by `code_scip_max_part_bytes` times `code_scip_max_parts`."
         },
         "code_scip_max_part_bytes": {
           "default": 8388608,
@@ -3055,12 +3092,12 @@
             "s3"
           ],
           "type": "string",
-          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says."
+          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it also places a new compiler-tier upload's parts."
         },
         "document_s3_bucket": {
           "default": "",
           "type": "string",
-          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix."
+          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix or the compiler-tier parts' root: an erasure of a namespace whose originals or parts lie elsewhere fails."
         },
         "document_s3_connect_timeout_s": {
           "default": 5.0,
@@ -3076,7 +3113,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each object is `<prefix>/<org>/<namespace>/<sha256>/<write id>`."
+          "description": "Key prefix inside document_s3_bucket; each object is `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,
@@ -4322,6 +4359,12 @@
           "type": "integer",
           "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
         },
+        "knowledge_store_check_behind_interval_seconds": {
+          "default": 15,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval."
+        },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,
           "maximum": 1.0,
@@ -4651,7 +4694,7 @@
           "default": 1800,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds without a tool call after which the mcp_session_run_sweep worker closes an MCP session's implicit run (one per token and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background workers anywhere, idle runs stay open. At least 60: each web process re-checks its cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still treats as open."
+          "description": "Seconds without a tool call after which the mcp_session_run_sweep worker closes an MCP session's implicit run (one per token subject, pinned end user and `Mcp-Session-Id`, begun on the first run-scoped tool call); with no background workers anywhere, idle runs stay open. At least 60: each web process re-checks its cached run once a minute (mcp_runs.CHECK_INTERVAL_S), so a shorter window would close runs a process still treats as open."
         },
         "mcp_session_run_sweep_interval_seconds": {
           "default": 60,
@@ -5201,6 +5244,12 @@
           "type": "integer",
           "description": "Rows per page of memory writes to link or pending links to recheck (at least 1)."
         },
+        "memory_code_links_behind_interval_seconds": {
+          "default": 5,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds before the next link pass when one under the Postgres authority left a namespace's writes unread (at least 1)."
+        },
         "memory_code_links_enabled": {
           "default": true,
           "type": "boolean",
@@ -5209,7 +5258,7 @@
         "memory_code_links_interval_seconds": {
           "default": 60,
           "type": "integer",
-          "description": "Seconds between link passes."
+          "description": "Seconds between link passes; under the Postgres authority also how long a pass's link phase starts new pages of memory writes, so an erasure waits at most about this for the lease the phase holds."
         },
         "memory_code_links_max_pass_seconds": {
           "default": 600.0,
@@ -5252,7 +5301,7 @@
           "default": 60,
           "minimum": 10,
           "type": "integer",
-          "description": "Seconds the memory code-link pass stays behind the newest queued memory write, so inserts running at the same moment are visible before the cursor passes them (at least 10). A write visible later than this is passed and stays unlinked until a backfill reads it; a longer wait makes that rarer and links every write that much later."
+          "description": "Seconds the memory code-link pass stays behind the newest queued memory write, so inserts running at the same moment are visible before the cursor passes them (at least 10). A write visible later than this is passed and stays unlinked until a backfill reads it; a longer wait makes that rarer and links every write that much later. ClickHouse-only: under the Postgres authority the pass reads committed revisions by seq, which needs no wait."
         },
         "memory_code_links_sweep_interval_s": {
           "default": 3600,
@@ -6440,7 +6489,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -6612,6 +6661,12 @@
           "minimum": 60,
           "type": "integer",
           "description": "Lifetime of an OAuth access token, in seconds; at most a day, which bounds access after the IdP deactivates someone (only a refresh asks it)."
+        },
+        "oauth_device_starts_per_window": {
+          "default": 500000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the device sign-ins (`loom login`) the deployment starts per 15 minutes: the only sign-in state written before anyone has authenticated. Past it a new device sign-in answers 429 (slow_down) and /v1/health reports `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead."
         },
         "oauth_enabled": {
           "default": false,
@@ -7081,12 +7136,12 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one publication lane pass or security mirror sender pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, and the rows one retention sweep batch deletes."
         },
         "pg_delivery_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Publication of committed memory revisions (the publication lanes, which every serving process runs) and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an admission or a search waiting on their namespace sends them. The retention sweep workers run whatever it says."
+          "description": "Publication of committed memory revisions (the publication lanes, which every serving process runs), of the security mirrors' rows (their senders) and of knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when an admission or a search waiting on their namespace sends them; a mirror's rows stay owed and its reads answer MIRROR_BEHIND. The retention sweep workers run whatever it says."
         },
         "pg_delivery_idle_interval_seconds": {
           "default": 10,
@@ -7102,13 +7157,13 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery, and a security mirror's sender its claimed rows, before another may take them; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections, search documents no delivery owes), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,
           "minimum": 1,
           "type": "integer",
-          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
+          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`) and a task event in loom.task_outbox (`postgres.backlog.task_outbox`). A security mirror's row ClickHouse refused alone is parked still owed, so its org's reads of the mirror answer MIRROR_BEHIND (`postgres.parked_mirror_deliveries`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
         },
         "pg_durability": {
           "default": "synchronous",
@@ -7141,24 +7196,19 @@
           "default": 1.0,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
+          "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_PUBLISH_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
         },
-        "pg_payload_clear_enabled": {
-          "default": false,
-          "type": "boolean",
-          "description": "The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md)."
-        },
-        "pg_payload_clear_interval_seconds": {
-          "default": 60,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Seconds between payload clearing passes."
+        "pg_mirror_wait_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING."
         },
         "pg_payload_restore_horizon_minutes": {
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
+          "description": "Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
         },
         "pg_pool_max_size": {
           "default": 20,
@@ -7195,7 +7245,7 @@
           "maximum": 2000,
           "minimum": 0,
           "type": "integer",
-          "description": "Ms between the starts of a publication lane's passes, at least 50: how long a commit can wait for its first send."
+          "description": "Ms between the starts of a publication lane's passes, and of a security mirror sender's passes while none is due, at least 50: how long a commit can wait for its first send."
         },
         "pg_publish_lanes": {
           "default": 2,
@@ -7207,19 +7257,19 @@
           "default": 5,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them."
-        },
-        "pg_request_lease_seconds": {
-          "default": 5,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Seconds a request that sends rows to ClickHouse itself holds their delivery, past which it sends nothing more; a memory write also waits this long for the publication lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING."
+          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery and a session digest its delivery rows. At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a request's lease (`pg_request_lease_seconds`)."
+          "description": "Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a writer's lease (`pg_publish_lease_seconds`)."
+        },
+        "pg_search_overlay_rows": {
+          "default": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for the publication of those not parked."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,
@@ -7261,7 +7311,7 @@
             "enforce"
           ],
           "type": "string",
-          "description": "History policy over the agent trace: \"off\" reads/writes nothing; \"shadow\" records verdicts in loom.policy_decisions without blocking; \"enforce\" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do."
+          "description": "History policy over the agent trace: \"off\" reads/writes nothing; \"shadow\" records verdicts in loom.policy_decisions without blocking; \"enforce\" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. Advertised in GET /v1/health as policy_mode."
         },
         "policy_namespace_rows_ttl_seconds": {
           "default": 300,
@@ -7530,12 +7580,18 @@
         "retention_conversations_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.conversations` rows are kept; 0 = forever."
+          "description": "Days `loom.conversations` rows are kept; 0 = forever. Under the Postgres authority a thread's title, metadata and run_id are deleted too, once unchanged for this long with no turn of the thread left; ClickHouse-only keeps them."
         },
         "retention_documents_days": {
           "default": 0,
           "type": "integer",
           "description": "Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
+        },
+        "retention_ended_tasks_days": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Under the Postgres authority, days a task in done, failed, wont_do or cancelled is kept after it ended, then deleted by the tasks_pg_retention_sweep worker; 0 keeps every task, 1 to 6 is refused. Its events stay in loom.task_events. ClickHouse-only keeps every task and ignores it."
         },
         "retention_hold_pairs_per_org": {
           "default": 500,
@@ -7950,20 +8006,38 @@
           "type": "integer",
           "description": "auto mode: seconds a lease holder that stops renewing keeps the workers before another process takes them over (failover time). At least 24: below that a ClickHouse renewal blocked for its 2 s timeout leaves no retry before the holder must give up. Under the Postgres authority each call is cut at a twelfth of it, and a synchronous standby that lags more than that stops the workers (server/workers/leader.py has the timings)."
         },
+        "task_event_send_interval_seconds": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, seconds between passes of the always-on worker that sends the task events committed in loom.task_outbox to ClickHouse."
+        },
+        "task_event_send_lease_seconds": {
+          "default": 30,
+          "minimum": 5,
+          "type": "integer",
+          "description": "Seconds that worker holds the task events it claimed; a failed send's events are taken again this long, plus the insert bound, after its claim."
+        },
+        "task_inbox_cache_seconds": {
+          "default": 5,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Under the Postgres authority, seconds a process keeps the inbox row task.claim, task.heartbeat, task.pull and task.defer read, so an edit of its lease length, default claimant or defer cap made in another process reaches them within this time; 0 reads it every call. ClickHouse-only reads it every call."
+        },
         "task_lease_sweep_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Lease sweeper: return expired leases to todo, resume deferred tasks at resume_at, escalate stale triage, and put right lease rows a race left out of step with their task."
+          "description": "Lease sweeper: return expired leases to todo, resume deferred tasks at resume_at, escalate stale triage, and, under ClickHouse-only, put right lease rows a race left out of step with their task."
         },
         "task_lease_sweep_idle_interval_seconds": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds between task-lease sweep passes that found nothing."
+          "description": "Seconds between task-lease sweep passes that found nothing, under ClickHouse-only."
         },
         "task_lease_sweep_interval_seconds": {
           "default": 60,
           "type": "integer",
-          "description": "Seconds between task-lease sweep passes while there is work."
+          "description": "Seconds between task-lease sweep passes while there is work; under the Postgres authority, between every two passes."
         },
         "task_webhook_batch_limit": {
           "default": 200,
@@ -8783,7 +8857,7 @@
           "default": 1.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing."
+          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing. Under the Postgres authority a write waits on the block's row instead, as long as any commit waits for a lock (`pg_commit_lock_timeout_ms`)."
         },
         "workload_exchanges_per_agent": {
           "default": 300,

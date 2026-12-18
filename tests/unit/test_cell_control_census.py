@@ -234,14 +234,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
-    # Each namespace's Postgres write stamp, only ever raised.
-    "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
-    # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
-    "server/core/unconfirmed.py": {
-        ("", "INSERT INTO", "{TABLE}"): 1,
-        ("delete", "DELETE FROM", "{TABLE}"): 1,
+    # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
+    "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    "server/memory/store/pg_memory.py": {
+        ("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1,
+        ("delete_markers", "DELETE FROM", "{unconfirmed.TABLE}"): 1,
     },
-    "server/memory/store/pg_memory.py": {("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1},
+    # The boot copy into one of the two Postgres calibration tables.
+    "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -251,8 +251,23 @@ GENERIC_SQL_EXCLUSIONS = {
         ("apply", "DROP TABLE", "loom.{twin}"): 1,
         ("exchange_twin", "DROP TABLE", "loom.{twin}"): 2,
     },
+    # The conversation thread projection's twin, filled from the Postgres heads by
+    # `loom reconcile` and exchanged in.
+    "server/knowledge/store/thread_turns.py": {
+        ("replace_table", "DROP TABLE IF EXISTS", "{twin}"): 2,
+        ("replace_table", "CREATE TABLE", "{twin}"): 1,
+        ("replace_table", "DROP TABLE", "{twin}"): 1,
+    },
     # On chDB, the old table a boot stopped after its exchange left.
     "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
+    # A security mirror's twin, made from the live table less the columns the mirror leaves
+    # out, filled from the head and exchanged for it by `loom reconcile` and, for the
+    # repository registry, by the first Postgres-mode boot.
+    "server/core/pg_mirrors.py": {
+        ("rebuild", "ALTER TABLE", "{twin}"): 1,
+        ("rebuild", "CREATE TABLE", "{twin}"): 1,
+        ("rebuild", "DROP TABLE IF EXISTS", "{twin}"): 2,
+    },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
         ("submit_mutation", "ALTER TABLE", "{table}"): 1,
@@ -273,6 +288,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
     },
+    # A schema check's definition upsert, and the delete of a detached target's definition
+    # or of one Postgres cannot store, both on `TABLE`, loom.knowledge_schema_checks.
+    "server/knowledge/store/pg_schema_checks.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("", "DELETE FROM", "{TABLE}"): 1,
+    },
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
@@ -282,11 +303,16 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
-    # learnings page deletes by key from one of the two learnings tables.
+    # learnings page deletes by key from one of the two learnings tables; the document
+    # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
+    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
         ("_delete_by_keys", "DELETE FROM", "{table}"): 1,
+        ("_delete_pages", "DELETE FROM", "{table}"): 1,
+        ("delete_user_catalog_rows", "DELETE FROM", "{_CATALOG}"): 1,
+        ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -314,11 +340,21 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/source_controls.py": {
         ("delete_namespaces", "DELETE FROM", "{table}"): 1
     },
+    # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
+    "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
+    # erasure reached after it was stored, and every record of a purged decision.
+    "server/memory/store/decision_reviews.py": {
+        ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
+        ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
+    },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
         ("", "INSERT INTO", "{_MAP}"): 1,
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
+        ("_scrub_rescan_entries", "DELETE FROM", "{_CURSORS}"): 1,
+        ("_delete_namespace_cursors", "DELETE FROM", "{_CURSORS}"): 1,
     },
     "server/erasure/store/steps_living_documents.py": {
         ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1,
@@ -373,7 +409,23 @@ GENERIC_SQL_EXCLUSIONS = {
         ("unwrite", "DELETE FROM", "{TABLE}"): 1,
         ("delete", "DELETE FROM", "{TABLE}"): 1,
         ("delete", "DELETE FROM", "{UPLOADS}"): 1,
+        ("_delete_in_postgres", "DELETE FROM", "{TABLE}"): 1,
         ("forget_uploads", "DELETE FROM", "{UPLOADS}"): 1,
+        ("free_bytes", "DELETE FROM", "{TABLE}"): 1,
+    },
+    # The document catalog and its upload records under the Postgres authority, each
+    # statement on `CATALOG` (loom.document_catalog) or `UPLOADERS`
+    # (loom.document_uploaders).
+    "server/knowledge/store/pg_blobs.py": {
+        ("record_upload", "INSERT INTO", "{UPLOADERS}"): 1,
+        ("put", "INSERT INTO", "{CATALOG}"): 1,
+        ("switch_to", "UPDATE", "{CATALOG}"): 1,
+        ("unwrite", "DELETE FROM", "{CATALOG}"): 1,
+        ("delete", "DELETE FROM", "{CATALOG}"): 1,
+        ("delete_uploads", "DELETE FROM", "{UPLOADERS}"): 1,
+        ("forget_uploads", "DELETE FROM", "{UPLOADERS}"): 1,
+        ("copy_catalog", "INSERT INTO", "{CATALOG}"): 1,
+        ("copy_uploaders", "INSERT INTO", "{UPLOADERS}"): 1,
     },
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
@@ -434,10 +486,19 @@ GENERIC_SQL_EXCLUSIONS = {
     # A row-link table's links, written again with their row's sort key.
     "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
     # The memory journal's hourly partitions, each named from its hour: the next one made,
-    # a past empty one dropped.
+    # one past the horizon dropped.
     "server/memory/store/pg_journal.py": {
         ("add_partition", "CREATE TABLE", "loom.{name}"): 1,
-        ("_drop_if_empty", "DROP TABLE", "loom.{name}"): 1,
+        ("_drop", "DROP TABLE", "loom.{name}"): 1,
+    },
+    # A reconcile's ClickHouse scratch table, and its bulk republication from it into the
+    # memory tables.
+    "server/memory/store/restore_backlog.py": {
+        ("_fill.insert", "INSERT INTO", "{TABLE}"): 1,
+        ("_insert", "INSERT INTO", "loom.{table}"): 1,
+        ("create", "CREATE TABLE", "{TABLE}"): 1,
+        ("drop", "DROP TABLE IF EXISTS", "{TABLE}"): 1,
+        ("republish", "TRUNCATE TABLE", "{TABLE}"): 1,
     },
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},

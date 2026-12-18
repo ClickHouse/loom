@@ -2236,6 +2236,48 @@ def test_an_update_asks_the_next_turn_for_a_full_listing(fake: _Store, fleet: An
     assert detail["full"] is True and detail["requested_at"]
 
 
+def test_an_unknown_repo_is_quoted_without_any_part_of_its_user_info(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `repo` of a source, sent as a URL whose user name holds an `@`, is
+    resolved with its user info or quoted with a part of it in the refusal for a
+    repository this server does not know."""
+    asked: list[str] = []
+
+    async def unknown(org: str, ref: str) -> None:
+        asked.append(ref)
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    sent = "https://ci@corp.example:made-up@git.example/acme/api.git"
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add(repo=sent)))
+    assert refused.value.message == (
+        "repo: git.example/acme/api is unknown to this server, or you cannot read it"
+    )
+    assert asked == ["https://git.example/acme/api.git"]
+    assert fake.probes == [] and fake.rows == {}
+
+
+def test_an_unknown_repo_whose_reduction_holds_an_at_sign_is_not_named(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal names a source's `repo` by a reduction that holds an `@`:
+    the text before it can be a part of a user info."""
+
+    async def unknown(org: str, ref: str) -> None:
+        return None
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_add(_add(repo="ci:made/up@git.example/acme/nothing"))
+        )
+    assert refused.value.message == (
+        "repo: the repository named is unknown to this server, or you cannot read it"
+    )
+    assert fake.probes == [] and fake.rows == {}
+
+
 def test_a_filter_names_no_person() -> None:
     # An owner email would stay in the registry after the person's erasure.
     with pytest.raises(BadConfigError, match="unknown"):
@@ -3359,6 +3401,7 @@ class _Governed:
         self.controls: dict[str, dict[str, Any]] = {}
         self.changes: dict[str, dict[str, Any]] = {}  # by change id
         self.states: dict[str, tuple[str, dict[str, Any]]] = {}
+        self.rules: dict[tuple[str, str], dict[str, Any]] = {}  # (source, rule id) -> newest
         self.sent: list[tuple[str, bool]] = []
         self.order: list[str] = []
         self.cancelled: list[tuple[str, bool]] = []
@@ -3367,6 +3410,7 @@ class _Governed:
         self.fleet = True
         self.admin = True
         self.fail_reads = False
+        self.checks: dict[str, Any] = {}  # a recording source's store check row
 
     def log(self, statement: str) -> None:
         self.sent.append((statement, self.held))
@@ -3391,6 +3435,17 @@ class _Governed:
             "version": 3,
             **over,
         }
+
+    def rule(self, src: KnowledgeSource, rule_id: str, text: str) -> None:
+        """An active title rule of the source's live id, as `set_rules` writes it."""
+        from server.knowledge.domain.source_rules import Rule, parse_rule
+        from server.knowledge.store import source_rules as rules_store
+
+        kind, value, keys = parse_rule(src.kind, "title_contains", {"text": text}, "")
+        rule = Rule(rule_id, kind, value, keys, "", "", datetime.now(UTC))
+        self.rules[(src.name, rule_id)] = rules_store.rule_row(
+            src, rule, actor="human:ana@acme.com", version=2
+        )
 
     def pending(self, src: KnowledgeSource, change_id: str, **over: Any) -> None:
         at = datetime.now(UTC).replace(microsecond=0)
@@ -3421,6 +3476,8 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
     from server.knowledge.domain.source_controls import apply_state_delta
     from server.knowledge.store import source_controls as controls_store
     from server.knowledge.store import source_governance as gov_store
+    from server.knowledge.store import source_rules as rules_store
+    from server.knowledge.store import store_check as check_store
 
     g = _Governed()
 
@@ -3474,6 +3531,19 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         g.log("insert states")
         return written
 
+    async def read_rules(org: str, ns: str, names: Any, **_: Any) -> list[dict[str, Any]]:
+        g.log("read rules")
+        return [
+            dict(r)
+            for r in g.rules.values()
+            if r["source_name"] in names and r["state"] == "active"
+        ]
+
+    async def insert_rules(rows: Any, **_: Any) -> None:
+        g.log("insert rules")
+        g.order.append("rules")
+        g.rules.update(((r["source_name"], r["rule_id"]), dict(r)) for r in rows)
+
     async def fleet_at(client: Any, migration: int) -> bool:
         return g.fleet
 
@@ -3483,6 +3553,14 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
     async def cancel_candidates(org: str, ns: str, change_id: str) -> int:
         g.cancelled.append((change_id, g.held))
         return 0
+
+    async def read_checks(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+        g.log("read checks")
+        return {n: g.checks[n] for n in names if n in g.checks}
+
+    async def write_checks(org: str, ns: str, rows: Any, **_: Any) -> None:
+        g.log("insert checks")
+        g.checks.update(rows)
 
     real_insert = fake.insert_source
 
@@ -3500,9 +3578,14 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         (controls_store, "insert_changes", insert_changes),
         (gov_store, "read_states", read_states),
         (gov_store, "update_states", update_states),
+        (rules_store, "read_active", read_rules),
+        (rules_store, "rules_next_version", next_version),
+        (rules_store, "insert", insert_rules),
         (machines, "fleet_at", fleet_at),
         (source_controls, "is_admin", is_admin),
         (document_removals, "cancel_candidates", cancel_candidates),
+        (check_store, "read_checks", read_checks),
+        (check_store, "write_checks", write_checks),
         (fake, "insert_source", insert_source),
     ]:
         monkeypatch.setattr(target, name, fn)
@@ -3557,6 +3640,50 @@ def test_an_add_whose_retention_cannot_apply_is_refused_before_any_probe(
 ) -> None:
     with pytest.raises(BadConfigError) as e:
         asyncio.run(app.handle_knowledge_source_add(_add(retention=_retention(30), **kw)))
+    assert e.value.to_detail()["reason"] == reason
+    assert fake.probes == [] and fake.rows == {} and governed.order == []
+
+
+def test_an_add_with_rules_writes_them_before_the_source_row(
+    fake: _Store, governed: _Governed
+) -> None:
+    rules = [{"kind": "title_contains", "value": {"text": "[privileged]"}, "note": "counsel"}]
+    asyncio.run(app.handle_knowledge_source_add(_add(rules=rules)))
+    src = fake.rows[(ORG, NS, "design-decks")]
+    assert governed.order == ["rules", "source"]  # in force before the first sync pass
+    row = governed.rules[("design-decks", "r_1")]
+    assert (row["source_id"], row["kind"], row["note"], row["state"]) == (
+        src.source_id,
+        "title_contains",
+        "counsel",
+        "active",
+    )
+    assert row["match_keys"] == ["t:[privileged]"]
+    listed, inspected = _listed_and_inspected()
+    assert listed.rule_counts == {"title_contains": 1} == inspected.rule_counts
+    assert [r.rule_id for r in inspected.rules or []] == ["r_1"]
+    governed.admin = False
+    listed, inspected = _listed_and_inspected()
+    assert inspected.rule_counts == {"title_contains": 1} and inspected.rules is None
+
+
+@pytest.mark.parametrize(
+    ("kw", "rule", "reason"),
+    [
+        ({}, {"kind": "document", "value": {"address": "https://x/1"}}, "rule_kind"),
+        ({}, {"kind": "title_contains", "value": {"text": "ab"}}, "title_short"),
+        (
+            {"credential_mode": "connected"},
+            {"kind": "title_contains", "value": {"text": "abc"}},
+            "not_governable",
+        ),
+    ],
+)
+def test_an_add_whose_rules_cannot_apply_is_refused_before_any_probe(
+    fake: _Store, governed: _Governed, kw: dict[str, Any], rule: dict[str, Any], reason: str
+) -> None:
+    with pytest.raises(BadConfigError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(rules=[rule], **kw)))
     assert e.value.to_detail()["reason"] == reason
     assert fake.probes == [] and fake.rows == {} and governed.order == []
 
@@ -3638,6 +3765,45 @@ def test_removing_a_source_cancels_its_changes_and_resets_its_rows(
     # The candidates are cancelled after the lease, the sources' rows under it.
     assert governed.cancelled == [("pc_1", False)]
     assert {"insert changes", "insert controls", "insert states"} <= set(governed.under_lease())
+    assert governed.count_of("read checks") == 0  # a gdrive source has no store check
+
+
+def test_removing_a_following_recording_source_leaves_its_store_ids_to_settle(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    governed.controls_row(src, 0, follow_store=1)
+    governed.checks["design-decks"] = _done_check(src, "sc_9")
+    governed.states["design-decks"] = (src.source_id, {"unsettled": []})
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    follow = f"follow_store:{src.source_id}"
+    assert governed.states["design-decks"][1]["unsettled"] == [follow, "sc_9"]
+    assert tuple(governed.checks["design-decks"]) == ("", "")  # written empty
+    assert "insert checks" in governed.under_lease()
+    assert governed.cancelled == [(follow, False), ("sc_9", False)]
+
+
+def test_removing_a_source_before_its_new_check_ran_cancels_the_check_it_replaced(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    governed.checks["design-decks"] = _done_check(
+        src, "sc_9", state="running", finished_at=None, replaces="sc_8"
+    )
+    governed.states["design-decks"] = (src.source_id, {"unsettled": []})
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    assert governed.states["design-decks"][1]["unsettled"] == ["sc_9", "sc_8"]
+    assert governed.cancelled == [("sc_9", False), ("sc_8", False)]
 
 
 def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
@@ -3660,7 +3826,17 @@ DROP_GOVERNANCE_STATEMENTS = (
     + 2  # the cancelled changes: their version and one insert
     + 2  # the controls back to the defaults: their version and one insert
     + 2  # the governance rows: one re-read and one insert
+    + 3  # the exclusion rules: one read, their version and one insert
+    + 2  # the store check rows of recording sources: one read and one insert
 )
+
+
+def _done_check(src: KnowledgeSource, check_id: str = "sc_1", **more: Any) -> Any:
+    from server.knowledge.domain import store_check as check
+    from server.knowledge.store.store_check import StoredCheck
+
+    fields = {"state": "done", "finished_at": datetime.now(UTC), **more}
+    return StoredCheck(src.source_id, check.encode(check.CheckState(check_id=check_id, **fields)))
 
 
 def _sources(count: int, prefix: str, **kw: Any) -> list[KnowledgeSource]:
@@ -3684,15 +3860,27 @@ def test_dropping_governance_sends_the_same_statements_for_any_count(
     unserved = _sources(20, "mirror", access=domain.MIRRORED_ACCESS)
     unserved += _sources(20, "connected", credential_mode="connected")
     served = _sources(served_count, "served")
+    # Every other one a recording source with a done store check.
+    served = [
+        dataclasses.replace(s, kind="recording") if i % 2 else s for i, s in enumerate(served)
+    ]
     for src in served:
         governed.controls_row(src, 30)
+        governed.rule(src, "r_1", "salary")
         governed.pending(src, f"pc_{src.name}")
         governed.states[src.name] = (src.source_id, {"unsettled": []})
+        if src.kind == "recording":
+            governed.checks[src.name] = _done_check(src)
     governed.held = True
     asyncio.run(app._drop_governance(ORG, NS, unserved + served))
     assert len(governed.sent) == DROP_GOVERNANCE_STATEMENTS
-    for table in ("controls", "changes", "states"):
+    for table in ("controls", "changes", "states", "rules", "checks"):
         assert governed.count_of(f"insert {table}") == 1
+    # Each served source's rule is written removed and blanked.
+    assert all(
+        (r["state"], r["value"], r["match_keys"], r["note"]) == ("removed", "{}", [], "")
+        for r in governed.rules.values()
+    )
     # Each written row's version is newer than any it replaces.
     assert all(r["version"] > 3 for r in governed.controls.values())
     assert all(r["version"] > 1 for r in governed.changes.values())
@@ -3706,7 +3894,12 @@ def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
     )
     assert governed.sent == []
     asyncio.run(app._drop_governance(ORG, NS, _sources(3, "served")))
-    assert [s for s, _ in governed.sent] == ["read controls", "read changes", "read states"]
+    assert [s for s, _ in governed.sent] == [
+        "read controls",
+        "read changes",
+        "read states",
+        "read rules",
+    ]
 
 
 def test_the_erasure_step_deletes_the_controls_once_every_turn_has_ended(

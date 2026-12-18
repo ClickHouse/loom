@@ -170,6 +170,26 @@ describe("a Recently deleted row", () => {
       source: "board-calls",
     });
   });
+
+  it("offers a moved document no Restore, which would leave it in both places", () => {
+    expect(deletedAction(row({ deleted_reason: "moved", decisions_retired: 2 }))).toEqual({
+      kind: "disabled",
+      reason: "A move took it to another place: restore it from that place's Recently deleted, or move it back.",
+      letIn: false,
+    });
+    expect(deletedLine(row({ deleted_reason: "moved", decisions_retired: 2 }))).not.toMatch(/decisions/);
+  });
+
+  it("names the place a move took it to, in words, as the one it is restored from", () => {
+    const moved = row({ deleted_reason: "moved", moved_to: "col-q3" });
+    const nameOf = (ns: string) => (ns === "col-q3" ? "Roadmap" : ns);
+    expect(deletedLine(moved, nameOf)).toMatch(/^Moved to Roadmap/);
+    expect(deletedAction(moved, nameOf)).toEqual({
+      kind: "disabled",
+      reason: "A move took it to Roadmap: restore it from Roadmap's Recently deleted, or move it back.",
+      letIn: false,
+    });
+  });
 });
 
 describe("a Recently deleted row past its source's retention", () => {

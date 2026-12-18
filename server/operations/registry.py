@@ -27,6 +27,7 @@ from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_org as org_admin
+from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
@@ -75,6 +76,7 @@ from server.memory.api import ops_demonstrate as demonstrate
 from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
 from server.memory.api import ops_facts as facts
+from server.memory.api import ops_kinds as kinds
 from server.memory.api import ops_learnings as learnings
 from server.memory.api import ops_loom_search as search
 from server.memory.api import ops_memory as memory
@@ -130,6 +132,7 @@ _OPERATION_MODULES = (
     sql_access,
     assistant,
     decision,
+    kinds,
     demonstrate,
     audit,
     namespace,
@@ -141,6 +144,7 @@ _OPERATION_MODULES = (
     admin_users,
     instance,
     org_admin,
+    org_admins,
     model_calls,
     org_retention,
     org_sso,

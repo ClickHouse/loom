@@ -60,7 +60,7 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 /** What each platform page offers the caller once it settles. */
 async function offered() {
   render(<Health />);
-  const workers = screen.queryByRole("tab", { name: /Workers/ }) !== null;
+  const workers = screen.queryByRole("heading", { name: "Background workers" }) !== null;
   await settle();
   cleanup();
   render(<DeploymentSettings />);
@@ -93,9 +93,12 @@ beforeEach(() => {
     "fetch",
     vi.fn(
       async () =>
-        new Response(JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [] }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [], entries: [] }),
+          {
+            status: 200,
+          },
+        ),
     ),
   );
 });

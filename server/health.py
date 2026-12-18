@@ -71,9 +71,10 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
 
 
 def _health_provider_fields(
-    ch_ok: bool,
+    ch_ok: bool | None,
     otel_metrics_unindexed: tuple[str, ...] | None = None,
     *,
+    ch_error: str | None = None,
     platform_admin: bool = False,
 ) -> dict[str, object]:
     """The provider block of `/v1/health` plus the shared problem list and the
@@ -89,8 +90,8 @@ def _health_provider_fields(
     LOOM_REQUIRE_REAL_PROVIDERS.
     """
     from server.assistant.app.service import assistant_state
+    from server.auth import attempts, keyring, revocation
     from server.auth import claims as signin_claims
-    from server.auth import keyring, revocation
     from server.code.app.index import ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
     from server.code.domain.index.repos import known_repo_count
@@ -121,6 +122,8 @@ def _health_provider_fields(
     problems = collect_problems(
         settings,
         HealthState(
+            ch_ok=ch_ok,
+            ch_error=ch_error or "",
             probed_dim=probed_dim,
             width_mismatches=width_mismatches,
             provider_status=provider_status,
@@ -145,7 +148,11 @@ def _health_provider_fields(
             analysis_fix=analysis_fix,
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
-            oauth_signin_state_full=signin_claims.keeper_full(),
+            oauth_signin_state_full=signin_claims.full(),
+            # The device starts' bound is sign-in state's: reported above.
+            auth_attempts_full=tuple(
+                k for k in attempts.full_kinds() if k != signin_claims.DEVICE_STARTS
+            ),
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
             refused_configuration=provider_runtime.refused_configuration(),
@@ -161,7 +168,8 @@ def _health_provider_fields(
         ),
     )
     return {
-        "status": derive_status(ch_ok, problems),
+        # The gauge passes None (it does not ping) and reads only `problems`.
+        "status": derive_status(ch_ok is not False, problems),
         "embedding_model": settings.embedding_model,
         "embedding_dim_configured": settings.embedding_dim,
         "embedding_dim_probed": probed_dim,
@@ -182,11 +190,11 @@ def _health_provider_fields(
 def health_problems() -> list[dict[str, object]]:
     """This process's `/v1/health` problems without a ClickHouse round trip,
     for the `loom.health.problems` gauge."""
-    return cast("list[dict[str, object]]", _health_provider_fields(ch_ok=True)["problems"])
+    return cast("list[dict[str, object]]", _health_provider_fields(ch_ok=None)["problems"])
 
 
 async def _ping_clickhouse() -> tuple[bool, str | None]:
-    """(answered, error): `SELECT 1`, the only liveness-load-bearing check."""
+    """(answered, error): `SELECT 1`, the check that sets the status code."""
     from server.core.ch import get_client
 
     try:
@@ -409,12 +417,13 @@ async def health(
 ) -> dict[str, object]:
     """Multi-tier health.
 
-    Default response (lightweight; safe for high-frequency liveness
-    probes): pings CH (SELECT 1) and reports overall status. The JSON
-    body always carries the detail; the status code says whether the
-    data plane can serve: 200 when ClickHouse answers, **503 when it
-    does not**, so a probe that reads only the code (Docker's healthcheck,
-    a load balancer, an uptime monitor) sees the outage.
+    The status and alerting answer: pings CH (SELECT 1) and reports overall
+    status. The JSON body always carries the detail; the status code says
+    whether this process's ClickHouse ping answered: 200 when it answers, **503
+    when it does not**, so a monitor that reads only the code (an uptime check,
+    a blackbox probe) sees the outage. A full pool fails the ping too, so it is
+    no liveness probe: liveness is `/v1/health/live` and readiness
+    `/v1/health/ready`, which the image's healthcheck reads.
 
     `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
@@ -429,7 +438,10 @@ async def health(
     admin = await _platform_admin(request)
     platform_admin = admin is not None
     prov = _health_provider_fields(
-        ch_ok, await _otel_unindexed_for_health(ch_ok), platform_admin=platform_admin
+        ch_ok,
+        await _otel_unindexed_for_health(ch_ok),
+        ch_error=ch_error,
+        platform_admin=platform_admin,
     )
     if platform_admin:
         # the answer names entries a caller without the token may not read
@@ -461,11 +473,14 @@ async def health(
         # Who sees a run's presence outside its namespace (`maintainers`, `readers`,
         # `off`), for a coding plugin's notice; a plugin reads a missing key as `off`.
         "run_presence_scope": settings.run_presence_scope,
+        # Whether history policies are checked (`off`, `shadow`, `enforce`): the dashboard
+        # lists its Policies page only while they are; a missing key (an older server) is off.
+        "policy_mode": str(settings.policy_mode),
         **prov,
     }
     if pg.enabled():
         out["pg_ok"] = await _pg_ok()
-        # The detail is opt-in: the default answer stays one ping for a liveness probe.
+        # The detail is opt-in: the default answer stays one ping for a monitor that polls it.
         if out["pg_ok"] and "postgres" in requested:
             out["postgres"] = await _postgres_block()
     out["deployment_config"] = _deployment_config_block()
@@ -552,17 +567,19 @@ async def _pg_ok() -> bool:
 
 async def _postgres_block() -> dict[str, object]:
     """How commits are acknowledged (`pg_profile.standby_now`); the deliveries, audit
-    rows and knowledge document deliveries ClickHouse kept refusing past the attempt cap;
-    and each source's backlog (`_backlog`); each None when unread."""
-    from server.core import pg_profile
+    rows, knowledge document deliveries and security mirror deliveries ClickHouse kept
+    refusing past the attempt cap; and each source's backlog (`_backlog`); each None
+    when unread."""
+    from server.core import pg_mirrors, pg_profile
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
 
-    standby, deliveries, audits, documents, backlog = await asyncio.gather(
+    standby, deliveries, audits, documents, mirrors, backlog = await asyncio.gather(
         _bounded(pg_profile.standby_now(), None),
         _bounded(pg_memory.parked_count(), None),
         _bounded(pg_memory.parked_audits_count(), None),
         _bounded(pg_documents.parked_count(), None),
+        _bounded(pg_mirrors.parked_count(), None),
         _bounded(_backlog(), None),
     )
     return {
@@ -570,6 +587,7 @@ async def _postgres_block() -> dict[str, object]:
         "parked_deliveries": deliveries,
         "parked_audits": audits,
         "parked_knowledge_deliveries": documents,
+        "parked_mirror_deliveries": mirrors,
         "backlog": backlog,
     }
 
@@ -583,18 +601,29 @@ async def _backlog() -> dict[str, dict[str, Any]]:
     workers' readings live in the process that runs them, by default not this one).
     Its counts stop at LOOM_PG_BACKLOG_COUNT_CAP (`capped`); the block's `parked_*`
     fields count in full."""
+    from server.core import org_registry
     from server.knowledge.store import pg_documents
     from server.memory.store import pg_memory
+    from server.memory.workers import pg_delivery
+    from server.tasks.store import pg_task_outbox
+    from server.workers import pg_publish_jobs
 
     now = time.monotonic()
     at = _backlog_cache["at"]
     if at is None or now - at >= settings.pg_backlog_health_cache_seconds:
         cap = settings.pg_backlog_count_cap
-        _backlog_cache["value"] = {
+        readings = {
             "memory": await pg_memory.backlog(cap),
             "audit_outbox": await pg_memory.outbox_backlog(cap),
             "knowledge": await pg_documents.backlog(cap),
+            # Leaves out the orgs no claim takes, as the send worker's reading does.
+            "task_outbox": await pg_task_outbox.backlog(
+                cap, await org_registry.work_refused() or []
+            ),
         }
+        for publisher in pg_delivery.PUBLISHERS:
+            readings[publisher.source] = await pg_publish_jobs.backlog(publisher, cap)
+        _backlog_cache["value"] = readings
         _backlog_cache["at"] = now
     age = round(now - _backlog_cache["at"], 1)
     return {

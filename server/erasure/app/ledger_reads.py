@@ -30,8 +30,21 @@ def namespace_tables() -> list[str]:
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
-    """Whether Postgres holds a memory of (org, namespace) (`steps_pg.pg_holds_namespace`)."""
+    """Whether Postgres holds a memory or a live repository entry of (org, namespace)
+    (`steps_pg.pg_holds_namespace`)."""
     return await steps_pg.pg_holds_namespace(org, namespace)
+
+
+def pg_in_use_heads() -> frozenset[str]:
+    """The state tables whose Postgres heads `pg_holds_namespace` reads under the Postgres
+    authority (`steps_pg.PG_IN_USE_LIVE`), so the ClickHouse check leaves their mirrors
+    out; none under ClickHouse-only."""
+    return frozenset(steps_pg.PG_IN_USE_LIVE) if pg.enabled() else frozenset()
+
+
+async def pg_holds_org(org: str) -> bool:
+    """Whether Postgres holds a row that takes `org` (`steps_pg.pg_holds_org`)."""
+    return await steps_pg.pg_holds_org(org)
 
 
 async def unfinished_since(
@@ -99,12 +112,13 @@ async def unfinished_reaching(
     margin_s: int,
     *,
     skip_abandoned: bool = False,
+    conn: Any = None,
 ) -> list[dict[str, Any]]:
     """The org's unfinished erasures that may reach `namespace` (`ledger.unfinished_reaching`,
-    `pg_ledger.unfinished_reaching`)."""
+    `pg_ledger.unfinished_reaching`, on `conn` when a Postgres transaction passes one)."""
     if pg.enabled():
         return await pg_ledger.unfinished_reaching(
-            org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned
+            org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned, conn=conn
         )
     return await ledger.unfinished_reaching(
         org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned

@@ -34,13 +34,12 @@ write a transcript's turn map holds the revision it published on its own row. A 
 is taken under a lease, so two workers never run it at once (under the Postgres
 authority its row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on
 its id), and re-read under it, so a cancel (recorded apart from the job's versions,
-`ingest_jobs.request_cancel`) or a finished run is seen. One case is the exception:
-once an erasure deletes a running job's Postgres row, nothing holds the job until
-its run's next renewal or save finds the row gone and stops it, and meanwhile a
-worker may run the copy ClickHouse still holds, under a lease row on its id. A
-transient failure (an extractor, store or provider outage) puts the job back with a
-growing delay until `knowledge_ingest_max_attempts`; anything else, a source the
-extractor refuses included, fails the job with a typed code.
+`ingest_jobs.request_cancel`) or a finished run is seen. Under Postgres a run takes
+only a job Postgres holds: once an erasure deletes a running job's row, the run's next
+renewal or save finds it gone and stops it, and no worker runs the copy ClickHouse
+still holds. A transient failure (an extractor, store or provider outage) puts the job
+back with a growing delay until `knowledge_ingest_max_attempts`; anything else, a
+source the extractor refuses included, fails the job with a typed code.
 """
 
 from __future__ import annotations
@@ -70,7 +69,6 @@ from server.core.errors import (
     LegalHoldError,
     ProviderUnavailableError,
     QuotaExceededError,
-    ValidationError,
     caller_text,
 )
 from server.core.hashing import sha256_document_text
@@ -88,6 +86,7 @@ from server.knowledge.app import (
     ingest_jobs,
     legal_holds,
     source_claims,
+    suppression,
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.extractors import (
@@ -98,7 +97,7 @@ from server.knowledge.app.extractors import (
 )
 from server.knowledge.domain import hidden_text, source_fields, transcript_upload
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
-from server.knowledge.domain.discussion import TurnMap, section_map
+from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
 from server.knowledge.domain.extract.artifact import Artifact
@@ -108,6 +107,7 @@ from server.knowledge.domain.ingest_states import (
     TURN_MAP_RETRYING,
     published_waiting,
 )
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import discussion_turns, ingestions, pg_datasets, pg_jobs
@@ -214,8 +214,25 @@ class Parsed:
     metadata: str
     # A converted transcript's turn map, written beside its document row; None otherwise.
     turn_map: TurnMap | None = None
+    # What the namespace's speaker suppression did to a converted transcript (`_suppressed`);
+    # None for any other document.
+    suppressed: Suppressed | None = None
     # The stored artifact's hash, set once it is stored (`_with_artifact`).
     artifact_sha256: str = ""
+
+
+@dataclass(frozen=True)
+class Suppressed:
+    """A converted transcript after the speaker suppression of its namespace
+    (docs/architecture/speaker-erasure.md): the result, the holds that kept its turns,
+    and the ids of the entries applied, which the publish compares under the claim."""
+
+    result: suppression.SuppressionResult
+    hold_ids: tuple[int, ...]
+    applied: frozenset[str]
+
+
+_SUPPRESSION_UNREAD = "Loom couldn't read the words kept out after erasures; retry"
 
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
@@ -387,12 +404,9 @@ async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -
             head = await documents_repo.get_one(org, ns, uri)
         if head is None or head.revision != revision:
             return None
-        c, _ = await _convert_original(job)
-        turn_map = c.turn_map
-        if c.text != head.content:  # never ranges that miss the stored text
-            turn_map = section_map(
-                kind="meeting", item_type="meeting_transcript", item_time=turn_map.item_time
-            )
+        c, title = await _convert_original(job)
+        kept = await _suppressed(job, c, title)
+        turn_map = _stored_map(head.content, c, kept.result.item)
         await discussion_writes.record_turn_map(head, turn_map, strict=True)
         return None
     except (JobGone, LeaseLost):
@@ -407,6 +421,20 @@ async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -
         "knowledge_ingest: job %s published without its turn map: %s", job["ingestion_id"], code
     )
     return None
+
+
+def _stored_map(stored: str, c: transcript_upload.Converted, item: DiscussionItem) -> TurnMap:
+    """The map of whichever conversion reproduces the stored text: the suppressed one
+    (`item`), or the whole one when a hold kept the turns at its publish and has been
+    released since; else `section` precision, never ranges that miss the stored text. The
+    wait rows of held turns were written ahead of the row (`_suppression_unchanged`)."""
+    if item.text == stored:
+        return item.turn_map
+    if c.text == stored:
+        return c.turn_map
+    return section_map(
+        kind="meeting", item_type="meeting_transcript", item_time=c.turn_map.item_time
+    )
 
 
 async def _map_later(job: dict[str, Any], revision: int, e: Exception, *, counted: bool) -> str:
@@ -530,6 +558,11 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     where they start in the text), with its turn map."""
     data = await _original(job)
     c, title = await asyncio.to_thread(_converted, job, data)
+    kept = await _suppressed(job, c, title)
+    if kept.result.entries:
+        item = kept.result.item
+        turns = c.turns - kept.result.dropped
+        c, title = replace(c, text=item.text, turn_map=item.turn_map, turns=turns), item.title
     if not c.text:
         raise JobFailed("no_text", "the transcript holds no turn with text")
     artifact = transcript_upload.artifact(c)
@@ -547,8 +580,60 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
         title=title,
         metadata=_transcript_metadata(job, c.turn_map),
         turn_map=c.turn_map,
+        suppressed=kept,
     )
     return await _with_artifact(job, parsed)
+
+
+def _item(job: dict[str, Any], c: transcript_upload.Converted, title: str) -> DiscussionItem:
+    """A converted transcript as the discussion item the speaker suppression reads: an
+    upload's address is its source URI, as the saga's is."""
+    uri, tm = job["source_uri"], c.turn_map
+    meta = ItemMeta(
+        item_id=uri,
+        address=uri,
+        item_type=tm.item_type,
+        item_time=tm.item_time,
+        title=title,
+        topic=tm.topic,
+    )
+    return DiscussionItem(meta, title, c.text, tm, {})
+
+
+async def _suppressed(
+    job: dict[str, Any], c: transcript_upload.Converted, title: str
+) -> Suppressed:
+    """`c` after the speaker suppression of the job's namespace: the turns of each person
+    a speaker erasure erased there removed, unless a hold there covers the document, whose
+    turns are kept for its release to erase. BackendUnavailableError (retried) when the
+    entries or the holds cannot be read: an upload is never stored unsuppressed."""
+    org, ns = job["org"], job["namespace"]
+    try:
+        suppress = await suppression.suppressor(org, ns)
+        held = await legal_holds.held_set(org, ns)
+        result, hold_ids = await suppression.apply_held(
+            suppress, _item(job, c, title), org=org, namespace=ns, held=held
+        )
+    except (suppression.SuppressionUnreadable, HoldsUnreadable) as e:
+        raise BackendUnavailableError(_SUPPRESSION_UNREAD, operation="knowledge.ingest") from e
+    return Suppressed(result, hold_ids, suppression.applied_ids(suppress))
+
+
+async def _suppression_unchanged(job: dict[str, Any], kept: Suppressed) -> None:
+    """Under the source's claim, before the row: BackendUnavailableError (retried) when the
+    namespace's speaker suppression entries are not those the conversion applied, or cannot
+    be read; else the wait rows for the turns a hold kept, written ahead of the row."""
+    org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    try:
+        now = await suppression.entry_ids(org, ns)
+    except suppression.SuppressionUnreadable as e:
+        raise BackendUnavailableError(_SUPPRESSION_UNREAD, operation="knowledge.ingest") from e
+    if now != kept.applied:
+        raise BackendUnavailableError(
+            "a speaker erasure started while this upload was converted; retry",
+            operation="knowledge.ingest",
+        )
+    await suppression.record_held(org, ns, uri, kept.result, hold_ids=kept.hold_ids, source_name="")
 
 
 async def _with_artifact(job: dict[str, Any], parsed: Parsed) -> Parsed:
@@ -660,13 +745,21 @@ def _revision_for(job: dict[str, Any], prior: DocumentRow | None) -> int:
 
 
 async def _still_to_publish(
-    job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published, lease: Any
+    job: dict[str, Any],
+    prior: DocumentRow | None,
+    datasets_read: datasets.Published,
+    lease: Any,
+    suppressed: Suppressed | None,
 ) -> None:
     """What a publish checks again under the source's claim: the job is not cancelled,
-    the source is as it was read (`_check_under_claim`) and this run still holds the job."""
+    the source is as it was read (`_check_under_claim`), a converted transcript's speaker
+    suppression is the namespace's (`_suppression_unchanged`) and this run still holds the
+    job."""
     if await _cancelled(job):
         raise JobFailed("cancelled", "cancelled before it was published")
     await _check_under_claim(job, prior, datasets_read)
+    if suppressed is not None:
+        await _suppression_unchanged(job, suppressed)
     if not lease.held:
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
 
@@ -747,20 +840,6 @@ async def _publish_datasets(
         raise JobGone(job["ingestion_id"]) from e
 
 
-def _refuse_unstorable_keys(job: dict[str, Any]) -> None:
-    """JobFailed("unstorable_text") when the document row could not be committed: its
-    source URI or its writer's id holds a NUL character or a lone surrogate, which a
-    Postgres key column cannot store (`documents.check_storable`). `knowledge.ingest`
-    refuses such a job (422); this catches one an older build queued."""
-    try:
-        documents_repo.check_storable([{**job, **_author(job)}])
-    except ValidationError as e:
-        raise JobFailed(
-            "unstorable_text",
-            "the source URI or the writer's id holds a NUL character or a lone surrogate",
-        ) from e
-
-
 def _chunk_rows(
     job: dict[str, Any],
     parsed: Parsed,
@@ -821,7 +900,6 @@ async def _publish(
     revision = _revision_for(job, prior)
     now = datetime.now(UTC).replace(tzinfo=None)
     version = documents_repo.version_past(documents_repo.version_of(prior))
-    _refuse_unstorable_keys(job)  # refused before any chunk is written
     visible = prior.hidden_visible if prior is not None else []
     rows = _chunk_rows(
         job, parsed, vectors, version=version, revision=revision, now=now, visible=visible
@@ -843,7 +921,7 @@ async def _publish(
                 raise BackendUnavailableError(
                     "another write of this source holds it", operation="knowledge.ingest"
                 )
-            await _still_to_publish(job, prior, datasets_read, lease)
+            await _still_to_publish(job, prior, datasets_read, lease, parsed.suppressed)
             row = _document_row(
                 job, parsed, prior=prior, version=version, revision=revision, now=now
             )
@@ -857,6 +935,7 @@ async def _publish(
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
                 await discussion_writes.record_turn_map(row, parsed.turn_map)  # never raises
+                await _audit_suppressed(row, parsed)  # never raises
                 await document_effects.after_publish(effects)
                 raise  # `_AfterRow`: `_finish_published` writes a map that did not land
             in_flight, published = False, True
@@ -890,12 +969,22 @@ async def _row_effects(
     writes it."""
     org, ns, uri = row["org"], row["namespace"], row["source_uri"]
     mapped = await discussion_writes.record_turn_map(row, parsed.turn_map)
+    await _audit_suppressed(row, parsed)
     hidden_reads.count_marked(parsed.rendered.spans, visible)
     await datasets_repo.forget(org, ns, [uri], before=row["version"])
     if landed:
         await document_effects.after_publish(effects)
     if parsed.turn_map is not None and not mapped:
         raise discussion_writes.TurnMapDeferred(uri)
+
+
+async def _audit_suppressed(row: DocumentInsertRow, parsed: Parsed) -> None:
+    """The `speaker.suppressed` audit rows of a published transcript the suppression
+    dropped turns from, under the job's writer. Never raises."""
+    if parsed.suppressed is not None and parsed.suppressed.result.entries:
+        org, ns, uri = row["org"], row["namespace"], row["source_uri"]
+        result = parsed.suppressed.result
+        await suppression.audit_dropped(org, ns, uri, result, actor=str(row["actor"]))
 
 
 def _document_row(
@@ -1478,56 +1567,28 @@ async def _take(job: dict[str, Any]) -> tuple[leases.Lease, dict[str, Any] | Non
     source.
 
     Under ClickHouse alone the lease is the deployment-wide one on the job's id. Under the
-    Postgres authority a job Postgres holds is taken there (`pg_jobs.take`: its row's token
-    and `lease_until`, no Keeper statement), ClickHouse's version first adopted when an
-    older build wrote a newer one, and its saves carry the take's token; one only
-    ClickHouse holds (an older build queued it, or an erasure or the expiry deleted it from
-    Postgres) runs in ClickHouse alone, as under the ClickHouse authority (rolling upgrades,
-    rule 40), under a lease row on its id (`leases.RowLease`). A held job whose projection
-    did not land (an ended one has no next save to repair it) is projected again here, each
-    time the queue offers it."""
-    name = f"knowledge-ingest:{job['ingestion_id']}"
+    Postgres authority the job is taken there (`pg_jobs.take`: its row's token and
+    `lease_until`, no Keeper statement), and its saves carry the take's token; a job
+    Postgres does not hold is not run, whatever ClickHouse holds of it."""
     if not pg.enabled():
-        lease = await leases.take(name, ttl_s=JOB_LEASE_S)
+        lease = await leases.take(f"knowledge-ingest:{job['ingestion_id']}", ttl_s=JOB_LEASE_S)
         return None if lease is None else (lease, None)
     key = (job["org"], job["namespace"], job["ingestion_id"])
-    held, projected = await ingest_jobs.both(*key)
-    if (
-        held is not None
-        and held["updated_at"] < datetime.now(UTC).replace(tzinfo=None) - pg_jobs.TTL
-    ):
-        return None  # expired: `pg_jobs.expire` deletes it, and ClickHouse's queue skips it
-    if held is None:
-        if projected is None:
-            return None
-        lease = await leases.take(name, ttl_s=JOB_LEASE_S)
-        return None if lease is None else (lease, None)
-    if projected is not None and int(projected["version"]) > int(held["version"]):
-        await pg_jobs.adopt(projected)
-        held = projected
-    elif projected is None or int(projected["version"]) < int(held["version"]):
-        # Read again durably: a version only the primary holds (a save whose commit wait
-        # was cut off) projected to ClickHouse would come back through `adopt` after a
-        # failover lost it.
-        durable = await pg_jobs.get(*key, durable=True)
-        if durable is not None and int(durable["version"]) == int(held["version"]):
-            await pg_jobs.project(durable)
-    if held["state"] not in OPEN_STATES:
+    held = await pg_jobs.get(*key)
+    if held is None or held["state"] not in OPEN_STATES:
         return None
-    if await ingest_jobs.earlier_open(held):
+    if held["updated_at"] < datetime.now(UTC).replace(tzinfo=None) - pg_jobs.TTL:
+        return None  # expired: `pg_jobs.expire` deletes it
+    if await pg_jobs.earlier_open(held):
         return None
     taken = await pg_jobs.take(*key, ttl_s=JOB_LEASE_S)
     return None if taken is None else (taken, taken.row)
 
 
 async def _read(job: dict[str, Any]) -> dict[str, Any] | None:
-    """The job ClickHouse holds, read again under the lease on its id; None when it is
-    gone, or under the Postgres authority while an earlier job of its source Postgres holds
-    is open, whose projection may not have landed."""
+    """Under the ClickHouse authority, the job read again under the lease on its id; None
+    when it is gone."""
     # Sequentially consistent: the run that held the lease before may have just ended
     # the job on another replica, and the worker takes the next job at once.
     with sequential_reads():
-        current = await ingestions.get_ingestion(job["org"], job["namespace"], job["ingestion_id"])
-    if pg.enabled() and current is not None and await pg_jobs.earlier_open(current):
-        return None
-    return current
+        return await ingestions.get_ingestion(job["org"], job["namespace"], job["ingestion_id"])

@@ -30,7 +30,13 @@ participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
 loads either the pending closed gate or the committed replacement before serving.
 
-Each participant writes its row every 10 s from a thread of its own, and every
+On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
+Only the current process can write to its engine. The transition and the health
+check therefore count only that process. It must have registered and acknowledged
+the same configuration ID. A registration copied from another directory or left
+by a stopped process stays in the ledger until certified retirement and pruning.
+
+On a shared server, each participant writes its row every 10 s from a thread of its own, and every
 ClickHouse client it opens names its id in the User-Agent. A participant counts as
 stopped only once it retired itself (a graceful shutdown), a later process on its
 host proved it gone, or an operator retired it. An expired heartbeat is no proof: a
@@ -65,9 +71,9 @@ process's start), or under ClickHouse storage authority before the deployment ha
 recorded that authority (a boot with `LOOM_BOOT_MIGRATE` on records it). The process can
 supply neither itself, so it stops retrying once its writes have settled: a `loom`
 command logs one warning and exits with the status of its work, a server's shutdown logs
-the reason, and the row stays nonretired, so a transition waits for it. No command can
+the reason, and the row stays nonretired. A transition on a shared server waits for it. No command can
 retire a row written without a process identity, because nothing proves its process
-stopped, and Loom has no other recovery for that row. A deployment that will run a
+stopped, and Loom has no other recovery for that row. A shared deployment that will run a
 transition runs its servers and native commands only on Linux hosts with a readable
 `/proc` or on macOS. A command that returned, and whose writes or retirement then do not
 settle within `LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its
@@ -113,10 +119,29 @@ for a participant that ran in a container, it takes a census of every process on
 on the recorded kernel boot, no process may be left in the container's recorded PID
 namespace or in one nested under it. A process never leaves its PID namespace and its
 children are born in it or below it, so the census proves that the whole run and its
-descendants exited, whether or not the container still exists. A paused container keeps
-its frozen processes in that namespace, so it still blocks. The retired row keeps the
-census result (`pidns-census-v1`, the boot, the namespace and the number of processes read)
-in `exit_evidence`, next to its unchanged certificate.
+descendants exited, whether or not the container still exists; where the namespace number
+was reused, it proves that the participant and every process on its clock exited (see the
+clock assumption below). A paused container keeps its frozen processes in that namespace,
+so it still blocks. The kernel gives a new namespace the lowest free inode number, so a
+container that replaces a removed one usually gets the removed one's PID namespace number.
+A number names one live namespace at a time, and a namespace's init starts no later than
+any process in it: when the init of the live namespace with the recorded number started
+after the recorded participant, the recorded namespace is gone and the census does not
+count the live one's processes. A process reads start times on its own clock, the boot
+time shifted by its time namespace's boottime offset, and the participant read its start
+on its own clock. So the init and every process left in or under the namespace, a live
+participant among them, must be on the command's clock (a container runtime may give each
+container its own time namespace on the host's clock). A process with no time namespace
+counts as exited only when it has one thread: a leader that exits before its threads
+loses its time namespace while they run on. An init the census cannot find or read, one
+that started in the participant's clock tick or earlier, and any process there on another
+clock keep the refusal. What stays assumed: a participant on a clock that no process left
+in or under its namespace shares has exited, along with every process on its clock. Such
+a clock takes a time namespace created inside the container, which needs `CAP_SYS_ADMIN`
+in the user namespace that owns it; Docker's default seccomp profile does not let a
+container create either namespace. The retired row keeps the census result
+(`pidns-census-v1`, the boot, the namespace and the number of processes read) in
+`exit_evidence`, next to its unchanged certificate.
 
 | The recorded context                                                                                                                      | Where the command can verify the process                                                                                             |
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -399,8 +424,9 @@ Docker provider-change flow.
 
 `scripts/gates/docker_census_drill.py` covers a killed or replaced container:
 a paused container's participants, their heartbeats expired, still
-refuse `loom participant retire` from the host; after `docker kill` and a forced
-recreation the same command retires them, each row keeps its certificate with the
+refuse `loom participant retire` from the host; after `docker kill` of the still paused
+container and a forced recreation, whose container usually gets the old PID namespace
+number, the same command retires them, each row keeps its certificate with the
 census beside it in `exit_evidence`, and a provider change then completes. The
 retirement runs as root in the host's PID namespace without AppArmor, which on a CI
 runner could read the job's credentials, so CI's census-drill job

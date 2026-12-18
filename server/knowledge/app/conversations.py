@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.fanout import namespaces_to_search
-from server.core import ch_params
+from server.core import ch_params, pg
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -24,6 +24,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.embedding import get_embedder
@@ -75,13 +76,15 @@ from server.knowledge.api.models_conversations import (
     _SavedMessageHit,
     _SessionTurn,
 )
-from server.knowledge.app import session_search
+from server.knowledge.app import session_search, thread_heads
 from server.knowledge.app.session_reach import my_writer_list, session_reach, token_creators
 from server.knowledge.app.session_search import SessionQuery
 from server.knowledge.domain.conversations import (
+    CLICKHOUSE_JSON_DEPTH,
     EMBEDDED_EXCERPT_CHARS,
     LISTED_MARGIN_CHARS,
     THREAD_EXCERPT_CHARS,
+    clickhouse_refuses,
     metadata_object,
 )
 from server.knowledge.domain.session_reach import delete_verdict
@@ -92,7 +95,7 @@ from server.knowledge.domain.session_refs import (
     format_ref,
     parse_ref,
 )
-from server.knowledge.store import session_lexical
+from server.knowledge.store import pg_threads, session_lexical
 from server.memory.app.provenance import session_owner
 from server.memory.domain.sensitivity import (
     listed_text,
@@ -215,14 +218,42 @@ async def removed_turns(
     )
 
 
+def _refuse_unreadable_metadata(metadata: dict[str, Any] | None) -> None:
+    """A 422 naming `metadata` when ClickHouse's JSON functions cannot parse it (NaN, an
+    infinity, a lone surrogate, a value deeper than 1024 levels): the titler could not add
+    its mark without dropping the caller's keys."""
+    if clickhouse_refuses(metadata):
+        raise ValidationError(
+            "metadata holds NaN, an infinity or a lone surrogate (half of a UTF-16 pair), "
+            f"or a value deeper than {CLICKHOUSE_JSON_DEPTH} levels, which ClickHouse cannot "
+            "read as JSON",
+            field="metadata",
+        )
+
+
 async def handle_conversation_create(
     input: ConversationCreateInput,
 ) -> ConversationCreateOutput:
     """Open a thread container. Idempotent: re-creating an existing
     (org, namespace, thread_id) tuple replaces title/metadata/run_id
-    (ReplacingMergeTree(updated_at))."""
+    (ReplacingMergeTree(updated_at); under the Postgres authority, the thread's head)."""
     from server.knowledge.store import conversations as conversation_repo
 
+    _refuse_unreadable_metadata(input.metadata)
+    if pg.enabled():
+        head = await pg_threads.create(
+            input.org,
+            input.namespace,
+            input.thread_id,
+            agent=input.agent,
+            title=input.title,
+            metadata=json.dumps(input.metadata, sort_keys=True),
+            run_id=input.run_id,
+            user_id=input.user_id,
+        )
+        return ConversationCreateOutput(
+            thread_id=input.thread_id, created_at=to_naive_utc(head.created_at)
+        )
     now = naive_utc_now()
     await conversation_repo.insert_thread(
         {
@@ -1023,7 +1054,10 @@ async def handle_conversation_update(
                 ),
             },
         )
+    _refuse_unreadable_metadata(input.metadata)
 
+    if pg.enabled():
+        return await _update_head(input)
     existing = await conversation_repo.fetch_thread(
         input.org,
         input.namespace,
@@ -1062,6 +1096,26 @@ async def handle_conversation_update(
         updated=True,
         thread_id=input.thread_id,
         updated_at=now,
+    )
+
+
+async def _update_head(input: ConversationUpdateInput) -> ConversationUpdateOutput:
+    """conversation.update under the Postgres authority: one statement sets the fields sent
+    on the thread's head, read nowhere first, so a concurrent update of another field keeps
+    both and an update after the thread's erasure finds no head."""
+    head = await pg_threads.update(
+        input.org,
+        input.namespace,
+        input.thread_id,
+        input.agent,
+        title=input.title,
+        metadata=None if input.metadata is None else json.dumps(input.metadata),
+        run_id=None if input.run_id is None else input.run_id or SENTINEL,
+    )
+    if head is None:
+        return ConversationUpdateOutput(updated=False, thread_id=input.thread_id)
+    return ConversationUpdateOutput(
+        updated=True, thread_id=input.thread_id, updated_at=to_naive_utc(head.updated_at)
     )
 
 
@@ -1154,8 +1208,8 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
         note_answered_unverified()
     if verdict == "part":
         raise await authz.scope_refusal(
-            f"part of session {session_id} was written by another writer or before Loom "
-            f"recorded writers; an admin of {namespace} can delete it",
+            f"part of session {quoted_name(session_id)} was written by another writer or "
+            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it",
             Role.ADMIN,
             org,
             namespace,
@@ -1218,7 +1272,6 @@ async def _read_around_ref(input: ConversationGetInput, ref: SessionRef) -> Conv
     reach and a held-back turn answer alike, so a turn the caller may not read looks
     missing."""
     from server.core.ch import sequential_reads
-    from server.knowledge.store import conversations as conversation_repo
 
     org, sid = input.org, ref.session_id
     missing = ConversationGetOutput(found=False, thread_id=sid)
@@ -1239,7 +1292,7 @@ async def _read_around_ref(input: ConversationGetInput, ref: SessionRef) -> Conv
                 session_lexical.conversation_window(
                     org, namespace, sid, first, last, writers=writers
                 ),
-                conversation_repo.fetch_thread(org, namespace, None, sid),
+                thread_heads.fetch_thread(org, namespace, None, sid),
             )
         else:
             rows = await session_lexical.evidence_window(
@@ -1349,7 +1402,7 @@ async def _conversation_get_reads(
 
     agent = _thread_reader(input.agent)
     reach = await session_reach(input.org, [input.namespace])
-    thread = await conversation_repo.fetch_thread(
+    thread = await thread_heads.fetch_thread(
         input.org,
         input.namespace,
         agent,
@@ -1721,7 +1774,7 @@ async def handle_conversation_threads(input: ConversationThreadsInput) -> Conver
     )
     # Titles live on the conversation_threads metadata table (set by
     # conversation.create), read for the listed threads only.
-    titles = await conversation_repo.thread_titles(
+    titles = await thread_heads.namespace_titles(
         input.org, input.namespace, [str(r["thread_id"]) for r in rows]
     )
     # Listed across the namespace: a last turn or a title that reads as high is

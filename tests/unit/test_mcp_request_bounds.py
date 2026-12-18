@@ -26,6 +26,7 @@ from server.operations import registry
 from server.settings import settings
 from server.transport import mcp, mcp_auth, mcp_identity
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, INVALID_REQUEST
+from server.transport.mcp_runs import CallerSession, caller_session
 from tests.unit.nesting_transports import IDENT, probe, tool, wire
 
 _PING = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
@@ -102,7 +103,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["read"].append(ns)
         return ns == IDENT["namespace"], False
 
-    async def _closed(session_id: Any, _org: str, _subject: str) -> bool:
+    async def _closed(session_id: Any, _org: str, _subject: str, _pinned_user: str) -> bool:
         seen["closed"].append(session_id)
         return False
 
@@ -115,7 +116,12 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(mcp, "_call_tool", _called)
     monkeypatch.setattr(mcp_auth, "_may_read", _read)
     monkeypatch.setattr(mcp._mcp_runs, "close_session", _closed)
-    return {"client": wired.http, "write": write, **seen}
+    return {"client": wired.http, "write": write, "auth": wired.auth, **seen}
+
+
+def _session(env: dict[str, Any], session_id: str) -> CallerSession:
+    """The session `session_id` names for the harness's token."""
+    return caller_session(env["auth"], session_id)
 
 
 def _write(env: dict[str, Any], req_id: Any = None, **arguments: Any) -> dict[str, Any]:
@@ -218,12 +224,11 @@ def test_a_session_header_outside_its_rule_names_no_session(env: dict[str, Any],
     assigned = _post(client, _initialize("Cursor"), header).headers["mcp-session-id"]
     try:
         assert re.fullmatch(_ASSIGNED, assigned)
-        assert mcp._MCP_AGENT_BY_SESSION.get(assigned) == "cursor"
-        assert (sent if isinstance(sent, str) else sent.decode("latin-1")) not in (
-            mcp._MCP_AGENT_BY_SESSION
-        )
+        assert mcp._MCP_AGENT_BY_SESSION.get(_session(env, assigned)) == "cursor"
+        named = sent if isinstance(sent, str) else sent.decode("latin-1")
+        assert _session(env, named) not in mcp._MCP_AGENT_BY_SESSION
     finally:
-        mcp._MCP_AGENT_BY_SESSION.pop(assigned, None)
+        mcp._MCP_AGENT_BY_SESSION.pop(_session(env, assigned), None)
     assert _post(client, _write(env, 1), header).json()["result"]["isError"] is False
     assert env["sessions"] == [""]
     ended = client.delete("/mcp", headers=header)
@@ -237,14 +242,14 @@ def test_a_session_header_within_its_rule_is_kept(env: dict[str, Any], sent: str
     try:
         for body in (_PING, b"{", _initialize("Cursor")):
             assert _post(client, body, header).headers["mcp-session-id"] == sent
-        assert mcp._MCP_AGENT_BY_SESSION.get(sent) == "cursor"
+        assert mcp._MCP_AGENT_BY_SESSION.get(_session(env, sent)) == "cursor"
         assert _post(client, _write(env, 1), header).json()["result"]["isError"] is False
         assert env["sessions"] == [sent]
         ended = client.delete("/mcp", headers=header)
         assert ended.json() == {"session_id": sent, "run_closed": False}
         assert env["closed"] == [sent]
     finally:
-        mcp._MCP_AGENT_BY_SESSION.pop(sent, None)
+        mcp._MCP_AGENT_BY_SESSION.pop(_session(env, sent), None)
     # An empty header is no header.
     assert "mcp-session-id" not in _post(client, _PING, {"Mcp-Session-Id": ""}).headers
 
@@ -274,7 +279,7 @@ def test_a_client_name_that_cannot_be_listed_names_no_client(
     for module in (mcp, mcp_identity):
         monkeypatch.setattr(module, "_client_name_to_agent", _measured)
     assigned = _post(env["client"], _initialize(name)).headers["mcp-session-id"]
-    mcp._MCP_AGENT_BY_SESSION.pop(assigned, None)
+    mcp._MCP_AGENT_BY_SESSION.pop(_session(env, assigned), None)
     assert re.fullmatch(r"[0-9a-f]{32}", assigned)
     assert max(slugged) <= 2046
 
@@ -284,7 +289,7 @@ def test_a_client_name_within_its_rule_names_its_agent(
     env: dict[str, Any], name: str, suffix: str
 ) -> None:
     assigned = _post(env["client"], _initialize(name)).headers["mcp-session-id"]
-    mcp._MCP_AGENT_BY_SESSION.pop(assigned, None)
+    mcp._MCP_AGENT_BY_SESSION.pop(_session(env, assigned), None)
     assert re.fullmatch(_ASSIGNED, assigned) and assigned[32:] == suffix
 
 

@@ -8,10 +8,14 @@ report, ask for evidence, resolve it with the revision that corrected the target
 dismiss it with a reason. A report with no target is resolved by naming the memory or
 document that now holds the knowledge. A reporter lists the reports they filed with the
 same op. A report never edits its target; the fix is an ordinary memory or document write.
+A participant who reads a meeting, a thread or a decision from one asks its admins to
+remove it, or their words in it, with a [removal request](#removal-requests): a report of
+kind `remove` that an admin resolves with what was done.
 
 ```mermaid
 flowchart LR
     A["agent or client"] -->|"knowledge.reports.submit"| R["loom.knowledge_reports"]
+    P["participant (viewer)"] -->|"knowledge.reports.request_removal"| R
     R -->|"knowledge.reports.list / get"| M["maintainers (admins)"]
     R -->|"knowledge.reports.list / get: their own"| A
     M -->|"knowledge.reports.update"| R
@@ -94,8 +98,9 @@ which serves nothing of the row), a document as `knowledge.get` reads it. A targ
 caller cannot read answers 404, as a missing one does. `memory.get` falls back to the same
 user's row under another agent or session, so a memory report takes the identity tuple of
 the row the key was found in, and every later read of its target reads that row alone. An
-`agent` of `*` reads the key across users, so only a row of the body's `user_id` counts:
-another user's row answers 404, as the fallback never finds one. Any other report keeps
+`agent` of `*` with no `user_id` reads the key across users, so only a row of the body's
+`user_id` counts: another user's row answers 404, as the fallback never finds one; with a
+named `user_id` it reads that user's row. Any other report keeps
 the body's `agent`, `user_id` and `session_id`. Neither tuple is the reporter. A first
 filing whose `target_version` or `target_sha256` the row found now does not hold answers
 409 `PRECONDITION_FAILED` and writes nothing: the reporter read another row of the key,
@@ -527,6 +532,139 @@ other caller is answered not found, also while another change holds the report's
 since the reporter is checked before the claim. A report waiting for evidence goes back
 to `taken` when a maintainer holds it, else to `open`.
 
+## Removal requests
+
+A person who reads a meeting transcript, a chat thread or a decision mined from one asks
+the namespace's admins to take it out of Loom with `knowledge.reports.request_removal`
+(viewer, audited, experimental). The request is a report of kind `remove`;
+`knowledge.reports.submit` never files one. It names its target in one of two ways:
+
+| `target`     | What the server reads                                                                                                                                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `source_uri` | A transcript's or thread's address, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link.     |
+| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does. |
+
+An item the caller cannot read, or that is gone, answers 404 with one message, whatever
+the reason, so a request never says whether a link names something the caller cannot
+read. A mirrored copy answers so too: it is removed where its source is held, and no
+admin of the namespace removes it, so the dashboard offers no request on one. A document
+that is no meeting or chat, and a memory that is not a decision from one, are refused
+422 with `reason` `not_discussion`. `remove_what` is `item` (keep the meeting or thread
+out of Loom) or `my_words` (remove the requester's words from it), and `note` holds up
+to 2,000 characters for the admins. A token that names no person cannot file one while
+auth is required.
+
+The report's id hashes the org, the namespace, the requester, the target and
+`remove_what`, and not the note: the same person asking the same thing about the same
+item gets the same request back in the state it is in now, and a link and its address
+are one request. A request an admin declined opens again with the new note and no
+assignee, action or reason. The audit row records the report id, `remove_what` and the
+target's kind; the note and the address stay in the report, which an erasure reaches.
+
+An admin reads a removal request in the queue with the reporter's verified email
+(`requester_email`) and, for a decision, the address of the meeting or thread it cites
+in its own namespace (`cited_document`). Neither is served to anyone else, and neither
+names a legal hold. A directory that cannot be read leaves the email empty and notes
+`knowledge: requester_email_unread` as degraded.
+
+### Resolving a removal request
+
+A removal request is resolved by what was done, sent as `resolution_action` on
+`knowledge.reports.update`, never by a revision or a reference:
+
+| `kind`             | Action    | `ref`                              | Stored state                                                                          |
+| ------------------ | --------- | ---------------------------------- | ------------------------------------------------------------------------------------- |
+| `excluded`         | `resolve` | empty                              | `resolved` when no live head is at the item's address, else refused                   |
+| `deleted_for_good` | `resolve` | empty, or the `document` rule's id | `resolved` once the item's privacy removal record is `removed` or `purged`            |
+| `rule_added`       | `resolve` | a `meeting` or `thread` rule's id  | as `deleted_for_good`                                                                 |
+| `speaker_erasure`  | `resolve` | a speaker erasure's id             | `resolved` once the erasure completed with no document waiting on a hold              |
+| `declined`         | `dismiss` | empty                              | `dismissed`; `reason` holds 1 to 500 characters the requester reads, and no other one |
+
+Until what was done has finished, the request is stored `taken` with the calling admin as
+assignee, and the requester reads that the item is being removed: a rule change's hour
+(record `candidate`), a legal hold (record `deferred`), or an erasure that runs or waits
+on a hold. The requester never reads why. The item a document action took out is the
+report's target, or the meeting or thread a decision cites; the stored action holds its
+address, which the server sets and never serves.
+
+| `reason`                         | The update is refused when                                                                                  |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `reference_misplaced`            | a removal request is sent a revision or a reference                                                         |
+| `resolution_action_missing`      | a removal request is resolved or dismissed without `resolution_action`                                      |
+| `resolution_action_needs_action` | `resolution_action` is sent without an action                                                               |
+| `resolution_action_mismatch`     | the action, the kind, `ref` and `reason` do not pair as the table above says                                |
+| `not_a_removal_request`          | `resolution_action` is sent for another kind of report                                                      |
+| `removal_not_recorded`           | Loom has not done the document action: a live head for `excluded`, no privacy removal record for the others |
+| `speaker_erasure_unknown`        | no speaker erasure the caller reads with this id covers the namespace                                       |
+| `speaker_erasure_failed`         | the erasure failed: resume it, or start one with `report_id`                                                |
+| `evidence_misplaced`             | `request_evidence` is sent for a removal request, or its reporter adds evidence to it                       |
+
+A declined request's `resolution_action.reason` is served on every read of the request,
+list rows included, whatever the target's state, while `reason` is withheld from a
+reader who cannot read the target now: the decline is the answer the requester filed
+for, written to them, about an item Loom kept.
+
+`removal_not_recorded` has one message for a live item, a restorable removal only and a
+decision that cites no document, and `speaker_erasure_unknown` one message for an id that
+is unknown, another org's, not a speaker erasure, not readable to the caller, or does not
+cover the namespace. `release` clears the action with the assignee, so no finisher
+resolves a request that is back in the queue, and `reopen` clears it with the rest of
+the resolution. A removal request takes no evidence: what an admin did settles it, and a
+request waiting for evidence would keep its action while no finisher reads it.
+
+Each finisher writes the request's next version as its assignee, under the report's
+claim. A speaker erasure's finisher that fails to write one request, such as a write
+fence not taken in time, logs it and goes on to the next, since the erasure's hooks do
+not run again:
+
+- `document_removals` calls `removal_requests.after_removals` once it writes privacy
+  records `removed`, `purged` or `cancelled` (`privacy_remove`, `set_state` and each
+  page of `cancel_candidates`). The requests taken until one of those addresses is
+  removed are read by the address in their stored action; a record `removed` or
+  `purged` resolves the request, and no privacy record left (the rule change was
+  cancelled, or its sweep left the item) puts it back to its assignee with no action, so
+  the requester reads no outcome. A failure of the hook is logged and the removal
+  stands. Records of no privacy removal cost no read.
+- A speaker saga that completes with no document waiting on a hold resolves the requests
+  taken by the erasure (`after_saga`, after the `erasure.completed` receipt) and replaces
+  the note with `[removed with the erasure]`, since the note may quote the person. A saga
+  that completes with documents waiting instead records on each of its requests that it
+  completed (`saga` in the stored action), and the release of its last wait resolves
+  them (`after_waits_done`). The release reads the completion from the requests, not from
+  the erasure's ledger row, whose TTL drops it after 90 days while a hold may keep a
+  document for longer. A release can free the last wait of a saga still running its later
+  steps; none of its requests records a completion yet, and the saga's own completion
+  resolves them. The saga writes its completed row and the marks, then reads the waits;
+  the release writes its done rows, then reads the marks and the waits; both read with
+  sequential consistency, so whichever reads second finishes the requests. Each reads the
+  requests an erasure took first, so an erasure that answers none reads no hold counts.
+  A saga stays completed whatever this does.
+- A speaker saga the recovery worker abandons for good hands each request taken for it
+  back to its assignee with no action, after the abandonment's checkpoint, as a cancelled
+  rule change does: the requester reads no outcome, and the admin acts on the request
+  again. A saga run again after its abandonment (`loom erasure-re-verify --resume`) finds
+  no request taken; the admin records it with **Done by a speaker erasure…** once it
+  completes. A failure of the hand-back is noted on the recovery pass, and the
+  abandonment stands.
+- An update that stored `taken` reads again what it waits on once its version is written,
+  since the finisher may have run between the update's read and its write and found
+  nothing taken then. Both reads use sequential consistency (the erasure's status and
+  its waits, or the item's removal record), so one of the two sees the other. An update
+  that records an erasure completed with documents waiting stores the completion in its
+  `taken` version, and one whose erasure completed held since its read records it then
+  and reads the waits again, as the saga does. One whose erasure was abandoned since its
+  read hands the request back, as the abandonment does. A failure
+  of this read is logged and the update answers its `taken` version, which a finisher
+  or the admin's next resolve settles.
+
+`erasure.request` with `scope_type` `speaker` takes a `report_id`: the removal request,
+open, taken or waiting for evidence in a namespace of the erasure, that the erasure
+answers. The request is stored `taken` with the erasure's id before the saga is
+registered, and is put back as it was read when the registration fails. A request
+another erasure took is taken over, so the newer erasure resolves it. A resolved or
+dismissed request, or one not in these namespaces, is refused with `reason`
+`report_not_open`.
+
 ## Storage
 
 `loom.knowledge_reports` is a `ReplacingMergeTree(version)` sorted by
@@ -536,6 +674,18 @@ a read, then a write, under the report's claim (`leases.holding`), so two writer
 both build on the same version; the second is told to retry (503). Each version is
 inserted synchronously and every read, the queue included, uses
 `select_sequential_consistency`, so the next read on any replica sees it.
+
+A removal request stores what it asks in `remove_what` and what was done in
+`resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`,
+`address` for a document action, and `saga` `completed` on a speaker erasure's action
+once its saga completed with documents waiting), empty on every other report and while
+nothing was done (`server/knowledge/domain/reports.py`). Reads serve the action without
+`address` or `saga`. The finishers find the requests they settle with `taken_by_erasure`
+and `taken_by_document`, which read the org's or the namespace's taken removal requests
+by a field of the action, 100 at a time in key order, each page after the last request
+of the one before, so a request a finisher could not claim is read once. A release finds
+the erasures whose requests record a completion with `completed_taking`. All three read
+with `FINAL` and sequential consistency.
 
 The [search](#the-search-a-report-names) a report names is one `String` column,
 `search`: the reference as compact JSON with each hit's `recorded` mark, and empty for a
@@ -641,8 +791,11 @@ stays when the item it names is deleted or erased. A `memory` reference names a 
 stored under no user. A `document` or `shared` reference can name a document a user
 wrote or a shared copy promoted from a user's row, and that user's erasure removes the
 item and keeps the address. What a reference's author wrote beside it is the `reason`,
-which is cleared. The reporter's words stay
-(`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
+which is cleared. A declined removal request's action holds the decliner's words as
+`reason` does: the scrub keeps its kind, `declined`, and clears the words. The reporter's
+words stay (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`).
+A removal request leaves with its requester's erasure, as every report they filed does,
+and the note of one a speaker erasure resolves is replaced as it resolves. A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
 A drafted answer to a report leaves with it: the review queue's step, which runs after
 the reports are deleted, deletes a draft that waits and blanks the text of a decided one
@@ -728,6 +881,21 @@ without it, and its next write of that report, a take or added evidence, stores 
 version without the column, so the search is gone from then on. The same holds after a
 rollback.
 
+A removal request is the kind `remove` and the columns `resolution_action` and
+`remove_what` that migration `262_report_resolution_action.sql` adds. While any live
+replica of any deployment kind sharing the database is below it, or no heartbeat can be
+read, `knowledge.reports.request_removal`, an update that sends `resolution_action` and
+an `erasure.request` that sends `report_id` answer 503 with `retry_after_s` 30
+(`require_fleet`), so no replica that would drop the columns or answer 500 on the kind
+serves beside a stored request. A replica one release behind has no such op, refuses
+`resolution_action` on `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes
+nothing, and ignores `report_id` on `erasure.request` and names it in `ignored_args`:
+the erasure runs and the request stays as it was, and an admin resolves it with
+**Done by a speaker erasure…** or `loom reports resolve --removal speaker_erasure`. After
+a rollback an older build answers 500 on a list that holds a removal request; the
+operator deletes the rows of kind `remove` first, as rule 3 says
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 394).
+
 A `schema_check:` reference is a value in the stored evidence list and needs no gate:
 nothing a replica stores or erases depends on it. A replica one release behind refuses
 the reference on `knowledge.reports.submit` with a 422, serves a report that holds one
@@ -739,10 +907,10 @@ reference, and the reporter cannot add evidence to it there (rule 145).
 ## Dashboard
 
 The dashboard files a report from three controls: **Report a problem…**, on a memory, a
-document opened in the Library, a document passage, a row of a run's read list and a
+document opened on the Documents page, a document passage, a row of a run's read list and a
 definition on the Review queue's Definitions tab, and as **Report this result…** in a
 **Schema check** section whose check is in state `drift`; **Report missing knowledge…**,
-under a search on the Recall page and beside the count of the Library's **Find a
+under a search on the Recall page and beside the count of the Documents page's **Find a
 passage**; and a correction request in the stewardship review dialog.
 
 **Report a problem…** opens one dialog wherever it is pressed. It takes the kind
@@ -756,10 +924,10 @@ writer of that namespace. What names the revision depends on where the dialog op
 | Opened from                                           | The report names                                                                                                                                                                                                                                                                                      |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A memory's **More** menu                              | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                                                                                                                  |
-| A hit of the Library's **Find a passage**             | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                                                                                  |
+| A hit of the Documents page's **Find a passage**      | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                                                                                  |
 | A row of a run's **What this run read**               | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item.                                                                                                |
 | A definition on the **Definitions** tab               | The row saved for the whole namespace (agent, user and session `-`) at the text on screen: the dialog reads it with `memory.get`, files nothing when its `content_sha256` is not the claim's, and sends that read's `version_text`.                                                                   |
-| A document's preview in the Library                   | The `doc_id` and the revision the preview's `knowledge.get` served, which at a record time, or for a revision picked in the preview, are those of that read. The dialog reads nothing. While the preview holds no document, the dialog reads it with `knowledge.get` and names the revision it finds. |
+| A document's preview on the Documents page            | The `doc_id` and the revision the preview's `knowledge.get` served, which at a record time, or for a revision picked in the preview, are those of that read. The dialog reads nothing. While the preview holds no document, the dialog reads it with `knowledge.get` and names the revision it finds. |
 | **Report this result…** in a **Schema check** section | What the section's host names, the document's preview or the memory's drawer, as in their rows, with `evidence` `schema_check:<result id>` of the newest result.                                                                                                                                      |
 
 A memory's version is sent as the decimal text the read served and never passes through a
@@ -805,7 +973,7 @@ read. The query is in no field. The report is filed in the namespace the search 
 entry is offered for a search at another time, for a ranked search that failed, or for an
 answer whose response carried no request id.
 
-The Library's **Find a passage** offers the same control beside the count of a passage
+The Documents page's **Find a passage** offers the same control beside the count of a passage
 search whose answer is on screen and whose response carried a request id, with passages
 or with none. Its `search` holds the `X-Request-Id` of that response, `op`
 `knowledge.search`, up to 8 `degraded` entries and up to 20 of the documents the answer
@@ -873,13 +1041,13 @@ deleted or the caller cannot read it. A resolved report with no target shows wha
 resolved with: the memory, shared memory or document the reference names, a memory row's
 agent, and the revision the server read there, a memory's as the time it was written.
 The reference's key opens the item: a `memory` reference the row under its agent and no
-user or session, a `document` reference the document in the Library. No op serves a
+user or session, a `document` reference the document on the Documents page. No op serves a
 shared copy by its key, so a `shared` reference opens the memory at the key under any
 agent, which its tooltip says.
 Where the server left out the reporter's words and
 the maintainer's reason, the dialog says why: the item cannot be read, or the document
 changed since the report was filed. A memory opens in the memory drawer under the
-identity tuple the read answered, and a document the caller reads opens in the Library.
+identity tuple the read answered, and a document the caller reads opens on the Documents page.
 
 Under the related reports the dialog lists the corrections opened on the report, read
 with `knowledge.corrections.list` (`report_id`, 20 rows) under the caller's token, so an
@@ -1013,6 +1181,45 @@ offers Resolve the resolve dialog stays and its next press names the new version
 otherwise it closes and the line stands under the report's controls. A 404 closes the
 resolve dialog, and the report's read shows the notice. After a resolve the resolve
 dialog closes, a toast says "Resolved", and the report and the list are read again.
+
+### Removal requests in the dashboard
+
+**Ask to remove…** shows in the Documents page's preview of a meeting transcript or a chat
+thread, from the server's discussion fields, on the namespace's own copy only: a mirrored
+copy, served without properties, is removed where its source is held. It also shows in
+the row menu of a transcript of one of the namespace's recording sources and of a Slack
+thread, which their sources write into the namespace itself, and in a memory's **More**
+menu on a decision mined from a meeting or a chat. Neither the preview nor a row offers it
+on a repository's trunk or at a record time. It takes the viewer role on the namespace. Its
+dialog asks what to remove (**Remove my words from Loom**, the default, or **Keep this
+meeting out of Loom**, a thread's in its words), takes an optional note, says that the
+request goes to the namespace's admins with the requester's name and email, and sends
+one `knowledge.reports.request_removal`. A toast that stays links to **Reports you
+filed**, the Reports tab with Filed by me on (`filed=me` in the address, dropped once
+read). A 404 says that the item cannot be read any more and that nothing was sent.
+
+A removal request reads **Removal request** as its kind, and its row names what it asks
+and the address (`remove my words · <address>`). The requester's rows and dialog show
+what was done, dated by the version that wrote it: being removed while the request is
+taken by a document action or an erasure, then done; for an exclusion, out of Loom's
+search and agents, never removed; or the decliner's reason. A request whose change was
+cancelled shows nothing, and no line names a legal hold.
+
+For an admin the dialog shows the requester's email, the document a decision cites
+(which opens it), the note in place of the problem, and, while the request is open, these
+in place of Resolve and Dismiss:
+
+| Control                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Start a speaker preview    | opens the Erasures tab of Holds and erasures on a speaker preview of the requester's email, and the erasure it starts names the request as `report_id`. A requester with no verified email gets a line that says to add their email or Slack member ID in the preview.                                                                                                                                                                                       |
+| Exclude from its source…   | for a document of a source: the Documents page's exclusion of the item. The `document` rule's dry run opens the exclusion dialog on deleting for good; a rule the admin adds records `rule_added`, deleting for good `deleted_for_good`, and a source that takes no rules the restorable exclusion, recorded as `excluded`. On a Slack thread, deleting for good adds the `document` rule, which matches the thread at its address as a `thread` rule would. |
+| Done by a speaker erasure… | lists the namespace's ten newest speaker erasures among the org's 1,000 newest erasures, read 100 at a time, and records the one chosen as `speaker_erasure`; when the search stops at 1,000 it says that older erasures are not listed.                                                                                                                                                                                                                     |
+| Decline…                   | a reason of 1 to 500 characters, sent as `declined` with `action: "dismiss"`.                                                                                                                                                                                                                                                                                                                                                                                |
+
+A request stored `taken` says what it waits on: the erasure, or Loom's removal of the
+item. A refusal shows the server's words, and a stale read reads the report again as the
+other acts do. Take, Release, Reopen and Link a related report stay as they are for every
+report.
 
 Every act above can also be done through the API, the SDKs and `loom call`
 ([work the report queue](../guides/without-the-dashboard.md#work-the-report-queue)).

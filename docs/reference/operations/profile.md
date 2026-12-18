@@ -127,7 +127,7 @@ WHAT: Create or replace a profile section at `label`.
 | `label` | `str` | required | The section's name (its memory key), e.g. `persona`; setting it again replaces its text. |
 | `value` | `str` | required | The section's whole new text. |
 | `char_limit` | `int` | `8192` | The section's size cap, measured on the JSON-encoded value; a longer value is a 422. |
-| `source_trace` | `str` | `''` | Where the section came from; a trace starting with `memory.delete_version:` or `copy_rule:` is refused (markers only the server writes). |
+| `source_trace` | `str` | `''` | Where the section came from; the prefixes memory.set refuses, which only the server writes, are refused. |
 | `if_match_sha256` | `str` | `''` | Require this content hash, or 'absent' for no unexpired section under the exact identity (concrete agent required); mismatch is 409, empty skips checking. |
 
 | Output field | Type | Meaning |

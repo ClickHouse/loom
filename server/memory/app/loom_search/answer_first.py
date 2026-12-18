@@ -23,12 +23,17 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+from server.memory.domain.transcript_rows import is_hint_key
+
 
 def _is_home_fact(h: Any, home_ns: str) -> bool:
+    """A one-claim fact row of `home_ns`. A session's hint note holds several claims, so it
+    is no single answer."""
     return (
         isinstance(h, dict)
         and str(h.get("source") or "fact") == "fact"
         and str(h.get("namespace") or "") == home_ns
+        and not is_hint_key(h.get("memory_key"))
     )
 
 
@@ -68,12 +73,17 @@ def leading_home_fact(
 
 def recall_echo_hit(h: Any) -> bool:
     """A transcript chunk or digest that is itself a Loom recall (the
-    `recall_echo` signature, read from the hit dict)."""
+    `recall_echo` signature, read from the hit dict). A session's hint note is none: it
+    holds several claims, and a line naming a Loom lookup is one."""
     from types import SimpleNamespace
 
     from server.memory.domain.fact_citations import recall_echo
 
-    if not isinstance(h, dict) or str(h.get("source") or "fact") == "fact":
+    if (
+        not isinstance(h, dict)
+        or str(h.get("source") or "fact") == "fact"
+        or is_hint_key(h.get("memory_key"))
+    ):
         return False
     row = SimpleNamespace(source=h.get("source"), content_excerpt=h.get("content_excerpt") or "")
     return recall_echo(row)
@@ -162,7 +172,7 @@ def cap_chunks_behind_fact(
     most MAX_CHUNKS_BEHIND_FACT transcript chunks after it (the best ranked):
     the fact is the answer, one chunk is its evidence, the rest repeat the
     same session. A fact the search ranked down for its stale code (`moved`)
-    is not taken as the answer. Returns the number withheld."""
+    is not taken as the answer, nor is a hint note. Returns the number withheld."""
     mem = payload.get("memory")
     if not isinstance(mem, dict) or not isinstance(mem.get("results"), list):
         return 0
@@ -171,6 +181,7 @@ def cap_chunks_behind_fact(
         isinstance(h, dict)
         and str(h.get("source") or "fact") == "fact"
         and str(h.get("namespace") or home_ns) == home_ns
+        and not is_hint_key(h.get("memory_key"))
         and id(h) not in moved
         for h in rows
     )
@@ -374,7 +385,7 @@ def withheld_note(payload: dict[str, Any]) -> str:
         return ""
     if w.get("reason") == "below_precision_floor":
         return (
-            f" Withheld {', '.join(parts)} memory hit(s): too weak to be an answer "
+            f" Withheld {', '.join(parts)} hit(s): too weak to be an answer "
             "(explain=true shows them)."
         )
     if w.get("reason") == "tracker_verdict_leads":

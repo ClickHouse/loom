@@ -20,12 +20,12 @@ flowchart TD
 
 Every HTTP response carries:
 
-| Header                            | Meaning                                                                                                                                                                                                                                                                                              |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                                                                             |
-| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                                                                               |
-| `Server-Timing`                   | `app` (the request's time from the outermost ASGI layer), `handler` (the handler's part of it), `provider` (its waits on model providers, which its budget leaves out of `app`), `ch` (ClickHouse time, statement count, bytes read) and `pg` (pooled Postgres time and statement count) on success. |
-| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                                                                                   |
+| Header                            | Meaning                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                                                                                                                                             |
+| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                                                                                                                                               |
+| `Server-Timing`                   | `app` (the request's time from the outermost ASGI layer), `handler` (the handler's part of it, with the restricted-access audit row written after the handler), `provider` (its waits on model providers, which its budget leaves out of `app`), `ch` (ClickHouse time, statement count, bytes read) and `pg` (pooled Postgres time and statement count) on success. |
+| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                                                                                                                                                   |
 
 ```bash
 curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -118,8 +118,9 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 | `pending_extraction`                      | Deferred `set_from_messages` batches not yet extracted; above 0, an empty answer is not proof of absence.                                  |
 | `namespaces_searched`, `candidates_total` | Whether the search reached the namespaces and rows you expected.                                                                           |
 
-`calibration.get` shows the thresholds in effect for a namespace and which tier
-(namespace, cluster, scalar) produced them.
+`calibration.get` shows the thresholds calibration gives a namespace and which tier
+(namespace, cluster, scalar) produced them; a search's `min_similarity`, or the
+namespace's default for it, outranks the noise floor shown.
 [Retrieval and ranking](../concepts/retrieval-and-ranking.md) explains each term.
 
 **What did an agent search, over time?** Needs `LOOM_SEARCH_TRACE_LOG_ENABLED=true`

@@ -32,6 +32,7 @@ from server.knowledge.domain.source_controls import (
     apply_state_delta,
     utc_instant,
 )
+from server.knowledge.domain.source_rules import TurnHeader
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 
 STATE_TABLE = "loom.code_index_state"
@@ -53,19 +54,22 @@ ITEM_TIME_SQL = (
 )
 ITEM_TYPE_SQL = (
     "multiIf(JSONExtractString(metadata, 'source_item_type') IN "
-    "('meeting_transcript', 'slack_thread', 'slack_channel_day', 'other_document'), "
+    "('meeting_transcript', 'slack_thread', 'slack_channel_day', "
+    "'other_document', 'pr_description'), "
     "JSONExtractString(metadata, 'source_item_type'), "
     "JSONExtractString(metadata, 'ingested_format') = 'transcript', 'meeting_transcript', "
     "'other_document')"
 )
 # The source's own live copies, as `store.sources.source_documents` filters them; the
 # source tag is served by the `tags_bloom` skip index.
-_OWN = (
+OWN_COPIES = (
     "FROM loom.documents FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
     "AND actor = {actor:String} AND superseded_at IS NULL"
 )
-_ITEMS = f"SELECT source_uri, {ITEM_TIME_SQL} AS item_time, {ITEM_TYPE_SQL} AS item_type {_OWN}"
+_ITEMS = (
+    f"SELECT source_uri, {ITEM_TIME_SQL} AS item_time, {ITEM_TYPE_SQL} AS item_type {OWN_COPIES}"
+)
 _TOO_LARGE = (
     f"This source holds more than {PLAN_ROWS:,} documents in scope, more than one preview "
     "reads; nothing was changed."
@@ -83,7 +87,7 @@ def _items(rows: Sequence[Mapping[str, Any]]) -> list[Item]:
     ]
 
 
-def _params(org: str, namespace: str, tag: str, **more: Any) -> dict[str, Any]:
+def own_params(org: str, namespace: str, tag: str, **more: Any) -> dict[str, Any]:
     return {"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR, **more}
 
 
@@ -103,7 +107,9 @@ async def plan_items(
         "WHERE item_type IN {types:Array(String)} "
         "AND (item_time IS NULL OR item_time < {cutoff:DateTime64(3, 'UTC')}) "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
-        params=_params(org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1),
+        params=own_params(
+            org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1
+        ),
     )
     if len(rows) > PLAN_ROWS:
         raise ScopeTooLargeError(_TOO_LARGE)
@@ -140,7 +146,7 @@ async def counts(
             "countIf(item_time < {cutoff:DateTime64(3, 'UTC')} "
             "AND source_uri IN {held:Array(String)}) AS past_held "
             f"FROM ({_ITEMS}) WHERE item_type IN {{types:Array(String)}}",
-            params=_params(org, namespace, tag, types=list(types), cutoff=cutoff, held=part),
+            params=own_params(org, namespace, tag, types=list(types), cutoff=cutoff, held=part),
         )
         row = row or {}
         if i == 0:
@@ -173,7 +179,7 @@ async def retention_page(
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_name = {name:String} AND state = 'deferred' AND cause = 'retention') "
         "ORDER BY item_time, source_uri LIMIT {limit:UInt32}",
-        params=_params(
+        params=own_params(
             org,
             namespace,
             tag,
@@ -186,6 +192,171 @@ async def retention_page(
         ),
     )
     return _items(rows)
+
+
+class StoredItem(NamedTuple):
+    uri: str
+    title: str
+    revision: int
+    metadata: dict[str, Any]  # {} when it does not decode
+    content: str  # the first characters read (a part type's row: more), '' when not read
+    content_cut: bool  # the content is longer than what was read
+
+
+def _copy_columns(content_head: int, part_types: Sequence[str]) -> str:
+    """A copies read's columns: the document's own, then for a kind's builders the first
+    `content_head` characters of its content (`part_head` for a row of one of
+    `part_types`) and whether the content is longer."""
+    columns = "source_uri, title, revision, metadata"
+    if part_types:
+        width = (
+            "if(JSONExtractString(metadata, 'source_item_type') IN {part_types:Array(String)}, "
+            "{part_head:UInt32}, {head:UInt32})"
+        )
+    elif content_head > 0:
+        width = "{head:UInt32}"
+    else:
+        return columns
+    return (
+        f"{columns}, substringUTF8(content, 1, {width}) AS content_head, "
+        f"lengthUTF8(content) > {width} AS content_cut"
+    )
+
+
+def _content_params(content_head: int, part_types: Sequence[str], part_head: int) -> dict[str, Any]:
+    return {
+        "head": max(0, int(content_head)),
+        "part_types": list(part_types),
+        "part_head": max(0, int(part_head)),
+    }
+
+
+def _stored_item(r: Mapping[str, Any]) -> StoredItem:
+    return StoredItem(
+        str(r["source_uri"]),
+        str(r.get("title") or ""),
+        int(r.get("revision") or 0),
+        json_object(str(r.get("metadata") or "")),
+        str(r.get("content_head") or ""),
+        bool(r.get("content_cut")),
+    )
+
+
+async def stored_items(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    after: str,
+    page: int,
+    content_head: int = 0,
+    part_types: Sequence[str] = (),
+    part_head: int = 0,
+    ch: _CHClient | None = None,
+) -> list[StoredItem]:
+    """One keyset page of the source's live copies by address: the document's own columns,
+    with the first `content_head` characters of its content when asked (`part_head` for
+    a row of one of `part_types`)."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
+        "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
+        params=own_params(
+            org,
+            namespace,
+            tag,
+            after=after,
+            page=max(0, int(page)),
+            **_content_params(content_head, part_types, part_head),
+        ),
+    )
+    return [_stored_item(r) for r in rows]
+
+
+async def stored_copies(
+    org: str,
+    namespace: str,
+    tag: str,
+    uris: Sequence[str],
+    *,
+    content_head: int = 0,
+    part_types: Sequence[str] = (),
+    part_head: int = 0,
+    ch: _CHClient | None = None,
+) -> dict[str, StoredItem]:
+    """{address: its live copy} of those among `uris` that are the source's own, its
+    content read as `stored_items` reads it: one keyed statement for each list of
+    addresses a parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, StoredItem] = {}
+    for part in ch_params.chunks(sorted(set(uris))):
+        rows = await client.query_all(
+            f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
+            "AND source_uri IN {uris:Array(String)} LIMIT {cap:UInt32}",
+            params=own_params(
+                org,
+                namespace,
+                tag,
+                uris=part,
+                cap=len(part),
+                **_content_params(content_head, part_types, part_head),
+            ),
+        )
+        out.update((str(r["source_uri"]), _stored_item(r)) for r in rows)
+    return out
+
+
+async def turn_headers(
+    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, TurnHeader]:
+    """{address: the header of its newest turn-map row}, absent when it has none. The
+    newest row, not the live revision's: a speaker erasure writes a new row without the
+    person, and the topic is never in document metadata."""
+    client = ch or _default_client()
+    out: dict[str, TurnHeader] = {}
+    for part in ch_params.chunks(sorted(set(uris))):
+        rows = await client.query_all(
+            "SELECT source_uri, topic, participant_emails, speaker_keys "
+            "FROM loom.discussion_turns FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} "
+            "ORDER BY source_uri, revision DESC LIMIT 1 BY source_uri LIMIT {cap:UInt32}",
+            params={"org": org, "ns": namespace, "uris": part, "cap": len(part)},
+        )
+        for r in rows:
+            out[str(r["source_uri"])] = TurnHeader(
+                str(r.get("topic") or ""),
+                tuple(str(e) for e in r.get("participant_emails") or ()),
+                tuple(str(k) for k in r.get("speaker_keys") or ()),
+            )
+    return out
+
+
+_DEFERRED_READ = 100_000  # not a setting: a bound on one statement
+
+
+class DeferredRule(NamedTuple):
+    uri: str
+    source_name: str
+    rule_id: str  # the rule that last swept the document
+
+
+async def deferred_rule_removals(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[DeferredRule]]:
+    """{namespace: its removals a rule deferred on a hold}."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, source_name, rule_id FROM loom.document_removals FINAL "
+        "WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} "
+        f"AND state = 'deferred' AND cause = 'rule' LIMIT {_DEFERRED_READ}",
+        params={"org": org, "namespaces": sorted(set(namespaces))},
+    )
+    out: dict[str, list[DeferredRule]] = {}
+    for r in rows:
+        record = DeferredRule(
+            str(r["source_uri"]), str(r.get("source_name") or ""), str(r.get("rule_id") or "")
+        )
+        out.setdefault(str(r["namespace"]), []).append(record)
+    return out
 
 
 class StoredState(NamedTuple):

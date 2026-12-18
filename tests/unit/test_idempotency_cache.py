@@ -67,6 +67,8 @@ async def _store(
     *,
     org: str = "acme",
     subject: str = "alice",
+    row_namespace: str = "",
+    handler_checks: dict[str, str] | None = None,
 ) -> None:
     await idem.store(
         key,
@@ -77,6 +79,8 @@ async def _store(
         {"X-Request-Id": "r1"},
         org=org,
         subject=subject,
+        row_namespace=row_namespace,
+        handler_checks=handler_checks or {},
     )
 
 
@@ -108,6 +112,31 @@ async def test_the_same_caller_and_body_replay_the_stored_answer(table: _Table) 
         {"version": 1},
         {"X-Request-Id": "r1"},
     )
+
+
+@pytest.mark.parametrize("recorded", ["team", "-", ""])
+async def test_the_stored_answer_returns_the_namespace_it_records(
+    table: _Table, recorded: str
+) -> None:
+    """Fails when the namespace an answer is stored with is not the one its read returns:
+    a name, "-" for a call admitted on no namespace, or "" for a row that records none."""
+    await _store(_key(), row_namespace=recorded)
+    assert table.rows[_key()]["row_namespace"] == recorded
+    got = await idem.check(_key(), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.row_namespace == recorded
+
+
+@pytest.mark.parametrize("recorded", [{"team": "ADMIN", "other": "VIEWER"}, {}])
+async def test_the_stored_answer_returns_the_checks_it_records(
+    table: _Table, recorded: dict[str, str]
+) -> None:
+    """Fails when the checks an answer is stored with (namespace to role name) are not
+    the ones its read returns, or when a row that records none reads as anything but
+    none."""
+    await _store(_key(), handler_checks=recorded)
+    assert table.rows[_key()]["handler_checks"] == recorded
+    got = await idem.check(_key(), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.handler_checks == recorded
 
 
 @pytest.mark.parametrize(

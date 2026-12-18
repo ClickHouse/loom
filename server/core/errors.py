@@ -52,7 +52,17 @@ class ValidationError(LoomServerError):
     than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
     `review_history_full` for a decision past the review record limit.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
-    decision extractor mined, which `decision.review` marks wrong."""
+    decision extractor mined, which `decision.review` marks wrong. `decision.record`
+    answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
+    `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
+    speaker scope whose `preview_sha256` is not the hash of its selection and preview
+    turns: build the request from the preview answer and send it unchanged.
+    `memory.set_aside` answers it with `reason` `field_missing` and `field` for a call with
+    no `reason` and no `restore`, or with reason `other` and no note, `note_sensitive` for a
+    note that reads as a secret or other high-sensitivity text, and `not_a_kind` for a key
+    whose readable rows are no requirement, hypothesis, experiment or decision.
+    `experiment.record` and `memory.link` answer it with `reason` `planned_has_outcome` for
+    a supports, validates or refutes outcome from a planned experiment."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -84,6 +94,15 @@ class BadConfigError(ValidationError):
     make; the message, Loom's own, names what to fix."""
 
     code = "BAD_CONFIG"
+    status_code = 422
+
+
+class RuleUncheckableError(ValidationError):
+    """422 — a `participant` exclusion rule on a source whose credential cannot read
+    participants: the message names the missing read scope (`missing_scope`). Add the
+    scope at the store, rotate the credential, then add the rule again."""
+
+    code = "RULE_UNCHECKABLE"
     status_code = 422
 
 
@@ -237,7 +256,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     only writers confirm), `admin_required` (marking wrong a decision another person
     confirmed or edited, or one that is pinned) or `person_required` (a call with no
     person or service account behind it, or a service account's correction, mark or
-    withdraw); the message names no email.
+    withdraw); the message names no email. `memory.set_aside` answers it with `reason:
+    not_permitted` when every kind row at the key the caller can read is another
+    person's: only a team row or the caller's own is set aside, whatever the caller's
+    role.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -268,6 +290,14 @@ class IdentityIncompleteError(LoomServerError):
 
 class NotFoundError(LoomServerError):
     code = "RESOURCE_NOT_FOUND"
+    status_code = 404
+
+
+class NamespaceNotFoundError(LoomServerError):
+    """404 — the namespace is not one the caller may name here: a missing one, or one an
+    org-wide read hides from it, answered alike, with no reason."""
+
+    code = "NAMESPACE_NOT_FOUND"
     status_code = 404
 
 
@@ -494,6 +524,11 @@ class PreconditionFailedError(LoomServerError):
     the new counts to the person and preview again.
     `code.draft_doc` answers it with `reason: "index_not_ready"` for a repository with no
     indexed head yet: draft once its first index finishes (`code.index_status`).
+    `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
+    `documents` (each `{namespace, source_uri}`) when the person's words in a selected
+    document changed since the preview: show the person's documents again and preview
+    again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
+    erased people out of later syncs: remove entries no longer needed, then erase again.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -515,10 +550,14 @@ class PreconditionFailedError(LoomServerError):
 
 class DependsOnNotLinkedError(LoomServerError):
     """500, or the failed write's own server status (503 when ClickHouse did not answer or
-    timed out) — `decision.record` recorded the decision, and the edges to some of its
-    `depends_on` keys were not written. `memory_key` and `record_id` name the recorded
-    decision and `depends_on_failed` the keys: call `decision.record` again with the same
-    fields, which restates the decision and writes them, or add them with `memory.link`."""
+    timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`,
+    `experiment.record`) recorded its row and record, and the edges to some of its `depends_on` or
+    `derived_from` keys were not written. `memory_key` and `record_id` name what was
+    recorded and `depends_on_failed` the keys: call the op again with the same fields,
+    which restates the record and writes them, or add them with `memory.link`.
+    `resting_documents` and `resting_documents_total` name the documents resting on a
+    decision when the call changed its claims. The same call sent again, which an SDK sends
+    on its own after this 5xx, names none: `memory.backlinks` on the key lists them."""
 
     code = "DEPENDS_ON_NOT_LINKED"
     status_code = 500
@@ -531,12 +570,16 @@ class DependsOnNotLinkedError(LoomServerError):
         memory_key: str = "",
         record_id: str = "",
         depends_on_failed: list[str] | None = None,
+        resting_documents: list[dict[str, str]] | None = None,
+        resting_documents_total: int = 0,
     ) -> None:
         super().__init__(
             message,
             memory_key=memory_key,
             record_id=record_id,
             depends_on_failed=depends_on_failed or [],
+            resting_documents=resting_documents or [],
+            resting_documents_total=resting_documents_total,
         )
         self.status_code = status
 
@@ -1036,9 +1079,9 @@ class LegalHoldError(LoomServerError):
 
 class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
-    nothing was changed, unless a move met it under one document's claims: that document
-    stays, and every other document the call moved stays moved (`moved` names them).
-    Retry after `retry_after_s`."""
+    nothing was changed, unless a move met it for one document, under its claims or when
+    the erasures waiting on it could not be read: that document stays, and every other
+    document the call moved stays moved (`moved` names them). Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
@@ -1115,31 +1158,34 @@ class OverloadedError(LoomServerError):
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
-    (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
-    unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
-    another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
-    nothing was written); a `knowledge.grep` call while every grep slot of the process
-    stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`); an agent's document change
-    while its namespace's review rules cannot be read (`reason: "rules_unread"`,
-    `retry_after_s` 5; nothing was written); turning protection on while a live replica runs
-    a build that does not enforce it (`reason: "rollout_incomplete"`, `retry_after_s` 30);
-    a commit of a memory row with a recheck time under the Postgres authority while a live
-    process lacks the recheck columns or one that lacks them beat within the live window and
-    the shutdown drain budget, or when no live process was read because ClickHouse did not
-    answer or no server runs (`reason: "rollout_incomplete"`, `retry_after_s` 30); a
-    `knowledge.update_metadata` with `hidden_visible` or a `knowledge.ingest` with
-    `recheck_hidden` while a live replica lacks the hidden-text review columns (`reason:
-    "rollout_incomplete"`, `retry_after_s` 30);
-    `decision.review` while a live replica lacks the review records table (`retry_after_s`
-    30), while another review of the decision is being saved (`retry_after_s` 1), or while
-    a namespace erasure runs or the erasure ledger cannot be read when an attestation no
-    record explains must be recorded first (`retry_after_s` 2; nothing was written);
-    `session.brief_save` while another save of the same session brief held its claim past
-    the 10 s wait (`retry_after_s` 2; nothing was written); the fleet gate of a workstream
-    brief's close (`session.brief_close`) while a live replica lacks the workstream marks
-    table (`retry_after_s` 30); a `memory.move` of a requirement, hypothesis, experiment or
-    decision row that holds kind status or set-aside tags while a live replica runs a build
-    that drops them (`retry_after_s` 30; nothing was written).
+    (`retry_after_s` 30); a speaker erasure, or an erasure request with a `reference`, while
+    a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
+    while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
+    knowledge document whose source's claim another write held past its 10 s wait (`reason:
+    "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
+    every grep slot of the process stayed busy past `ch_pool_wait_ms` (`reason:
+    "grep_busy"`); an agent's document change while its namespace's review rules cannot be
+    read (`reason: "rules_unread"`, `retry_after_s` 5; nothing was written); turning
+    protection on while a live replica runs a build that does not enforce it (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); a commit of a memory row with a recheck time
+    under the Postgres authority while a live process lacks the recheck columns or one that
+    lacks them beat within the live window and the shutdown drain budget, or when no live
+    process was read because ClickHouse did not answer or no server runs (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); `decision.review` while a live replica lacks
+    the review records table (`retry_after_s` 30), while another review of the decision is
+    being saved (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger
+    cannot be read when an attestation no record explains must be recorded first
+    (`retry_after_s` 2; nothing was written); `session.brief_save` while another save of the
+    same session brief held its claim past the 10 s wait (`retry_after_s` 2; nothing was
+    written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
+    held its claim past the 5 s wait (`retry_after_s` 1; nothing was written); the fleet
+    gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
+    the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
+    hypothesis, experiment or decision row that holds kind status or set-aside tags while a
+    live replica runs a build that drops them, and a `hypothesis.record`,
+    `requirement.record`, `experiment.record` or `memory.set_aside` while one does
+    (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
+    ended before it was stored (`retry_after_s` 1; nothing was stored).
     Safe to resend on an idempotent op, when it came before the handler ran, or when the
     error says `retryable`; `retry_after_s` is the wait."""
 
@@ -1228,7 +1274,9 @@ class BackendUnavailableError(LoomServerError):
     another time answers it when each of its three readings of a page met an erasure the
     reading before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
-    the call.
+    the call. `decision.record` answers it when the store did not answer, or did not
+    confirm a retirement, while it retired the decisions `supersedes` names, once the
+    decision itself was recorded: resend the same call, which supersedes them.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
@@ -1341,6 +1389,18 @@ class ProviderUnavailableError(LoomServerError):
     without the call drops and is named in `degraded` instead."""
 
     code = "PROVIDER_UNAVAILABLE"
+    status_code = 503
+
+
+class ProviderRefusedError(LoomServerError):
+    """503 — a model or embedding provider refused the call as configured: 401 or 403 for
+    the deployment's credentials, 404 for a model it does not serve. Every later call fails
+    the same way until an operator fixes the key or the model name, so a resend changes
+    nothing. `provider` and `model` name the call, `provider_status` is what the provider answered
+    and `provider_code` the error code its body gave, left out when there is none; the
+    message never carries the provider's own text, which can quote part of the key."""
+
+    code = "PROVIDER_REFUSED"
     status_code = 503
 
 
@@ -1466,9 +1526,10 @@ class AssistantUnavailableError(LoomServerError):
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
     LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
     the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table (loom.revoked_tokens
-    or loom.signing_keys) from ClickHouse. `detail.reason` names the refusal; `/v1/health`
-    reports a configured assistant that cannot answer."""
+    retryable since each clears once the process next reads its own table: loom.revoked_tokens
+    from ClickHouse, loom.signing_keys from ClickHouse or, under the Postgres authority, from
+    Postgres. `detail.reason` names the refusal; `/v1/health` reports a configured assistant
+    that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503
@@ -1483,15 +1544,20 @@ class AssistantSelfCallError(LoomServerError):
 
 
 class AssistantUpstreamError(LoomServerError):
-    """The native assistant could not complete its answer: a model or tool failed,
-    a citation was unverified, or an answer budget was exhausted. Each answer spends
-    model budget, so clients ask again explicitly rather than retrying it."""
+    """The native assistant could not complete its answer: a model or tool failed, the
+    model provider refused the request or could not be reached, or an answer budget was
+    exhausted. A provider's refusal is category `configuration` and not retryable: the
+    same request meets it again until the configuration changes. Each answer spends model
+    budget, so clients ask again explicitly rather than retrying it."""
 
     code = "ASSISTANT_UPSTREAM_FAILED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 5) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, configuration: bool = False) -> None:
+        if configuration:
+            super().__init__(message, category="configuration", retryable=False)
+        else:
+            super().__init__(message, retry_after_s=5)
 
 
 # How a caller acts on an error without knowing its code: `category` says whose move it
@@ -1517,6 +1583,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    "MIRROR_BEHIND": ("capacity", True),
     "DIRECTORY_RECONCILING": ("capacity", True),
     # Passing results for the held text end it; resending the same write alone does not.
     "CHECKS_REQUIRED": ("input", False),
@@ -1530,6 +1597,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "TENANCY_REFUSED": ("configuration", False),
     "OVERRIDE_NOT_STORED": ("configuration", False),
     "CODED_WIDTH_MISMATCH": ("configuration", False),
+    "PROVIDER_REFUSED": ("configuration", False),
     "ANALYSIS_UNAVAILABLE": ("configuration", False),
     "ORG_REGISTRY_UNAVAILABLE": ("configuration", False),
     "CELL_FULL": ("configuration", False),

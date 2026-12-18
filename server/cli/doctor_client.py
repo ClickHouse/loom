@@ -39,11 +39,12 @@ from typing import Any
 
 from server.cli._client import (
     AGENT_SOURCE,
-    CONFIG_SOURCE,
     DEFAULT_BASE_URL,
     REASON_NOT_SHOWN,
+    REDIRECT_NOT_FOLLOWED,
     TOKEN_PLACEHOLDER,
     agent_mode,
+    config_source,
     found_token,
     jwt_claims,
     loom_config,
@@ -127,13 +128,16 @@ def _init_agent(server: Sequence[str]) -> str:
 
 def intended_namespace(home: Path, env: dict[str, str], claims: dict[str, Any]) -> str:
     """The namespace the hooks will write to: LOOM_NAMESPACE, the config
-    file (never for an agent), the token's first non-wildcard claim, else
-    `coding` (resolveScope)."""
+    file (never for an agent), the token's `saves_to` claim, its first
+    non-wildcard namespace, else `coding` (resolveScope)."""
     if env.get("LOOM_NAMESPACE", "").strip():
         return env["LOOM_NAMESPACE"].strip()
     cfg = "" if agent_mode(env) else str(loom_config(home, env).get("namespace") or "").strip()
     if cfg:
         return cfg
+    saves_to = claims.get("saves_to")
+    if isinstance(saves_to, str) and saves_to.strip():
+        return saves_to.strip()
     ns = claims.get("namespaces") or []
     if isinstance(ns, list):
         for n in ns:
@@ -176,6 +180,18 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
                 FAIL,
                 f"cannot reach {shown} (from {source}): {detail}. Fix: start it (`loom up`) or "
                 "point the client at it (LOOM_BASE_URL, or `url` in ~/.loom/config.json).",
+            ),
+            {},
+        )
+    if 300 <= status < 400:
+        # The doctor's own requests that carry a token are skipped: the auth check and
+        # each probe.
+        return (
+            (
+                name,
+                FAIL,
+                f"{shown} (from {source}) answers HTTP {status}. Fix: {REDIRECT_NOT_FOLLOWED} "
+                "(LOOM_BASE_URL, or `url` in ~/.loom/config.json).",
             ),
             {},
         )
@@ -410,8 +426,8 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
         return []  # an agent uses none of the tokens saved here
     others: list[tuple[str, str]] = []
     cfg = str(loom_config(home, env).get("token") or "").strip()
-    if cfg and source != CONFIG_SOURCE:
-        others.append(("~/.loom/config.json `token`", cfg))
+    if cfg and source != config_source(env):
+        others.append((f"{config_source(env)} `token`", cfg))
     env_tok = env.get("LOOM_API_KEY", "").strip()
     if env_tok and source != "LOOM_API_KEY":
         others.append(("LOOM_API_KEY", env_tok))
@@ -2032,7 +2048,7 @@ def client_checks(
         auth_check(base_url, token, claims, post_json, agent=agent, server=named)
         if server[1] != FAIL
         else (
-            ("client:auth", WARN, "skipped: the server was not reachable"),
+            ("client:auth", WARN, "skipped: the `client:server` check failed"),
             [],
         )
     )

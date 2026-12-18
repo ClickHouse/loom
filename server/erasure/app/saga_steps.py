@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -22,6 +22,7 @@ from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
     DROP_DONE,
@@ -32,6 +33,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
@@ -54,7 +56,7 @@ from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import run_feedback
+from server.memory.app import kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -66,7 +68,7 @@ _NS = str | Sequence[str]
 
 
 class ErasureResidueError(RuntimeError):
-    """The post-erasure census found live rows in scope. Raised inside the
+    """The post-erasure census found rows in scope. Raised inside the
     verify step so the step is NOT recorded as completed: the recovery
     worker re-runs the incomplete steps and verifies again."""
 
@@ -103,9 +105,7 @@ async def _step_verify_residue(
         org, scope_type, scope_value, spellings=spellings
     )
     if scope_type == "namespace":  # and the scope's objects left in the document bucket
-        per_table[erasure_census.OBJECT_RESIDUE] = await erasure_census.object_residue(
-            org, scope_value
-        )
+        per_table.update(await erasure_census.bucket_residue(org, scope_value))
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
     holder["verified_at"] = datetime.now(UTC).replace(tzinfo=None)
@@ -119,6 +119,8 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
     work begun before the erasure was recorded may still write it."""
     await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
+    # The parts of its compiler-tier uploads kept in the bucket, under the Postgres authority.
+    await memory_steps.delete_scip_parts_by_namespace(org, namespace)
     return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
@@ -150,6 +152,14 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
 
     # Lower-cased, as MISS_ASKER compares them; spellings includes the user id.
     return sorted({s.lower() for s in await spellings(org, user_id)})
+
+
+async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether a reminder or question task names one of the users under a spelling the
+    directory ties to them: a task their erasures' `pg_tasks.delete` deletes. With no user,
+    no directory read and no task matches."""
+    spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
+    return pg_steps.names_the_user(spellings)
 
 
 async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
@@ -204,6 +214,13 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
+    """The status of the hypotheses the user's experiments assessed, set again once the
+    user's rows are tombstoned: those experiments no longer count. As the process, over
+    each whole namespace, never the user's scope."""
+    return await kind_status.after_erased_user(org, user_id, actor=_INDEX_RESET_ACTOR)
+
+
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
     """The user's code links, erased under the link worker's queue lease, which every
     cursor write is under: no pass then publishes a cursor it read before the erasure."""
@@ -224,24 +241,41 @@ async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
     or a repository's documents options record them as a setter; the anchor reconcile
     then parses the documents still live again, so another writer's anchors and marks
     come back from the text, and observes the pages built from the user's documents,
-    which find them gone. The rows deleted, not those rewritten."""
+    which find them gone. The pages whose rests_on edges go are queued to settle their
+    decision marks (a decision whose only writer was the user holds no row now) before
+    the deletes, since a retried step finds no link row naming them, and again after:
+    an item served while the deletes run reads an edge they then delete. The rows
+    deleted, not those rewritten."""
     from server.knowledge.app import anchor_reconcile
 
-    deleted, documents = await living_steps.delete_by_user(
-        org, await folded_spellings(org, user_id)
+    spellings = await folded_spellings(org, user_id)
+    resting = await living_steps.resting_pages_by_user(org, spellings)
+    await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
+    deleted, documents = await living_steps.delete_by_user(org, spellings)
+    await anchor_reconcile.focus(
+        org, documents=sorted(documents | resting), live_only=True, settle=True
     )
-    await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
     return deleted
 
 
 async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
-    """The namespace's parse records, anchors, marks, anchor rules and links, and the
-    links naming its documents; the anchor reconcile then observes the pages of other
-    namespaces built from them, which find them gone."""
+    """The namespace's parse records, anchors, marks, anchor rules and links, the links
+    naming its documents or resting on its decisions, and its decisions' addresses in
+    other namespaces' decision marks; the anchor reconcile then observes the pages of
+    other namespaces built from them, which find them gone. The pages resting on its
+    decisions are queued first to settle their decision marks, then scrubbed, before
+    the deletes: once the scrub and the deletes land, no row names them, and a retried
+    step would find none. They are queued again after, with the pages whose edges were
+    scrubbed: an item served while the writes run reads an edge they then change."""
     from server.knowledge.app import anchor_reconcile
 
+    resting = await living_steps.resting_pages_by_namespace(org, namespace)
+    await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
+    await living_steps.scrub_namespace_addresses(org, resting, namespace)
     deleted, scrubbed = await living_steps.delete_by_namespace(org, namespace)
-    await anchor_reconcile.focus(org, documents=sorted(scrubbed), live_only=True)
+    await anchor_reconcile.focus(
+        org, documents=sorted(scrubbed | resting), live_only=True, settle=True
+    )
     return deleted
 
 
@@ -335,6 +369,13 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the reminder tasks whose brief names the user and the
+    questions addressed to them or posted by their token, under every spelling the
+    directory ties to them."""
+    return await pg_steps.delete_pg_tasks_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
     """The reminder tasks whose brief names the user and the questions addressed to them
     or posted by their token, under every spelling the directory ties to them."""
@@ -345,6 +386,12 @@ async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
     """The user as the principal that wrote a schema-check row, under every spelling the
     directory ties to them. The rows stay."""
     return await ledger_steps.scrub_schema_checks_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_scrub_pg_schema_checks_by_user(org: str, user_id: str) -> int:
+    """The schema-check definitions the user wrote, in Postgres, under every spelling the
+    directory ties to them. The rows stay."""
+    return await pg_steps.scrub_pg_schema_checks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_entity_decisions_by_user(org: str, user_id: str) -> int:
@@ -475,6 +522,14 @@ async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
     return n + await living_steps.scrub_document_people(org, spellings)
 
 
+async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
+    """The upload records Postgres holds of the user's originals, after
+    `documents.tombstone` read them to erase the originals; and the catalog rows of those
+    originals, which the tombstone deleted unless a Postgres restore brought them back."""
+    own = await memory_steps.own_uploaded_originals(org, user_id)
+    return await pg_steps.delete_pg_document_catalog_by_user(org, user_id, own)
+
+
 async def _step_scrub_decision_sources_by_user(org: str, user_id: str) -> int:
     return await lineage_steps.scrub_user_edges(org, user_id)
 
@@ -551,7 +606,9 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
 
 async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _Sleep) -> int:
     """The namespace's whole index, after the same wait, then its index state: no
-    method row is left to say the erased namespace has an index."""
+    method row is left to say the erased namespace has an index. Where the state is
+    Postgres's, the rows left in the ClickHouse table (a copy's source, or a restore's)
+    are deleted here and the state by the step `pg_vector_state.delete`."""
     await _wait_out_fill(spec, org, namespaces_of(namespace), sleep)
     dropped = await index_vector_steps.drop_partitions_by_namespace(
         org, namespace, table=spec.index_table
@@ -668,6 +725,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunk_terms.erase",
         "chunk_vectors.drop",
         "documents.tombstone",
+        "pg_document_catalog.delete",
         "living_documents.delete",
         "document_drafts.delete",
         "discussion_turns.delete",
@@ -796,7 +854,12 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
 async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
     """The `build` row of a namespace that holds no `method` row: what an index build
     left that wrote it after an erasure deleted the namespace's state."""
-    await ledger_steps.delete_index_build_row(org, namespace)
+    from server.core import pg
+
+    if pg.enabled():
+        await pg_state.delete_build_row(org, namespace)
+    else:
+        await ledger_steps.delete_index_build_row(org, namespace)
 
 
 async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
@@ -853,6 +916,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
+    ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
@@ -914,10 +978,19 @@ PG_ONLY_STEPS = frozenset(
     {
         "pg_memory.delete",
         "pg_knowledge.delete",
+        "pg_threads.delete",
+        "pg_conversation_states.delete",
         "pg_cell_jobs.delete",
         "pg_suites.delete",
         "pg_learnings.delete",
         "pg_run_claims.delete",
+        "pg_schema_checks.erase",
+        "pg_tasks.delete",
+        "pg_vector_state.delete",
+        "pg_task_outbox.delete",
+        "pg_working_memory.delete",
+        "pg_document_catalog.delete",
+        "pg_curation.delete",
     }
 )
 
@@ -953,13 +1026,22 @@ USER_STEPS: tuple[UserStep, ...] = (
     # still land.
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
+    # Before the jobs step, which fences the publications of the heads they delete.
+    ("pg_threads.delete", pg_steps.delete_pg_threads_by_user),
+    ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_user),
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the
     # leases of the runs it fences.
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_user),
+    # The reminder and question tasks that name the user, before `tasks.person_delete`
+    # deletes ClickHouse's.
+    ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
+    ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
     ("consolidated.tombstone", graph_steps.tombstone_consolidated_dependents_by_user),
+    # An experiment written after the step is recomputed by its own write.
+    ("kinds.recompute", _step_recompute_kinds_of_user),
     # The search rows of the user, of those summaries and of the shared copies of either,
     # once neither can be promoted again: the copies' are found through the copies.
     ("memory_embeddings.tombstone", graph_steps.delete_search_rows_by_user),
@@ -1021,6 +1103,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # while the documents still name an edge written before its `doc_user_id` was known.
     ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
+    # The upload records Postgres holds, once `documents.tombstone` has read them to erase
+    # the user's originals.
+    ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_user),
     # After the documents, as the parse records: a draft held after this step is residue
     # the census finds, and a resumed saga runs it again.
     ("document_drafts.delete", _step_delete_document_drafts_by_user),
@@ -1040,8 +1125,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row, and a resumed saga runs the step again.
     ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
     # A definition written after the step can name the user again: the census counts
-    # that row, and a resumed saga runs the step again.
+    # that row, and a resumed saga runs the step again. Then the definitions Postgres
+    # holds, as for a namespace.
     ("schema_checks.scrub", _step_scrub_schema_checks_by_user),
+    ("pg_schema_checks.erase", _step_scrub_pg_schema_checks_by_user),
     # An identity decision made after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again.
     ("entity_decisions.scrub", _step_scrub_entity_decisions_by_user),
@@ -1074,7 +1161,15 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # Before `pg_knowledge.delete` removes the account rows that name the tokens.
     ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
+    ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
+    ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_namespace),
+    ("pg_tasks.delete", pg_steps.delete_pg_tasks_by_namespace),
+    # After the tasks, so no transition commits another event: the events not yet sent,
+    # once no send of them can land, before `tasks.delete` deletes those that landed.
+    ("pg_task_outbox.delete", pg_steps.delete_pg_task_outbox_by_namespace),
+    ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_namespace),
+    ("pg_curation.delete", pg_steps.delete_pg_curation_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),
@@ -1117,13 +1212,20 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The postings of the namespace's chunks: the words of the text the step above deleted.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_ns),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
+    # After the drop, as on ClickHouse: the index's state under the Postgres authority.
+    ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_delete_documents_by_ns),
+    ("pg_document_catalog.delete", pg_steps.delete_pg_document_catalog_by_namespace),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     ("legal_holds.release_erased", _step_release_erased),
     ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
     *_LATE_STEPS_NS,
+    # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
+    # namespace's ClickHouse rows: its results, and the definitions the first
+    # Postgres-mode boot copied and left there.
+    ("pg_schema_checks.erase", pg_steps.delete_pg_schema_checks_by_namespace),
     # The suites' Postgres rows, after `knowledge_suites.delete` deleted their ClickHouse
     # rows: a page of the boot's copy that read one of those has committed its copy by the
     # time this step holds the suite locks.
@@ -1148,9 +1250,15 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 
 # The steps of a session erasure over (org, namespace, session id), in saga order. The
 # names are those the namespace and user scopes use for the same tables, so a census row
-# has one owner name in every scope. None is an authority's own step: a session's raw
-# turns are only in ClickHouse, under either authority.
+# has one owner name in every scope. A session's raw turns are ClickHouse's under either
+# authority, but for its deferred extraction requests, which under the Postgres authority
+# are jobs. That authority's own steps come first: the jobs' fences them, so no run of the
+# session's requests writes after it, and the thread and message heads' wait out the
+# heads' publications, so `conversations.tombstone` finds every row they land.
 SESSION_STEPS: tuple[SessionStep, ...] = (
+    ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_session),
+    ("pg_threads.delete", pg_steps.delete_pg_threads_by_session),
+    ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_session),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
@@ -1160,10 +1268,16 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
 
 
 def steps_for(scope_type: str) -> tuple[tuple[str, Any], ...]:
-    """The Loom steps of a scope's saga, in saga order: a user's, a session's, and a
-    namespace's for every namespace scope (one name or a list)."""
+    """The Loom steps of a scope's saga, in saga order: a user's, a session's, a speaker's
+    (each takes the run, `speaker_saga.SpeakerRun`), and a namespace's for every namespace
+    scope (one name or a list)."""
     if scope_type == "user_id":
         return USER_STEPS
     if scope_type == "session":
         return SESSION_STEPS
+    if scope_type == "speaker":
+        # It reaches the knowledge plane's writers, some of which import this module.
+        from server.erasure.app import speaker_saga
+
+        return speaker_saga.SPEAKER_STEPS
     return NAMESPACE_STEPS

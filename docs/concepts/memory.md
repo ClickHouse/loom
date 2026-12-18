@@ -232,7 +232,21 @@ stored and found (`server/memory/domain/memory_types.py`):
   `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`,
   `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
   `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
-  the reason. A decision's stage stays in `stage`.
+  the reason. A decision's stage stays in `stage`. `requirement.record`,
+  `hypothesis.record` and `experiment.record` write such rows with a record of their
+  fields
+  ([recorded requirements, hypotheses and experiments](../features/tasks-and-decisions.md#recorded-requirements-hypotheses-and-experiments)).
+- **A hypothesis's status follows its evidence.** It is the latest of its writer's stated
+  status and the `supports`, `validates` or `refutes` links into it from experiment rows
+  that are done; `status_by` names the experiment, or `writer`. A planned experiment
+  assesses nothing until it is recorded done. Every write that changes that evidence sets
+  the status again, on every hypothesis row at the key: an `experiment.record`, an
+  evidence `memory.link` written or removed, an experiment row deleted, cleared, retired,
+  restored, retyped, moved or copied in, a hypothesis row written where its writer held no
+  live one, copied in, restored or rolled back, and the erasure of an experiment's writer.
+  An experiment assesses a hypothesis row only when every reader of that row can read the
+  experiment: a user's experiment sets a team hypothesis, and a team experiment never sets
+  a user's or a session's.
 - **Refuted and set-aside rows** stay findable, and every printed line that serves one
   carries its label:
   `(refuted by exp:latency-run, 14 Dec)`,
@@ -317,9 +331,10 @@ A searchable `memory.set` runs these checks in order:
    - under `newest_wins`, a peer that states the same subject and predicate with a
      different object → `refines`: the peer is retired, unless its `valid_at` is later
      than the new row's, which answers `conflict`;
-   - cosine at or above the duplicate threshold with the same content words and no
-     differing value (a number, time, amount or unit; "27:10" / "26:30") →
-     `duplicate`;
+   - cosine at or above the duplicate threshold with the same content words, no
+     differing value (a number, time, amount or unit; "27:10" / "26:30") and the same
+     negations ("supports resumable uploads" / "does not support resumable uploads"
+     differ; "doesn't" and "does not" count as the same negation) → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;
    - no close peer → `clear`.
@@ -334,8 +349,12 @@ carries `conflict_verdict`, up to five `peers`, and a `next` hint.
 - **Thresholds.** With `LOOM_ADAPTIVE_THRESHOLDS` on and a real embedder, the conflict
   and duplicate thresholds come from the embedder's own similarity distribution at boot
   (`server/memory/app/embedder_calibration.py`). The scalars `LOOM_CONFLICT_THRESHOLD`
-  (0.85) and `LOOM_DUPLICATE_THRESHOLD` (0.97) are the fallback. A namespace or memory
-  type can pin its own; `calibration.get` reports which is in force.
+  (0.85) and `LOOM_DUPLICATE_THRESHOLD` (0.97) are the fallback. A namespace's
+  `conflict_threshold`, and a duplicate threshold stored on its row, outrank calibration
+  and the scalars, and a memory type's `dedup_threshold` outranks the namespace's
+  `conflict_threshold`, calibration and `LOOM_CONFLICT_THRESHOLD` for the conflict
+  threshold; `calibration.get` reports what calibration or the scalars give a namespace
+  and which tier set it.
 - **The conflict resolver.** Cosine says two statements are about the same thing, not
   whether they agree. A leader-only worker judges each write with a close peer after it
   lands, one LLM call per row: it retires the older row of an update it is sure of under
@@ -384,7 +403,7 @@ stateDiagram-v2
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
     active --> tombstoned: memory.delete, blacklist sweep, expiry
-    tombstoned --> active: memory.restore (automatic retirement, no refusal)
+    tombstoned --> active: memory.restore (automatic delete, no refusal), back at the status before the delete
 ```
 
 Every arrow is a new version; the old one stays in `loom.memory_versions`.
@@ -1304,7 +1323,7 @@ unattested `external` rows out of its synthesis
 | The resumable state of one line of work                    | **Session briefs**, `session.brief_*`               | A brief is restored by choice, never ranked into another task's answer.                             |
 | A document, spec or runbook; anything over a few kilobytes | **Knowledge**, `knowledge.add` / `knowledge.upsert` | Documents are chunked by heading; a memory is embedded from an excerpt of at most 1,200 characters. |
 | A chat turn log                                            | **Conversations**, `conversation.*`                 | Turns are evidence, not beliefs; `memory.recall` reads the turns an extraction used.                |
-| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field and filter exactly.                                                     |
+| Data with identity and exact fields (a PR, a ticket)       | **Records**, `memory.record.*`                      | Records fold field by field (a kind's record is restated whole) and filter exactly.                 |
 | Always-loaded persona or preferences                       | **Profile**, `profile.*`                            | Fetched by label every time; ranking it against questions wastes the slot.                          |
 
 For documents: store the document in knowledge and write one short memory under a

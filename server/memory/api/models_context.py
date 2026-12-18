@@ -55,9 +55,9 @@ class ContextPackInput(_Identity):
     )
     # Size cap of the rendered pack in tokens (about 4 characters each), not counting
     # the `skills` section, which adds at most 200 tokens, the `other_namespaces`
-    # section, which adds at most 400, and the `taken_up_memories` section, which adds
-    # at most 300; a longer pack is cut and `truncated` is set. No other section is
-    # shorter with those three than without.
+    # section, which adds at most 400, plus a 500-token allowance its guides share, and the
+    # `taken_up_memories` section, which adds at most 300; a longer pack is cut and
+    # `truncated` is set. No other section is shorter with those three than without.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -193,10 +193,12 @@ class OutOfDateSlot(BaseModel):
 
     # What slot 1 prints, newest event first: one under the Codex client, else two.
     items: list[OutOfDateItem] = Field(default_factory=list)
-    # The caller's own out-of-date memories of this repository, at most 50. Those not in
-    # `items` stay in the pack's sections with their label.
+    # The caller's own out-of-date memories of this repository, at most 50: for a request
+    # narrowed to one user or session, those inside its read scope. Those not in `items`
+    # stay in the pack's sections with their label.
     total: int = 0
     # The line under the items: when to ask the user and how to keep one; "" with no item.
+    # A request narrowed to one user or session is named no keep operation.
     instruction: str = ""
     # Why out-of-date checks are off or partial and who fixes it: set only when `items` is
     # empty, coverage is not on, a fix exists, and a memory here names this repository's
@@ -259,7 +261,7 @@ class ContextPackOutput(BaseModel):
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (at most 200, 400 and 300 tokens).
+    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
     rendered: str
     # Each section's body by name, in block order; sections that rendered nothing are absent.
     sections: dict[str, str]

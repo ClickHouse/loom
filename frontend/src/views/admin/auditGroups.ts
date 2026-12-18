@@ -51,7 +51,7 @@ const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : ma
 
 /** The words an event type's group reads as, where the dashboard calls it something else. */
 const GROUP_NOUN: Record<string, string> = {
-  knowledge: "Library",
+  knowledge: "Document",
   grants: "Access",
   blacklist: "Guardrail",
   code: "Repository",
@@ -79,12 +79,20 @@ const RETENTION_LABELS: Record<string, string> = {
   cancel: "Retention change cancelled",
   preview: "Retention previewed",
   unchanged: "Retention saved unchanged",
+  store_check: "Store check started",
+};
+const RULES_LABELS: Record<string, string> = {
+  add: "Exclusion rule added",
+  remove: "Exclusion rule removed",
+  change: "Exclusion rules changed",
+  cancel: "Exclusion rule removed, its deletion stopped",
+  preview: "Exclusion rules previewed",
 };
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
 /** A plain label for an event type: a document row's own label, else "memory.restore"
- *  reads "Memory restore", "knowledge.restore" "Library restore"; a type with no group is
+ *  reads "Memory restore", "knowledge.restore" "Document restore"; a type with no group is
  *  "Other event". */
 export function eventLabel(eventType: string): string {
   const own = DOCUMENT_LABELS[eventType];
@@ -101,6 +109,11 @@ export function eventLabel(eventType: string): string {
 /** A retention row's label by its action. */
 export function retentionLabel(subject: Record<string, unknown>): string {
   return RETENTION_LABELS[text(subject["action"])] ?? RETENTION_LABELS.set;
+}
+
+/** An exclusion rules row's label by its action. */
+export function rulesLabel(subject: Record<string, unknown>): string {
+  return RULES_LABELS[text(subject["action"])] ?? RULES_LABELS.change;
 }
 
 /** Whether an exclusion row only lets documents back in. Read from the counts, which

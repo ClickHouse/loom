@@ -33,6 +33,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import {
   listKnowledgeSources,
   listWorkerAccounts,
+  setSourceRetention,
   syncKnowledgeSourceNow,
   type WorkerAccountIds,
 } from "../api/knowledgeSources";
@@ -77,6 +78,8 @@ import {
   syncBadge,
   syncCounts,
   syncRequestWords,
+  STORE_WORDS,
+  storeCheckRowLine,
   unconvertedDetail,
   withheldSourcesWords,
   workerKind,
@@ -87,7 +90,9 @@ import {
   type SourceCaller,
   type SyncTone,
 } from "../lib/knowledgeSources";
+import { notApplied } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
+import { RULE_WORDS } from "../lib/sourceRules";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -205,8 +210,8 @@ type State =
 // `edit` edits a native source's items; `edit-selection` a registered worker source's
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
-// `stop-deletion` stops a pending retention change and `privacy` opens Privacy and
-// retention…, which also saves retention settings Loom couldn't read again.
+// `stop-deletion` stops a pending change and `privacy` opens Privacy and retention…, which
+// also saves retention settings or exclusion rules Loom couldn't read again.
 type Verb =
   | "check"
   | "sync"
@@ -234,7 +239,9 @@ function SourceRow({
   onMenu,
   onStopDeletion,
   onSaveRetention,
+  onSaveRules,
   onCheckAgain,
+  onCheckStore,
 }: {
   s: KnowledgeSource;
   namespace: string;
@@ -251,7 +258,11 @@ function SourceRow({
   onMenu?: () => void;
   onStopDeletion: (change: PendingChange) => void;
   onSaveRetention: () => void;
+  /** Opens Privacy and retention… at its exclusion rules. */
+  onSaveRules: () => void;
   onCheckAgain: () => void;
+  /** Starts a Zoom check of a recording source again. */
+  onCheckStore: () => void;
 }) {
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
@@ -309,8 +320,10 @@ function SourceRow({
   // Its sync stopped because Loom couldn't read what governs its documents.
   const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
   const stopped = BLOCKED_ACTION.get(reason);
-  // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
+  // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
+  // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
+  const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
   return (
     <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
@@ -413,8 +426,7 @@ function SourceRow({
               <span key={c.id}>
                 {retention || i > 0 ? " · " : ""}
                 {typedCounts(c.by_type, c.documents)} will be deleted {momentAhead(c.deletes_at)}
-                {/* An exclusion rule's change is stopped where the rule is removed. */}
-                {admin && !c.cause.startsWith("rule") && (
+                {admin && (
                   <>
                     {" · "}
                     <Link
@@ -442,7 +454,7 @@ function SourceRow({
         {stopped && (
           <div className="text-xs text-text-muted break-words">
             {BLOCKED_LINE[reason]}
-            {admin && stopped !== "rules" && (
+            {admin && (
               <>
                 {" "}
                 <Link
@@ -450,9 +462,32 @@ function SourceRow({
                   type="button"
                   size="sm"
                   disabled={!idle}
-                  onClick={stopped === "retention" ? onSaveRetention : onCheckAgain}
+                  onClick={stopped === "retention" ? onSaveRetention : stopped === "rules" ? onSaveRules : onCheckAgain}
                 >
-                  {stopped === "retention" ? "Save the retention settings again" : "Check again"}
+                  {stopped === "retention"
+                    ? "Save the retention settings again"
+                    : stopped === "rules"
+                      ? RULE_WORDS.saveAgain
+                      : "Check again"}
+                </Link>
+              </>
+            )}
+          </div>
+        )}
+        {storeLine && (
+          <div className="text-xs text-text-muted break-words">
+            {storeLine.text}
+            {storeLine.action && (
+              <>
+                {" "}
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  disabled={!idle}
+                  onClick={storeLine.action === "review" ? onSaveRetention : onCheckStore}
+                >
+                  {storeLine.action === "review" ? STORE_WORDS.review : STORE_WORDS.checkAgain}
                 </Link>
               </>
             )}
@@ -578,8 +613,14 @@ function ScopedSourcesList({
   // never opens on items the server may no longer hold.
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
-  // `change` is the pending change a `stop-deletion` stops.
-  const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource; change?: PendingChange } | null>(null);
+  // `change` is the pending change a `stop-deletion` stops; `rules` opens `privacy` at the
+  // source's exclusion rules.
+  const [acting, setActing] = useState<{
+    verb: Verb;
+    source: KnowledgeSource;
+    change?: PendingChange;
+    rules?: boolean;
+  } | null>(null);
   // A review found that this server knows no assignment preview: Edit assignment is not
   // offered again while the section stays mounted. No call says it before the first review.
   const [previewUnserved, setPreviewUnserved] = useState(false);
@@ -833,6 +874,21 @@ function ScopedSourcesList({
     reload();
   };
 
+  // A recording source's Zoom check that failed or went stale: another one starts.
+  const checkStore = (name: string) => {
+    setSourceRetention(id, name, { start_store_check: true }).then(
+      (out) => {
+        if (notApplied(out, ["start_store_check"]).length || !out.store_check) {
+          toast(STORE_WORDS.unsupported, "info");
+          return;
+        }
+        toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
+        reload();
+      },
+      (e: unknown) => toastError(`Couldn't start the Zoom check of ${name}`, e),
+    );
+  };
+
   // A source whose sync stopped because Loom couldn't read its legal holds or the words
   // kept out after erasures: a sync request checks again at the next turn.
   const checkAgain = (name: string) => {
@@ -962,7 +1018,9 @@ function ScopedSourcesList({
               onMenu={askPlacement}
               onStopDeletion={(change) => setActing({ verb: "stop-deletion", source: s, change })}
               onSaveRetention={() => setActing({ verb: "privacy", source: s })}
+              onSaveRules={() => setActing({ verb: "privacy", source: s, rules: true })}
               onCheckAgain={() => checkAgain(s.name)}
+              onCheckStore={() => checkStore(s.name)}
             />
           ))}
         </ul>
@@ -1131,6 +1189,7 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               source={acting.source}
+              openAt={acting.rules ? { rule: "" } : undefined}
               onChanged={reload}
               onClose={() => setActing(null)}
             />

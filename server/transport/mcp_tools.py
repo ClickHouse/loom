@@ -34,6 +34,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change, served_label
+from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     author_label,
@@ -95,6 +96,7 @@ from server.transport.mcp_op import (
     name_ops_for_listing,
     routes_writes,
 )
+from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
     _shape_schema,
     _strip_blob_fields_from_knowledge,
@@ -934,6 +936,7 @@ def _emit_mcp_event(
         ledger_arguments,
         ledger_identity,
         ledger_keeps_error_message,
+        ledger_keeps_result_names,
         sli_columns,
     )
 
@@ -951,6 +954,7 @@ def _emit_mcp_event(
         result=result,
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
+        keep_result_names=ledger_keeps_result_names(op_name),
         server_fault=answered_unverified(),
         **sli_columns(op_name, "mcp"),
     )
@@ -1022,22 +1026,26 @@ READER_RULE_POINTER = (
     "\nReading rule: as given at this session's first search — the fact row or CURRENT FACTS "
     "line beats a digest, trust the most recent, cite each claim with its [memory_key]."
 )
-# The MCP sessions that received the reading rule in the last 12 hours.
-_INSTRUCTED: TtlCache[str, bool] = TtlCache(
+# The callers' MCP sessions that received the reading rule in the last 12 hours.
+_INSTRUCTED: TtlCache[CallerSession, bool] = TtlCache(
     12 * 3600.0, name="transport.mcp_instructed", maxsize=5000, fresh_s=RECENT_USE_S
 )
 
 
-def _instructions_due(session_id: str) -> bool:
-    """True when this MCP session has not yet received the reading rule (or
+def _instructions_due(session: CallerSession) -> bool:
+    """True when this caller's MCP session has not yet received the reading rule (or
     the client has no session id). Marks the session on a True answer."""
-    sid = str(session_id or "").strip()
-    if not sid:
+    if not session.session_id:
         return True
-    if sid in _INSTRUCTED:
+    if session in _INSTRUCTED:
         return False
-    _INSTRUCTED.put(sid, True)
+    _INSTRUCTED.put(session, True)
     return True
+
+
+def forget_reading_rule(session: CallerSession) -> None:
+    """A session's end: the caller's next search under its id carries the rule again."""
+    _INSTRUCTED.pop(session, None)
 
 
 def _next_step(hit: dict[str, Any]) -> str:
@@ -1075,7 +1083,8 @@ def _memory_section_lines(
     `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
-    only on a server with sign-in).
+    only on a server with sign-in). A meeting decision's words no person checked print one
+    `Check …` line each under its line (`check_flags.check_lines`).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -1159,8 +1168,11 @@ def _memory_section_lines(
         # An event's or an upstream label is the line's one parenthetical: no code or
         # recheck note beside it.
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
-        due = RECHECK_NOTE if h.get("recheck_due") else ""
-        notes = "" if quiet else code_change.hit_note(h) + due
+        notes = (
+            ""
+            if quiet
+            else code_change.hit_note(h) + (RECHECK_NOTE if h.get("recheck_due") else "")
+        )
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
@@ -1176,6 +1188,7 @@ def _memory_section_lines(
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
+        out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:
             item = dispute_item_line(claim, body_chars=200, read=not read_named)
             out.append(f"      {item}")
@@ -1307,7 +1320,7 @@ def _knowledge_hit_lines(
 
 
 def search_answer(
-    payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
+    payload: dict[str, Any], arguments: dict[str, Any], namespace: str, session: CallerSession
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, a line for each
@@ -1349,7 +1362,7 @@ def search_answer(
             lines.append(f"  - [{h.get('label')}] (ns={ns_label}) {val[:200]}")
     indexed_said = False
     if mem_hits:
-        _due = _instructions_due(mcp_session_id)  # The rule once per session
+        _due = _instructions_due(session)  # The rule once per session
         memory_lines = _memory_section_lines(
             payload["memory"],
             mem_hits,

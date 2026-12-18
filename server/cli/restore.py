@@ -1,17 +1,21 @@
 """`loom reconcile`: after a restore of ClickHouse or of the Postgres authority, run again
 in the restored store what the other records past the restore point, so nothing erased
-or redacted after it comes back (docs/operations/backup-and-recovery.md).
+or redacted after it comes back (docs/operations/backup-and-recovery.md). It then asks
+every document vector index to be built again, and searches scan until each is ready.
 
 Run it with every server and worker stopped: nothing it does waits for one, and a live
 delivery worker would publish what it holds back before the erasures it predates. It
 refuses while a worker reported a pass within two workers-lease terms
-(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`. After a
-Postgres restore it also refuses when Postgres holds a write committed after an erasure it
-would run again completed, in that erasure's scope (`_later_writes`): the promoted node of a
-failover holds what the deployment wrote on it before it stopped. After a Postgres restore
-it empties `loom.leases`, the workers election's row included: under `--allow-live` another
-process can then take the election while its holder still runs the workers, until that
-holder's next renewal finds no row (a sixth of the TTL, then the drain).
+(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`, which it
+refuses after a ClickHouse restore: the bulk republication holds no lease an erasure
+waits on. After a Postgres restore it also refuses when Postgres holds a write committed
+after an erasure it would run again completed, in that erasure's scope, or its journal
+dropped a memory write of that scope committed then (`_later_writes`): the promoted node
+of a failover holds what the deployment wrote on it before it stopped. After a Postgres
+restore it empties `loom.leases`, the workers election's row included: under
+`--allow-live` another process can then take the election while its holder still runs
+the workers, until that holder's next renewal finds no row (a sixth of the TTL, then the
+drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
@@ -38,14 +42,23 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
+# Under the Postgres authority, the step `--allow-live` leaves out, and so fails.
+THREADS_NOT_REBUILT_LIVE = (
+    "loom reconcile: the conversation thread projection was not rebuilt under "
+    "--allow-live; run again with every server and worker stopped"
+)
+# The conversation state step runs only once every step before it completed.
+STATES_SKIPPED = "  conversation states: not reconciled, since a step before them failed"
+
 
 def _add_reconcile_parser(sub: Any) -> None:
     p = sub.add_parser(
         "reconcile",
         help="After a restore of ClickHouse or Postgres, run again in the restored store "
         "the erasures and redactions the other records past the restore point, and (after "
-        "a ClickHouse restore) publish again every revision committed after it. Stop every "
-        "server and worker first. Dry run by default.",
+        "a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack. "
+        "Every document vector index is then built again, and searches scan until each is "
+        "ready. Stop every server and worker first. Dry run by default.",
     )
     p.add_argument(
         "--restored",
@@ -64,10 +77,11 @@ def _add_reconcile_parser(sub: Any) -> None:
         "--allow-live",
         action="store_true",
         help="run although a worker reported a pass within two workers-lease terms "
-        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
-        "where the org stop wait does not cover this command's publishes. With --restored "
-        "postgres the emptied lease rows let a second process run the workers beside the "
-        "holder until its next renewal",
+        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused with --restored "
+        "clickhouse, whose bulk republication no erasure waits on, and on a cell "
+        "(LOOM_CELL), where the org stop wait does not cover this command's publishes. With "
+        "--restored postgres the emptied lease rows let a second process run the workers "
+        "beside the holder until its next renewal",
     )
     p.add_argument(
         "--json",
@@ -75,7 +89,11 @@ def _add_reconcile_parser(sub: Any) -> None:
         help="print each step's start, end, seconds and rows as one JSON object on stdout, "
         "and the report on stderr",
     )
-    add_apply_flags(p, writes="run the erasures and redactions again and publish")
+    add_apply_flags(
+        p,
+        writes="run the erasures and redactions again, ask every document vector index to "
+        "be built again and publish",
+    )
     p.set_defaults(func=_cmd_reconcile)
 
 
@@ -151,30 +169,38 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
             args.restored, point, apply=not args.dry_run, live=args.allow_live, ch=ch, steps=steps
         )
 
-    if not args.json:
-        return run_connected(_go, org_free=_reconcile_org_free(args))
-    # The step times are then the only thing on stdout, and they print when a step raises
-    # too: a failed drill still reads the steps before it.
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
+    with _bulk_deadline(args):
+        if not args.json:
             return run_connected(_go, org_free=_reconcile_org_free(args))
-    finally:
-        print(json.dumps({"steps": [asdict(step) for step in steps]}))
+        # The step times are then the only thing on stdout, and they print when a step
+        # raises too: a failed drill still reads the steps before it.
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                return run_connected(_go, org_free=_reconcile_org_free(args))
+        finally:
+            print(json.dumps({"steps": [asdict(step) for step in steps]}))
+
+
+def _bulk_deadline(args: argparse.Namespace) -> contextlib.AbstractContextManager[None]:
+    """A reconcile that republishes after a ClickHouse restore connects inside the bulk
+    statements' deadline, so the driver's read timeout covers them too."""
+    if args.dry_run or args.restored != "clickhouse":
+        return contextlib.nullcontext()
+    from server.core.ch import statement_timeout
+    from server.memory.store.restore_backlog import STATEMENT_TIMEOUT_S
+
+    return statement_timeout(STATEMENT_TIMEOUT_S)
 
 
 def margin() -> timedelta:
     """How far before the point a write may have drawn its time and still committed or
-    landed after it: the longest lease a sender holds (a publication lane's, the delivery
-    worker's, or a writer's that sends rows of its own) plus the bound on an insert sent
-    under it."""
+    landed after it: the longest lease a sender holds (a publication lane's or a writer's
+    that sends rows of its own, both `pg_publish_lease_seconds`, or the delivery worker's)
+    plus the bound on an insert sent under it."""
     from server.core import pg
     from server.settings import settings
 
-    lease = max(
-        settings.pg_publish_lease_seconds,
-        settings.pg_delivery_lease_seconds,
-        settings.pg_request_lease_seconds,
-    )
+    lease = max(settings.pg_publish_lease_seconds, settings.pg_delivery_lease_seconds)
     return timedelta(seconds=lease + pg.insert_bound_s())
 
 
@@ -197,6 +223,12 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
             f"the restore point {point.isoformat()} is older than the erasure ledger keeps "
             f"(LOOM_ERASURE_LEDGER_DAYS, back to {oldest.isoformat()}): erasures before then "
             "cannot be run again"
+        )
+    if live and restored == "clickhouse":
+        return (
+            "--allow-live with --restored clickhouse: the bulk republication holds no lease "
+            "an erasure waits on, so stop every worker and wait two workers-lease terms "
+            "(LOOM_SUPERVISOR_LEASE_TTL_S) instead"
         )
     if live and settings.cell:
         return (
@@ -230,17 +262,22 @@ async def _later_writes(point: datetime) -> str:
     holds what the deployment committed on it before it stopped."""
     from server.erasure.app import replay as erasure_replay
 
-    found = [
-        f"{entry['id']} ({entry['scope_type']}, {count} rows)"
-        for entry, count in await erasure_replay.later_writes(point)
-    ]
+    found = []
+    for entry, count in await erasure_replay.later_writes(point):
+        what = "writes the journal dropped" if count is None else f"{count} rows"
+        found.append(f"{entry['id']} ({entry['scope_type']}, {what})")
     if not found:
         return ""
     return (
         "Postgres holds writes committed after an erasure it would run again completed, in "
         f"that erasure's scope: {', '.join(found)}. Running it again would delete them, "
         "which no writer asked for. A failover's promoted node took them before the "
-        "deployment stopped: restore Postgres to the point from a backup instead "
+        "deployment stopped: restore Postgres to the point from a backup instead. Where the "
+        "journal dropped a memory row of the scope (for a user, of any namespace of the org) "
+        "dated after the erasure, past its horizon, the writes cannot be counted. A memory "
+        "revision committed before the erasure that the journal copied after it (a drop's "
+        "carry-forward, a late delivery's among them) counts too once the partition of its "
+        "commit hour has dropped; its audit ts shows when it was written "
         "(docs/operations/backup-and-recovery.md, after a Postgres failover)"
     )
 
@@ -293,13 +330,46 @@ async def reconcile(
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
     try:
+        if restored == "postgres" and not await _originals(ch, apply=apply, steps=steps):
+            return 2
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
             await _reassert_latch(ch, steps)
-        return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
+            await _rewind_link_cursors(steps)
+        return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
     finally:
         _print_times(steps)
+
+
+async def _originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """The document originals the restore would lose to the bucket walk: a refusal while
+    the catalog's first-boot copy has not passed and the bucket holds an original no
+    ClickHouse row holds, else the catalog rows relinked to their moved objects; a dry
+    run counts both. False when the reconcile refuses. With no bucket, nothing."""
+    from server.knowledge.app import originals_restore
+    from server.settings import settings
+
+    if not settings.document_s3_bucket:
+        return True
+    with _timed(steps, "originals") as step:
+        unnamed = await originals_restore.unnamed_in_bucket(ch)
+        if unnamed and apply:
+            print(
+                f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
+                "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
+                f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
+                "no catalog row for them and the sweep would delete them. Restore Postgres "
+                "from a backup taken after the first boot under this release",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = await originals_restore.relink(apply=apply, ch=ch)
+    if not apply:
+        print(f"  objects in the bucket of originals no ClickHouse row holds: {unnamed}")
+    verb = "relinked" if apply else "to relink"
+    print(f"  catalog rows {verb} to their moved originals: {step.rows}")
+    return True
 
 
 async def _forget_leases(steps: list[StepTime]) -> None:
@@ -344,8 +414,18 @@ async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
             print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
 
 
+async def _rewind_link_cursors(steps: list[StepTime]) -> None:
+    """The code-link cursors above their namespace's restored generation are deleted, each
+    namespace's rescan written first (`code_link_cursors.rewind_after_restore`)."""
+    from server.memory.app import code_link_cursors
+
+    with _timed(steps, "link_cursors") as step:
+        step.rows = await code_link_cursors.rewind_after_restore()
+    print(f"code-link cursors above their restored generation: {step.rows} deleted, rescanned")
+
+
 async def _reconcile(
-    restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
+    restored: str, point: datetime, *, apply: bool, live: bool, ch: Any, steps: list[StepTime]
 ) -> int:
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
@@ -358,6 +438,8 @@ async def _reconcile(
     # would delete what the user wrote after it.
     after = point - margin()
     erasures, still_open, redactions = await _listed(store, point, after, steps)
+    if store == "clickhouse":
+        await _print_republication(after)
     if not apply:
         with _timed(steps, "source_cleanup"):
             failed = await _private_sources(ch, apply=False, restored=store)
@@ -366,22 +448,22 @@ async def _reconcile(
         return failed
     from server.code.app.index import repo_registry
 
+    await _code_repos_mirror(ch, steps)
     # A redaction checks the code registry (`require_registry_read`), which only a
     # server's boot reads otherwise.
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
+    await _rebuild_namespaces_mirror(ch, steps)
     if store == "clickhouse":
-        # No rows: a revision held both from `after` and as a head behind counts twice.
+        # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
             # Held first: nothing republished lands before the erasures it predates run.
-            memory = await restore_reconcile.hold(after)
             knowledge = await knowledge_reconcile.hold(after)
-            behind = await restore_reconcile.hold_heads_behind(ch)
-            behind += await knowledge_reconcile.hold_documents_behind(ch)
+            behind = await knowledge_reconcile.hold_documents_behind(ch)
             print(
-                f"  held for publication: {memory} memory revisions, {knowledge} knowledge "
-                f"heads, {behind} heads ClickHouse holds at an older version"
+                f"  knowledge heads held for publication: {knowledge} committed since, "
+                f"{behind} ClickHouse holds at an older version"
             )
             # A document's chunks live in ClickHouse alone: the restore lost those of every
             # live head held here, which `loom rechunk` rebuilds from the stored content.
@@ -399,37 +481,83 @@ async def _reconcile(
     ):
         return 1
     failed = await _erasures(store, point, erasures, still_open, steps)
+    failed += await _index_reset(steps)
     if store == "clickhouse":
+        # After the erasures: a row republished before one ran would be deleted with it.
+        with _timed(steps, "republish") as step:
+            sent = await restore_reconcile.republish(after, ch)
+            step.rows = sent.rows
+            print(
+                f"  republished: {sent.rows} memory rows; older vectors retired under "
+                f"{sent.retired} heads that serve no search document"
+            )
         with _timed(steps, "publish") as step:
-            memory = await restore_reconcile.publish_held()
-            knowledge = await knowledge_reconcile.publish_held()
-            step.rows = memory + knowledge
-            print(f"  published: {memory} memory revisions, {knowledge} knowledge documents")
+            step.rows = await knowledge_reconcile.publish_held()
+            print(f"  published: {step.rows} knowledge documents")
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
-    from server.settings import settings
-
-    if store == "clickhouse" and settings.cell:
-        from server.erasure.store import org_deletions
-
-        # A deleted org's rows the restore brought back: its deletion runs its ClickHouse
-        # delete again at the next org_delete pass.
-        with _timed(steps, "org_deletions") as step:
-            reopened = await org_deletions.reopen_completed_since(point)
-            step.rows = len(reopened)
-            for org in reopened:
-                print(f"  org deletion reopened: {org}")
+    if store == "clickhouse":
+        await _reopen_org_deletions(point, steps)
     if failed:
         print(
-            f"loom reconcile: {failed} erasure(s) or redaction(s) did not complete; run again",
+            f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
+            "not complete; run again",
             file=sys.stderr,
         )
-        return 1
-    return 0
+    return await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
+
+
+async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
+    """A deleted org's rows the restore brought back: in a cell, its deletion runs its
+    ClickHouse delete again at the next org_delete pass."""
+    from server.settings import settings
+
+    if not settings.cell:
+        return
+    from server.erasure.store import org_deletions
+
+    with _timed(steps, "org_deletions") as step:
+        reopened = await org_deletions.reopen_completed_since(point)
+        step.rows = len(reopened)
+        for org in reopened:
+            print(f"  org deletion reopened: {org}")
+
+
+async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The registry's head is the authority whichever store went back: its mirror is
+    rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
+    head's copy copies it first."""
+    from server.boot import COPY_NAMESPACES
+    from server.core import mode_steps, pg_registry
+
+    with _timed(steps, "namespaces_mirror") as step:
+        await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
+        step.rows = await pg_registry.rebuild_mirror(ch)
+    print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The repository registry's head is the authority whichever store went back, and the
+    registry read that follows reads it. A Postgres restored to before the head's copy runs
+    the copy again, which rebuilds the mirror before it records its pass; otherwise the
+    mirror is rebuilt from the head. Either way the mirror ends without the sealed tokens
+    (a ClickHouse restored from before the upgrade holds them), and the deliveries it owed
+    are met."""
+    from server.core import mode_steps, pg_code_repos
+    from server.erasure.store import org_deletions
+
+    with _timed(steps, "code_repos_mirror") as step:
+        if await mode_steps.open_steps([pg_code_repos.STEP]):
+            copy = pg_code_repos.copy_step(ch, org_deletions.past_batches)
+            step.rows = await mode_steps.run_once(pg_code_repos.STEP, copy)
+            print(f"  code_repos head: {step.rows} rows copied from ClickHouse, mirror rebuilt")
+        else:
+            step.rows = await pg_code_repos.rebuild_mirror(ch)
+            print(f"  code_repos mirror: rebuilt from the Postgres head ({step.rows} rows)")
 
 
 async def _erasures(
@@ -441,11 +569,13 @@ async def _erasures(
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
     how many did not complete. An entry whose run raises is counted and the rest run:
-    what `hold` held is published whatever an erasure did."""
+    the republication runs whatever an erasure did."""
     from server.erasure.app import replay as erasure_replay
+    from server.erasure.store.steps_pg import threads_copy_unchecked
 
     failed = 0
-    with _timed(steps, "erasures") as step:
+    # Every process is stopped, so no copy of the thread rows runs beside a replay.
+    with _timed(steps, "erasures") as step, threads_copy_unchecked():
         step.rows = len(erasures)
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
@@ -456,6 +586,81 @@ async def _erasures(
         for entry in still_open:
             failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
     return failed
+
+
+async def _index_reset(steps: list[StepTime]) -> int:
+    """Every document vector index asked to be built again, after the erasures: 1 when that
+    did not complete."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    with _timed(steps, "index_reset"):
+        if await _run_entry(knowledge_reconcile.reset_document_indexes()) == "failed":
+            print("  document vector indexes: failed")
+            return 1
+        print("  document vector indexes: reset")
+    return 0
+
+
+async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> int:
+    """Under the Postgres authority, ClickHouse's conversation thread projection rebuilt
+    from the heads once the erasures ran again (`thread_rebuild`): 0, or 1 with its failure
+    on one line."""
+    from server.core import pg
+    from server.knowledge.app import thread_rebuild
+
+    if not pg.enabled():
+        return 0
+    if live:
+        # An erasure while the twin fills could bring an erased thread back into it.
+        print(THREADS_NOT_REBUILT_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "thread_projection") as step:
+        try:
+            rebuilt = await thread_rebuild.rebuild(ch)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: thread projection rebuild failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = rebuilt.rows or 0
+        print(f"  {rebuilt.line}")
+    return 0
+
+
+async def _conversations(
+    ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
+) -> int:
+    """Last, once every step before them completed: the conversation thread projection
+    rebuilt, then the message states brought together. 1 when a step failed, before them
+    or here."""
+    from server.core import pg
+
+    # The rebuild would copy a head a failed erasure left.
+    if failed or await _thread_projection(ch, live=live, steps=steps):
+        if pg.enabled():
+            print(STATES_SKIPPED)
+        return 1
+    return await _conversation_states(ch, store, since, steps=steps)
+
+
+async def _conversation_states(
+    ch: Any, store: Restored, since: datetime, *, steps: list[StepTime]
+) -> int:
+    """Under the Postgres authority, the conversation message heads and their projection
+    brought together once the erasures ran again (`state_restore`): 0, or 1 with its
+    failure on one line."""
+    from server.core import pg
+    from server.knowledge.app import state_restore
+
+    if not pg.enabled():
+        return 0
+    with _timed(steps, "conversation_states") as step:
+        try:
+            done = await state_restore.reconcile(ch, store, since)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = done.rows
+        print(f"  {done.line()}")
+    return 0
 
 
 async def _copy_refusals_back(
@@ -481,7 +686,8 @@ async def _listed(
     store: Restored, point: datetime, after: datetime, steps: list[StepTime]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The erasures to run again, each named with its scope, those still open and the
-    redactions to run again, printed with the sources to ingest again."""
+    redactions to run again, printed with the document vector indexes to build again and
+    the sources to ingest again."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -491,6 +697,7 @@ async def _listed(
         erasures = await erasure_replay.completed_since(store, point)
         still_open = await erasure_replay.still_open(store)
         redactions = await restore_reconcile.redactions_lost_by(store, after)
+        indexes = await knowledge_reconcile.count_document_indexes()
         # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
         lost: list[dict[str, Any]] = []
         if store == "clickhouse":
@@ -506,12 +713,35 @@ async def _listed(
         "the restored ledger shows them ended"
     )
     print(f"  redactions to run again: {len(redactions)}")
+    print(
+        f"  document vector indexes to build again: {indexes}, searches scanning until each "
+        "is ready"
+    )
     for s in lost:
         print(
             f"  to ingest again (its datasets may miss rows): org {s['org']}, "
             f"namespace {s['namespace']}, source_uri {s['source_uri']}"
         )
     return erasures, still_open, redactions
+
+
+async def _print_republication(after: datetime) -> None:
+    """What the republication reads: the journal's window, and every head when the
+    journal may lack part of it."""
+    from server.memory.app import restore_reconcile
+    from server.memory.store import restore_backlog
+
+    start = restore_backlog.window_start(after)
+    print(
+        f"  memory republication: the journal's rows committed after {start.isoformat()} "
+        f"and those delivered late after {after.isoformat()}"
+    )
+    if not await restore_reconcile.covers(after):
+        print(
+            "  the journal may lack rows committed after that (older than its horizon): "
+            "every head is republished too, and its search document re-embedded where "
+            "ClickHouse holds another text"
+        )
 
 
 @dataclass(slots=True)

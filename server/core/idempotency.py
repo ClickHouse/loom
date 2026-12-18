@@ -10,11 +10,23 @@ that cannot answer, is a plain miss. Ops declared `idempotent=False` and read-on
 ops bypass it.
 
 A stored answer belongs to whoever caused it: the row key
-is `scoped_key` over the caller's org, subject, the operation and the
-client's key, the row carries that org and subject for erasure, and both
-transports consult the cache only after the token, authorization and
-policy gates have admitted the call. A replay therefore
-never reaches an anonymous caller, another tenant or another operation.
+is `scoped_key` over the caller's org, subject, the end user its token is
+pinned to, the operation and the client's key, the row carries the org the call
+acted in and that subject for erasure, and both transports consult the cache only
+after the token, authorization and policy gates have admitted the call. A replay
+therefore never reaches an anonymous caller, another tenant, another end user of
+the same subject or another operation.
+
+The row of a call to an op addressed by a row's id also records, in `row_namespace`,
+the namespace its handler's check admitted the caller on as the one that holds that
+row, or "-" where it admitted the caller on none: the transports serve that answer to a
+repeat whose caller holds the op's role on the recorded namespace
+(`gates.idempotency_check`). Every other row records "".
+
+Every row also records, in `handler_checks`, each namespace the call's handler was
+admitted on beside the ones a repeat is checked on anyway, with the name of the highest
+role it was admitted at: the transports serve the answer to a repeat whose caller holds
+each of those roles. A row that records none is served on the checks above alone.
 """
 
 from __future__ import annotations
@@ -24,7 +36,7 @@ import hashlib
 import json
 import logging
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
@@ -46,6 +58,10 @@ class CacheHit:
     status_code: int
     body: dict[str, Any] | list[Any] | str | int | float | bool | None
     headers: dict[str, str]
+    # The namespace the row records (`store`): "" where it records none.
+    row_namespace: str = ""
+    # The checks the row records (`store`): namespace to role name; empty for none.
+    handler_checks: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -108,32 +124,55 @@ def request_hash(payload: Any, *, unset: tuple[str, ...] = ()) -> str:
     return hash_body(body)
 
 
-def scoped_key(client_key: str, *, org: str, subject: str, operation: str) -> str:
+def scoped_key(
+    client_key: str, *, org: str, subject: str, operation: str, pinned_user: str = ""
+) -> str:
     """The stored row key for `client_key` sent by (org, subject) to
     `operation`, hashed so the ORDER BY column keeps one fixed width.
+    `pinned_user` is the end user the caller's token is pinned to: a part of
+    its own, hashed only when there is one, so a pinned token's key is no other
+    pin's and no unpinned token's, whatever client key either sends.
 
     The parts are hashed as a JSON array, never joined on a separator: a
     separator a caller can put in its own key or subject would let two
     different tuples encode to the same bytes. "v3" marks rows keyed this way."""
     parts = ["v3", org, subject, operation, client_key]
+    if pinned_user:
+        parts.append(pinned_user)
     encoded = json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
 class Scope:
-    """One request's replay row: its key, and the owner the row is stamped
-    with. The key is a hash, so erasure finds an org's or a principal's
-    cached answers by `org` and `subject`."""
+    """One request's replay row: its key, and the org and subject the row is stamped
+    with. The key is a hash of the caller's org, subject and pinned end user,
+    the op and the client's key. `org` is the org the row is filed under, the one
+    the call acted in, and `subject` the caller's: erasure finds an org's or a
+    principal's cached answers by them."""
 
     key: str
     org: str
     subject: str
 
 
-def scope(client_key: str, *, org: str, subject: str, operation: str) -> Scope:
-    key = scoped_key(client_key, org=org, subject=subject, operation=operation)
-    return Scope(key=key, org=org, subject=subject)
+def scope(
+    client_key: str,
+    *,
+    org: str,
+    subject: str,
+    operation: str,
+    pinned_user: str,
+    filed_under: str,
+) -> Scope:
+    """The replay row of a request by (org, subject, `pinned_user`) to `operation`.
+    `pinned_user` is "" for a caller with no pin and has no default, so a call site
+    that leaves it out fails the type check. `filed_under` is the org the call acted
+    in, which the row carries; the key is hashed over `org`, the caller's own."""
+    key = scoped_key(
+        client_key, org=org, subject=subject, operation=operation, pinned_user=pinned_user
+    )
+    return Scope(key=key, org=filed_under, subject=subject)
 
 
 def _to_str(v: Any) -> str:
@@ -163,7 +202,9 @@ async def check(idempotency_key: str, body_hash: str) -> CacheResult:
     free, claim = await claiming
     if found is not None:
         if claim is not None:
-            await _release_beside_answer(claim)  # a replay runs no handler
+            # A hit holds no claim: a replay runs no handler, and a hit that is not served
+            # runs as a call with no key.
+            await _release_beside_answer(claim)
         return found
     if claim is not None:
         from server.core import request_tail
@@ -182,7 +223,8 @@ async def check(idempotency_key: str, body_hash: str) -> CacheResult:
 
 async def _stored(idempotency_key: str) -> dict[str, Any] | None:
     return await get_client().query_one(
-        "SELECT body_hash, status_code, response_body, response_headers, expires_at "
+        "SELECT body_hash, status_code, response_body, response_headers, expires_at, "
+        "row_namespace, handler_checks "
         "FROM loom.idempotency FINAL WHERE idempotency_key = {k:String}",
         params={"k": idempotency_key},
     )
@@ -238,6 +280,8 @@ def _result(row: dict[str, Any], body_hash: str) -> CacheResult | None:
             status_code=int(row["status_code"]),
             body=json.loads(row["response_body"]) if row["response_body"] else None,
             headers=json.loads(row["response_headers"] or "{}"),
+            row_namespace=_to_str(row["row_namespace"]),
+            handler_checks={_to_str(k): _to_str(v) for k, v in row["handler_checks"].items()},
         ),
         conflict=False,
     )
@@ -253,13 +297,27 @@ async def store(
     *,
     org: str,
     subject: str,
+    row_namespace: str,
+    handler_checks: dict[str, str],
 ) -> None:
     """Best-effort cache write after a successful handler. Never raises:
     a failed insert just means the next retry re-executes the handler.
-    `org` and `subject` are the admitted caller's (the `Scope` the key was
-    made from), so erasure can delete the row."""
+    `org` is the org the call acted in and `subject` the admitted caller's (the
+    `Scope` the key was made from), so erasure can delete the row. `row_namespace`:
+    for an op addressed by a row's id, the namespace its handler's check admitted the
+    caller on as the one that holds the row, or "-" for none; "" records nothing.
+    `handler_checks`: each other namespace the call's handler was admitted on, with the
+    name of the highest role it was admitted at; {} records none."""
     if pg.enabled():
-        await _pg_store(org, idempotency_key, status_code, response_body, response_headers)
+        await _pg_store(
+            org,
+            idempotency_key,
+            status_code,
+            response_body,
+            response_headers,
+            row_namespace,
+            handler_checks,
+        )
         return
     now = naive_utc_now()
     try:
@@ -275,6 +333,8 @@ async def store(
                     "status_code": status_code,
                     "response_body": json.dumps(response_body, sort_keys=True, default=str),
                     "response_headers": json.dumps(response_headers or {}, sort_keys=True),
+                    "row_namespace": row_namespace,
+                    "handler_checks": handler_checks,
                     "created_at": now,
                     "expires_at": now + TTL,
                 }
@@ -289,7 +349,8 @@ async def store(
 _PG_READ = """
 SELECT request_digest, state, operation, lease_token,
        coalesce(lease_until > now(), false) AS held, expires_at < now() AS expired,
-       status_code, response_body, response_headers, revisions
+       status_code, response_body, response_headers, revisions, row_namespace,
+       handler_checks
 FROM loom.idempotency WHERE org = $1 AND key_hash = $2 FOR UPDATE
 """
 
@@ -397,6 +458,8 @@ def _done_hit(row: Any) -> CacheHit:
         status_code=int(row["status_code"] or 200),
         body=row["response_body"],
         headers=dict(row["response_headers"] or {}),
+        row_namespace=row["row_namespace"] or "",  # null: the row records none
+        handler_checks=dict(row["handler_checks"] or {}),  # null: the row records none
     )
 
 
@@ -406,14 +469,15 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
     identity, the first one's at the top level for memory.set, one `written` result
     per row for memory.bulk_set and memory.append_batch, marked
     `idempotent_replay: committed`. Their ClickHouse rows are the publication lanes' to
-    send, as for any commit."""
+    send, as for any commit. The memory journal keeps each revision for as long as its
+    answer is kept (`pg_journal_partitions`)."""
     refs = list(row["revisions"] or [])
     revs = await conn.fetch(
-        "SELECT r.namespace, r.seq, r.memory_id::text AS memory_id, r.version, "
-        "r.content_sha256, coalesce(r.memory_key, r.row->>'memory_key') AS memory_key "
-        "FROM loom.memory_revisions r "
+        "SELECT DISTINCT ON (j.seq, j.org, j.namespace) j.namespace, j.seq, "
+        "j.memory_id::text AS memory_id, "
+        "j.version, j.content_sha256, j.memory_key FROM loom.memory_journal j "
         "JOIN unnest($1::text[], $2::text[], $3::bigint[]) AS k(org, namespace, seq) "
-        "USING (org, namespace, seq) ORDER BY r.seq",
+        "USING (org, namespace, seq) ORDER BY j.seq, j.org, j.namespace, j.committed_at DESC",
         [str(r[0]) for r in refs],
         [str(r[1]) for r in refs],
         [int(r[2]) for r in refs],
@@ -451,6 +515,8 @@ async def _pg_store(
     status_code: int,
     response_body: Any,
     response_headers: dict[str, str] | None,
+    row_namespace: str,
+    handler_checks: dict[str, str],
 ) -> None:
     bound = _bound.get()
     if bound is None or bound[:2] != (org, key):
@@ -461,7 +527,8 @@ async def _pg_store(
         async with pg.transaction() as conn:
             await conn.execute(
                 "UPDATE loom.idempotency SET state = 'done', status_code = $4, "
-                "response_body = $5, response_headers = $6, lease_until = NULL "
+                "response_body = $5, response_headers = $6, row_namespace = $7, "
+                "handler_checks = $8, lease_until = NULL "
                 "WHERE org = $1 AND key_hash = $2 AND lease_token = $3",
                 org,
                 key,
@@ -470,6 +537,8 @@ async def _pg_store(
                 # Through JSON once: a datetime or a model in the body becomes its text.
                 json.loads(json.dumps(response_body, default=str)),
                 response_headers or {},
+                row_namespace or None,
+                handler_checks or None,
             )
     except Exception as e:  # noqa: BLE001 — the answer stands; a retry gets the committed replay
         # Its type and code only: the error may quote the answer.

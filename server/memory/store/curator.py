@@ -23,7 +23,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import org_registry
+from server.core import org_registry, pg, pg_registry
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -626,7 +626,8 @@ async def used_since(
 # ---- the scheduled pass ---------------------------------------------------------------
 
 # A namespace a scheduled pass may read: active, of kind `memory`, with a mode that is
-# set and not `off`.
+# set and not `off`. Both the ClickHouse statements and the Postgres head reads use it, so
+# it stays valid in both dialects.
 _OPTED_IN = "active AND kind = 'memory' AND curator_mode NOT IN ('', 'off')"
 
 _PASS_MODE_SQL = f"""
@@ -643,7 +644,19 @@ async def opted_in(
     """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
     and name: each with its `org`, its `namespace` and the `mode` its registry row
     holds. It is the worker's selection, the one statement here that names no org. The
-    `refused` orgs' namespaces wait and take no slot."""
+    `refused` orgs' namespaces wait and take no slot, nor under Postgres a deleted org's."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace", "curator_mode"),
+            f"{_OPTED_IN} AND {org_registry.pg_refused_sql('namespaces.org', 1)}",
+            sorted(refused),
+            order=("org", "namespace"),
+            limit=limit,
+        )
+        return [
+            {"org": str(r["org"]), "namespace": str(r["namespace"]), "mode": str(r["curator_mode"])}
+            for r in rows
+        ]
     params: dict[str, Any] = {"lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
     rows = await (ch or _default_client()).query_all(
@@ -663,6 +676,11 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
     """The mode a scheduled pass may read (org, namespace) under: the word its registry
     row holds, or `off` for a namespace that set none, is not active or is not of kind
     `memory`."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("curator_mode",), f"org = $1 AND namespace = $2 AND {_OPTED_IN}", org, namespace
+        )
+        return str(rows[0]["curator_mode"]) if rows else MODE_OFF
     row = await (ch or _default_client()).query_one(
         _PASS_MODE_SQL, params={"org": org, "ns": namespace}
     )

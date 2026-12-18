@@ -10,9 +10,10 @@ site not listed fails, and so does a listed one that no longer matches.
 2. Maps with no bound: a module-level empty dict or set that a function writes into,
    in a module that never calls `len()` on it. Each listed one carries a reason that
    starts with a tag saying why it stays small.
-3. Every `TtlCache(` call in server/ is a module-level assignment and passes `name=`
-   as a string literal no other call uses, the names are `CACHE_NAMES`, and the ones
-   whose `maxsize` is a lambda (a setting of their own) are `OWN_SETTING_CAPS`.
+3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
+   one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
+   other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
+   (a setting of their own) are `OWN_SETTING_CAPS`.
 4. Hand-written evictions: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
    `del E[next(iter(E))]`, and a pop or `del` from E of a key that `min(E, ...)` or a
    loop over `sorted(E, ...)` picked, outside server/core/ttl_cache.py.
@@ -64,6 +65,8 @@ TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:", "replac
 UNBOUNDED: dict[str, str] = {
     "server/assistant/app/runtime.py::_running": _IN_FLIGHT,
     "server/auth/aliases.py::_GENERATION": "per-org: a change count, never dropped (a lower one could equal an in-flight read's)",
+    "server/auth/attempts.py::_blocks": "code-keyed: one block per attempt kind the code names",
+    "server/auth/attempts.py::_refused_at": "code-keyed: one time per attempt kind the code names",
     "server/auth/authz.py::_forgets": "per-org: a forget count, never dropped (a lower one could equal an in-flight read's)",
     "server/auth/issuer_keys.py::_fetching": _IN_FLIGHT,
     "server/auth/keyring.py::_warned": _CODE_KEYED,
@@ -116,11 +119,15 @@ UNBOUNDED: dict[str, str] = {
     "server/core/grant_cache.py::_running": _IN_FLIGHT,
     "server/core/grant_cache.py::_seen": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
+    "server/core/mode_steps.py::_passed": _CODE_KEYED,
     "server/core/namespace_write_marks.py::_pending": _OWED,
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
     "server/core/org_quota.py::_unusable": _CODE_KEYED,
     "server/core/pg_cursors.py::_done": "code-keyed: one entry per copy record the code names, never dropped",
     "server/core/pg_listen.py::_warned": _CODE_KEYED,
+    "server/core/pg_mirrors.py::_left_out": "code-keyed: one entry per call site of behind",
+    "server/core/pg_mirrors.py::_mirrors": "code-keyed: one entry per registered mirror table",
+    "server/core/pg_mirrors.py::_senders": "code-keyed: one entry per mirror table this process sends",
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
@@ -138,6 +145,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/vectors/patch_parts.py::_cache": "code-keyed: one reading per table",
     "server/core/vectors/index/state.py::_cache": _PER_ORG,
     "server/core/vectors/index/state.py::_fleet": "code-keyed: one beat per index spec",
+    "server/core/vectors/index/state.py::_forgets": _PER_ORG,
     "server/core/vectors/index/state.py::_verified": _PER_ORG,
     "server/embedding/_cache.py::_INFLIGHT": _IN_FLIGHT,
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,
@@ -156,6 +164,9 @@ UNBOUNDED: dict[str, str] = {
     "server/insights/workers/usage_cost_rollup.py::_retry_at": "owed: an hour still to roll up, dropped once rolled up or past LOOKBACK",
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/copy_freshness.py::_reading": _IN_FLIGHT,
+    "server/knowledge/app/decision_link_pass.py::_FAILED_NOW": "in-flight: the targets counted failing this pass, emptied at each pass's start",
+    "server/knowledge/app/decision_link_pass.py::_FAILS": "replaced: a failure count per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
+    "server/knowledge/app/decision_link_pass.py::_THROUGH": "replaced: a bound per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/grep.py::_ORG_SLOTS": "in-flight: an org's running knowledge.grep calls, deleted when the count returns to 0",
@@ -231,6 +242,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"
+    ),
+    "server/knowledge/app/decision_link_pass.py::_SEEN": (
+        "the decision-link pass's cursors of each target namespace, at most SEEN_MAX: a"
+        " dropped one costs a cold start, and _THROUGH keeps its bound"
     ),
     "server/knowledge/app/turn_backfill.py::state.failures": (
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
@@ -336,6 +351,7 @@ def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool,
     for node in tree.body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
             top.add(id(node.value))
+            top.update(id(arg) for arg in node.value.args)
     out = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "TtlCache":
@@ -492,9 +508,13 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
 
 
 def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> None:
-    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x", maxsize=lambda: 2)\n'
+    source = (
+        'A = TtlCache(1.0)\nB = Wrap(TtlCache(1.0, name="b"))\n'
+        'def f():\n    return TtlCache(1.0, name="x", maxsize=lambda: 2)\n'
+    )
     assert [(name, top, own) for _, name, top, own in _walk(source, cache_calls)] == [
         (None, True, False),
+        ("b", True, False),
         ("x", False, True),
     ]
 

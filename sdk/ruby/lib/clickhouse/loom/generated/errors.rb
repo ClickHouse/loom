@@ -15,7 +15,7 @@ module ClickHouse
       CODE = "ADMINISTRATION_UNPROVISIONED"
     end
 
-    # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them.
+    # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them, or a hypothesis's status kept changing while `hypothesis.record` set it.
     class AdmissionContended < Error
       CODE = "ADMISSION_CONTENDED"
     end
@@ -40,7 +40,7 @@ module ClickHouse
       CODE = "ASSISTANT_UNAVAILABLE"
     end
 
-    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, a citation was unverified, or an answer budget was exhausted.
+    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, the model provider refused the request or could not be reached, or an answer budget was exhausted.
     class AssistantUpstreamFailed < Error
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end
@@ -390,7 +390,7 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
-    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not…
+    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`, `experiment.record`)…
     class DependsOnNotLinked < Error
       CODE = "DEPENDS_ON_NOT_LINKED"
     end
@@ -510,7 +510,7 @@ module ClickHouse
       CODE = "HIGH_SENSITIVITY_PROMOTION_REFUSED"
     end
 
-    # `HOLDS_UNREADABLE`: HTTP 503. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed, unless a move met it under one document's claims: that document stays, and every other…
+    # `HOLDS_UNREADABLE`: HTTP 503. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed, unless a move met it for one document, under its claims or when the erasures waiting on it…
     class HoldsUnreadable < Error
       CODE = "HOLDS_UNREADABLE"
     end
@@ -615,6 +615,11 @@ module ClickHouse
       CODE = "MAPPING_FAILED"
     end
 
+    # `MIRROR_BEHIND`: HTTP 503. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away.
+    class MirrorBehind < Error
+      CODE = "MIRROR_BEHIND"
+    end
+
     # `MISDIRECTED_REQUEST`: Server code
     class MisdirectedRequest < Error
       CODE = "MISDIRECTED_REQUEST"
@@ -690,7 +695,7 @@ module ClickHouse
       CODE = "NAMESPACE_NOT_ACCESSIBLE"
     end
 
-    # `NAMESPACE_NOT_FOUND`: Server code
+    # `NAMESPACE_NOT_FOUND`: HTTP 404. 404 — the namespace is not one the caller may name here: a missing one, or one an org-wide read hides from it, answered alike, with no reason.
     class NamespaceNotFound < Error
       CODE = "NAMESPACE_NOT_FOUND"
     end
@@ -940,6 +945,11 @@ module ClickHouse
       CODE = "PROJECTION_BEHIND"
     end
 
+    # `PROVIDER_REFUSED`: HTTP 503. 503 — a model or embedding provider refused the call as configured: 401 or 403 for the deployment's credentials, 404 for a model it does not serve.
+    class ProviderRefused < Error
+      CODE = "PROVIDER_REFUSED"
+    end
+
     # `PROVIDER_UNAVAILABLE`: HTTP 503. 503 — a model or embedding provider did not answer after the client's own retries.
     class ProviderUnavailable < Error
       CODE = "PROVIDER_UNAVAILABLE"
@@ -1048,6 +1058,11 @@ module ClickHouse
     # `ROLE_CEILING`: Server code
     class RoleCeiling < Error
       CODE = "ROLE_CEILING"
+    end
+
+    # `RULE_UNCHECKABLE`: HTTP 422. 422 — a `participant` exclusion rule on a source whose credential cannot read participants: the message names the missing read scope (`missing_scope`).
+    class RuleUncheckable < Error
+      CODE = "RULE_UNCHECKABLE"
     end
 
     # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
@@ -1469,6 +1484,7 @@ module ClickHouse
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
+      "MIRROR_BEHIND" => MirrorBehind,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
       "MISSING_REQUIRED_FIELD" => MissingRequiredField,
@@ -1534,6 +1550,7 @@ module ClickHouse
       "PROBE_UNREACHABLE" => ProbeUnreachable,
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
+      "PROVIDER_REFUSED" => ProviderRefused,
       "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
       "QUESTION_ANSWERED" => QuestionAnswered,
@@ -1556,6 +1573,7 @@ module ClickHouse
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
+      "RULE_UNCHECKABLE" => RuleUncheckable,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,
       "RUN_NOT_ACTIVE" => RunNotActive,
       "RUN_NOT_YOURS" => RunNotYours,

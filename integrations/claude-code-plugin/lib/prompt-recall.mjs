@@ -12,6 +12,14 @@
 // a mark that it is cut and the key to read it whole by (cutRecord). Per
 // prompt, never per tool turn.
 //
+// The memories' search also reads the namespaces the user took up (a team
+// namespace they joined or opened, or one their token names): the pack prints
+// those rows in a section of their own, each naming its namespace and writer,
+// and the recall gives them the room the home namespace's planes leave. The
+// server leaves out a row of a namespace whose own search abstains, so the
+// section is not gated on the home memories' verdict, nor on their confidence
+// bar: the pack carries no confidence for it.
+//
 // The hook is the reader that holds the checkout, so it is where a record is
 // compared with it: the pack lists each record that states code as it was
 // before a change its own session made, with the commit that holds that
@@ -54,6 +62,11 @@ export const MEMORY_SECTIONS = ["memories", "decisions", "procedures"];
 // Every section a recall can ask for: the memory planes and, for a prompt with a
 // history cue, the past-session turns.
 export const RECALL_SECTIONS = [...MEMORY_SECTIONS, "conversations"];
+// The section the memories' search writes for the namespaces the user took up
+// (`namespace_scope: taken_up`): asked for with `memories`, never by name.
+export const TAKEN_UP_SECTION = "taken_up_memories";
+// The sections rendered as records.
+const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION];
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
 export const DEFAULT_MAX_CHARS = 1600;
@@ -307,7 +320,9 @@ export function recalledDataBlock(text, { shared = true } = {}) {
  *  that cites none (the line for a name a person marked not an entity) gates nothing.
  *  Past-session turns are matched by words and carry no confidence: they come when
  *  the pack counts a turn that matched (`lexical_hits`), which an older server does
- *  not send. */
+ *  not send. The taken-up namespaces' rows come with their text, whatever
+ *  `minConfidence`: the server prints none of a namespace whose own search abstains,
+ *  and the pack carries no confidence for them. */
 export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
@@ -318,6 +333,7 @@ export function acceptedSections(res, minConfidence = 0.5) {
   for (const b of res.blocks) {
     if (!String(b.rendered || "").trim()) continue;
     if (memoryTrusted && MEMORY_SECTIONS.includes(b.section)) accepted.add(b.section);
+    if (b.section === TAKEN_UP_SECTION) accepted.add(b.section);
     if (turnsMatched && b.section === "conversations") accepted.add(b.section);
   }
   return accepted;
@@ -466,6 +482,9 @@ const EXPLAINED = {
   // A meeting or chat decision no person confirmed: words in the same label,
   // `(unconfirmed meeting)` or `(undecided, unconfirmed chat)`.
   unconfirmed: /\((?:[^()]*, )?unconfirmed (?:meeting|chat)\b/,
+  // An undecided row read from a PR description by an author the forge does not show as
+  // trusted: words in the same label, `(undecided, from an unverified PR author)`.
+  "unverified PR author": /\((?:[^()]*, )?from an unverified PR author\b/,
   // Who said a line cited from a meeting or chat, and when: bracket labels.
   "speaker=": / speaker=/,
   "at=": / at=/,
@@ -483,9 +502,10 @@ const WHOLE_LINE_WORDS = new Set([
   "refuted",
   "set aside",
   "unconfirmed",
+  "unverified PR author",
 ]);
 const EXPLAINED_WORDS =
-  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed)\b|\b(?:speaker|at|offset|source_gone)=/g;
+  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed|unverified PR author)\b|\b(?:speaker|at|offset|source_gone)=/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
@@ -644,7 +664,8 @@ function turnsPart(block, seen, fits) {
 }
 
 /**
- * Render the recall records the session has not seen, in pack order, inside the
+ * Render the recall records the session has not seen, in pack order (the
+ * taken-up namespaces' rows after the home planes), inside the
  * recalled-data block under one header line: at most `cap` planes, each under
  * its plane label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
@@ -660,11 +681,13 @@ function turnsPart(block, seen, fits) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
- * `cap` counts the memory planes only. `accepted` names the sections to render
- * (acceptedSections). The past-session turns follow the memory planes in the
- * room they leave (turnsPart). A memories block with no record, the line for
- * each name of the prompt a person marked not an entity, opens the text as the
- * server wrote it when it fits the room the records leave.
+ * `cap` counts the memory planes of the home namespace only: the taken-up
+ * namespaces' rows follow them under their own tag, in the room they leave.
+ * `accepted` names the sections to render (acceptedSections). The past-session
+ * turns follow the records in the room they leave (turnsPart). A memories
+ * block with no record, the line for each name of the prompt a person marked
+ * not an entity, opens the text as the server wrote it when it fits the room
+ * the records leave.
  * Returns {text, seen, whole}; "" when nothing is new, or the room is too
  * small for the first one's labels. `whole` are the citations of the records
  * added with all of their text (givenToEnd): not one that is cut, left to the
@@ -679,7 +702,7 @@ export function renderRecall(
     maxChars = DEFAULT_MAX_CHARS,
     holds = () => false,
     defer = () => "",
-    accepted = new Set(RECALL_SECTIONS),
+    accepted = new Set([...RECALL_SECTIONS, TAKEN_UP_SECTION]),
   } = {},
 ) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
@@ -699,8 +722,15 @@ export function renderRecall(
   const parts = [];
   let first = null; // the first record a prompt would get, for when none fits
   let notes = null; // the lines of a memories block with no record
-  for (const b of res.blocks || []) {
-    if (!MEMORY_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
+  let planes = 0; // the home namespace's planes added, which `cap` counts
+  // The pack puts the taken-up rows right after the memories: they fill the room the
+  // home planes leave instead, so a team row never takes a home decision's place.
+  const blocks = res.blocks || [];
+  const home = blocks.filter((b) => b.section !== TAKEN_UP_SECTION);
+  for (const b of [...home, ...blocks.filter((b) => b.section === TAKEN_UP_SECTION)]) {
+    if (!RECORD_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
+    const counted = b.section !== TAKEN_UP_SECTION;
+    if (counted && planes >= cap) continue;
     const { lead, cites, items } = blockItems(b);
     const memories = b.section === "memories";
     // A memories block of lines alone (one for each name of the prompt a person marked
@@ -740,8 +770,10 @@ export function renderRecall(
       shown(own);
       if (record.whole && record.cite) whole.push(record.cite);
     }
-    if (part.lines.length) parts.push(part);
-    if (parts.length >= cap) break;
+    if (part.lines.length) {
+      parts.push(part);
+      if (counted) planes += 1;
+    }
   }
   if (!parts.length && first) {
     const { text, cites, key, ...part } = first;
@@ -767,9 +799,12 @@ export function renderRecall(
  * run id the run hook uses (sessionRunId) so the pack's exposure row and
  * its out_procedure_keys can be joined to the session's judged outcome;
  * without them no pack names its session.
- * `sections` are the planes asked for. `query` is the search text, the prompt
- * unless the caller gives another (the hook drops a history cue's phrases).
- * With `historyCue` the server needs one rare word of it in a turn instead of two. */
+ * `sections` are the planes asked for; with `memories` the search also reads the
+ * namespaces the user took up (`namespace_scope: taken_up`), whose rows come in a
+ * section of their own of at most 300 tokens beside `token_budget`. `query` is the
+ * search text, the prompt unless the caller gives another (the hook drops a history
+ * cue's phrases). With `historyCue` the server needs one rare word of it in a turn
+ * instead of two. */
 export function recallBody(
   scope,
   payload,
@@ -796,6 +831,7 @@ export function recallBody(
     top_k: topK,
     only_sections: sections,
   };
+  if (sections.includes("memories")) body.namespace_scope = "taken_up";
   if (sections.includes("conversations")) {
     body.include_conversations = true;
     body.history_cue = historyCue;

@@ -6,15 +6,32 @@ import hashlib
 import posixpath
 import re
 from dataclasses import dataclass
+from typing import Annotated
 from urllib.parse import unquote, urlsplit, urlunsplit
+
+from pydantic import AfterValidator
+
+from server.core.invisible_chars import strip_invisible
 
 _REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
-# The user info of a URL with a scheme: its authority up to the last `@`, after any
-# remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
-# SSH login name alone.
-_USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
+# The remote-helper prefixes (`<helper>::`) a value starts with: any number, none too.
+_HELPER_PREFIX = r"(?:[a-z0-9+.-]+::)*"
+# A URL's scheme, after any remote-helper prefixes. `user@host:path` has no scheme and
+# holds an SSH login name alone.
+_SCHEME = re.compile(_HELPER_PREFIX + r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# The user info of the authority that follows: all of it up to its last `@`.
+_USER = re.compile(r"[^/?#]*@")
+# A host and a `:` followed by anything but a port (a run of digits, an empty one too,
+# that ends the authority): the `:` stands inside a user info that holds a raw `/`, `?`
+# or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
+# brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
+_NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
+# Above every field's own bound (the largest is 512), which is checked first; only a
+# field that declares no bound meets this one. The rule never reads megabytes.
+# not a setting: the wire bound of a repository reference
+REFERENCE_CHARS_MAX = 1024
 # The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
 PUBLIC_HOST = "github.com"
 _KNOWN_HOSTS = {
@@ -151,7 +168,8 @@ def repo_key(repo: str, git_remote: str) -> str:
         first, _, rest = raw.partition("/")
         if "." in first and rest:
             name, _, digits = first.partition(":")
-            parts = (name, int(digits) if digits.isdigit() else None, rest)
+            # ASCII digits only, as a URL's port: `int` refuses a digit that is no decimal
+            parts = (name, int(digits) if digits.isascii() and digits.isdigit() else None, rest)
         else:
             parts = ("github.com" if _SLUG_RE.fullmatch(raw) else "", None, raw)
     host, port, path = parts
@@ -230,18 +248,112 @@ def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> st
 
 
 def without_user_info(remote: str) -> str:
-    """A checkout's git remote, stripped, without the user info of a URL with a scheme,
-    which can be a credential; nothing else of the value changes. The plugins
-    (`withoutUserInfo` in lib/code-shunt.mjs) read a remote by the same rule, and the
-    Python SDK (`without_user_info` in loom/_checkout.py) reads a remote and a repository
-    reference a person typed by it."""
-    return _USER_INFO.sub(r"\1", remote.strip())
+    """A repository reference (a checkout's git remote, or the value an op or a command
+    takes) as Loom reads it: every character that renders as nothing removed wherever it
+    stands, the white space around the value stripped, then the user info of a URL with
+    a scheme, which can be a credential, cut after any remote-helper prefixes. The cut
+    takes the authority up to its last `@`; when the authority that remains holds no `@`
+    and a `:` followed by anything but a port, it takes the text through the next `@`
+    (a user info that holds a raw `/`, `?` or `#`); and it repeats until nothing more is
+    cut. Such a user info is kept where it reads as a host and a path: with no `:`
+    before the `/`, `?` or `#`, with digits alone or nothing between the `:` and it, or
+    opening with a `[` that does not close right before the `:`. A value is read as a
+    URL only when it starts with its scheme (after any remote-helper prefix); any other
+    text, a `user:password@host/owner/name` without a scheme included, is kept as
+    written. Nothing else of the value changes: the scheme as typed, a host in brackets,
+    a port, an `@` after the authority, the login of `user@host:path`, an id, a name and
+    a local path are read as given. The value is read in one pass. The Python SDK
+    (`without_user_info` in loom/_checkout.py) and the coding-agent plugins
+    (`withoutUserInfo` in lib/code-shunt.mjs) hold the same rule."""
+    value = strip_invisible(remote).strip()
+    scheme = _SCHEME.match(value)
+    if scheme is None:
+        return value
+    at = scheme.end()
+    # Each cut starts where the last one ended: the value is never rebuilt.
+    while cut := _USER.match(value, at) or _NO_PORT.match(value, at):
+        at = cut.end()
+    return value[: scheme.end()] + value[at:]
+
+
+# The prefixes `_SCHEME` skips, alone: the pattern matches at the start of every value,
+# the empty text where the value starts with none.
+_HELPERS = re.compile(_HELPER_PREFIX, re.IGNORECASE)
+# A `:` and an `@` after it with no `/`, `\` or `:` between them: `user:password@`.
+# `login@host:path` has its `:` after its `@`. The `:` in the class ends a search at the
+# next `:`, so the value is searched in one pass.
+_PASSWORD = re.compile(r":[^/\\@:]*@")
+# It names the form the type always takes: a `login@host:path` whose path starts with a
+# part that holds an `@` is refused.
+_NOT_A_URL = (
+    "a repository reference that may hold user info is written as a URL that starts with its "
+    "scheme, such as ssh://login@host/path"
+)
+
+
+def _may_hold_user_info(read: str) -> bool:
+    """Whether a value `without_user_info` read may still hold user info: it is not
+    read as a URL (no scheme at its start, after any remote-helper prefix), it holds an
+    `@`, and after the prefix it holds `://`, or a `:` followed by an `@` with no `/`,
+    `\\` or `:` between them. The rule knows where a user info ends only in a URL that
+    starts with its scheme, so it cannot cut one out of such a value."""
+    if "@" not in read or _SCHEME.match(read):
+        return False
+    prefix = _HELPERS.match(read)
+    assert prefix is not None  # the pattern matches the empty text
+    rest = read[prefix.end() :]
+    return "://" in rest or _PASSWORD.search(rest) is not None
+
+
+def reference_or_refusal(value: str) -> tuple[str, str]:
+    """(`value` as `without_user_info` reads it, '') for a reference an op takes, or
+    ('', why it is refused) with a text that holds none of it: one over
+    REFERENCE_CHARS_MAX characters, unread, and one that is not read as a URL and may
+    hold user info (`_may_hold_user_info`). The value is read once."""
+    if len(value) > REFERENCE_CHARS_MAX:
+        return "", f"a repository reference is at most {REFERENCE_CHARS_MAX} characters"
+    read = without_user_info(value)
+    if _may_hold_user_info(read):
+        return "", _NOT_A_URL
+    return read, ""
+
+
+def stored_reference(value: str) -> str:
+    """A stored reference as it is answered or carried into a new row: read as an op
+    reads one, and '' for a value the wire type refuses, which a row can hold but no
+    answer shows."""
+    return reference_or_refusal(value)[0]
+
+
+def _read_reference(value: str | None) -> str | None:
+    """A reference an op takes, read by `without_user_info`; None stays None. One that
+    `reference_or_refusal` refuses is refused with its text, which holds none of it."""
+    if value is None:
+        return None
+    read, refused = reference_or_refusal(value)
+    if refused:
+        raise ValueError(refused)
+    return read
+
+
+# An op field that takes a repository reference is declared with one of these, so what
+# the op stores, matches, answers and quotes is the value `without_user_info` reads
+# (tests/unit/test_repo_reference_fields.py walks every op's input for it). The type
+# refuses a value that is not read as a URL and may hold user info. The bound a
+# field declares is checked first, on the value as sent: `RepoReference` for
+# `repo: str = Field(...)`, `OptionalRepoReference` for `repo: str | None = Field(...)`,
+# and a list item that declares a bound states it before the validator:
+# `list[Annotated[str, Field(min_length=1, max_length=N), READ_REFERENCE]]`.
+READ_REFERENCE = AfterValidator(_read_reference)
+RepoReference = Annotated[str, READ_REFERENCE]
+OptionalRepoReference = Annotated[str | None, READ_REFERENCE]
 
 
 def remote_parts(remote: str) -> list[str]:
-    """The path parts of a remote or a `host/owner/name` reference, lower-cased, with the
-    scheme, user, port and `.git` dropped (the plugins' `repoIdentity`)."""
-    u = re.sub(r"^[a-z+]+://", "", (remote or "").strip(), flags=re.I)
+    """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
+    reads it, lower-cased, with the scheme, the login of `user@host:path`, the port and
+    `.git` dropped."""
+    u = re.sub(r"^[a-z+]+://", "", without_user_info(remote or ""), flags=re.I)
     u = re.sub(r"^[^@/]+@", "", u)
     u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
@@ -249,8 +361,8 @@ def remote_parts(remote: str) -> list[str]:
 
 
 def host_owner_name(remote: str) -> str:
-    """`host/owner/name` of a remote (`remote_parts`; the plugins' `repoIdentity`); ''
-    when it has no owner/name."""
+    """`host/owner/name` of a remote (`remote_parts`), as the Python SDK's
+    `canonical_remote` gives it; '' when it has no owner/name."""
     parts = remote_parts(remote)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
@@ -263,13 +375,22 @@ def repo_tag(remote: str) -> str:
 
 
 def written_ref(ref: str) -> str:
-    """A repository reference as it may be shown back: stripped, and a git remote, or
-    any reference with user info, reduced to `host/owner/name` or to as much of it as it
-    names, so no scheme, user info, port or `.git` is kept."""
+    """How a refusal names a repository reference: stripped, and a git remote, or any
+    reference with an `@`, reduced as `without_user_info` reads it to `host/owner/name`
+    or to as much of it as it names, so no scheme, user info, port or `.git` is kept. ''
+    when a part of the reduction holds an `@`, one past the three it shows included: the
+    reader cuts a user info only where it knows its end, so the text before an `@` that
+    is left can be a part of one, and the refusal then names no reference. '' as well
+    for a value that holds a `?` or a `#`, with a scheme or without one: a query or a
+    fragment is no part of a repository's name, and the refusal names no reference that
+    holds one."""
     ref = ref.strip()
+    if "?" in ref or "#" in ref:
+        return ""
     if "://" not in ref and "@" not in ref:
         return ref
-    return "/".join(remote_parts(ref)[:3])
+    parts = remote_parts(ref)
+    return "" if any("@" in part for part in parts) else "/".join(parts[:3])
 
 
 def repo_id_of(ref: str) -> str:

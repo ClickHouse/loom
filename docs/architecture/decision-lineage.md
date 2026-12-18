@@ -330,8 +330,9 @@ never revived over.
 Each gone edge gets one cause (`decision_causes.py`), first match: the edge's own privacy
 cause; a privacy removal record of the gone head's `doc_id` (any document's when no row
 is left); a restorable removal record of that `doc_id` (`source_retired`,
-`store_retired`); the address's newest delete or move audit row within 60 seconds of the
-tombstone (`moved`, or `store_retired` for the sync's own delete); any other tombstone
+`store_retired`); the address's move audit row, else its newest delete row (`moved`, or
+`store_retired` for the sync's own delete), each counted only for that tombstone: a move's
+row from the tombstone to 60 seconds after it, a delete's from 60 seconds before it; any other tombstone
 (`deleted`); no row: `ttl` where documents expire, else `unknown`. A `deferred` privacy
 record is never a privacy cause: a held document stays restorable, and its decisions
 retire like any deleted document's. `copy_expired` and `excluded` are causes only the
@@ -581,7 +582,10 @@ namespace, in groups of at most 500 keys:
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
    usage counters and content keys of every id, in one transaction with the commit's lock order (heads,
    generations, deliveries), each id kept as evidence, and the wait for the removed
-   deliveries' leases (a delivery's send holds no stripe); then the embeddings and the
+   deliveries' leases (a delivery's send holds no stripe); then, under Postgres, the
+   namespace's content delivery rows are read and waited for, within half the fence's time
+   left (a content send holds no stripe either, and one admitted under a key's head lock
+   before the purge's opened its row before that commit); then the embeddings and the
    memory index's purge request, records, conflicts, chunks, statistics, the entity rows,
    the graph rows no other key links, the key links, entity vectors, by-id references,
    cached answers and precedents, the history and the heads last.
@@ -590,7 +594,9 @@ namespace, in groups of at most 500 keys:
    of the group at a time as the deletes are, so its keys and ids fit one form field.
    Under Postgres it also reads the keys' heads in the authority: a delivery's send holds
    no stripe, so a key committed again during the deletes, or under an id step 1 missed,
-   can land between them, and its head keeps the key unconfirmed.
+   can land between them, and its head keeps the key unconfirmed. A content delivery row
+   still there after step 2's wait keeps the whole group unconfirmed, with no residue
+   check: the next call deletes by key what that send landed, then confirms.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`).
@@ -655,6 +661,66 @@ of its keys a caller follows:
   when a stated end or an invalidation passes, so no version marks it. An expiry that
   demotes the row is no lapse, since the row stays served.
 
+## Superseding across keys
+
+`decision.record`'s `supersedes` (`server/memory/app/decision_supersede.py`) retires the
+rows of the decisions it names behind the decision the call wrote, as same-key
+supersession retires a key's older rows (`key_supersession.supersede_same_key_rows`):
+the retirement intent, `supersede_duplicates` read-your-writes with the retirement
+tracker's `skip`, the `memory.auto_supersede` record of what retired, with reason
+`decision_supersedes`, and the review of a row that stands above its successor
+(`refuse_outranked`). Two things differ: the caller names the keys, and the caller's
+authority bounds what retires.
+
+- **The read**: the live decision rows of the keys inside the caller's read scope
+  (`key_supersession.live_rows`), and the rows there already superseded behind the new
+  decision's row. A key outside it, with no live row, or not shaped as a decision key
+  answers `unknown`, worded as one, so the answer never says that a decision the caller
+  cannot read exists. A key whose rows already left behind the new decision answers as
+  superseded, so the same call sent again after it failed partway still closes the key's
+  record and names its resting documents. A retirement the re-read could not confirm
+  counts for no key: the call answers 503 `BACKEND_UNAVAILABLE`, and the same call sent
+  again finds the row behind the new decision or retires it again.
+- **The permission**: the writer role on the namespace, the role of every Revise. A row
+  retires when it is the namespace's (no user and no session) or the caller's (their
+  user, in no session or the call's). Another person's row, or the caller's from another
+  session, is answered `not_permitted` and stays live; its writer supersedes it. A pin
+  or a lock holds as it does against every retirement across keys
+  (`lock.refuses_cross_key_retirement`), and a row that outranks the new decision goes to
+  review beside it. The rows that may retire do even when another writer's row keeps the
+  key live; the key is then answered `not_permitted`. A new decision the namespace's
+  review rule stored as a proposal reads and retires nothing and answers every decision
+  key it names other than its own `not_permitted`: no read serves it until a person
+  accepts it, and a decision it named would otherwise stop being served with no
+  successor served in its place.
+- **The record**: once no row of a key stands, its record closes `superseded`
+  (`tombstone_kind_records(status="superseded")`), not deleted. That close counts
+  only rows in a live status as writers; a delete's close counts a superseded row as
+  one, so the record of a row a conflict resolution retired stays active. `key_states`
+  then reads the key's departure as `superseded`, with the new decision as successor.
+
+When a call changes a decision (a key it superseded, its own key when the claims digest
+moved, or the outcome digest on `decision.outcome`), the answer names the documents that
+rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
+`loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
+source_uri) order; of those, the ones `link_targets.readable` lets the caller know of;
+then their heads (`link_targets.document_heads`, no title or text, following the
+Postgres document authority), which decide the live ones and the count; then the titles
+of the ones listed, at most 20. A listed document the titles read no longer finds is
+named by its source_uri, so the list and the count agree. A readable document past the
+first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list for a
+decision key, up to its `limit`.
+
+A call that revises its own key's claims stores them with the record, so the same call
+sent again after a later step failed finds them stored and names none of the documents
+resting on them. The failure names them instead: a `DEPENDS_ON_NOT_LINKED` or a failed
+supersede carries `resting_documents` and `resting_documents_total` in its detail, and
+its message ends with the resting sentence for its own key (`n documents rest on <key>,
+which this call changed: …`). A client that resends the failed call on its own (the
+Python, TypeScript, Go, Rust and Ruby SDKs do by default for a 5xx of an idempotent
+op) gets the resend's answer, which names none of them: `memory.backlinks` on the key
+lists them.
+
 ## Storage and rolling upgrades
 
 The table is in ClickHouse under both memory authorities. The extractor's edge writes and
@@ -663,4 +729,5 @@ nor writes the table, and the worker backfills the rows N-1 mined
 ([rolling upgrades](rolling-upgrades.md), rule 296). `loom.document_removals` is in
 ClickHouse under both authorities; the removal records, the document purge and the purge
 window are N's (rule 311). The cascade, the deleted list and the decisions a restore
-brings back are N's (rule 320).
+brings back are N's (rule 320). `supersedes` and the resting documents of an answer are N's
+(rule 368).

@@ -111,7 +111,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "knowledge.corrections.checkpoint",
             "knowledge.corrections.close",
             "knowledge.corrections.open",
-            # the Library searches its documents with knowledge.search
+            # the Documents page searches its documents with knowledge.search
             "knowledge.grep",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -246,6 +246,17 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- development knowledge an agent records
+    dict.fromkeys(
+        ("hypothesis.record", "requirement.record", "experiment.record"),
+        "recorded by agents through loom_op",
+    ),
+    {
+        "memory.set_aside": (
+            "an agent sets a row aside through loom_op; no dashboard page calls it until the "
+            "Upstream changes tab offers it"
+        ),
+    },
     # ---- a pull request's description, edited on the forge
     {
         "decision.pr_block": (
@@ -256,6 +267,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
     {
+        "decision.chain": (
+            "a question's panel and Edit and confirm read a decision's record as memory.chain's "
+            "seed_decision"
+        ),
         "grants.share_agent": (
             "an agent shares its own namespace and the handler refuses any other caller; "
             "a person shares a namespace from the Sharing page with grants.create"
@@ -296,7 +311,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
         "search.query": (
-            "each page searches its own plane: Memories memory.search, the Library "
+            "each page searches its own plane: Memories memory.search, Documents "
             "knowledge.search, Conversations conversation.search"
         ),
         "assistant.ask": (
@@ -324,11 +339,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker.put": (
             "a worker subject's protocol with the server: no person uploads a source's "
-            "document; the Library shows the copies as documents of the namespace"
+            "document; the Documents page shows the copies as documents of the namespace"
         ),
         "knowledge.source.worker.stored": (
             "a worker subject's protocol with the server: it answers ids and hashes for "
-            "the worker to compare; the Library shows the copies as documents"
+            "the worker to compare; the Documents page shows the copies as documents"
         ),
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"

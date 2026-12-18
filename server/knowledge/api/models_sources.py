@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
@@ -28,6 +29,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
+from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     MAX_BACKFILL_DAYS,
     MAX_DEPTH,
@@ -55,6 +57,34 @@ class RetentionByType(BaseModel):
     slack_thread: int = 0
     slack_channel_day: int = 0
     other_document: int = 0
+
+
+class StoreCheck(BaseModel):
+    """A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
+    evidence follow-the-store is turned on against."""
+
+    state: Literal["none", "running", "done", "failed", "stale"] = Field(
+        ...,
+        description="none: never checked; running; done; failed (error says why); stale: done "
+        "more than 7 days ago, so it no longer turns follow_store on.",
+    )
+    check_id: str = Field(
+        "",
+        description="The check's id, as the next.check_id of the store_check change confirmed "
+        "against it names it; '' when no check ran.",
+    )
+    checked: int = Field(0, description="Transcripts the check has asked Zoom about.")
+    total: int = Field(0, description="Transcripts Loom held when the check started.")
+    missing_at_store: int = Field(
+        0,
+        description="Transcripts Zoom answered it no longer has, while it still shows the meeting.",
+    )
+    started_at: AwareDatetime | None = Field(None, description="When the check started, UTC.")
+    finished_at: AwareDatetime | None = Field(None, description="When it finished, UTC.")
+    usable_until: AwareDatetime | None = Field(
+        None, description="Until when a done check turns follow_store on, UTC."
+    )
+    error: str = Field("", description="Why a failed check stopped; '' otherwise.")
 
 
 class WouldDelete(BaseModel):
@@ -97,6 +127,11 @@ class WouldDelete(BaseModel):
     )
     preview_sha256: str = Field(
         "", description="The hash a confirming call sends; only a dry run answers one."
+    )
+    store_check: StoreCheck | None = Field(
+        None,
+        description="Turning follow_store on: the Zoom check these documents come from; null "
+        "otherwise.",
     )
 
 
@@ -152,13 +187,20 @@ class SourceRetentionInput(BaseModel):
         "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
         "need all).",
     )
+    follow_store: bool | None = Field(
+        None,
+        description="Recording sources: delete copies of transcripts Zoom deleted, on from the "
+        "first sync pass (a new source stores nothing to check); unset: off.",
+    )
 
 
 class KnowledgeSourceSetRetentionInput(BaseModel):
     """Set, preview or cancel one source's retention: a partial update. A change that
     deletes stored documents needs `confirm` equal to the source's name and the
     `preview_sha256` of an unexpired dry run, and waits one hour as a pending change that
-    `cancel_pending` cancels. Namespace admin; not served on MCP."""
+    `cancel_pending` cancels. Turning `follow_store` on takes two steps: `start_store_check`
+    first, then, once the check is done, a dry run and a confirm of the transcripts it found
+    Zoom deleted. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -190,13 +232,34 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
     )
+    follow_store: bool | None = Field(
+        None,
+        description="Recording sources: delete copies of transcripts Zoom deleted; turning it "
+        "on needs a finished store check; unset leaves it.",
+    )
+    start_store_check: bool = Field(
+        False,
+        description="Recording sources: start a store check, or answer the one running; "
+        "writes nothing else; default false.",
+    )
 
 
 class RetentionValues(BaseModel):
     retention_days: int
     retention_scope: str
+    follow_store: bool = False
 
 
+_FOLLOW_STORE = (
+    "Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false "
+    "for every other kind, whose documents deleted at the store are always removed."
+)
+_STORE_CHECK = (
+    "Recording sources, namespace admins only: the Zoom check follow_store is turned on "
+    "against; absent for everyone else and for another kind."
+)
+# The fields a source read answers only to a namespace admin, dropped when None.
+_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -226,6 +289,211 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
     )
     restored: str = Field("", description="What a cancel kept, as a sentence.")
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(
+        False, description="Whether copies of transcripts Zoom deleted are deleted, in force now."
+    )
+    store_check: StoreCheck | None = Field(
+        None,
+        description="The source's Zoom check, answered to a call that starts one or turns "
+        "follow_store on; null otherwise.",
+    )
+
+
+# ---------------------------------------------------------------------------------------
+# Exclusion rules (`knowledge.source.set_rules`; docs/architecture/source-governance.md)
+# ---------------------------------------------------------------------------------------
+
+RuleKind = Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+_RuleValue = Annotated[str, Field(max_length=MAX_LINK_CHARS)]
+
+
+class RuleInput(BaseModel):
+    """One exclusion rule to add."""
+
+    kind: RuleKind = Field(
+        ..., description="What the rule matches; each source kind takes some kinds."
+    )
+    value: dict[str, _RuleValue] = Field(
+        ...,
+        max_length=3,
+        description="The kind's typed value: {text}, {email} | {slack_user_id} | "
+        "{speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | "
+        "{channel_id, thread_ts}, or {address}: a document's stored address, or a Drive or "
+        "Slack link to it, which the server resolves to the address.",
+        fail_fast=True,
+    )
+    note: str = Field(
+        default="",
+        max_length=NOTE_CHARS,
+        description="Why the rule exists, for namespace admins; default none.",
+    )
+
+
+class RuleSample(BaseModel):
+    """A stored item a rule matches."""
+
+    title: str = Field(..., description="The stored item's title.")
+    first_line: str = Field(
+        default="",
+        description="A recording's topic, or a Slack message's first line; '' otherwise.",
+    )
+    item_time: AwareDatetime | None = Field(default=None, description="The item's own time, UTC.")
+    matched_field: str = Field(
+        ...,
+        description="What matched: topic, title, first_line, participant, meeting_id, "
+        "starts_at, thread or address.",
+    )
+    matched_text: str = Field(..., description="The matched field's value, at most 200 characters.")
+
+
+class RuleUnchecked(BaseModel):
+    count: int = Field(default=0, description="Stored items the rule cannot be decided on.")
+    reason: str = Field(
+        default="",
+        description="Why: no_participant_data, no_participant_emails, no_slack_ids, "
+        "no_topic or text_not_read; '' with count 0.",
+    )
+
+
+class RulePreview(BaseModel):
+    """What one added or removed rule matches among the stored items."""
+
+    index: int | None = Field(
+        default=None, description="The rule's position in `add`; null for a removal."
+    )
+    rule_id: str = Field(
+        default="",
+        description="An existing rule: one removed, or the stored rule an added one repeats; "
+        "on a call that wrote, the id an added rule was written under.",
+    )
+    kind: str = Field(
+        default="", description="The rule's kind; '' for a rule this server cannot read."
+    )
+    matches: int = Field(..., description="Stored items the rule deletes whole.")
+    partial: int = Field(
+        default=0,
+        description="Stored items some, not all, of whose messages the rule matches: the "
+        "sync removes those messages from each an hour after the confirm and keeps the rest "
+        "(Slack channel-days).",
+    )
+    sample: list[RuleSample] = Field(
+        default_factory=list, description="The first 20 matches, in address order."
+    )
+    unchecked: RuleUnchecked = Field(
+        default_factory=RuleUnchecked,
+        description="Stored items the rule cannot be decided on; they stay.",
+    )
+    warnings: list[Literal["name_only", "over_half"]] = Field(
+        default_factory=list,
+        description="name_only: a participant rule by a speaker's name, which matches anyone "
+        "shown with it; over_half: the rule matches more than half the stored items.",
+    )
+    meeting_id: str = Field(
+        default="",
+        description="For a document rule on a recording source's transcript: the meeting id "
+        "of its series (from the transcript's metadata or title), so a client can offer a "
+        "meeting rule for the whole series; '' otherwise.",
+    )
+
+
+class RuleOut(BaseModel):
+    """One active exclusion rule; served to namespace admins only."""
+
+    rule_id: str = Field(..., description="The rule's id, as `remove` names it.")
+    kind: str = Field(
+        ..., description="The rule's kind; unreadable for a rule this server cannot read."
+    )
+    value: dict[str, str] = Field(..., description="The rule's typed value; {} when unreadable.")
+    note: str = Field(
+        default="", description="Why the rule exists; a document rule's note is its title."
+    )
+    created_by: str = Field(default="", description="Who added it.")
+    created_at: AwareDatetime | None = Field(default=None, description="When it was added, UTC.")
+    removed: int = Field(default=0, description="Stored items the rule deleted.")
+    excluded: int = Field(
+        default=0, description="Items it kept out of the store's current listing window."
+    )
+    unchecked: int = Field(
+        default=0, description="Items the last listing could not check against it."
+    )
+    pending_change: str = Field(
+        default="", description="The id of its pending change; '' when none."
+    )
+
+
+class KnowledgeSourceSetRulesInput(BaseModel):
+    """Add, preview, remove or cancel one source's exclusion rules. A rule stops matching
+    items before they are fetched, from the moment it is saved; it deletes the stored
+    items it matches for good, an hour after the confirm (a `document` rule at once).
+    Adding a rule that deletes stored items, and removing one, needs `confirm` equal to
+    the source's name; adding one that deletes also needs the `preview_sha256` of an
+    unexpired dry run. Namespace admin; not served on MCP."""
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The namespace the source's documents live in.")
+    name: str = Field(..., description="The source name.")
+    add: list[RuleInput] = Field(
+        default_factory=list,
+        max_length=MAX_RULE_CHANGES,
+        description="Rules to add, at most 20; default none.",
+    )
+    remove: list[Annotated[str, Field(max_length=32)]] = Field(
+        default_factory=list,
+        max_length=MAX_RULE_CHANGES,
+        description="Ids of rules to remove, at most 20; default none.",
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="Answer previews, would_delete, returns_now and a preview_sha256, and "
+        "write nothing.",
+    )
+    confirm: str = Field(
+        default="",
+        max_length=64,
+        description="The source's name; needed to remove a rule or to add one that deletes "
+        "stored items.",
+    )
+    preview_sha256: str = Field(
+        default="", max_length=64, description="The hash of an unexpired dry run of the same call."
+    )
+    cancel_pending: str = Field(
+        default="",
+        max_length=32,
+        description="The id of a rule's pending change: removes that rule and deletes "
+        "nothing; send it alone.",
+    )
+
+
+class KnowledgeSourceSetRulesOutput(BaseModel):
+    name: str = Field(..., description="The source name.")
+    rules: list[RuleOut] = Field(
+        default_factory=list, description="The source's active rules after the call."
+    )
+    previews: list[RulePreview] = Field(
+        default_factory=list,
+        description="One entry per added rule, then one per removed rule: a dry run's counts "
+        "and samples; on a call that wrote, each added rule's id.",
+    )
+    would_delete: WouldDelete | None = Field(
+        default=None,
+        description="A dry run's counts over every added rule; on a call that added a "
+        "document rule, what it deleted at once, without a hash; null otherwise.",
+    )
+    returns_now: int = Field(
+        default=0,
+        description="Items a removed rule excluded that the store still lists inside "
+        "retention, read again at the next sync pass.",
+    )
+    returns_now_exact: bool = Field(
+        default=True,
+        description="False when a removed rule excluded more items than Loom records per "
+        "rule (500): returns_now is then a lower bound.",
+    )
+    pending_changes: list[PendingChange] = Field(
+        default_factory=list, description="The changes this call opened."
+    )
+    removed: str = Field(default="", description="What a removal or a cancel did, as a sentence.")
+    changed: bool = Field(..., description="Whether the call wrote anything.")
 
 
 class KnowledgeSourceChannel(BaseModel):
@@ -253,6 +521,11 @@ _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lack
 _RECORDING_LINKS = (
     "Recording source only: whether citations of its transcripts carry the meeting's Zoom "
     "share link with no passcode; false for other kinds."
+)
+_OPTOUT_REACTION = (
+    "slack only: the emoji name whose reaction on a thread's first message keeps the "
+    "thread out of Loom; '' when none is set, for other kinds, and when the source's "
+    "controls cannot be read."
 )
 
 
@@ -712,9 +985,26 @@ class KnowledgeSourceEntry(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(False, description=_FOLLOW_STORE)
+    store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
+    rule_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Active exclusion rules by kind; served to every reader.",
+    )
+    excluded_items: dict[str, int] = Field(
+        default_factory=dict,
+        description="Items exclusion rules kept out of the store's current listing window, "
+        "by rule kind; served to every reader.",
+    )
+    rules: list[RuleOut] | None = Field(
+        None,
+        description="The source's active exclusion rules with their values and notes; "
+        "namespace admins only, null otherwise.",
+    )
     cascade: CascadeCounts | None = Field(
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
@@ -723,8 +1013,8 @@ class KnowledgeSourceEntry(BaseModel):
     )
 
     @model_serializer(mode="wrap")
-    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), HOLD_FIELDS)
+    def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), _ADMIN_FIELDS)
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -916,7 +1206,7 @@ class KnowledgeSourceAddInput(BaseModel):
         "documents for decisions; false writes the documents and mines none. Default true. "
         "A connected or crawl source is mirrored and never mined.",
     )
-    repo: str = Field(
+    repo: RepoReference = Field(
         "",
         max_length=256,
         description="Shared credential only: the repository the source's documents describe "
@@ -943,6 +1233,13 @@ class KnowledgeSourceAddInput(BaseModel):
         None,
         description="Shared credential only: retention in force before the source's first "
         "sync pass; default none.",
+    )
+    rules: list[RuleInput] | None = Field(
+        None,
+        max_length=MAX_RULE_CHANGES,
+        description="Shared credential only: exclusion rules in force before the source's "
+        "first sync pass, at most 20; a document rule is refused (a new source holds no "
+        "document yet); default none.",
     )
     recording_links: bool = Field(
         default=False,
@@ -994,8 +1291,9 @@ class KnowledgeSourceAddOutput(BaseModel):
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
-    (`mine_decisions`), or a recording source's recording links (`recording_links`,
-    turned on with `confirm`). A namespace admin may for a shared source, and its owner, with
+    (`mine_decisions`), a recording source's recording links (`recording_links`,
+    turned on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`,
+    set with `confirm`). A namespace admin may for a shared source, and its owner, with
     writer, for a connected one. The added items are probed with the source's credential
     or its owner's connection (every one, or the 20 given last) before anything is
     stored, and a changed `include` probes the file items the source keeps; a probe that
@@ -1067,7 +1365,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="Worker source only: true pauses it and false resumes it; default "
         "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
     )
-    repo: str | None = Field(
+    repo: OptionalRepoReference = Field(
         None,
         max_length=256,
         description="Shared source only: the repository its documents describe, as add takes "
@@ -1088,6 +1386,15 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "now, each with its backfill_days before; after a channel turned private, was shared, "
         "deleted, archived or the app was removed. Needs members_notified.",
     )
+    optout_reaction: str | None = Field(
+        None,
+        max_length=100,
+        description="slack only: an emoji name; a thread whose first message carries it from "
+        "anyone is not read, and removed with its decisions if stored; an unthreaded message "
+        "that carries it is left out of its day. A new non-empty name needs confirm = the "
+        "source name. '' clears it; default unchanged. Needs the reactions:read scope. A "
+        "non-empty name is refused on MCP: a person sets it.",
+    )
     recording_links: bool | None = Field(
         default=None,
         description="Recording source only: whether citations of its transcripts carry the "
@@ -1099,7 +1406,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         default="",
         max_length=200,
         description="The source's name, to confirm a change that exposes or lets content "
-        "back in (turning recording links on).",
+        "back in (turning recording links on), or to set a Slack source's `optout_reaction`.",
     )
 
 
@@ -1140,6 +1447,11 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # Slack only: the notice to post in each channel as it reads after the update, so a
     # client can tell when it changed; '' for other kinds, and when it could not be built.
     notice: str = ""
+    optout_reaction: str | None = Field(
+        default=None,
+        description="Slack only: the opt-out reaction this call stored, '' when it cleared "
+        "one; null when the call left the reaction as it was, and for other kinds.",
+    )
     recording_links: bool = Field(
         default=False,
         description="Recording source only: whether citations of its transcripts carry the "
@@ -1366,7 +1678,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    follow_store: bool = Field(False, description=_FOLLOW_STORE)
+    store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     time_precision_counts: dict[str, int] = Field(
@@ -1377,6 +1692,20 @@ class KnowledgeSourceInspectOutput(BaseModel):
         "for a source with none, for a caller not shown its details, and for a mirrored "
         "source, whose documents are counted for nobody.",
     )
+    rule_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Active exclusion rules by kind; served to every reader.",
+    )
+    excluded_items: dict[str, int] = Field(
+        default_factory=dict,
+        description="Items exclusion rules kept out of the store's current listing window, "
+        "by rule kind; served to every reader.",
+    )
+    rules: list[RuleOut] | None = Field(
+        None,
+        description="The source's active exclusion rules with their values and notes; "
+        "namespace admins only, null otherwise.",
+    )
     # Decisions mined from this source's documents that the cascade retired, deleted for
     # good or kept after their document was removed.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
@@ -1386,8 +1715,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
 
     @model_serializer(mode="wrap")
-    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), HOLD_FIELDS)
+    def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), _ADMIN_FIELDS)
 
 
 class KnowledgeSourceCheckInput(BaseModel):

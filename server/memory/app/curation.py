@@ -32,6 +32,7 @@ from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_t
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -39,6 +40,7 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
+from server.knowledge.app.resting_documents import NONE_RESTING, resting_documents
 from server.memory.api.models_bulk import (
     MemoryImportCuratedInput,
     MemoryImportCuratedOutput,
@@ -74,7 +76,7 @@ from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream_worklist import dependents_total
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision
+from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -88,6 +90,7 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 _CURATED_KEY_SLUG = re.compile(r"[^a-z0-9]+")
@@ -308,8 +311,11 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
 
 async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklinksOutput:
     """What points at one memory: version chain, digests whose lineage names it, typed links
-    in and out, the links of the memories resting on it, evidence count, and the memories
-    sharing its entities. Eight indexed reads, no model call."""
+    in and out, the links of the memories resting on it, evidence count, the memories
+    sharing its entities and, for a decision key, the documents resting on it. Eight
+    indexed reads, no model call; a decision key adds the resting documents' reads (the
+    reverse link table's prefix, a readability read per namespace, the readable ones'
+    heads and the listed ones' titles)."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()
@@ -363,6 +369,15 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         ),
         {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
     )
+    resting = NONE_RESTING
+    if is_decision_key(input.memory_key):
+        try:
+            resting = await resting_documents(
+                input.org, input.namespace, [input.memory_key], cap=lim
+            )
+        except Exception as e:  # noqa: BLE001 — backlinks are best effort per part
+            log.warning("memory.backlinks: resting documents not read: %s", e)
+            degradations.partial("memory.backlinks", "resting_documents_unread", e)
     return MemoryBacklinksOutput(
         memory_key=input.memory_key,
         found=bool(versions),
@@ -405,6 +420,8 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             )
             for r in related
         ],
+        resting_documents=resting.listed,
+        resting_documents_total=resting.total,
     )
 
 
@@ -544,9 +561,9 @@ async def _lost_versions(
     input: MemoryHistoryInput, rows: Sequence[HistoryVersion]
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
-    the Postgres authority's journal does not hold: a commit a failover lost, which the
-    history lists no more than a read of the key serves it. No version is lost on the
-    ClickHouse authority."""
+    the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
+    which the history lists no more than a read of the key serves it. No version is lost
+    on the ClickHouse authority."""
     from server.core import pg
     from server.memory.store import pg_memory
 
@@ -567,7 +584,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
     the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
     a write that answered at its commit among them, reads sequentially when the barrier
-    says so, and lists only the versions the authority's journal holds (`_lost_versions`).
+    says so, and leaves out the versions the authority lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -805,6 +822,7 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
 
     if not await row_in_scope(input.org, target.namespace, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
+    await gate_row("memory.redact")
 
     return await redact_version(
         input.org,
@@ -890,6 +908,7 @@ async def redact_version(
         when=now,
         reason_blob=f"{reason_blob}|{by_blob}",
         head=(str(head.memory_id), head.version) if head is not None else None,
+        profiles=[(p.session_id, p.memory_key) for p in profiles],
     )
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once

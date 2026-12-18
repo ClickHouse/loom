@@ -14,6 +14,7 @@ import {
   isZoomLink,
   letsBackInOnly,
   mergeRows,
+  rulesLabel,
   timeline,
   type AuditItem,
   type KnownHashes,
@@ -195,6 +196,18 @@ describe("isPreview", () => {
   });
 });
 
+describe("rulesLabel", () => {
+  // Fails when a rules row reads as another action, or a rules preview is not hidden with
+  // the other previews.
+  it("labels a rules row by its action, and a rules preview is a preview", () => {
+    expect(rulesLabel({ action: "add" })).toBe("Exclusion rule added");
+    expect(rulesLabel({ action: "remove" })).toBe("Exclusion rule removed");
+    expect(rulesLabel({ action: "cancel" })).toBe("Exclusion rule removed, its deletion stopped");
+    expect(rulesLabel({ action: "a_later_action" })).toBe("Exclusion rules changed");
+    expect(isPreview(row("knowledge.source.set_rules", { action: "preview", dry_run: true }))).toBe(true);
+  });
+});
+
 describe("exclusionLabel", () => {
   it("reads a let-back-in call from the counts, which a row an older build wrote has too", () => {
     expect(exclusionLabel({ name: "a", add: 0, remove: 2 })).toBe("Let back in");
@@ -229,6 +242,6 @@ describe("eventLabel", () => {
   it("names the document rows in words", () => {
     expect(eventLabel("knowledge.document.removed")).toBe("Deleted for good");
     expect(eventLabel("knowledge.document.purged")).toBe("Purged");
-    expect(eventLabel("knowledge.restore")).toBe("Library restore");
+    expect(eventLabel("knowledge.restore")).toBe("Document restore");
   });
 });

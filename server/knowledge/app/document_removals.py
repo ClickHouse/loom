@@ -17,6 +17,7 @@ from typing import Any
 
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.logging_config import log_value
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import document_state, legal_holds, writes
@@ -69,6 +70,8 @@ MAX_ADDRESSES = 1000  # not a setting: the addresses one removal call takes
 MAX_CANDIDATES = 10_000  # not a setting: the addresses one candidate count takes
 TOMBSTONE_PAGE = 500  # not a setting: the addresses one bulk delete names
 REVIEW_ROUTE = "internal:privacy-removal"  # the document's owner removes it: never refused
+# The states a record settles a removal request in: done, or no longer pending.
+_SETTLING_STATES = frozenset({"removed", "purged", "cancelled"})
 
 
 @dataclass(slots=True)
@@ -179,8 +182,9 @@ async def privacy_remove(
     documents out of every read at once; the purge worker then deletes every version and
     copy. A held document gets a `deferred` record and stays, and so does one whose
     tombstone a hold placed since `held` was read refuses (`_defer_refused`). Writes over
-    the open record of the same cause, or a `removed` one of the same document.
-    Idempotent per (change or pass, address). Writes the `knowledge.document.removed`
+    the open record of the same cause, or a `removed` one of the same document, naming
+    `rule_id` when given: the rule that removes it is the one a released deferral asks
+    about. Idempotent per (change or pass, address). Writes the `knowledge.document.removed`
     and `.deferred` audit rows."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
@@ -212,6 +216,7 @@ async def privacy_remove(
                 pass_id=pass_id,
                 actor=actor,
                 **({"doc_id": head.doc_id or NIL_DOC_ID} if head is not None else {}),
+                **({"rule_id": rule_id} if rule_id else {}),
             )
         else:
             row = _new_row(
@@ -251,6 +256,9 @@ async def privacy_remove(
         event_type=DEFERRED,
         pass_id=pass_id,
         actor=actor,
+    )
+    await _after_removals(
+        org, namespace, [store.removal(r) for r in rows if r["state"] == "removed"]
     )
     return result
 
@@ -332,10 +340,12 @@ async def record_candidates(
     source: KnowledgeSource | None,
     change_id: str,
     deletes_at: datetime | None,
+    rule_id: str = "",
 ) -> int:
     """A `candidate` record for each address whose newest record of the cause is not
-    open: what a pending change would remove, counted before it applies. Answers the
-    records written."""
+    open: what a pending change would remove, counted before it applies. A rule change's
+    records name its rule, which a released deferral's verdict reads. Answers the records
+    written."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_CANDIDATES, "record_candidates")
@@ -368,6 +378,7 @@ async def record_candidates(
                     pass_id="",
                     actor="",
                     change_id=change_id,
+                    rule_id=rule_id,
                     deletes_at=deletes_at,
                 )
             )
@@ -383,10 +394,12 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
     while page := await store.removals_where(
         org, namespace, state="candidate", change_id=change_id, limit=store.WHERE_MAX
     ):
-        cancelled += len(
-            await store.rewrite(
-                org, namespace, page, state="cancelled", hold_ids=None, pass_id=None
-            )
+        written = await store.rewrite(
+            org, namespace, page, state="cancelled", hold_ids=None, pass_id=None
+        )
+        cancelled += len(written)
+        await _after_removals(
+            org, namespace, [r for r in page if (r.address_sha256, r.removal_id) in written]
         )
         if len(page) < store.WHERE_MAX:
             break
@@ -473,7 +486,28 @@ async def set_state(
         hold_ids=list(hold_ids) if state == "deferred" else None,
         pass_id=pass_id or None,
     )
-    return [r for r in removals if (r.address_sha256, r.removal_id) in written]
+    changed = [r for r in removals if (r.address_sha256, r.removal_id) in written]
+    if state in _SETTLING_STATES:
+        await _after_removals(org, namespace, changed)
+    return changed
+
+
+async def _after_removals(org: str, namespace: str, removals: Sequence[Removal]) -> None:
+    """The removal requests waiting on these records settle
+    (`removal_requests.after_removals`). A failure is logged: the removal stands."""
+    if not removals:
+        return
+    from server.knowledge.app import removal_requests  # in-body: it imports this module
+
+    try:
+        await removal_requests.after_removals(org, namespace, removals)
+    except Exception as e:  # noqa: BLE001 — a document removal never fails on its report
+        log.warning(
+            "removal requests on %d records of %s not settled: %s",
+            len(removals),
+            log_value(namespace),
+            type(e).__name__,
+        )
 
 
 async def defer_restorable(

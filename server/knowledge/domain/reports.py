@@ -5,8 +5,11 @@ that knowledge is missing. Maintainers take it, ask for evidence, resolve it wit
 revision that corrected the target, which readers are served as accepted, or dismiss it
 with a reason. A report with no target is resolved by a reference: the memory or document
 that holds the knowledge. A report with no target may name the search that found nothing
-usable, as its caller reports it. A report never edits its target. No I/O here; the
-handlers in `server/knowledge/app/reports.py` load and store rows.
+usable, as its caller reports it. A report never edits its target. A removal request
+(kind `remove`) asks the admins to take a meeting or thread out of Loom, or the reporter's
+words in it; it is resolved by what was done (`check_resolution_action`), not by a
+revision. No I/O here; the handlers in `server/knowledge/app/reports.py` and
+`server/knowledge/app/removal_requests.py` load and store rows.
 """
 
 from __future__ import annotations
@@ -14,9 +17,15 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-ReportKind = Literal["missing", "incorrect", "outdated"]
+ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
+# knowledge.reports.submit never files `remove`: knowledge.reports.request_removal does.
+SubmitKind = Literal["missing", "incorrect", "outdated"]
+RemoveWhat = Literal["item", "my_words"]
+ResolutionKind = Literal[
+    "excluded", "deleted_for_good", "rule_added", "speaker_erasure", "declined"
+]
 ReportState = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKind = Literal["memory", "document"]
 MaintainerAction = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
@@ -29,8 +38,9 @@ OPEN_STATES: tuple[str, ...] = ("open", "taken", "needs_evidence")
 # result of a schema check.
 EVIDENCE_PREFIXES: tuple[str, ...] = ("gap", "reflection", "run", "schema_check")
 _EVIDENCE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-# A result id as `knowledge.schema_checks.run` and `.get` serve it. The lookup binds it
-# as a UUID, and one spelling means one result is cited once.
+# A result id as `knowledge.schema_checks.run` and `.get` serve it, and an erasure id as
+# `erasure.request` serves it. The lookup binds it as a UUID, and one spelling means one
+# result is cited once.
 _RESULT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MAX_EVIDENCE = 20  # not a setting: a bound on one report's citations, not a capacity
 MAX_RELATED = 20  # not a setting: a bound on one report's links
@@ -38,6 +48,23 @@ MAX_RELATED = 20  # not a setting: a bound on one report's links
 SEARCH_MAX_BYTES = 16_384  # not a setting: the bound the wire field states
 # The verdict fields of a search reference, in the order its stored text holds them.
 _SEARCH_CODES: tuple[str, ...] = ("abstain_code", "term_leg", "retrieval_risk")
+
+# The migration that adds `resolution_action` and `remove_what`. An older replica writes a
+# report's next version without them, so no removal request or resolution action is written
+# while one serves.
+REMOVAL_REQUEST_MIGRATION = 262  # tests/unit/test_knowledge_reports.py ties it to the file
+# The problem text a removal request keeps once a speaker erasure answered it: the note may
+# quote the person's words.
+NOTE_REMOVED = "[removed with the erasure]"
+DECLINE_REASON_CHARS = 500  # not a setting: the bound the wire field states
+# A source's exclusion rule id: r_<n>, n a UInt32 with no leading zero.
+_RULE_ID = re.compile(r"^r_[1-9][0-9]{0,9}$")
+_RULE_ID_MAX = 2**32 - 1  # not a setting: the largest UInt32
+_ACTION_KINDS: frozenset[str] = frozenset(get_args(ResolutionKind))
+# The `saga` value of a speaker erasure's stored action once its saga completed.
+SAGA_COMPLETED = "completed"
+# Every kind but `declined` resolves; `declined` dismisses.
+_RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
 
 
 def writer_lease_name(org: str) -> str:
@@ -325,6 +352,91 @@ def check_accepted(code: str) -> None:
     not served) or `awaits_promotion` (the shared copy promoted from it holds other text)."""
     if code:
         raise ReportRefused(_NOT_ACCEPTED[code], reason=code)
+
+
+def _rule_id(ref: str) -> bool:
+    return bool(_RULE_ID.fullmatch(ref)) and int(ref[2:]) <= _RULE_ID_MAX
+
+
+def check_resolution_action(
+    action: str | None, *, resolution_kind: str, ref: str, reason: str
+) -> None:
+    """Refuse a removal request's resolution action that does not pair with the update's
+    action, before the app reads what was done: `declined` goes with `dismiss`, every
+    other kind with `resolve`. `excluded` names nothing; `deleted_for_good` may name the
+    `document` rule's id; `rule_added` names the `meeting` or `thread` rule's id;
+    `speaker_erasure` names the erasure's id; `declined` says why in 1 to 500 characters.
+    Any other pairing is refused `resolution_action_mismatch`."""
+    ref, words = ref.strip(), reason.strip()
+    fits = {
+        "excluded": ref == "",
+        "deleted_for_good": ref == "" or _rule_id(ref),
+        "rule_added": _rule_id(ref),
+        "speaker_erasure": bool(_RESULT_ID.fullmatch(ref)),
+        "declined": ref == "" and 0 < len(words) <= DECLINE_REASON_CHARS,
+    }
+    wanted = "dismiss" if resolution_kind == "declined" else "resolve"
+    if action != wanted or not fits.get(resolution_kind, False):
+        raise ReportRefused(
+            _MISMATCH.get(resolution_kind, _MISMATCH[""]), reason="resolution_action_mismatch"
+        )
+    if resolution_kind in _RESOLVING_KINDS and words:
+        raise ReportRefused(
+            "resolution_action.reason goes with declined", reason="resolution_action_mismatch"
+        )
+
+
+def removal_takes_no_evidence() -> ReportRefused:
+    """The refusal of an evidence request on a removal request, and of evidence its
+    reporter adds: what an admin did settles the request, and nothing evidence adds."""
+    return ReportRefused(
+        "a removal request takes no evidence; an admin resolves or declines it with"
+        " resolution_action",
+        reason="evidence_misplaced",
+    )
+
+
+def resolution_action_text(
+    kind: str, ref: str, reason: str, address: str = "", *, saga_completed: bool = False
+) -> str:
+    """The stored text of a resolution action: its JSON with sorted keys. Two keys the
+    server sets and never serves are stored only when set: `address`, the item a document
+    action took out, and `saga` `completed` on a speaker erasure's action once its saga
+    completed with documents left waiting on a hold, which the release of the last of
+    them reads (`removal_requests.after_waits_done`)."""
+    action = {"kind": kind, "ref": ref, "reason": reason}
+    if address:
+        action["address"] = address
+    if saga_completed:
+        action["saga"] = SAGA_COMPLETED
+    return json.dumps(action, sort_keys=True)
+
+
+def parse_resolution_action(text: str) -> dict[str, str] | None:
+    """A stored resolution action read back: `kind`, `ref`, `reason`, `address` and
+    `saga` ('' when unset). None for '' and for text that is not one."""
+    if not text:
+        return None
+    try:
+        stored = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(stored, dict) or stored.get("kind") not in _ACTION_KINDS:
+        return None
+    return {k: str(stored.get(k) or "") for k in ("kind", "ref", "reason", "address", "saga")}
+
+
+# What `check_resolution_action` says for a pairing it refuses, by kind.
+_MISMATCH: dict[str, str] = {
+    "excluded": "excluded goes with action resolve and names no ref",
+    "deleted_for_good": "deleted_for_good goes with action resolve and names no ref or the"
+    " document rule's id (r_<n>)",
+    "rule_added": "rule_added goes with action resolve and names the rule's id (r_<n>)",
+    "speaker_erasure": "speaker_erasure goes with action resolve and names the erasure's id",
+    "declined": "declined goes with action dismiss and says why in reason (at most 500 characters)",
+    "": "resolution_action.kind is excluded, deleted_for_good, rule_added, speaker_erasure"
+    " or declined",
+}
 
 
 def after_evidence(state: ReportState, assignee: str) -> ReportState:
