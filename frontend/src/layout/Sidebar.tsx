@@ -3,7 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
-import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
+import { loadPath, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, openConflicts, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
 import { countDocumentDrafts } from "../api/documentDraftCount";
@@ -696,7 +696,7 @@ function NavBtn({
   // middle-click works, and "Copy link" gives a usable URL.
   const anchor = (
     <a
-      href={external ? item.href : viewHref(item.id)}
+      href={external ? item.href : loadPath(item.id)}
       target={external ? "_blank" : undefined}
       rel={external ? "noreferrer" : undefined}
       onClick={(e) => {

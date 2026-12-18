@@ -2,7 +2,9 @@
 
 Leaf module: client-name slugification, the agent kept for a caller's session (the
 token's org, subject and pinned end user and the session id together,
-`mcp_runs.CallerSession`), the org
+`mcp_runs.CallerSession`; the kept agents of the tokens under one root, a person's own
+token and those minted from it or the agents of one workload trust, count toward one
+share), the org
 the defaults fill into a call (`filled_org`, which the fill writes) and the org a call acts
 in (`acting_org`, read by the pre-dispatch screen and the cell pre-check), and the caller's
 default workspace (its namespace from `server.identity.app.caller_home`, which the token
@@ -35,18 +37,21 @@ from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from server.transport.mcp_runs import CallerSession
 
 # A caller's session -> agent, kept while the session is in use. A session the cap or its
-# caller's share drops writes as the agent its id names, or the default agent, until it
+# holder's share drops writes as the agent its id names, or the default agent, until it
 # initializes again.
 _MCP_AGENT_BY_SESSION: TtlCache[CallerSession, str] = TtlCache(
     math.inf, name="transport.mcp_agents", maxsize=4096
 )
-# A caller keeps the agents of one part in this many of the cache's cap, a sixty-fourth,
-# and at least one: past that share, its handshakes drop its own least recently used
-# sessions.
+# A holder keeps the agents of one part in this many of the cache's cap, a sixty-fourth,
+# and at least one: past that share, a handshake of one of its tokens drops the holder's
+# own least recently used sessions.
 # not a setting: the cache's cap is the knob, and the share is read from it at each handshake
-_CALLERS_AT_FULL_SHARE = 64
-# The caller of a key: every field but the session id.
-_caller_of = operator.attrgetter(*(f for f in CallerSession._fields if f != "session_id"))
+_HOLDERS_AT_FULL_SHARE = 64
+# The holder of a key, whose sessions count toward one share: the token's org claim, the
+# root of its chain and the end user it is pinned to. A person's own token and every token
+# minted from it, directly or through another minted token, are one; so are a workload
+# trust's own token, the tokens of its agents and every token minted from one of those.
+_holder_of = operator.attrgetter("org", "holder", "pinned_user")
 
 
 # A client whose MCP `clientInfo.name` differs from the agent id its own hooks
@@ -67,10 +72,10 @@ def _client_name_to_agent(client_name: str | None) -> str:
 
 def _remember_client_for_session(session: CallerSession, client_name: str | None) -> None:
     """Keep the slugified agent for the caller's session an `initialize` handshake
-    names: the caller and its `Mcp-Session-Id` header together. A caller at its share of
-    the cache (`_CALLERS_AT_FULL_SHARE`) gives up its own least recently used sessions
-    first; a session already kept is kept again, with the cache not listed and none
-    dropped."""
+    names: the caller and its `Mcp-Session-Id` header together. A holder at its share of
+    the cache (`_HOLDERS_AT_FULL_SHARE`) gives up its own least recently used sessions
+    first, whichever of its tokens opened them; a session already kept is kept again, with
+    the cache not listed and none dropped."""
     if not session.session_id or not client_name:
         return
     agent = _client_name_to_agent(client_name)
@@ -78,9 +83,9 @@ def _remember_client_for_session(session: CallerSession, client_name: str | None
         return
     # The membership test reads the session as used, which the put below does anyway.
     if session not in _MCP_AGENT_BY_SESSION:
-        share = max(1, _MCP_AGENT_BY_SESSION.maxsize // _CALLERS_AT_FULL_SHARE)
-        caller = _caller_of(session)
-        own = _MCP_AGENT_BY_SESSION.keys_where(lambda kept: _caller_of(kept) == caller)
+        share = max(1, _MCP_AGENT_BY_SESSION.maxsize // _HOLDERS_AT_FULL_SHARE)
+        holder = _holder_of(session)
+        own = _MCP_AGENT_BY_SESSION.keys_where(lambda kept: _holder_of(kept) == holder)
         for kept in own[: max(0, len(own) - (share - 1))]:
             _MCP_AGENT_BY_SESSION.evict(kept)  # counted, as a drop for the cap is
     _MCP_AGENT_BY_SESSION.put(session, agent)

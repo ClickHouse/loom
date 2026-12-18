@@ -479,7 +479,11 @@ def test_only_a_person_rebinds_how_an_account_signs_in(
     `admin`: whether the admin gate passes the token at all."""
     from server.insights.app import admin_routes
 
+    async def directory_orgs(**_: Any) -> list[str]:
+        return ["acme"]  # each is asked before an adoption that cuts tokens off is applied
+
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(admin_routes.admin_repo, "directory_orgs", directory_orgs)
     token = mint_token(
         subject, "acme", ["*"], ["platform_admin"], is_service_account=service_account, **session
     )

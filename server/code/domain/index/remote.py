@@ -168,7 +168,8 @@ def repo_key(repo: str, git_remote: str) -> str:
         first, _, rest = raw.partition("/")
         if "." in first and rest:
             name, _, digits = first.partition(":")
-            parts = (name, int(digits) if digits.isdigit() else None, rest)
+            # ASCII digits only, as a URL's port: `int` refuses a digit that is no decimal
+            parts = (name, int(digits) if digits.isascii() and digits.isdigit() else None, rest)
         else:
             parts = ("github.com" if _SLUG_RE.fullmatch(raw) else "", None, raw)
     host, port, path = parts
@@ -374,14 +375,22 @@ def repo_tag(remote: str) -> str:
 
 
 def written_ref(ref: str) -> str:
-    """A repository reference as it may be shown back: stripped, and a git remote, or
-    any reference with an `@`, reduced as `without_user_info` reads it to
-    `host/owner/name` or to as much of it as it names, so no scheme, user info, port or
-    `.git` is kept."""
+    """How a refusal names a repository reference: stripped, and a git remote, or any
+    reference with an `@`, reduced as `without_user_info` reads it to `host/owner/name`
+    or to as much of it as it names, so no scheme, user info, port or `.git` is kept. ''
+    when a part of the reduction holds an `@`, one past the three it shows included: the
+    reader cuts a user info only where it knows its end, so the text before an `@` that
+    is left can be a part of one, and the refusal then names no reference. '' as well
+    for a value that holds a `?` or a `#`, with a scheme or without one: a query or a
+    fragment is no part of a repository's name, and the refusal names no reference that
+    holds one."""
     ref = ref.strip()
+    if "?" in ref or "#" in ref:
+        return ""
     if "://" not in ref and "@" not in ref:
         return ref
-    return "/".join(remote_parts(ref)[:3])
+    parts = remote_parts(ref)
+    return "" if any("@" in part for part in parts) else "/".join(parts[:3])
 
 
 def repo_id_of(ref: str) -> str:

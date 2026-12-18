@@ -155,8 +155,10 @@ const TAKEN_UP_CLOSE = "\n</taken_up_memories>";
  *  indented lines under it) cited by the section's citation at its place; a hit adds
  *  `#<resource>` for a row read from a source resource, which a pin does not. Any other
  *  line stays: an opening sentence explains labels for the sections after it too. A
- *  section with no line left goes with its tags. The section is found from the end:
- *  every section after it escapes stored text, which cannot write its tag. */
+ *  key can hold a `#`, so a hit at key `a#b` goes too when `a` is pinned: only the
+ *  server knows its rows exactly. A section with no line left goes with its tags. The
+ *  section is found from the end: every section after it escapes stored text, which
+ *  cannot write its tag. */
 export function primerPackText(result) {
   const rendered = typeof result?.rendered === "string" ? result.rendered : "";
   const pins = result?.section_meta?.other_namespaces?.citations || [];
@@ -223,8 +225,8 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * gives way to BUNDLE_PAST_TEXT_LINE; a sentence no longer than that line, which
  * stands in for a bundle, stays. A primer still past PRIMER_TEXT_MAX loses whole
  * trailing lines of the pack text, the same way, and PRIMER_CUT_LINE follows the
- * block: the hook's own lines are kept whole. When those lines alone pass it, no
- * cut brings the text under, and it is printed uncut.
+ * block: the hook's own lines are kept whole. When those lines and PRIMER_CUT_LINE
+ * already pass it, no cut brings the text under, and it is printed uncut.
  *
  * The answer is the text as the host gets it, what is not drawn written as its
  * escape (lib/host-text.mjs), and PRIMER_TEXT_MAX counts that text: the host
@@ -576,9 +578,9 @@ export function groupsLine(status) {
 // Not a setting: Claude Code shows a hook's text whole up to 10,000 characters
 // and a longer one only as a saved file and its first 2,000 (bench/agent_arms.py
 // HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about 4 bytes
-// each, to a file. renderPrimer cuts the memory primer to keep the text within it,
-// counted in UTF-8 bytes of the text as printed (lib/host-text.mjs), which are never
-// fewer than its characters, when a cut can.
+// each, to a file. renderPrimer cuts the memory primer, when a cut can, to keep the
+// text within it in UTF-8 bytes of the text as printed (lib/host-text.mjs), which are
+// never fewer than its characters.
 export const PRIMER_TEXT_MAX = 10_000;
 
 /** The line after a memory primer cut to PRIMER_TEXT_MAX, under a prefix the server

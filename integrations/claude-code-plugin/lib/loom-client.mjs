@@ -946,7 +946,7 @@ function scopeFor(cwd, top = gitToplevel(cwd)) {
   // An agent's identity is its own token's: never the scope a person saved here.
   const cfg = agentMode() ? {} : loomConfig();
   // The first source with a value: a blank one is unset (the doctor's intended_namespace).
-  const first = (...values) => values.map((v) => String(v ?? "").trim()).find(Boolean) || "";
+  const first = (...values) => values.map((v) => String(v || "").trim()).find(Boolean) || "";
   const env = process.env;
   const org = first(env.LOOM_ORG, cfg.org, claims.org, "default");
   const agent = first(env.LOOM_AGENT, cfg.agent, hookClient());

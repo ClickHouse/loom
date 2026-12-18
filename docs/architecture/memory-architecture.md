@@ -133,7 +133,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
-   it. A `proposed=true` row is stamped `proposed` with `requires_review` before this
+   it, except the profile leg of `loom_search`, which reads profile rows themselves
+   (`server/memory/app/profile_search.py`). A `proposed=true` row is stamped `proposed` with `requires_review` before this
    insert (`_stamp_lifecycle`), as an embedded row is before its dual write, so a proposal
    of any type or sensitivity waits for review. A successful ClickHouse insert requires
    the same acknowledged hash-only audit receipt as an embedded insert. Receipt failure
@@ -298,7 +299,8 @@ substitute a query vector when a document batch is malformed or unavailable.
 **Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
 call and writes nothing; `memory.copy_to` and `memory.cross_promote` embed the copy the same
 way, from the texts `memory.set` embeds, and store it with its search document, so a search
-finds a copy once the call answers. Writers that store a memory without its vector
+finds a copy once the call answers. A `high` copy and an `episodic` or `profile` one get no
+search document, as from `memory.set`. Writers that store a memory without its vector
 (`memory.promote` on an embed failure, `namespace.rollback`, a copy rule's run,
 `namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore batch its request did not publish is
 queued by the delivery worker when it publishes the batch. The orphan scan of

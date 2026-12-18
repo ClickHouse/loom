@@ -10,6 +10,8 @@ import re
 
 import pytest
 
+from scripts.codegen.common import every_agent_ops
+
 JAVA = "sdk/java/src/main/java/com/clickhouse/loom/LoomClient.java"
 DOTNET = "sdk/dotnet/src/ClickHouse.Loom/LoomClient.cs"
 
@@ -20,13 +22,6 @@ TABLES = {
 }
 
 
-def _every_agent() -> set[str]:
-    from scripts.codegen.common import OpFacts
-    from server.operations.registry import ALL_OPERATIONS
-
-    return {op.name for op in ALL_OPERATIONS if OpFacts.of(op).every_agent}
-
-
 @pytest.mark.parametrize("path", sorted(TABLES))
 def test_the_sdk_table_names_every_read_of_every_agent(path: str) -> None:
     """Fails when an SDK's table of every-agent reads misses one the registry marks, or
@@ -35,19 +30,19 @@ def test_the_sdk_table_names_every_read_of_every_agent(path: str) -> None:
 
     found = re.search(TABLES[path], (REPO_ROOT / path).read_text(), flags=re.DOTALL)
     assert found, f"{path} holds no table of every-agent reads"
-    assert set(re.findall(r'"([a-z_.]+)"', found.group(1))) == _every_agent()
+    assert set(re.findall(r'"([a-z_.]+)"', found.group(1))) == set(every_agent_ops())
 
 
 def test_the_rust_client_stamps_no_agent_on_a_read_of_every_agent() -> None:
     """Fails when the Rust client's generated identity policy stamps or defaults `agent` on
     an every-agent read: the bound agent would narrow the read to its own rows."""
-    from scripts.codegen.common import OpFacts
     from scripts.codegen.sdk_rust_gen import operation_identity_fields
     from server.operations.registry import ALL_OPERATIONS
 
+    ops = {op.name: op for op in ALL_OPERATIONS}
     stamped = [
-        op.name
-        for op in ALL_OPERATIONS
-        if OpFacts.of(op).every_agent and "agent" in set().union(*operation_identity_fields(op))
+        name
+        for name in every_agent_ops()
+        if "agent" in set().union(*operation_identity_fields(ops[name]))
     ]
     assert stamped == []
