@@ -2261,8 +2261,9 @@ and [configuration: context](../reference/configuration.md#context).
   value is measured as sent, so padding counts. No call can name a longer namespace in
   `namespace`, `from_namespace`, `to_namespace` or `target_namespace`; an erasure names
   it in `scope_value`, which is how its rows are removed
-  ([erasure operations](memory/retention-and-erasure.md#operations)), and with auth off
-  its export is served. No call names a longer org, `erasure.request` included.
+  ([who each erasure call answers](memory/retention-and-erasure.md#a-namespace-longer-than-128-characters)),
+  and with auth off its export is served. No call names a longer org, `erasure.request`
+  included.
 - `namespace.delete` is a soft delete. It never removes memory; an erasure does.
 - Changing `default_conflict_policy` or `retrieval_defaults` changes how later writes and
   searches behave; rows already stored are not re-judged.
