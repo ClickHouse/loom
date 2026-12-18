@@ -373,10 +373,10 @@ async def test_a_snapshot_of_the_heads_own_commit_leaves_the_branch_diff_fence_s
     for retired, shipped in enumerate((records, records[:1], records[:1])):
         batch, _ = await _upload(env, shipped, A)
         await _apply(env, batch)
-        heads, shipments, busy = await branch_diff._published_heads(env.repo, env.serving, [env.ns])
-        assert (heads, shipments, busy) == ((A,), (batch,), False)
+        before = await branch_diff._published_heads(env.repo, env.serving, [env.ns])
+        assert before == branch_diff._Published(heads=(A,), applied=(batch,), busy=False)
         assert await branch_diff._settled(
-            env.repo, env.serving, {env.ns: A}, "", shipments=shipments
+            env.repo, env.serving, {env.ns: A}, "", applied=before.applied
         )
         model = env.embedder.model_name
         assert await env.repo.rows_after_head(env.serving, env.ns, A, "", model) == bool(retired)
