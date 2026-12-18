@@ -8881,6 +8881,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
        build prints its line with no count of conflicts. An N-1 `loom worklist` against
        N prints the conflict line as before: it reads `groups_total`, which N sets only
        under `upstream_changed`, as N-1 does.
+     - An N-1 dashboard tab reading N shows the three kinds in the assistant's worklist
+       card under their wire names in words ("Discussion decision", "Duplicate",
+       "Learning"), whose keys and labels open nothing, above its sentence that says
+       learnings and duplicates are not listed there, until the tab reloads.
 
      The curator's pass stores what it counted in `loom.namespace_finding_counts`. An N
      pass stores the keys `worklist.discussion_decision`, `worklist.duplicate` and
