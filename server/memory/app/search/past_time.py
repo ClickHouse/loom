@@ -68,7 +68,7 @@ from server.memory.domain.context_block import cap_rows_per_key
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.query_intent import parse_query_intent
-from server.memory.domain.search_sql import hard_tag_filter
+from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import past_time_search as store
@@ -774,7 +774,10 @@ async def search_at(
         top_k_ceiling=ceiling,
         degraded=degradations.current(),
         abstain=not hits,
-        abstain_reason="" if hits else "nothing recorded at the time asked matches the query",
+        abstain_reason=""
+        if hits
+        else "nothing recorded at the time asked matches the query"
+        + agent_filter_note(input.agent, input.scope),
         abstain_code="" if hits else "no_match",
         retrieval_plan="past_time",
     )

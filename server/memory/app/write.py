@@ -57,7 +57,7 @@ from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
-from server.memory.domain.value_shape import value_shape_advisories
+from server.memory.domain.value_shape import not_searchable_advisory, value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
@@ -205,8 +205,11 @@ async def handle_memory_set(
         count_write(_WRITE_OUTCOME_UNMAPPED)
         raise
     # A base64, double-encoded or over-cap value is stored as given (a value is a value) and
-    # the response says so once per shape, so the agent can fix its side.
+    # the response says so once per shape, so the agent can fix its side; so is a type
+    # memory.search leaves out, a dry run included.
     advisories = value_shape_advisories(input.value, input.memory_type)
+    if unsearchable := not_searchable_advisory(input.memory_type):
+        advisories.append(unsearchable)
     if advisories:
         out.advisories = [*out.advisories, *advisories]
     if not out.noop:  # a merge or a dry run stores nothing

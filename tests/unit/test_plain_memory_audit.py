@@ -369,15 +369,55 @@ async def test_failed_receipt_still_reconciles_an_embedded_revisions_graph(plain
 
 
 @pytest.mark.parametrize("kind", ["episodic", "profile"])
-async def test_a_non_searchable_write_answers_its_row_active_and_unsearchable(
-    plain: Any, kind: str
-) -> None:
-    """The receipt names the stored row's status, as a searchable write's does, and says
-    that memory.search never returns it, where only the server log said so."""
+async def test_a_non_searchable_write_answers_its_row_active(plain: Any, kind: str) -> None:
+    """The receipt names the stored row's status, as a searchable write's does."""
     out = await set_commit._set_plain_insert(_write(kind=kind), object())
     assert out.status == "active"
-    assert [line.split(":", 1)[0] for line in out.advisories] == ["not_searchable"]
-    assert f"'{kind}'" in out.advisories[0]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    ("kind", "said"),
+    [
+        (
+            "episodic",
+            "not_searchable: memory_type 'episodic' is stored without an embedding, so "
+            "memory.search never returns it; memory.get reads it by key. Write 'semantic' for "
+            "a memory to recall by search.",
+        ),
+        (
+            "profile",
+            "not_searchable: memory.search leaves out memory_type 'profile'; profile.render "
+            "and search.query (loom_search over MCP) serve it, and memory.get reads it by key.",
+        ),
+        ("semantic", None),
+    ],
+)
+async def test_a_write_says_when_memory_search_leaves_its_type_out(
+    monkeypatch: pytest.MonkeyPatch, kind: str, said: str | None, dry_run: bool
+) -> None:
+    """Where only the server log said so, a dry run included: an episodic row belongs in
+    `semantic` to be recalled, while a profile row has its own readers, so it is not told
+    to become a duplicate semantic row."""
+    from server.memory.api.models_crud import MemorySetOutput
+    from server.memory.app import write
+
+    async def handled(input: Any, **kwargs: Any) -> MemorySetOutput:
+        return MemorySetOutput(version=0 if dry_run else 7, noop=dry_run, dry_run=dry_run)
+
+    monkeypatch.setattr(write, "_handle_memory_set", handled)
+    monkeypatch.setattr(write.scan_ceiling, "flag_write", lambda *a: None)
+    input = MemorySetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        memory_key="k",
+        value="v",
+        memory_type=kind,
+        dry_run=dry_run,
+    )
+    out = await write.handle_memory_set(input)
+    assert out.advisories == ([said] if said else [])
 
 
 async def test_a_high_write_of_a_searchable_type_answers_active_with_no_advisory(
