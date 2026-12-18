@@ -2550,6 +2550,15 @@ versions.
   candidate review lease. An invalidated model attempt instead removes only its own
   candidate versions through a lightweight `DELETE FROM`, bounded by the claim version,
   so it cannot remove a later review decision.
+- **The suggestion scrub of a redaction** (`memory.redact`) deletes every version of a
+  link or kind suggestion bound to the redacted revision at either end that still holds
+  a reason or a quote (`link_suggestions.purge_redacted_text`), with an
+  `ALTER TABLE loom.memory_suggestions DELETE` waited for on every replica
+  (`mutations_sync = 2`). A refreshed suggestion's earlier pending versions and a decided
+  one's keep the text until a merge or their TTL, and a blank newest version written
+  over them hides them from `FINAL` reads without removing them. The count before it
+  reads without `FINAL`, so it sees those versions, and a second run, a retried
+  redaction's, counts none and sends nothing. The redaction raises when it fails.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:
@@ -2840,6 +2849,11 @@ adds `select_sequential_consistency = 1` where it matters:
   authority](storage-authority.md#search)); only an empty pool re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
+- **Conversation reads under the Postgres authority** (a thread, the thread list, a
+  session search) of a namespace where a tombstone publication landed within the same
+  window run under `sequential_reads()`
+  ([conversation state](storage-layout.md#conversation-state)); `conversation.compact`
+  reads its window that way always.
 
 The scope is a context variable, so spawned tasks inherit it.
 

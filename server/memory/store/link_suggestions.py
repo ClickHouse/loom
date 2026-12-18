@@ -2,7 +2,8 @@
 (`loom.memory_suggestion_jobs`), the suggestions it makes (`loom.memory_suggestions`) and
 the suggestions people rejected (`loom.memory_suggestion_rejections`), with the row
 builders. A state change is a new version; reads of a current state use FINAL. The
-erasure statements are `server/erasure/store/steps_memory.py`'s."""
+erasure statements are `server/erasure/store/steps_memory.py`'s; `memory.redact` deletes
+the older versions that still hold a redacted row's text (`purge_redacted_text`)."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from server.memory.domain.link_suggestions import (
     retain_until,
 )
 from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.store.redaction import Scrub, run_scrubs
 from server.memory.store.rows import next_version
 
 JOB_COLS: Final = (
@@ -490,20 +492,27 @@ async def pending_for_rows(
     )
 
 
+# The suggestions bound at either end to the revision `sha` of the row `mid` at `key`. The
+# keys prune through their bloom indexes; the row id leaves out another identity's row at
+# the key, whose hash is the same for the same text.
+_BOUND_TO_REVISION: Final = """org = {org:String} AND namespace = {ns:String}
+  AND (from_key = {key:String} OR to_key = {key:String})
+  AND ((memory_id = {mid:String} AND memory_sha256 = {sha:String})
+       OR (target_memory_id = {mid:String} AND target_sha256 = {sha:String}))"""
+
+
 async def pending_naming(
-    org: str, namespace: str, key: str, sha: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, key: str, memory_id: str, sha: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The pending suggestions bound to the revision `sha` of `key` at either end."""
+    """The pending suggestions bound to the revision `sha` of the row `memory_id` at `key`,
+    at either end."""
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_SELECT} FROM loom.memory_suggestions FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND state = 'pending'
-          AND (from_key = {{key:String}} OR to_key = {{key:String}})
-          AND ((memory_key = {{key:String}} AND memory_sha256 = {{sha:String}})
-               OR (target_key = {{key:String}} AND target_sha256 = {{sha:String}}))
+        WHERE {_BOUND_TO_REVISION} AND state = 'pending'
         LIMIT {_ROWS_READ_CAP}
         """,
-        params={"org": org, "ns": namespace, "key": key, "sha": sha},
+        params={"org": org, "ns": namespace, "key": key, "mid": memory_id, "sha": sha},
     )
 
 
@@ -539,3 +548,28 @@ async def pending_kind_rows(
         },
     )
     return [(str(r["memory_key"]), str(r["kind"]), str(r["status"])) for r in rows]
+
+
+# The suggestion versions that still hold the text of a redacted revision; spelled out so
+# the mutation inventory sees it.
+_REDACTED_TEXT_PURGE: Final = "ALTER TABLE loom.memory_suggestions DELETE"
+
+
+async def purge_redacted_text(
+    org: str, namespace: str, key: str, memory_id: str, sha: str, *, ch: _CHClient | None = None
+) -> int:
+    """Delete every version of a suggestion bound to the revision `sha` of the row
+    `memory_id` at `key` that still holds a reason or a quote, and answer how many there
+    were. A pending version a refresh replaced and a decided suggestion's earlier versions
+    keep their text until a merge or their own TTL; the count reads without FINAL, so it
+    sees them, never the blank current version, and a second run submits nothing. A
+    mutation waited for on every replica, so the bytes are gone when it returns; the counts
+    read sequentially, so they see a version another replica just wrote."""
+    scrub = Scrub(
+        TABLE,
+        _REDACTED_TEXT_PURGE,
+        f"{_BOUND_TO_REVISION} AND (reason != '' OR quote != '')",
+        {"org": org, "ns": namespace, "key": key, "mid": memory_id, "sha": sha},
+    )
+    with sequential_reads():
+        return (await run_scrubs([scrub], apply=True, ch=ch))[TABLE]

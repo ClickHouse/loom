@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg, pg_mirrors
+from server.core import ch_names, object_store, pg, pg_code_repos, pg_mirrors
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
@@ -327,6 +327,14 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("thread_id", "text"), ("agent", "text"), ("msg_id", "text")),
     ),
     Batch("loom.conversation_marks", (("namespace", "text"),)),
+    # A mirrored head, after `loom.mirror_deliveries` as the others.
+    Batch("loom.code_repos", (("namespace", "text"),)),
+    Batch("loom.shared_current", (("namespace", "text"), ("memory_key", "text"))),
+    # Emptied by its heads' cascade above: its batch finds nothing.
+    Batch(
+        "loom.shared_sources",
+        tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -348,6 +356,10 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
+    "loom.code_repos_changes": (
+        "the repository registry's last change number per org, no content; kept so a "
+        "process that reads after the deletion still drops the org's entries."
+    ),
 }
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
@@ -575,6 +587,9 @@ async def delete_pg_batch(
     if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)
+    if row["n"] and batch.table == pg_code_repos.TABLE:
+        # Marked, so every process drops the org's entries and tokens at its next read.
+        await pg_code_repos.mark(conn, org)
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

@@ -923,6 +923,7 @@ python scripts/codegen/docs_reference.py
 | `loom memory user-corrections list` | the namespace's totals and your corrections | `--all`, `--weeks`, `--dismissed`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory user-corrections dismiss` | dismiss a correction, or a memory's | `<EVENT_ID\|MEMORY_KEY>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory user-corrections undecline` | have a declined offer made again | `<SUBJECT\|OFFER_ID>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory chain` | print what a memory rests on, or what rests on it, one sentence per edge | `<key>`, `--impact`, `--both`, `--depth`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory health` | print a namespace's memory health report, or with --out-of-date its out-of-date memories | `--namespace`, `--window-days`, `--out-of-date`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.health` |
 | `loom memory consolidations` | list a namespace's consolidation runs, newest first | `--namespace`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory extractions` | list a namespace's deferred extraction batches, newest first | `--namespace`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.extraction_status` |

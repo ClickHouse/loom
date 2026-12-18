@@ -56,7 +56,11 @@ provider's discovery document lists it (Okta's does), and `groups` when it
 lists that and a [platform-admin group](#platform-admins) is set. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
-  verified email is refused.
+  verified email is refused. An address that spells a grant principal (`user:`,
+  `group:`, `agent:`, `everyone`, in any case, bare or after a `/`), an end
+  user's subject (`<org>/user:<id>`) or a service account's subject (one that
+  starts with `sa:`, in any case), or that holds a NUL, is not a verified email,
+  whatever the provider asserts.
 - An Okta refresh token (from `offline_access`). Every Loom refresh, at most
   one access-token lifetime apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an
   hour by default), spends it at Okta first. A user deactivated in Okta, or
@@ -136,15 +140,23 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   (none are revoked). It needs SSO on, as adopt does: with self-signup closed,
   nobody can register the freed address and inherit what it named. The old
   address's links go, and a grant once revoked under it is carried to the
-  account's subject, revoked, so it goes on capping the person's tokens. It
-  refuses an old address that still holds live grants of its own (when the old
+  account's subject, revoked, so it goes on capping the person's tokens. When
+  the old address is another account's verified email, or spells another
+  subject (a grant principal, an end user's subject or a service account's
+  subject), its grants and requests are that account's or that principal's: the
+  link leaves them in place (do not revoke them) and carries each to the
+  account's subject revoked where the account holds no row of its own, so the
+  account's tokens stay capped there. The command's line says so, and so does
+  `elsewhere` in the answer of `/v1/admin/sso.link`. For any other old address
+  the link refuses one that still holds live grants of its own (when the old
   address is linked, grant them to the account's subject and revoke them first;
   when it was never verified, they admit no one: grant them to the account's
   subject if they were meant for it, and revoke them) or a pending request to
-  join (reject it); when the old address is another account's verified email,
-  its grants and requests are that account's and the link leaves them, carrying
-  each to the account's subject revoked, as it capped the account's tokens. It
-  also refuses an address another account already names. When that is a JIT
+  join (reject it). It refuses a new address that spells another subject (such as
+  `user:u-1@example.com`, `acme/user:u-1@example.com` or
+  `sa:ci@example.com-0a1b2c`) as it refuses one with no `@`: an account's
+  address is a spelling of its owner. It also refuses an address another
+  account already names. When that is a JIT
   account an earlier SSO sign-in made, `loom claim-release` it first: its
   memories stay behind in it (carry them over with `namespace.snapshot` and
   `namespace.restore`), and grants made to it must be made again.
@@ -162,6 +174,39 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   `LOOM_OIDC_JIT_PROVISION=true` the person's next sign-in then makes their own
   account. An account in another org does not stop them. A revoked account
   naming the address blocks new accounts, since it may be the same person.
+
+An address that spells a grant principal, an end user's subject or a service
+account's subject names another principal. For an account that stores one, the
+address is no spelling of the account's owner to a revocation or to the
+acted-for check: a revocation of one leaves the other alone. A new sign-in
+through the provider does not reach the account. Until it is linked or
+released, a grant written under the address in its org still admits it. An
+account that `loom instance import` lands keeps the address its source stored.
+This statement against ClickHouse lists such accounts, an imported one too, and
+whether each has a password:
+
+```sql
+SELECT org, namespace, owner_email, contact_email,
+       password_hash != '' AS has_password
+FROM loom.namespaces FINAL
+WHERE active AND contact_email != ''
+  AND (position(contact_email, char(0)) > 0
+       OR startsWith(lower(contact_email), 'sa:')
+       OR lower(arrayElement(splitByChar('/', contact_email), -1)) = 'everyone'
+       OR startsWith(lower(arrayElement(splitByChar('/', contact_email), -1)), 'user:')
+       OR startsWith(lower(arrayElement(splitByChar('/', contact_email), -1)), 'group:')
+       OR startsWith(lower(arrayElement(splitByChar('/', contact_email), -1)), 'agent:'))
+```
+
+Give an account with a password its owner's address with
+`loom sso link --email <address> --org <org> --namespace <ns> --apply`. The
+grants and requests of the principal the old address spells stay in place and
+stop admitting the account: grant the account's subject what was meant for the
+account. An account without a password was made by a sign-in, and the link
+takes only a password account: release it with
+`loom claim-release --org <org> --namespace <ns>`. Its memories stay behind in
+it (carry them over with `namespace.snapshot` and `namespace.restore`), and
+grants made to it must be made again.
 
 For a person with no account:
 

@@ -1,6 +1,6 @@
 // The `memory.chain` client: the typed path behind a memory (why) or in front of it
-// (impact). The types mirror `server/memory/api/models_chain.py`. Imported by path: only
-// the drawer's Why panel reads it.
+// (impact). The types mirror `server/memory/api/models_chain.py`. Imported by path: the
+// drawer's Why panel reads it, and `readDecision` reads a decision's record as its seed.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 import type { DecisionRow } from "./decisions";

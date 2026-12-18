@@ -30,16 +30,20 @@ import { Loading, Panel, SectionHeading } from "../../components/ui";
 import { NearDuplicateMerges } from "./NearDuplicateMerges";
 
 /**
- * Duplicates — the pairs the dedup worker flagged, memories and documents, each settled
- * by hand, the namespace-wide repairs (mark the search rows of duplicates so search skips
- * them, bring back duplicates whose canonical is gone), and one agent's near-duplicates,
- * previewed and merged by ticked cluster.
+ * Duplicates — the memories stored as a duplicate of another and the documents that hold
+ * the same content, each settled by hand, the namespace-wide repairs (mark the search rows
+ * of duplicates so search skips them, bring back duplicates whose canonical is gone), and
+ * one agent's near-duplicates, previewed and merged by ticked cluster.
  */
-export function DuplicatesPanel() {
+export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [reload, setReload] = useState(0);
-  const refresh = () => setReload((n) => n + 1);
+  // Each decision and repair reads the lists again, and the page's counts.
+  const refresh = () => {
+    setReload((n) => n + 1);
+    onDecided?.();
+  };
   return (
     <div className="space-y-6">
       <Repairs scope={scope} onDone={refresh} />
