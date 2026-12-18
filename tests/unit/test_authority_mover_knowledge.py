@@ -244,10 +244,10 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
         # Another address alike in its first 100 characters and its bytes: named apart.
         {"source_uri": "it's\naddress" + "u" * 2_546 + "v", "user_id": "x"},
         {"source_uri": "dataset", "dataset_id": "d" * 2_552, "doc_version": 1, "user_id": "x"},
-        # A longer dataset of the same document, between two versions of the shorter one:
-        # the document is named once, with the longest.
+        # A longer dataset of the same document, between two versions of the shorter one,
+        # the later written by another user: the document is named once, with the longest.
         {"source_uri": "dataset", "dataset_id": "e" * 2_560, "doc_version": 1, "user_id": "x"},
-        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "doc_version": 2, "user_id": "x"},
+        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "doc_version": 2, "user_id": "y"},
         # Fewer characters than the bound, more bytes; a later version's longer user id is
         # named with the same address, once.
         {"source_uri": "user", "doc_version": 1, "user_id": "é" * 1_280},
