@@ -170,6 +170,9 @@ export interface WouldDelete {
   decisions_exact: boolean;
   /** Counted documents under a legal hold: namespace admins only. */
   documents_on_hold?: number | null;
+  /** Chat threads kept with their newer messages that lose those past retention, every
+   *  earlier version included; held threads are left as they are. */
+  shortened?: number | null;
   unknown_time: number;
   as_of: string;
   expires_at: string;
@@ -1269,6 +1272,13 @@ export function previewSentences(
     const noun = kind === "recording" || scope === "discussions" ? "transcript" : "document";
     lines.push(
       `${plural(held, noun)} ${held === 1 ? "is" : "are"} on legal hold and will be deleted when the hold is released.`,
+    );
+  }
+  const shortened = w.shortened ?? 0;
+  if (shortened > 0) {
+    const one = shortened === 1;
+    lines.push(
+      `${plural(shortened, "thread")} ${one ? "keeps its" : "keep their"} newer messages and ${one ? "loses" : "lose"} those older than ${plural(days, "day")}, from every earlier version too.`,
     );
   }
   if (w.unknown_time > 0)

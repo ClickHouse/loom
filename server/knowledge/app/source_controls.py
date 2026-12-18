@@ -72,6 +72,7 @@ from server.knowledge.domain.source_controls import (
     RetentionRequest,
     StateDelta,
     StoredControls,
+    Thread,
     bucket_of,
     by_type_of,
     counts_of,
@@ -86,6 +87,7 @@ from server.knowledge.domain.source_controls import (
     merge_blocked,
     not_governable,
     restored_sentence,
+    shortened,
     store_kind_refused,
     utc_instant,
 )
@@ -286,7 +288,8 @@ async def read_state(src: KnowledgeSource) -> SourceState:
 @dataclass(slots=True)
 class Plan:
     """The source's items past the new cut-off at `now`, read once: every live bucket's
-    set is a subset of it (an earlier bucket's cut-off is earlier)."""
+    set is a subset of it (an earlier bucket's cut-off is earlier). For a chat source,
+    also every thread a live bucket may count as shortened."""
 
     src: KnowledgeSource
     before: Controls
@@ -296,6 +299,7 @@ class Plan:
     unknown_time: int
     values: dict[str, Any]  # the hash's `values`
     fingerprint: tuple[Any, ...]  # SourceState.fingerprint() the plan was read on
+    threads: list[Thread] = field(default_factory=list)  # in address order
     _encoded: list[bytes] = field(init=False, repr=False)
     _times: list[datetime] = field(init=False, repr=False)
     _was_in: list[bool] = field(init=False, repr=False)
@@ -310,8 +314,12 @@ class Plan:
         """The items the change deletes at `as_of`, in address order."""
         return self._select(as_of, self.items)
 
+    def shortened(self, as_of: datetime) -> list[Thread]:
+        """The threads the change removes older messages from at `as_of`."""
+        return shortened(self.threads, self.src.kind, self.before, self.after, as_of)
+
     def preview(self, as_of: datetime) -> str:
-        return digest_sorted(self.values, as_of, self._select(as_of, self._encoded))
+        return digest_sorted(self._hashed(as_of), as_of, self._select(as_of, self._encoded))
 
     async def match(self, sha: str) -> datetime | None:
         """The bucket whose preview `sha` is, or None: newest first, stopping at the first
@@ -323,9 +331,15 @@ class Plan:
     def _match(self, sha: str) -> datetime | None:
         for b in live_buckets(self.now):
             chosen = self._select(b, self._encoded)
-            if chosen and digest_sorted(self.values, b, chosen) == sha:
+            if chosen and digest_sorted(self._hashed(b), b, chosen) == sha:
                 return b
         return None
+
+    def _hashed(self, as_of: datetime) -> dict[str, Any]:
+        """The hash's `values` at `as_of`: with the count of shortened threads when there
+        are any, so a preview made before it moved no longer confirms."""
+        n = len(self.shortened(as_of))
+        return {**self.values, "shortened": n} if n else self.values
 
     def _select(self, at: datetime, column: Sequence[T]) -> list[T]:
         """Entries of `column` (parallel to `items`) newly past retention at `at`: the
@@ -365,6 +379,16 @@ async def plan_retention(
         cutoff=after.cutoff(now) or _EPOCH,
     )
     items = [r for r in rows if r.item_time is not None]
+    threads: list[Thread] = []
+    if (cut := after.cutoff(now)) is not None and after.rewrites_threads(src.kind):
+        oldest = min(live_buckets(now))
+        threads = await gov_store.plan_threads(
+            src.org,
+            src.namespace,
+            domain.source_tag(src.name),
+            first_before=cut,
+            last_from=after.cutoff(oldest) or cut,
+        )
     return Plan(
         src,
         before,
@@ -374,6 +398,7 @@ async def plan_retention(
         len(rows) - len(items),
         _values(src, after),
         state.fingerprint(),
+        threads,
     )
 
 
@@ -390,6 +415,7 @@ async def would_delete_answer(
         )
         for a, b in effects.values():
             unfrozen, frozen = unfrozen + a, frozen + b
+    threads = await asyncio.to_thread(plan.shortened, as_of)
     return WouldDelete(
         documents=len(unheld),
         by_type=RetentionByType(**by_type_of(i.item_type for i in unheld)),
@@ -399,6 +425,7 @@ async def would_delete_answer(
         decisions_exact=len(unheld) <= DECISION_COUNT_MAX,
         documents_on_hold=len(items) - len(unheld),
         unknown_time=plan.unknown_time,
+        shortened=sum(1 for t in threads if not held.covers(plan.src.name, t.uri)),
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=await asyncio.to_thread(plan.preview, as_of) if with_hash else "",
@@ -1225,7 +1252,7 @@ async def _record_change_candidates(
 
 async def recount(src: KnowledgeSource, controls: Controls, held: HeldSet | None) -> dict[str, int]:
     """The governance row's counts under `controls`: one statement (and one more per
-    further list of held addresses one parameter carries)."""
+    further list of held addresses one parameter carries, twice for a chat source)."""
     found = await gov_store.counts(
         src.org,
         src.namespace,
@@ -1234,10 +1261,12 @@ async def recount(src: KnowledgeSource, controls: Controls, held: HeldSet | None
         cutoff=controls.cutoff(utc_now()) or _EPOCH,
         held=sorted(held.docs) if held is not None else (),
         whole_source_held=held is not None and src.name in held.sources,
+        threads=controls.rewrites_threads(src.kind),
     )
+    # A held thread with messages past retention keeps them while held: pending, held.
     return {
-        "retention_pending": found.past,
-        "retention_pending_held": found.past_held,
+        "retention_pending": found.past + found.straddling_held,
+        "retention_pending_held": found.past_held + found.straddling_held,
         "retention_unknown_time": found.unknown_time,
     }
 

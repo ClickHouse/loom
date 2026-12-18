@@ -35,6 +35,9 @@ FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on
 RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
 # The kinds whose turn applies `optout_reaction`.
 REACTION_KINDS = frozenset({"slack"})
+# The chat kinds whose turn maps carry each message's time: retention rewrites a thread
+# whose last message is within it without its messages past it.
+THREAD_REWRITE_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
 CHANGE_CAUSES = ("retention", "rule", "store_check")
@@ -109,6 +112,10 @@ class Controls:
         if self.retention_scope == "all" or kind in ALL_DISCUSSIONS:
             return True
         return item_type in DISCUSSION_TYPES
+
+    def rewrites_threads(self, kind: str) -> bool:
+        """Whether retention removes the messages past it from a thread it keeps."""
+        return kind in THREAD_REWRITE_KINDS and self.retention_days > 0
 
     def retention_values(self) -> dict[str, Any]:
         """A pending change's `previous` and `next`."""
@@ -397,6 +404,28 @@ def newly_eligible(item: Item, kind: str, before: Controls, after: Controls, at:
     )
 
 
+class Thread(NamedTuple):
+    """A stored chat thread: its first and last messages' times (its item time)."""
+
+    uri: str
+    first_at: datetime
+    item_time: datetime
+
+
+def shortened(
+    threads: Iterable[Thread], kind: str, before: Controls, after: Controls, at: datetime
+) -> list[Thread]:
+    """The threads the change from `before` to `after` removes messages from at `at`:
+    each whose first message is past `after`'s retention and whose last is within it;
+    none when `before` rewrote threads at a cut-off as late or later. In input order."""
+    after_cut, before_cut = after.cutoff(at), before.cutoff(at)
+    if after_cut is None or not after.rewrites_threads(kind):
+        return []
+    if before_cut is not None and before.rewrites_threads(kind) and after_cut <= before_cut:
+        return []
+    return [t for t in threads if t.first_at < after_cut <= t.item_time]
+
+
 def would_delete(
     items: Iterable[Item], kind: str, before: Controls, after: Controls, at: datetime
 ) -> list[Item]:
@@ -425,6 +454,9 @@ def new_pass_id() -> str:
 
 GOVERNANCE_KEY_PREFIX = "knowledge_source_governance:"
 COUNT_KEYS = ("retention_pending", "retention_pending_held", "retention_unknown_time")
+# An `unsettled` entry that is no change id: a thread retention rewrote whose earlier
+# versions are still to purge, `purge_below:<revision>:<address>`. No change id takes it.
+PURGE_OWED = "purge_below:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,6 +489,30 @@ def _strings(raw: Any) -> list[str]:
 
 def unsettled_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("unsettled"))
+
+
+class Owed(NamedTuple):
+    """A rewrite's purge still to run: every version of `uri` below `revision`."""
+
+    entry: str  # as `unsettled` holds it
+    uri: str
+    revision: int  # -1 for an entry that does not read: settled with nothing purged
+
+
+def owed_entry(uri: str, revision: int) -> str:
+    return f"{PURGE_OWED}{revision}:{uri}"
+
+
+def purge_owed(detail: Mapping[str, Any]) -> list[Owed]:
+    """The `unsettled` entries a thread rewrite left to purge."""
+    out: list[Owed] = []
+    for entry in unsettled_of(detail):
+        if not entry.startswith(PURGE_OWED):
+            continue
+        revision, _, uri = entry.removeprefix(PURGE_OWED).partition(":")
+        ok = revision.isascii() and revision.isdigit() and int(revision) > 0 and bool(uri)
+        out.append(Owed(entry, uri, int(revision) if ok else -1))
+    return out
 
 
 def apply_state_delta(

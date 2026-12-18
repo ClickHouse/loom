@@ -420,9 +420,20 @@ def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"  {_plural(held, 'document')} on legal hold are deleted when the hold is released."
         )
+    lines += shortened_lines(would)
     if unknown := int(would.get("unknown_time") or 0):
         lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
     return lines
+
+
+def shortened_lines(would: Mapping[str, Any]) -> list[str]:
+    """The chat threads a change keeps that lose their messages past retention."""
+    n = int(would.get("shortened") or 0)
+    if not n:
+        return []
+    if n == 1:
+        return ["  1 thread loses older messages, from every earlier version too."]
+    return [f"  {n:,} threads lose older messages, from every earlier version too."]
 
 
 def refusal_lines(e: LoomError, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
@@ -570,8 +581,10 @@ def preview_lines(
     found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
     if found:
         lines += would_delete_lines(would)
-    elif unknown := int(would.get("unknown_time") or 0):
-        lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    else:
+        lines += shortened_lines(would)
+        if unknown := int(would.get("unknown_time") or 0):
+            lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     flags = _value_flags(args)

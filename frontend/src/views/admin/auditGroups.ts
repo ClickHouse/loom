@@ -61,7 +61,7 @@ const DOCUMENT_LABELS: Record<string, string> = {
   [REMOVED]: "Deleted for good",
   [DEFERRED]: "Deletion deferred by a legal hold",
   [PURGED]: "Purged",
-  [REWRITTEN]: "Rewritten by a speaker erasure",
+  [REWRITTEN]: "Document rewritten",
   [HOLD_WAIT_FINISHED]: "Waiting erasure finished",
 };
 /** A document check's timeline labels; an exclusion and a refused restore read by row. */
@@ -71,6 +71,11 @@ const TIMELINE_LABELS: Record<string, string> = {
   "knowledge.bulk_delete": "Deleted",
   [MOVE]: "Moved",
   [RESTORE]: "Restored",
+};
+/** A rewrite's timeline label by its `cause` (server/knowledge/app/speaker_documents.py). */
+const REWRITE_LABELS: Record<string, string> = {
+  erasure: "Rewritten by a speaker erasure",
+  retention: "Older messages removed for retention",
 };
 /** A retention row's label by its `action` (server/knowledge/app/source_controls.py). */
 const RETENTION_LABELS: Record<string, string> = {
@@ -175,7 +180,13 @@ export function kindOf(row: Row, rows: readonly Row[], kinds: SourceKinds): stri
   return kinds[text(removalOf(row, rows)["source"])] ?? "";
 }
 
-/** (turns, participants) of a speaker erasure's rewrite; a missing or non-integer value reads 0. */
+/** Whether a rewrite took a chat thread's messages past its source's retention, rather
+ *  than a person's words for an erasure. */
+export function retentionRewrite(row: Row): boolean {
+  return row.event_type === REWRITTEN && subjectRecord(row.subject)["cause"] === "retention";
+}
+
+/** (turns, participants) of a rewrite; a missing or non-integer value reads 0. */
 export function rewriteCounts(row: Row): [number, number] {
   const s = subjectRecord(row.subject);
   const count = (v: unknown) => (typeof v === "number" && Number.isInteger(v) ? v : 0);
@@ -242,6 +253,8 @@ function sentence(
     }
     case REWRITTEN: {
       const [turns, participants] = rewriteCounts(row);
+      if (retentionRewrite(row))
+        return `Older messages were removed from it by its source's retention on ${at}${passed}.`;
       return turns === 0 && participants > 0
         ? `A person was removed from its participant list by a speaker erasure on ${at}.`
         : `A person's words were removed from it by a speaker erasure on ${at}.`;
@@ -304,6 +317,7 @@ export interface TimelineEntry {
 function timelineLabel(row: Row, known: KnownHashes): string {
   if (row.event_type === EXCLUDE) return letBackIn(row, known) ? LET_BACK_IN : EXCLUDED;
   if (row.event_type === RESTORE && subjectRecord(row.subject)["restored"] === false) return "Restore refused";
+  if (row.event_type === REWRITTEN) return REWRITE_LABELS[retentionRewrite(row) ? "retention" : "erasure"];
   return TIMELINE_LABELS[row.event_type] ?? row.event_type;
 }
 
@@ -449,6 +463,15 @@ export function groupLabel(
       return { lead: `${count} ${plural(n, "deletion")} deferred by a legal hold`, source: "", tail: "" };
     case PURGED:
       return { lead: `Purged ${count} ${plural(n, "document")}`, source: "", tail: "" };
+    case REWRITTEN:
+      // One pass id names a retention pass alone: an erasure's rewrite names its erasure.
+      if (retentionRewrite(first))
+        return {
+          lead: `Older messages removed from ${count} ${plural(n, "thread")} for retention`,
+          source: "",
+          tail: "",
+        };
+      return { lead: `${eventLabel(first.event_type)}: ${count} ${plural(n, "event")}`, source: "", tail: "" };
     case CASCADE: {
       const restored = item.rows.every((r) => subjectRecord(r.subject)["action"] === "restored");
       const what = restored ? "restored with their document" : "retired after their document was removed";
@@ -462,6 +485,10 @@ export function groupLabel(
 /** One line of an expanded group, for one document: its item type, item time and cause;
  *  never a title. */
 export function groupLine(row: Row, rows: readonly Row[], kinds: SourceKinds): string {
+  if (retentionRewrite(row)) {
+    const [turns] = rewriteCounts(row);
+    return `${turns.toLocaleString()} older ${plural(turns, "message")} removed`;
+  }
   const facts = removalOf(row, rows);
   const type = text(facts["item_type"]);
   const started = text(facts["item_time"]);

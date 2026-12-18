@@ -430,7 +430,8 @@ def _init_governance_instruments(meter: Any) -> None:
     global _governance_removed, _governance_deferred, _store_check_checked
     _governance_removed = meter.create_counter(
         name="loom.knowledge.governance.removed",
-        description="Documents source governance deleted for good, by source kind and cause",
+        description="Documents source governance deleted for good, and chat threads it "
+        "removed messages past retention from, by source kind and cause",
         unit="1",
     )
     _governance_deferred = meter.create_counter(
@@ -1456,9 +1457,11 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
 
 @public_only
 def record_governance_removals(*, kind: str, cause: str, removed: int, deferred: int) -> None:
-    """Add one privacy_remove answer of source governance. `kind`: the source kind
-    (recording, gdrive, notion, linear, slack); `cause`: retention, rule or store_deleted.
-    No org, namespace, source name or address. Never raises."""
+    """Add one privacy_remove answer of source governance, or its chat threads rewritten
+    without their messages past retention. `kind`: the source kind (recording, gdrive,
+    notion, linear, slack); `cause`: retention, rule, store_deleted, or
+    retention_shortened for the rewrites. No org, namespace, source name or address.
+    Never raises."""
     try:
         attributes = {"kind": kind, "cause": cause}
         if _governance_removed is not None and removed > 0:

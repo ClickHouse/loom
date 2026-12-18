@@ -26,7 +26,8 @@ reading a thread's replies first only when a rule needs repliers its listing lef
 A channel-day leaves out each message the reaction or a rule drops (a rule's after its
 pending hour when the stored copy may hold the message), and is removed when none is
 left. With retention, the days whose documents were removed for it are read again once
-a week, so a thread with a new reply comes back.
+a week, so a thread with a new reply comes back, and a thread is written without its
+messages past retention unless a legal hold keeps it.
 
 A thread parent whose replies changed is fetched again and written as a thread; a day's
 unthreaded messages are written as one channel-day. A reply edit is the one change
@@ -58,7 +59,6 @@ from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import sha256_text
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
@@ -1420,10 +1420,11 @@ async def _write_thread(
     reactions: tuple[str, ...],
 ) -> str:
     ts = str(f["id"]).split("/", 1)[1]
-    rendered = await _render(t, cid, messages, "slack_thread", ts)
+    cutoff = _rewrite_cutoff(t, uri)
+    rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
         if prior is not None:
-            t.remove(uri, cause="store_deleted")
+            t.remove(uri, cause=_empty_cause(t, messages, cutoff))
         return "unchanged"
     replies = _reply_count(messages)
     return await _write(
@@ -1433,6 +1434,37 @@ async def _write_thread(
 
 def _reply_count(messages: list[dict[str, Any]]) -> int:
     return _count(messages[0].get("reply_count")) or max(len(messages) - 1, 0)
+
+
+def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
+    """The retention cut-off a thread's write leaves its older messages out by; None
+    without retention, or while a legal hold keeps the thread as it is."""
+    if not t.gate.controls.rewrites_threads(t.src.kind) or t.held.covers(t.src.name, uri):
+        return None
+    return t.cutoff()
+
+
+def _within(messages: list[dict[str, Any]], cutoff: datetime | None) -> list[dict[str, Any]]:
+    """A thread's messages at or after `cutoff`, all of them without one; one whose time
+    does not parse stays for the render to judge."""
+    if cutoff is None:
+        return messages
+    return [
+        m
+        for m in messages
+        if (at := slack_domain.parse_ts(str(m.get("ts") or ""))) is None or at >= cutoff
+    ]
+
+
+def _empty_cause(t: _Turn, messages: list[dict[str, Any]], cutoff: datetime | None) -> str:
+    """Why a thread with no message left to write is removed: deleted at the store when
+    none is written, else every message is past retention, the opt-out reaction on its
+    first message ahead of retention."""
+    if cutoff is None or not slack_domain.shape(messages)[0]:
+        return "store_deleted"
+    if t.optout and t.optout in slack_domain.reaction_names(messages[0]):
+        return "optout"
+    return "retention"
 
 
 async def _render(
@@ -1479,7 +1511,7 @@ def _shrunk(prior: dict[str, str], messages: list[dict[str, Any]]) -> bool:
 
 
 def _hash(f: dict[str, Any], rendered: Rendered) -> str:
-    return sha256_text(f"{f['name']}\n{rendered.text}")
+    return slack_domain.text_sha256(str(f["name"]), rendered.text)
 
 
 async def _day_item(
@@ -2216,9 +2248,10 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         t.result.fail("failed", sync.client_error(e))
         return "skipped"
     t.fetched.add(d["file_id"])
-    rendered = await _render(t, cid, messages, "slack_thread", ts)
+    cutoff = _rewrite_cutoff(t, uri)
+    rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
-        t.remove(uri, cause="store_deleted")
+        t.remove(uri, cause=_empty_cause(t, messages, cutoff))
         return "removed"
     f = _thread_item(
         t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=slack_domain.ts_key)

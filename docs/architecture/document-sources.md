@@ -2872,7 +2872,14 @@ Each listed thread parent is admitted in one order before anything is fetched:
    replies first when the listing does not name every replier. When a name cannot be
    read the thread waits (`participants_unreadable`) rather than pass a rule unchecked.
 
-A channel-day is checked whole against the cut-off, then message by message (`_Drops`):
+A thread the gate admits is written without its messages before the cut-off, unless a
+legal hold covers it; a stored copy that loses them queues the purge of its older
+versions as any rewrite that lost content does, and one with no message left is removed
+with cause `retention` (`optout` when its first message carries the reaction). A stored
+thread no read reaches is cut by the governance worker
+([source governance](source-governance.md#retention-and-its-scope)). A channel-day is
+never cut this way: it is checked whole against the cut-off, then message by message
+(`_Drops`):
 a message with the opt-out reaction is left out at once; one a rule matches is left out
 at once unless the stored day may hold it and the rule is younger than the hour in which
 its writer may cancel it, in which case the day waits for the next turn. A day whose
@@ -3464,8 +3471,9 @@ Each implementing pull request lists its own; these pin the model:
   `tests/unit/test_knowledge_source_slack_optout.py`, `tests/unit/test_slack_rule_meta.py`,
   `tests/unit/test_slack_speaker_suppression.py`, `tests/unit/test_slack_release.py`):
   - A turn with no gate bound failing before any request; retention on a thread's last
-    message and on a day; the walk bounded by the cut-off; the retention-returns round,
-    its quota and cursor.
+    message and on a day; a kept thread written without its messages past the cut-off,
+    a held one whole; the walk bounded by the cut-off; the retention-returns round, its
+    quota and cursor.
   - The opt-out reaction on a thread, a day's message and a re-read thread; a token
     without `reactions:read`; thread, participant and title rules on the listing, with
     names read only for fetched threads and a thread waiting when one is unread; a

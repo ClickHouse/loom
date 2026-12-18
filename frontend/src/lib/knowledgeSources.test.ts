@@ -1505,6 +1505,21 @@ describe("a source's retention in words", () => {
     expect(previewDeletes({ ...W, documents: 0, documents_on_hold: 0 })).toBe(false);
   });
 
+  // Fails when a chat thread that loses its older messages goes unsaid, reads as deleted, or
+  // asks for the typed confirm on its own.
+  it("says which chat threads lose their older messages", () => {
+    const quiet = { ...W, documents: 0, by_type: {}, decisions_deleted: 0, decisions_kept: 0 };
+    const none = { ...quiet, documents_on_hold: 0, unknown_time: 0 };
+    expect(previewSentences({ ...none, shortened: 1 }, "slack", "", 30)).toEqual([
+      "1 thread keeps its newer messages and loses those older than 30 days, from every earlier version too.",
+    ]);
+    expect(previewSentences({ ...none, shortened: 3 }, "slack", "", 1)).toEqual([
+      "3 threads keep their newer messages and lose those older than 1 day, from every earlier version too.",
+    ]);
+    expect(previewSentences({ ...none, shortened: 0 }, "slack", "", 30)).toEqual([]);
+    expect(previewDeletes({ ...none, shortened: 3 })).toBe(false);
+  });
+
   // Fails when a source with no retention says nothing of what keeps its documents, or the
   // clause differs from the SDK's `retention_clause`.
   it("says what keeps a source's documents", () => {

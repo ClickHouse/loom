@@ -196,3 +196,101 @@ def test_the_retention_page_walks_every_eligible_address_once_oldest_first(
     assert walked == ["zoom://a", "zoom://b", "zoom://c", "zoom://d", "zoom://e"]
     times = {i.uri: i.item_time for p in pages for i in p}
     assert times == {u: utc_instant(t) for u, t in eligible}
+
+
+# ---- chat threads ----
+
+CHAT_TAG = "source:design-chat"
+HELD_TAG = "source:held-chat"
+FIRST = CUTOFF - timedelta(days=10)
+LAST = CUTOFF + timedelta(days=5)
+
+
+def _thread(uri: str, first: datetime, last: datetime, **over: Any) -> dict[str, Any]:
+    metadata = {
+        "source_item_type": over.pop("item_type", "slack_thread"),
+        "source_modified_at": last.isoformat(),
+        "source_first_message_at": first.isoformat(),
+    }
+    return _document(uri, None, **{"tags": [CHAT_TAG], "metadata": json.dumps(metadata), **over})
+
+
+# Threads whose first message is past the cut-off and whose last is not.
+STRADDLING = [
+    _thread("slack://t/b", FIRST, LAST),
+    _thread("slack://t/a", FIRST, LAST),  # the same first message: the address breaks the tie
+    _thread("slack://t/c", FIRST + timedelta(hours=1), CUTOFF),  # last at the cut-off: within
+    _thread("slack://t/held", FIRST, LAST),
+    _thread("slack://t/tagged", FIRST, LAST, tags=[CHAT_TAG, HELD_TAG]),
+]
+NOT_STRADDLING = [
+    _thread("slack://t/past", FIRST, CUTOFF - timedelta(seconds=1)),  # removed whole
+    _thread("slack://t/young", CUTOFF, LAST),  # first at the cut-off: nothing past it
+    _thread("slack://d/day", FIRST, LAST, item_type="slack_channel_day"),  # kept whole
+    _thread("slack://t/user", FIRST, LAST, actor="human:ana"),
+    _thread("slack://t/gone", FIRST, LAST, superseded_at="2026-12-01 00:00:00"),
+    _thread("slack://t/other", FIRST, LAST, tags=["source:other"]),
+    _document("slack://t/unread", LAST, tags=[CHAT_TAG]),  # no first message time
+]
+
+
+@local
+@pytest.mark.source_controls  # the real statements, not the unit stubs
+def test_the_thread_page_walks_the_straddling_threads_held_ones_aside(tmp_path: Path) -> None:
+    """Fails when a channel-day, a thread wholly past or within the cut-off, another
+    writer's copy or a held thread is rewritten, or the keyset skips or repeats one."""
+
+    async def scenario() -> tuple[list[list[str]], list[str], gov.Counts, gov.Counts]:
+        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+        await ch.insert("loom.documents", STRADDLING + NOT_STRADDLING)
+        pages: list[list[str]] = []
+        after = epoch_after()
+        while True:
+            page = await gov.thread_page(
+                ORG,
+                NS,
+                CHAT_TAG,
+                cutoff=CUTOFF,
+                after=after,
+                limit=2,
+                held=["slack://t/held"],
+                held_tags=[HELD_TAG],
+                ch=ch,  # type: ignore[arg-type]
+            )
+            pages.append([t.uri for t in page])
+            if len(page) < 2:
+                break
+            after = (page[-1].first_at, page[-1].uri)
+        planned = await gov.plan_threads(
+            ORG,
+            NS,
+            CHAT_TAG,
+            first_before=CUTOFF,
+            last_from=CUTOFF,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        kw: dict[str, Any] = {"types": ["slack_thread"], "cutoff": CUTOFF, "threads": True}
+        held = await gov.counts(
+            ORG,
+            NS,
+            CHAT_TAG,
+            held=["slack://t/held", "slack://t/past"],
+            ch=ch,  # type: ignore[arg-type]
+            **kw,
+        )
+        whole = await gov.counts(
+            ORG,
+            NS,
+            CHAT_TAG,
+            whole_source_held=True,
+            ch=ch,  # type: ignore[arg-type]
+            **kw,
+        )
+        return pages, [t.uri for t in planned], held, whole
+
+    pages, planned, held, whole = asyncio.run(scenario())
+    assert pages == [["slack://t/a", "slack://t/b"], ["slack://t/c"]]
+    # A preview counts every straddling thread; holds are judged apart.
+    assert planned == sorted(str(d["source_uri"]) for d in STRADDLING)
+    assert (held.past, held.past_held, held.straddling_held) == (1, 1, 1)
+    assert whole.straddling_held == len(STRADDLING)

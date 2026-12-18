@@ -122,6 +122,11 @@ class WouldDelete(BaseModel):
     unknown_time: int = Field(
         ..., description="Documents in scope with no item time, which retention never deletes."
     )
+    shortened: int = Field(
+        0,
+        description="Chat threads kept with their newer messages that lose those past "
+        "retention, every earlier version included; held threads are left as they are.",
+    )
     as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
     expires_at: AwareDatetime = Field(
         ..., description="When the preview's hash stops confirming the change, UTC."

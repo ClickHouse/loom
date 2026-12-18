@@ -119,6 +119,36 @@ def test_with_retention_a_stored_thread_started_before_the_cut_off_is_read_alone
     ]
 
 
+def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread whose last message is within retention is written with a
+    message past it, its older version is not purged, a held thread loses a message, or
+    a thread with the reaction is removed as retention rather than as an opt-out."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30, optout_reaction=REACTION)
+    _with_reactions(world)
+    start = world.now[0] - timedelta(days=100)
+    recent = world.now[0] - timedelta(days=2)
+    cut = _thread(world, DESIGN, start, [start + timedelta(hours=1), recent])
+    held = _thread(world, DESIGN, start + timedelta(hours=2), [recent])
+    opted = _thread(world, DESIGN, start + timedelta(hours=4), [recent])
+    _reacted(world.slack.threads[(DESIGN, opted)][0])
+    for ts in (cut, held, opted):
+        docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
+    world.held = HeldSet({}, {_thread_uri(DESIGN, held): (1,)})
+    result = _turn(world, src, monkeypatch)
+    items = {i.meta.address: i for _, i, _ in docs.items}
+    kept = items[_thread_uri(DESIGN, cut)]
+    assert "the plan" not in kept.text and "reply 0" not in kept.text and "reply 1" in kept.text
+    assert [t.said_at for t in kept.turn_map.turns] == [recent]
+    assert kept.metadata["source_first_message_at"] == recent.isoformat()
+    # The version that held them is queued for the purge below the new head.
+    assert result.kind_state["slack_purge_below"][_thread_uri(DESIGN, cut)][0] == 2
+    assert len(items[_thread_uri(DESIGN, held)].turn_map.turns) == 2  # a hold keeps it whole
+    assert docs.removals == [("optout", [_thread_uri(DESIGN, opted)])]
+
+
 def _removed_days(
     monkeypatch: pytest.MonkeyPatch, days: list[tuple[str, date]]
 ) -> list[tuple[str, date]]:

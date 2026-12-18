@@ -29,6 +29,7 @@ from server.knowledge.domain.source_controls import (
     GOVERNANCE_KEY_PREFIX,
     Item,
     StateDelta,
+    Thread,
     apply_state_delta,
     utc_instant,
 )
@@ -69,6 +70,20 @@ OWN_COPIES = (
 )
 _ITEMS = (
     f"SELECT source_uri, {ITEM_TIME_SQL} AS item_time, {ITEM_TYPE_SQL} AS item_type {OWN_COPIES}"
+)
+# A chat thread's first message time, as the sync writes it; NULL when it does not parse.
+FIRST_AT_SQL = (
+    "parseDateTime64BestEffortOrNull(if(JSONType(metadata, 'source_first_message_at') = "
+    "'String', JSONExtractString(metadata, 'source_first_message_at'), ''), 3, 'UTC')"
+)
+# The source's chat threads: a channel-day is kept or removed whole, never rewritten.
+_THREADS = (
+    f"SELECT source_uri, {FIRST_AT_SQL} AS first_at, {ITEM_TIME_SQL} AS item_time "
+    f"{OWN_COPIES} AND JSONExtractString(metadata, 'source_item_type') = 'slack_thread'"
+)
+# A thread retention rewrites: its first message past the cut-off, its last within it.
+_STRADDLES = (
+    "first_at < {cutoff:DateTime64(3, 'UTC')} AND item_time >= {cutoff:DateTime64(3, 'UTC')}"
 )
 _TOO_LARGE = (
     f"This source holds more than {PLAN_ROWS:,} documents in scope, more than one preview "
@@ -120,6 +135,8 @@ class Counts(NamedTuple):
     unknown_time: int
     past: int
     past_held: int
+    # Held chat threads whose first message is past the cut-off and whose last is not.
+    straddling_held: int = 0
 
 
 async def counts(
@@ -131,11 +148,14 @@ async def counts(
     cutoff: datetime,
     held: Sequence[str] = (),
     whole_source_held: bool = False,
+    threads: bool = False,
     ch: _CHClient | None = None,
 ) -> Counts:
     """In-scope items with no item time, past `cutoff`, and past it among the `held`
-    addresses (all of them when a hold covers the whole source). One statement, and one
-    more for each further list of addresses one parameter carries."""
+    addresses (all of them when a hold covers the whole source); with `threads`, the
+    held chat threads whose first message is past `cutoff` and whose last is not, which
+    retention leaves as they are. One statement, and one more for each further list of
+    addresses one parameter carries; with `threads` and a hold, as many again."""
     client = ch or _default_client()
     parts = [] if whole_source_held else list(ch_params.chunks(sorted(set(held))))
     unknown = past = past_held = 0
@@ -152,7 +172,16 @@ async def counts(
         if i == 0:
             unknown, past = int(row.get("unknown_time") or 0), int(row.get("past") or 0)
         past_held += int(row.get("past_held") or 0)
-    return Counts(unknown, past, past if whole_source_held else past_held)
+    straddling = 0
+    if threads and (parts or whole_source_held):
+        held_sql = "" if whole_source_held else " AND source_uri IN {held:Array(String)}"
+        for part in parts or [[]]:
+            found = await client.query_one(
+                f"SELECT count() AS n FROM ({_THREADS}) WHERE {_STRADDLES}{held_sql}",
+                params=own_params(org, namespace, tag, cutoff=cutoff, held=part),
+            )
+            straddling += int((found or {}).get("n") or 0)
+    return Counts(unknown, past, past if whole_source_held else past_held, straddling)
 
 
 async def retention_page(
@@ -192,6 +221,82 @@ async def retention_page(
         ),
     )
     return _items(rows)
+
+
+def _threads(rows: Sequence[Mapping[str, Any]]) -> list[Thread]:
+    return [
+        Thread(str(r["source_uri"]), utc_instant(r["first_at"]), utc_instant(r["item_time"]))
+        for r in rows
+    ]
+
+
+async def thread_page(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    cutoff: datetime,
+    after: tuple[datetime, str],
+    limit: int,
+    held: Sequence[str] = (),
+    held_tags: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> list[Thread]:
+    """The source's chat threads whose first message is past `cutoff` and whose last is
+    not, by first message time and address after the keyset `after`: none of the `held`
+    addresses nor of a document tagged with one of `held_tags`, so held threads never
+    fill a page."""
+    held_sql, held_params = ch_params.none_of("source_uri", sorted(set(held)), "held")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri, first_at, item_time FROM ({_THREADS} "
+        "AND NOT hasAny(tags, {held_tags:Array(String)})) "
+        f"WHERE {_STRADDLES} "
+        "AND (first_at, source_uri) > ({after_time:DateTime64(3, 'UTC')}, {after_uri:String}) "
+        f"AND {held_sql} ORDER BY first_at, source_uri LIMIT {{limit:UInt32}}",
+        params=own_params(
+            org,
+            namespace,
+            tag,
+            cutoff=cutoff,
+            after_time=after[0],
+            after_uri=after[1],
+            limit=max(0, int(limit)),
+            held_tags=sorted(set(held_tags)),
+            **held_params,
+        ),
+    )
+    return _threads(rows)
+
+
+async def plan_threads(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    first_before: datetime,
+    last_from: datetime,
+    ch: _CHClient | None = None,
+) -> list[Thread]:
+    """The source's chat threads with a first message before `first_before` and a last
+    one at or after `last_from`, in address order: every thread a preview's buckets may
+    count as shortened. ScopeTooLargeError past PLAN_ROWS."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri, first_at, item_time FROM ({_THREADS}) "
+        "WHERE first_at < {first_before:DateTime64(3, 'UTC')} "
+        "AND item_time >= {last_from:DateTime64(3, 'UTC')} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params=own_params(
+            org,
+            namespace,
+            tag,
+            first_before=first_before,
+            last_from=last_from,
+            limit=PLAN_ROWS + 1,
+        ),
+    )
+    if len(rows) > PLAN_ROWS:
+        raise ScopeTooLargeError(_TOO_LARGE)
+    return _threads(rows)
 
 
 class StoredItem(NamedTuple):

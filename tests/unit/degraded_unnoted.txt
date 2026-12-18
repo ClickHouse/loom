@@ -206,6 +206,7 @@ server/knowledge/app/source_documents.py::refresh::1                            
 server/knowledge/app/source_gate.py::_known_items::1                                   cache_fallback  # the sync turn's kept-items list: unread, each item is fetched and judged again
 server/knowledge/app/source_gate.py::flush::1                                          write  # the sync turn's new kept-items rows: a lost row costs one more fetch
 server/knowledge/app/source_governance.py::_govern_namespace::1                        logged_only_nonanswer  # the governance worker's pass; one source's failure is noted on the pass
+server/knowledge/app/source_governance.py::_purge_below::1                             logged_only_nonanswer  # the governance pass: a thread purge that failed waits in the row's `unsettled` and the next pass runs it first
 server/knowledge/app/source_governance.py::_rules_or_none::1                           logged_only_nonanswer  # the governance pass: unread exclusion rules delete nothing until a later pass reads them
 server/knowledge/app/source_governance.py::retention_verdicts::1                       logged_only_nonanswer  # the release leg's retention evaluator: unread heads keep the records deferred for the next pass
 server/knowledge/app/source_governance.py::rule_verdicts::1                            logged_only_nonanswer  # the release leg's rule evaluator: unread heads, changes or copies keep the records deferred for the next pass

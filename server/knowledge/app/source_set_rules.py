@@ -378,6 +378,7 @@ async def _would_delete(
         decisions_exact=len(unheld) <= DECISION_COUNT_MAX,
         documents_on_hold=len(items) - len(unheld),
         unknown_time=0,
+        shortened=0,  # a rule removes an item whole
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=sha,

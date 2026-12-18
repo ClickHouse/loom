@@ -13,6 +13,10 @@ Every removal is decided on the document's head (`_still_due`) and runs through
 `document_removals.privacy_remove`, which records first, defers a held document, and
 tombstones the rest; the purge worker and the decision cascade finish.
 
+A chat thread whose last message is within retention and whose first is past it is
+rewritten without its messages past it (`_thread_leg`), and its earlier versions, with
+their chunks and vectors, are purged in the same pass; a held one is left as it is.
+
 A recording source's store deletions are removed too: the candidates of an applied
 `store_check` change (what a done store check found Zoom deleted, confirmed by an admin),
 and while it follows the store those its follow-mode sweeps found (`_store_leg`).
@@ -44,24 +48,31 @@ from server.knowledge.app import (
     source_controls,
     source_rules,
     source_sync,
+    speaker_documents,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain import speaker_text
+from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.removals import Removal, record_doc_id
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     CHANGES_WINDOW,
     HOLDS_UNREADABLE,
+    PURGE_OWED,
     RETENTION_UNREADABLE,
     RULES_UNREADABLE,
     Change,
     Controls,
     ControlsUnreadable,
     Item,
+    Owed,
     StateDelta,
     StoredControls,
+    Thread,
     after_value,
     applied,
     counts_of,
@@ -71,6 +82,8 @@ from server.knowledge.domain.source_controls import (
     defaults,
     epoch_after,
     new_pass_id,
+    owed_entry,
+    purge_owed,
     retention_after_of,
     unsettled_of,
 )
@@ -79,9 +92,11 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
     KnowledgeSource,
+    json_object,
     turn_lease_name,
 )
 from server.knowledge.domain.store_check import follow_change_id
+from server.knowledge.store import document_purge
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
@@ -99,6 +114,7 @@ log = logging.getLogger(__name__)
 WORKER = "knowledge_source_governance"
 REMOVALS_PER_SOURCE = 1000  # not a setting: one source's share of a pass
 REMOVAL_BATCH = 500  # not a setting: knowledge.bulk_delete's own bound
+REWRITE_BATCH = 50  # not a setting: one page of thread rewrites, each a load and a write
 # not a setting: applied changes older than this are settled, with their row
 # (source_controls.CHANGES_WINDOW is one day longer)
 SETTLE_AFTER = timedelta(days=8)
@@ -123,6 +139,7 @@ SourceKey = tuple[str, str, str, str]  # (org, namespace, name, source id)
 class GovernResult:
     removed: int = 0
     deferred: int = 0
+    shortened: int = 0  # chat threads rewritten without their messages past retention
     candidates_cancelled: int = 0  # what the settle step's cancel_candidates calls answered
     applied: list[str] = field(default_factory=list)
     blocked: str = ""
@@ -411,16 +428,22 @@ async def govern_source(
     if result.applied:
         stored = await source_controls.stored_controls(src)
     controls = stored.controls
-    # 3. Retention.
+    # 3. Retention: whole items past it, then the threads it keeps, whose earlier
+    # versions a pass left to purge go first.
+    state = read.states.get(src.name)
+    detail = state.detail if state is not None and state.source_id == src.source_id else {}
     retention_after: dict[str, object] = {}
     leg_done = True
+    owed = purge_owed(detail)
+    purged = await _purge_owed(src, owed, held) if owed else []
+    owing: list[str] = []
     if controls.retention_days > 0:
-        state = read.states.get(src.name)
-        detail = state.detail if state is not None and state.source_id == src.source_id else {}
         start = retention_after_of(detail, stored.version) or epoch_after()
         after, leg_done, moved = await _retention_leg(src, stored, held, run, start, result)
         if not leg_done and not moved:
             retention_after = after_value(after, stored.version)
+        if leg_done and controls.rewrites_threads(src.kind):
+            owing = await _thread_leg(src, stored, held, run, result)
     # 4. Exclusion rules: sweep each new rule, delete stale copies.
     swept = await _rule_leg(src, read, changes, rows, held, run, result)
     # 5. Store deletions.
@@ -436,7 +459,8 @@ async def govern_source(
             src.name,
             source_id=src.source_id,
             delta=StateDelta(
-                drop_unsettled=tuple(settled),
+                add_unsettled=tuple(owing),
+                drop_unsettled=tuple(e for e in (*settled, *purged) if e not in owing),
                 counts=counts,
                 pass_at=now,
                 more=result.more,
@@ -604,6 +628,185 @@ async def _retention_leg(
             )
         if len(page) < limit:
             return after, True, False
+
+
+async def _thread_leg(
+    src: KnowledgeSource,
+    stored: StoredControls,
+    held: HeldSet,
+    run: source_sync.Pass,
+    result: GovernResult,
+) -> list[str]:
+    """Rewrite each chat thread whose first message is past the cut-off and whose last
+    is not without its messages past it, oldest first, a page at a time until a short
+    page, `run.left` 0, the budget out or the controls moved, and purge each one's
+    earlier versions, chunks and vectors in the same pass, whatever the retired-version
+    purge says. A thread whose map keeps no message is removed (`privacy_remove`, cause
+    `retention`). A held thread is left as it is, with no deferral: its release would
+    remove it whole. A thread whose head moved since its load waits for the next pass.
+    Answers the `unsettled` entries of the rewrites whose purge did not run."""
+    if src.name in held.sources:
+        return []  # the whole source is held: every thread stays as it is
+    cutoff = stored.controls.cutoff(utc_now())
+    assert cutoff is not None  # retention_days > 0
+    tag = domain.source_tag(src.name)
+    pass_id = new_pass_id()
+    after = epoch_after()
+    owing: list[str] = []
+    shortened = 0
+    while True:
+        if run.left <= 0 or run.budget.exhausted():
+            result.more = True
+            break
+        limit = min(REWRITE_BATCH, run.left)
+        page = await gov_store.thread_page(
+            src.org,
+            src.namespace,
+            tag,
+            cutoff=cutoff,
+            after=after,
+            limit=limit,
+            held=sorted(held.docs),
+            held_tags=held.source_tags(),
+        )
+        if page:
+            after = (page[-1].first_at, page[-1].uri)
+        run.left -= len(page)
+        if page:
+            with sequential_reads():
+                version = await store_controls.controls_version(src.org, src.namespace, src.name)
+            if version != stored.version:
+                result.more = True  # the controls moved: the next pass uses them
+                break
+            n, left = await _rewrite_threads(src, page, cutoff, held, result, pass_id)
+            shortened += n
+            owing += left
+        if len(page) < limit:
+            break
+    result.shortened += shortened
+    if shortened:
+        log.info("%s: %s: %d threads lost messages past retention", WORKER, src.name, shortened)
+        metrics.record_governance_removals(
+            kind=src.kind, cause="retention_shortened", removed=shortened, deferred=0
+        )
+    return owing
+
+
+async def _rewrite_threads(
+    src: KnowledgeSource,
+    page: Sequence[Thread],
+    cutoff: datetime,
+    held: HeldSet,
+    result: GovernResult,
+    pass_id: str,
+) -> tuple[int, list[str]]:
+    """One page of `_thread_leg`, decided on each head and its map: (threads rewritten,
+    the `unsettled` entries of those whose purge did not run)."""
+    docs = await speaker_documents.load_current(src.org, src.namespace, [t.uri for t in page])
+    tag = domain.source_tag(src.name)
+    below: dict[str, int] = {}
+    owing: list[str] = []
+    empty: list[str] = []
+    written = 0
+    for uri in sorted(docs):
+        d = docs[uri]
+        if tag not in d.tags or held.covers(d.source_names, uri):
+            continue
+        expired = {
+            t.turn_id for t in d.turn_map.turns if t.said_at is not None and t.said_at < cutoff
+        }
+        if not expired:
+            continue
+        if len(expired) == len(d.turn_map.turns):
+            empty.append(uri)
+            continue
+        r = speaker_text.remove_turns(
+            d.text,
+            d.turn_map,
+            d.row.title,
+            turn_ids=expired,
+            participants=_unheard(d.turn_map, expired),
+            retitle_at=None,
+            placeholder="",
+        )
+        w = await speaker_documents.store_rewrite(
+            src.org,
+            src.namespace,
+            d,
+            r,
+            cause="retention",
+            run_id=pass_id,
+            actor=SYNC_WORKER_ACTOR,
+            review_route="internal:retention",
+            metadata=slack_domain.kept_metadata(
+                json_object(d.row.metadata), d.row.title, r.text, r.turn_map
+            ),
+            description=d.row.description,
+        )
+        if not w.written:
+            continue
+        written += 1
+        if w.pending:  # no reader has the revision yet: a later pass purges below it
+            owing.append(owed_entry(uri, w.revision))
+        else:
+            below[uri] = w.revision
+    if empty:
+        out = await document_removals.privacy_remove(
+            src.org,
+            src.namespace,
+            empty,
+            cause="retention",
+            source=src,
+            pass_id=pass_id,
+            actor=SYNC_WORKER_ACTOR,
+            held=held,
+        )
+        result.removed += len(out.removed)
+        result.deferred += len(out.deferred)
+        metrics.record_governance_removals(
+            kind=src.kind, cause="retention", removed=len(out.removed), deferred=len(out.deferred)
+        )
+    failed = await _purge_below(src, below)
+    return written, owing + [owed_entry(u, below[u]) for u in failed]
+
+
+def _unheard(turn_map: TurnMap, removed: set[int]) -> list[int]:
+    """The participants (indexes) with no turn left once `removed` go."""
+    kept = {t.speaker_ref for t in turn_map.turns if t.turn_id not in removed}
+    return [i for i in range(len(turn_map.participants)) if i not in kept]
+
+
+async def _purge_below(src: KnowledgeSource, below: Mapping[str, int]) -> list[str]:
+    """Every version of each address below its revision, its chunks and vectors at once
+    (`vectors="now"`); the addresses not purged, the failure noted on the pass."""
+    if not below:
+        return []
+    try:
+        res = await document_purge.purge_documents(
+            src.org, src.namespace, sorted(below), below_revision=dict(below), vectors="now"
+        )
+    except Exception as e:  # noqa: BLE001 — a failed purge keeps the rewrites; their addresses wait in `unsettled`
+        pass_context.note_failure(e, "source governance thread purge")
+        return sorted(below)
+    return sorted(set(below) - set(res.done))
+
+
+async def _purge_owed(src: KnowledgeSource, owed: Sequence[Owed], held: HeldSet) -> list[str]:
+    """The purges earlier passes' rewrites left, each once its revision is the head's (or
+    the head is gone) and no hold covers it; answers the entries settled."""
+    heads = await document_state.head_facts(
+        src.org, src.namespace, sorted({o.uri for o in owed if o.revision > 0})
+    )
+    settled = [o.entry for o in owed if o.revision <= 0]
+    due: dict[str, Owed] = {}
+    for o in owed:
+        head = heads.get(o.uri)
+        if o.revision <= 0 or held.covers(source_names_of(head.tags) if head else (), o.uri):
+            continue
+        if head is None or head.deleted or head.revision >= o.revision:
+            due[o.uri] = o
+    failed = set(await _purge_below(src, {u: o.revision for u, o in due.items()}))
+    return settled + [o.entry for u, o in due.items() if u not in failed]
 
 
 async def _store_deletions(
@@ -996,6 +1199,7 @@ async def _settle(
     own. A row of another source id has its ids cancelled each by itself."""
     state = read.states.get(src.name)
     ids = unsettled_of(state.detail) if state is not None else []
+    ids = [i for i in ids if not i.startswith(PURGE_OWED)]  # the thread leg's
     by_id: dict[str, Change] = {}
     for r in own:
         if str(r.get("source_id")) != src.source_id:

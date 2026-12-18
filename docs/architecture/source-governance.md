@@ -37,8 +37,9 @@ retired with the source's other rows by the erasure step `knowledge_sources.reti
 The governance pass keeps one row per governed source in `loom.code_index_state` under
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
 its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose
-candidate records are not settled yet, and for exclusion rules the rules swept, where an
-unfinished sweep goes on, and what each rule deleted. A recording source's store check
+candidate records are not settled yet, the purges a chat thread's rewrite still owes
+(`purge_below:<revision>:<address>` in the same `unsettled` list), and for exclusion
+rules the rules swept, where an unfinished sweep goes on, and what each rule deleted. A recording source's store check
 keeps its row under `knowledge_source_store_check:<source name>`
 ([follow-the-store](#follow-the-store)). Neither prefix is `knowledge_source:`, so no
 sync state read finds them.
@@ -52,6 +53,17 @@ explicitly; on `slack` every item is a discussion. Each item's time is its own: 
 meeting's start, a page's or file's last change, a thread's or a channel-day's last
 message. A document with no item time is never deleted by retention and is counted as
 `retention_unknown_time`.
+
+A chat thread kept for its newer messages loses those older than the cut-off, as its
+own rewrite rather than a removal: the thread is written again without them, and every
+version below the new revision is purged with its chunks and vectors in the same pass,
+whatever the retired-version purge waits. A channel-day is kept or removed whole. A held
+thread is left as it is and records no deferral, since a release removes a deferred
+document whole; it counts in `retention_pending` and `retention_pending_held` until the
+hold ends, and the next pass rewrites it then. The preview counts these threads as
+`would_delete.shortened`, apart from the documents it deletes, and the count is in the
+hash; the confirm and the pending hour stay tied to deleted documents, so a change that
+only shortens threads is in force at once.
 
 The retention that deletes a source's documents first is answered as
 `effective_retention`: the source's own (counted from item time), or its namespace's or
@@ -273,6 +285,22 @@ For each source, under its turn lease:
    pass for this step and the next two together, each decided on the document's head
    (`_still_due`) and removed through `document_removals.privacy_remove`. A held document
    is deferred, not removed. Every removal of one call shares one pass id.
+   On a chat source, once that step ends on a short page, rewrite each thread whose
+   first message is past the cut-off and whose last is not, oldest first message first,
+   50 to a page and within the same per-source bound. Each is decided on its head and
+   its turn map: its turns past the cut-off are cut (`speaker_text.remove_turns` with no
+   placeholder, so the text reads as a write of the kept messages), and the new revision
+   is stored through the document funnel against the version read, with the head's
+   description, the first kept message's time, the kept count and the new text's hash,
+   and audited as `knowledge.document.rewritten` with `cause` `retention`, the pass id and
+   counts, never a word of the text. Then `document_purge.purge_documents` purges every
+   version below it with `vectors="now"`. A head that moved since the read waits for the
+   next visit; a head whose map keeps no message is removed through `privacy_remove`.
+   A purge that fails, or a write the delivery worker has not published yet, leaves
+   `purge_below:<revision>:<address>` in `unsettled`; the next visit purges it first,
+   once readers have that revision and no hold covers the thread. The thread page leaves
+   out the held addresses and sources' documents in its statement, so held threads never
+   fill a page.
 3. Sweep each active exclusion rule not swept yet whose change is not pending. The rules,
    then their pending changes, are read again with sequential consistency, so a rule
    whose change the namespace read missed waits. A sweep scans the stored copies from
@@ -290,7 +318,7 @@ For each source, under its turn lease:
    step 5 cancels those candidates. A follow id in `unsettled` is a turn-off governance
    has not settled yet: step 5 cancels it, again if the op's own cancel finished, before
    the leg reads it again.
-5. Settle each of the row's `unsettled` ids: an applied rule change once its rule is
+5. Settle each of the row's `unsettled` ids (an owed purge is the thread leg's, above): an applied rule change once its rule is
    swept or no longer active (removed, or never written); another applied change once
    the visit's legs, the store leg among them, have finished (a short page, or nothing to
    remove); either once it is more than 8 days old; a cancelled change, or an id with no
