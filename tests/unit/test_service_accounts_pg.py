@@ -906,7 +906,7 @@ async def test_what_the_commands_read_and_write_refuses_until_the_step_passed(
     with pytest.raises(mode_steps.StepOpen):
         await service_accounts.revoke_created_by(["alice@x.io"], revoked_by="cli")
     with pytest.raises(mode_steps.StepOpen):
-        await cell_scim._pg_page("services", None, time.monotonic() + 30)
+        await cell_scim._pg_page("services", None, 65536, time.monotonic() + 30)
     with pytest.raises(mode_steps.StepOpen):
         await pg_machines.active("triage")
     for rows in (pg_service_accounts.export_rows(["acme"]), pg_machines.export_rows(["acme"])):

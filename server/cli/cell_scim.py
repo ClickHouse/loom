@@ -154,15 +154,29 @@ def _page_sql(kind: str) -> str:
     )
 
 
-async def _pg_page(kind: str, after: tuple[str, str] | None, deadline: float) -> dict[str, Any]:
-    """Under the Postgres authority, a services or sessions page from Postgres, where the
-    tokens and refresh grants live, shaped as `_page_sql`'s: each field bounded, and no
-    identity past the bytes."""
+async def _pg_page(
+    kind: str, after: tuple[str, str] | None, most: int, deadline: float
+) -> dict[str, Any]:
+    """Under the Postgres authority, a page from Postgres: the accounts from the registry's
+    head, the services and sessions from where the tokens and refresh grants live. Shaped
+    as `_page_sql`'s: each field bounded at `most` bytes, and no identity past them."""
     left = deadline - time.monotonic()
     if left <= 0:
         raise TimeoutError("SCIM provisioning census exhausted its scan budget")
     async with asyncio.timeout(min(left, scim_people._decision_seconds())):
-        if kind == "services":
+        if kind == "accounts":
+            rows = await pg_registry.select(
+                ("org", "namespace", "owner_email", "created_at"),
+                "active AND (org, namespace) > ($1, $2)",
+                *(after or ("", "")),
+                order=("org", "namespace"),
+                limit=_PAGE,
+            )
+            found = [
+                ((r["org"], r["namespace"], r["org"], r["owner_email"], "", ""), 0, r["created_at"])
+                for r in rows
+            ]
+        elif kind == "services":
             rows = await pg_service_accounts.live_page(after, _PAGE)
             found = [
                 ((r["org"], r["name"], r["org"], r["sa_subject"], "", ""), 0, r["created_at"])
@@ -178,7 +192,6 @@ async def _pg_page(kind: str, after: tuple[str, str] | None, deadline: float) ->
                 )
                 for r in rows
             ]
-    most = scim_people.MAX_BYTES
     identities, size = [], 0
     for fields, generation, created_at in found:
         size += sum(len(f.encode()) for f in fields)
@@ -201,44 +214,12 @@ async def _query(client: Any, sql: str, params: dict[str, Any], deadline: float)
 
 
 async def _page(client: Any, kind: str, params: dict[str, Any], deadline: float) -> Any:
-    """One census page of `kind` after the cursor in `params`; under the Postgres authority
-    the accounts are the registry's head, and the services and sessions the tokens and
-    refresh grants Postgres holds."""
+    """One census page of `kind` after the cursor in `params`, from Postgres under the
+    Postgres authority."""
     if not pg.enabled():
         return await _query(client, _page_sql(kind), params, deadline)
-    if kind == "accounts":
-        return await _head_accounts_page(params, deadline)
     after = (params["after0"], params["after1"]) if params["started"] else None
-    return await _pg_page(kind, after, deadline)
-
-
-async def _head_accounts_page(params: dict[str, Any], deadline: float) -> dict[str, Any]:
-    """Under the Postgres authority the accounts are the registry's head: one page in key
-    order, folded into identities and bounded as `_page_sql` folds the ClickHouse rows."""
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise TimeoutError("SCIM provisioning census exhausted its scan budget")
-    async with asyncio.timeout(min(left, scim_people._decision_seconds())):
-        rows = await pg_registry.select(
-            ("org", "namespace", "owner_email", "created_at"),
-            "active AND (org, namespace) > ($1, $2)",
-            params["after0"],
-            params["after1"],
-            order=("org", "namespace"),
-            limit=_PAGE,
-        )
-    limit = int(params["bytes"])
-    identities, total = [], 0
-    for r in rows:
-        fields = (r["org"], r["namespace"], r["org"], r["owner_email"], "", "")
-        sizes = [len(field.encode()) for field in fields]
-        total += sum(sizes)
-        bounded = (
-            field if size <= limit else "" for field, size in zip(fields, sizes, strict=True)
-        )
-        created = int(r["created_at"].replace(tzinfo=UTC).timestamp())
-        identities.append((*bounded, 0, created))
-    return {"n": len(rows), "bytes": total, "identities": identities if total <= limit else []}
+    return await _pg_page(kind, after, int(params["bytes"]), deadline)
 
 
 async def _refuses_person(org: str, subject: str, email: str, deadline: float) -> bool:

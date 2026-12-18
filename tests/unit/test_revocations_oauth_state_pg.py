@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -746,7 +747,7 @@ async def test_the_export_reads_revoked_subjects_from_postgres_folded(
     ("authority", "expected"),
     [
         ("clickhouse", ["ch accounts", "ch sessions", "ch services"]),
-        ("postgres", ["head accounts", "pg sessions", "pg services"]),
+        ("postgres", ["pg accounts", "pg sessions", "pg services"]),
     ],
 )
 async def test_the_scim_census_reads_sessions_where_the_grants_live(
@@ -757,13 +758,9 @@ async def test_the_scim_census_reads_sessions_where_the_grants_live(
     monkeypatch.setattr(settings, "storage_authority", authority)
     read: list[str] = []
 
-    async def pg_page(kind: str, after: Any, deadline: float) -> str:
-        assert after == ("", "fam")
+    async def pg_page(kind: str, after: Any, most: int, deadline: float) -> str:
+        assert (after, most) == (("", "fam"), 1)
         read.append(f"pg {kind}")
-        return "page"
-
-    async def head_page(params: dict[str, Any], deadline: float) -> str:
-        read.append("head accounts")
         return "page"
 
     async def query(client: Any, sql: str, params: dict[str, Any], deadline: float) -> str:
@@ -771,12 +768,42 @@ async def test_the_scim_census_reads_sessions_where_the_grants_live(
         return "page"
 
     monkeypatch.setattr(cell_scim, "_pg_page", pg_page)
-    monkeypatch.setattr(cell_scim, "_head_accounts_page", head_page)
     monkeypatch.setattr(cell_scim, "_query", query)
     params = {"started": 1, "after0": "", "after1": "fam", "bytes": 1}
     for kind in ("accounts", "sessions", "services"):
         assert await cell_scim._page(None, kind, params, 0.0) == "page"
     assert read == expected
+
+
+@pytest.mark.parametrize(("after", "sent"), [(None, ("", "")), (("acme", "a"), ("acme", "a"))])
+async def test_the_scim_census_pages_the_registry_head_accounts(
+    monkeypatch: pytest.MonkeyPatch, after: Any, sent: tuple[str, str]
+) -> None:
+    from server.cli import cell_scim
+    from server.core import pg_registry
+
+    created = datetime(2026, 1, 2)  # naive UTC, as a head read returns it
+    asked: list[Any] = []
+
+    async def select(columns: Any, where: str, *args: Any, order: Any, limit: int) -> list:
+        asked.append((where, args, order, limit))
+        return [
+            {"org": "acme", "namespace": "b", "owner_email": "bo@acme.io", "created_at": created}
+        ]
+
+    monkeypatch.setattr(pg_registry, "select", select)
+    page = await cell_scim._pg_page("accounts", after, 19, time.monotonic() + 30)
+    assert asked == [
+        ("active AND (org, namespace) > ($1, $2)", sent, ("org", "namespace"), cell_scim._PAGE)
+    ]
+    stamp = int(created.replace(tzinfo=UTC).timestamp())
+    assert page == {
+        "n": 1,
+        "bytes": 19,
+        "identities": [("acme", "b", "acme", "bo@acme.io", "", "", 0, stamp)],
+    }
+    page = await cell_scim._pg_page("accounts", after, 18, time.monotonic() + 30)
+    assert page == {"n": 1, "bytes": 19, "identities": []}  # past the bytes, no identity
 
 
 def test_the_sweep_cursor_moves_past_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
