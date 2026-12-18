@@ -2137,9 +2137,10 @@ async def test_an_attempt_of_other_parts_under_a_batch_s_id_leaves_the_first_s_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", ["recorded", "record-failed"])
 @pytest.mark.parametrize("late", ["applies", "deletes"])
 async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, late: str
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, late: str, recorded: str
 ) -> None:
     """`a` and `b` hold the same bytes of `web/app.ts`, and `b` changes only the project's
     `tsconfig.json`, which resolves the file's import elsewhere. The build of `b` applied,
@@ -2147,7 +2148,8 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
     file's bytes are `b`'s too, with `a`'s answers. The batch leaves the file as `b`'s
     build wrote it, whether it lists the file or deletes it, marked stale at `a`: its move
     takes the watermark back to `a`, which vouches for none of `b`'s rows, and the tier's
-    next build, from `a`, applies the file again."""
+    next build, from `a`, applies the file again. Where the batch's move landed and its
+    applied record did not, the next pass applies it late again and leaves the same."""
     git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
     org, ns = unique_org("scip-ts-late"), "code-ts-late"
     _entry(monkeypatch, org, ns, git_dir)
@@ -2161,6 +2163,21 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
     else:
         older = ScipDelta(commit=c["a"], deleted_files=[TS])
     batch = await _stage(repo, org, ns, older, producer="scip-typescript")
+    if recorded == "record-failed":
+        upsert = CodeRepo.upsert_scip_batch
+
+        async def unrecorded(self: CodeRepo, *args: Any, **kw: Any) -> None:
+            if kw.get("status") == "applied":
+                raise RuntimeError("the applied record did not land")
+            await upsert(self, *args, **kw)
+
+        result = scip_apply.CodeScipApplyResult()
+        with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+            patch.setattr(CodeRepo, "upsert_scip_batch", unrecorded)
+            await scip_apply._run(result)
+        assert result.batches_failed == 1
+        assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]  # the move landed
+        assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
     assert await _names(repo, org, ns, TS) == {"b.f"}

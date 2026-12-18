@@ -652,6 +652,11 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     return held if later else ""
 
 
+async def mirror_holds(org: str, ns: str, commit: str) -> bool:
+    """Whether the entry's mirror on this host holds `commit` (`_mirror_for`)."""
+    return bool(await _mirror_for(org, ns, commit))
+
+
 async def uncovered_of(
     repo: CodeRepo,
     org: str,

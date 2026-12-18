@@ -499,8 +499,9 @@ async def _apply_held(
     writes the entry's compiler rows between the two. None, the batch left pending, when a
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
     is recorded applied, or the move is held. A batch of a commit its tier's watermark
-    follows, by the entry's mirror (`watermark_past`), is late: its apply leaves the files a
-    later build wrote, marked stale (`apply_delta`'s `late`), and its move takes the
+    follows, by the entry's mirror (`watermark_past`), is late, as is a run of one whose
+    move landed where a mirror here holds its commit (`_moved`): its apply leaves the files
+    a later build wrote, marked stale (`apply_delta`'s `late`), and its move takes the
     watermark back to its commit, from which the tier's next build applies them again.
     Before its first row the batch names itself under `applying_key`: a native pass that
     claims the rows while it is still pending, its apply cut or its move held, builds
@@ -517,13 +518,23 @@ async def _apply_held(
     as `apply_delta`'s do: a run that holds a job renews it there, and one that lost it
     writes nothing more (`jobs.JobLost`)."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
-    from server.code.app.index.scip_delta import apply_delta, watermark_past, watermark_stamp
+    from server.code.app.index.scip_delta import (
+        apply_delta,
+        mirror_holds,
+        watermark_past,
+        watermark_stamp,
+    )
 
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         async with batch_held(tier, org, ns):
             commit = sha_text(batch.get("commit_sha"))
             later = await watermark_past(repo, org, ns, tier, commit)
+            # a run after a late batch's move landed, its record not, applies late again
+            # where a mirror here could have read it late
+            late = bool(later) or (
+                await _moved(repo, batch, tier) and await mirror_holds(org, ns, commit)
+            )
             if later:
                 logger.info(
                     "code_scip_apply: batch %s of %s is late: %s's watermark holds %s, which"
@@ -546,9 +557,7 @@ async def _apply_held(
                 None if tier in INDEXED_AT_TIERS else await watermark_stamp(repo, org, ns, tier)
             )
             try:
-                stats = await apply_delta(
-                    repo, org, ns, delta, tier=tier, leased=leased, late=bool(later)
-                )
+                stats = await apply_delta(repo, org, ns, delta, tier=tier, leased=leased, late=late)
                 async with leased():
                     published = await _publish(
                         repo, batch, delta, tier=tier, held_to=held_to, at=at
