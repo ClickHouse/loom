@@ -1527,12 +1527,12 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     ]
 
 
-def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
+def test_the_thread_projection_is_rebuilt_once_the_erasures_redactions_and_index_reset_completed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A rebuild after a failed erasure would copy a head it left back into the projection,
-    so a run with any failure leaves the rebuild, and the message states after it, to the
-    run again, and says so."""
+    """The thread rebuild and the message states run last. A rebuild after a failed erasure
+    would copy a head it left back into the projection, so a failed erasure, redaction or
+    index reset leaves both to the run again, and says so."""
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     assert _reconcile_json(monkeypatch, apply=True) == 0
     steps = json.loads(capsys.readouterr().out)["steps"]
