@@ -8720,11 +8720,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      only for a caller every org admits, answering any other the 403 before the plan
      is read. N registers a platform-admin bot, whose tokens act in every org, only
      for a caller every org admits, and with auth off, answering any other the 403,
-     the same for every body, before a key is generated or a row saved. The row
-     either build saves is the same and serves on both. A call is answered by the
-     build of the replica it reaches, so this holds for every call once every replica
-     runs N. Both builds write rows of one form and nothing else is stored, so a
-     rollback needs no step.
+     the same for every body whose org admits the caller, before a key is generated
+     or a row saved. The row either build saves is the same and serves on both. A
+     call is answered by the build of the replica it reaches, so this holds for every
+     call once every replica runs N. Both builds write rows of one form and nothing
+     else is stored, so a rollback needs no step.
      `tests/unit/test_admin_revoke_subject.py`,
      `tests/unit/test_admin_writes_answer_as_for_no_row.py` and
      `tests/unit/test_platform_admin_bots.py` check N's side, and the

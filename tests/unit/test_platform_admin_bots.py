@@ -406,6 +406,13 @@ def _saved_platform_admin_bot(registry: dict[str, Any]) -> None:
     registry["bots"]["controlplane"] = {**bot, "updated_by": "cli:root"}
 
 
+def _saved_bots_without_the_role(registry: dict[str, Any]) -> None:
+    """The registry holds `ci` of `acme` and `globex-ci` of `globex`, bots without the role."""
+    for name, org in (("ci", "acme"), ("globex-ci", "globex")):
+        bot = _trust(name, org=org, claims=[f"sub={name}"], namespace_roles=["triage=writer"])
+        registry["bots"][name] = {**bot, "updated_by": "cli:root"}
+
+
 def test_a_platform_admin_bot_is_registered_only_for_a_caller_every_org_admits(
     registry, made, monkeypatch
 ) -> None:
@@ -417,6 +424,7 @@ def test_a_platform_admin_bot_is_registered_only_for_a_caller_every_org_admits(
 
     asked = _two_orgs(monkeypatch, "globex")
     _saved_platform_admin_bot(registry)
+    _saved_bots_without_the_role(registry)
     before = dict(registry["bots"])
     keyed = {
         "name": "ops-bot",
@@ -429,11 +437,18 @@ def test_a_platform_admin_bot_is_registered_only_for_a_caller_every_org_admits(
     generated = {k: v for k, v in keyed.items() if k != "public_key_pem"} | {"generate_key": True}
     over_a_saved_bot = {**_CP_BODY, "replace": True}
     bodies = [keyed, {**keyed, "replace": True}, over_a_saved_bot, generated]
+    # A body the route answers 422 where every org admits the caller, a replace that gives
+    # a saved bot the role, and a name a bot of the refusing org holds.
+    bodies += [
+        {**generated, "public_key_pem": keyed["public_key_pem"]},
+        {**keyed, "name": "ci", "replace": True},
+        {**keyed, "name": "globex-ci"},
+    ]
     client = _client()
     refused = [
         client.post("/v1/admin/bots.create", json=body, headers=_as_person()) for body in bodies
     ]
-    assert [r.status_code for r in refused] == [403] * 4
+    assert [r.status_code for r in refused] == [403] * 7
     assert len({r.text for r in refused}) == 1  # one message, whatever the body
     detail = refused[0].json()["detail"]
     assert (detail["code"], detail["message"]) == ("AUTH_INSUFFICIENT", _REFUSED_BY_AN_ORG)
@@ -444,6 +459,8 @@ def test_a_platform_admin_bot_is_registered_only_for_a_caller_every_org_admits(
     assert asked[:2] == [None, "acme"] and sorted(asked[2:4]) == ["acme", "globex"]
 
     _refusing(monkeypatch)
+    two_keys = client.post("/v1/admin/bots.create", json=bodies[4], headers=_as_person())
+    assert two_keys.status_code == 422, two_keys.text
     admitted = client.post("/v1/admin/bots.create", json=generated, headers=_as_person())
     assert admitted.status_code == 200, admitted.text
     assert "private_key_pem" in admitted.json() and made["keys"] == [1]

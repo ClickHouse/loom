@@ -267,10 +267,10 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 
     The tokens of a bot with `platform_admin` act in every org, so it is registered with
     auth off, or for a caller every org admits (`every_org_admits`); any other caller
-    answers 403 `AUTH_INSUFFICIENT`, the same for every body, before a key is generated
-    or anything is saved, and the orgs or a decision that cannot be read answer 503. A
-    bot without the role is decided in the org its body names and the org of a bot that
-    holds its name."""
+    answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
+    before a key is generated or anything is saved, and the orgs or a decision that
+    cannot be read answer 503. A bot without the role is decided in the org its body
+    names and the org of a bot that holds its name."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
