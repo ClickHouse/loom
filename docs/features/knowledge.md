@@ -77,15 +77,18 @@ document quotation spans to `memory.evidence`.
    inside each section. A window is sized in the serving embedder's tokens by the
    document's content class (prose, code, tables, chat, transcript or CJK text), its
    context included, so no window passes the embedder's input limit; consecutive
-   windows overlap ([Chunking](../architecture/chunking.md)). A document with no
-   headings is windowed over its whole text. Headings follow CommonMark's block
+   windows overlap ([Chunking](../architecture/chunking.md)). A chat's or a meeting
+   transcript's windows hold whole turns, so each starts and ends at a turn boundary
+   ([turn-snapped windows](../architecture/chunking.md#turn-snapped-windows)). A
+   document with no headings is windowed over its whole text. Headings follow CommonMark's block
    rules: `#` lines and a line over an underline of three or more `=` or `-` (a
    shorter one is text here), plus one-line `<h1>` to `<h6>`; a list item, a
    thematic break and any line inside a fenced code block or an HTML block are
    never headings.
 3. **Indexes each chunk with its context.** A chunk's context is the title, the
-   `description` and its heading breadcrumb ("Deploy > Rollback > Cloud"), stored
-   with the chunk. The vector is computed over the context prepended to the chunk
+   `description` and its heading breadcrumb ("Deploy > Rollback > Cloud"), and for a
+   chat or a transcript the speakers it holds (`Speakers: Ana, Ben`), stored with the
+   chunk. The vector is computed over the context prepended to the chunk
    text, and the lexical leg scores the context's words with the text's. The stored
    chunk text stays unchanged, so snippets read naturally, while both legs know where
    the passage sits: a "Refunds" section of the "Lantern handbook" matches a query

@@ -39,7 +39,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Awaitable, Callable, Hashable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core import pg
@@ -55,9 +55,9 @@ from server.identity.api.models_namespace_tune import (
     TuneEvidence,
     TuneProposal,
 )
-from server.knowledge.app import copy_freshness, extractors, window_settings
+from server.knowledge.app import copy_freshness, discussion_reads, extractors, window_settings
 from server.knowledge.app.ingest_run import JOB_LEASE_S, render_text
-from server.knowledge.domain.chunking import TextShape, WindowSpec, chunk_document
+from server.knowledge.domain.chunking import TextShape, WindowSpec, chunk_document, turn_spans
 from server.knowledge.domain.content_class import ContentClass, content_class
 from server.knowledge.domain.extract import Artifact, parse_artifact
 from server.knowledge.domain.extract.structural import chunk_artifact
@@ -148,6 +148,7 @@ class _Doc:
     text: str = ""
     artifact: Artifact | None = None
     content_class: ContentClass = "prose"
+    revision: int = 0
     # The cut at each window tried, by its tokens (`_cut`); one call's counter and share.
     cuts: dict[int, list[tuple[Hashable, int, int]]] = field(default_factory=dict)
 
@@ -244,7 +245,9 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
     docs: list[_Doc] = []
     unread = loaded = 0
     for r in rows:
-        doc = _Doc(str(r["source_uri"]), window_settings.stored_shape(r))
+        doc = _Doc(
+            str(r["source_uri"]), window_settings.stored_shape(r), revision=int(r["revision"])
+        )
         sha = str(r["artifact_sha256"])
         if not sha:
             chars, doc.text = int(r["chars"]), str(r["text"])
@@ -283,6 +286,20 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
             continue
         docs.append(doc)
     return docs, unread
+
+
+async def _snap_turns(org: str, namespace: str, docs: list[_Doc], guarded: Guarded) -> None:
+    """Each sampled text discussion's turns, which its write snaps its windows to: the map
+    of its revision, every one in one read. A failed read leaves them unsnapped and names
+    the read in `skipped`."""
+    talks = {(d.uri, d.revision): d for d in docs if d.shape.kind and d.artifact is None}
+    if not talks:
+        return
+    maps = await guarded(
+        "chunking.turns", lambda: discussion_reads.turn_maps(org, namespace, list(talks)), {}
+    )
+    for key, d in talks.items():
+        d.shape = replace(d.shape, turns=turn_spans(maps.get(key)))
 
 
 def _setting_apply(env: str, value: int, current: int) -> TuneApply:
@@ -328,6 +345,7 @@ async def _chunking(
     if not docs:
         skipped.append(f"chunking: none of the {len(rows)} sampled documents could be read")
         return None, None
+    await _snap_turns(org, ns, docs, guarded)
     # Read once: the values in force for the whole draft, and the guard it carries.
     budgets = window_settings.window_budgets(embedder)
     share = settings.knowledge_window_stride_share

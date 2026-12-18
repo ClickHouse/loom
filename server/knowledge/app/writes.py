@@ -92,7 +92,13 @@ from server.knowledge.domain import (
     source_fields,
     write_outcome,
 )
-from server.knowledge.domain.chunking import Chunk, TextShape, chunk_document, embedding_text
+from server.knowledge.domain.chunking import (
+    Chunk,
+    TextShape,
+    chunk_document,
+    embedding_text,
+    turn_spans,
+)
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.frontmatter import Refused, merge_decisions
@@ -450,12 +456,15 @@ _NO_SHAPE: TextShape = TextShape()
 
 
 def shape_of(
-    body: KnowledgeAddInput | _KnowledgeBulkEntry, carried: DocumentRow | None
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+    carried: DocumentRow | None,
+    turn_map: TurnMap | None = None,
 ) -> TextShape:
     """The shape a write of `body` windows by, as `window_settings.stored_shape` reads the
     version it stores: its title and description, the media type and file name it stores
     for its original (`_original_names`, `carried` the row whose original it carries),
-    else its source_uri for a name, and the discussion kind of its metadata."""
+    else its source_uri for a name, the discussion kind of its metadata, and the turns of
+    `turn_map`, the map of its text, which its windows snap to."""
     media, name = _original_names(body, carried)
     return TextShape(
         title=body.title,
@@ -463,6 +472,7 @@ def shape_of(
         mime_type=media,
         name=name or body.source_uri,
         kind=discussion_kind(body.metadata),
+        turns=turn_spans(turn_map),
     )
 
 
@@ -797,6 +807,9 @@ class PreparedText:
     # False for a speaker erasure's rewrite: the head's original bytes, which hold the
     # removed turns, do not carry to the new version.
     carry_original: bool = True
+    # The turn map the windows snap to: the caller's, or the prior's carried over its own
+    # text (`discussion_writes.carried_map`); None for none.
+    turn_map: TurnMap | None = None
 
 
 @dataclass(frozen=True)
@@ -824,6 +837,7 @@ async def prepare_text(
     links: LinkPlan | None = None,
     publish: DraftPublish | None = None,
     carry_original: bool = True,
+    turn_map: TurnMap | None = None,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
     source (the read under the claim decides; this one refuses early), judges the write
@@ -835,8 +849,9 @@ async def prepare_text(
     (`write_outcome.Settled`, nothing embedded), refuses a row the store cannot hold,
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
-    and chunks and embeds the text. A write judged a draft is checked as storable and
-    goes no further. A refusal stores nothing."""
+    and chunks and embeds the text, its windows snapped to the turns of `turn_map`, or of
+    the prior's map when the write stores the prior's own discussion text again. A write
+    judged a draft is checked as storable and goes no further. A refusal stores nothing."""
     # not served: a write's prior row; the write serves no text
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -862,11 +877,13 @@ async def prepare_text(
     admission = await _storable_and_admitted(body, plan.author)
     await org_quota.refuse(body.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
     carried = _original_of(prior, plan.author) if carry_original else None
+    if turn_map is None:  # the prior's own text again keeps its turns, and so its windows
+        turn_map = await discussion_writes.carried_map(prior, body.content, body.metadata)
     with traced("chunk.text", content_len=len(body.content)):
         chunks = await plan_text(
             body.content,
             marks=_marks(hidden, prior, body.content),
-            shape=shape_of(body, carried),
+            shape=shape_of(body, carried, turn_map),
             counter=embedder,
         )
     # New bytes are stored now, content-addressed; without them the prior's original
@@ -896,6 +913,7 @@ async def prepare_text(
         links=links,
         publish=publish,
         carry_original=carry_original,
+        turn_map=turn_map,
     )
 
 
@@ -1088,8 +1106,9 @@ async def commit_text(
     refused (HeadMoved) is a `conflict`. A draft's publish (`p.publish`) records the
     person as its publisher and anchors and closes as the draft's dry run did. Once the
     row is in, `turn_map` is written at the revision it landed as; without one, a write
-    of a discussion head's own text carries the head's map
-    (`discussion_writes.carried_maps`). `moved_from`, the live document the write
+    of a discussion head's own text carries the head's map: the one `prepare_text` read
+    for the prior when the head is the prior, else the head's, read again here
+    (`discussion_writes.carried_map`). `moved_from`, the live document the write
     replaces under another address, is read again here for a row stored over a head
     that is not live (`_replaced_now`): the row takes the sticky columns that document
     holds now (`_moved_settings`) and names it as the document it is built from, and
@@ -1147,7 +1166,11 @@ async def commit_text(
         sticky=_moved_settings(replaced, head),
     )
     if turn_map is None:  # the same text at the next revision keeps the head's turns
-        turn_map = (await discussion_writes.carried_maps([(head, doc_row)])).get(uri)
+        turn_map = (
+            await discussion_writes.carried_map(head, body.content, body.metadata)
+            if uri in heads.moved
+            else p.turn_map
+        )
     try:
         await _store_text(
             p,
@@ -1541,8 +1564,9 @@ async def handle_knowledge_upsert(
     the text is the same. Never a field of the op.
 
     `turn_map`: the turn map of a meeting or chat item the source sync writes
-    (`discussion_writes.write_item`), stored after the row at the revision it lands as;
-    None carries the head's when the text is the same. Never a field of the op.
+    (`discussion_writes.write_item`), which its windows snap to, stored after the row at
+    the revision it lands as; None carries the head's when the text is the same. Never a
+    field of the op.
 
     `drafted_by`: the agent an in-process drafter stamps on what it writes
     (`drafts.CODE_DRAFT_AGENT` for `code_drafts.write_code_draft`), whatever the token's
@@ -1596,6 +1620,7 @@ async def handle_knowledge_upsert(
         hidden=hidden,
         links=links,
         carry_original=carry_original,
+        turn_map=turn_map,
     )
     duplicate_of_uri, superseded_count = "", 0
     if isinstance(p, PreparedText) and p.text is not None:  # a draft publishes nothing
@@ -2540,6 +2565,9 @@ class _Bulk:
     # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
     # None: neither sent.
     links: dict[str, LinkPlan | None]
+    # The turn map of each entry that stores its prior's own discussion text again, read
+    # before the claims (`discussion_writes.carried_maps`): its windows snap to it.
+    carried: dict[str, TurnMap]
 
 
 def _applied_links(b: _Bulk) -> list[LinkPlan]:
@@ -2811,11 +2839,13 @@ async def _embed_entries(
     embedder: Embedder,
     priors: Mapping[str, DocumentRow],
     plans: Mapping[str, _Plan],
+    carried: Mapping[str, TurnMap],
 ) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
     batch, then embedded, before any version is stamped. An entry that sends its head's
-    text keeps its hidden passages apart (`_marks`), and is windowed by the original it
-    carries (`_bulk_version`)."""
+    text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
+    turns (`carried`, by source_uri), and it is windowed by the original it carries
+    (`_bulk_version`)."""
     cut: list[list[Chunk]] = []
     for i, entry in enumerate(entries):
         prior = priors.get(entry.source_uri)
@@ -2824,7 +2854,11 @@ async def _embed_entries(
                 entry.content,
                 what=f"entries[{i}] ({entry.source_uri})",
                 marks=_marks(None, prior, entry.content),
-                shape=shape_of(entry, _original_of(prior, plans[entry.source_uri].author)),
+                shape=shape_of(
+                    entry,
+                    _original_of(prior, plans[entry.source_uri].author),
+                    carried.get(entry.source_uri),
+                ),
                 counter=embedder,
             )
         )
@@ -2945,9 +2979,15 @@ async def _store_bulk_under_claim(
         for entry, text in writing
         if entry.source_uri not in b.outcomes
     ]
-    # the heads whose own text an entry stores again keep their turns
-    carried = await discussion_writes.carried_maps(
-        [(heads.rows[s.entry.source_uri], s.doc_row) for s in stored]
+    # The heads whose own text an entry stores again keep their turns: a head that did not
+    # move keeps the map read before the claims, and one read covers the heads that did.
+    carried = {u: m for u, m in b.carried.items() if u not in heads.moved}
+    carried |= await discussion_writes.carried_maps(
+        [
+            (heads.rows[s.entry.source_uri], s.entry.content, s.entry.metadata)
+            for s in stored
+            if s.entry.source_uri in heads.moved
+        ]
     )
     committed = await _insert_bulk(b, stored, carried)
     published = [
@@ -3103,9 +3143,12 @@ async def handle_knowledge_bulk_add(
     ]
     new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
     await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
-    embedded = await _embed_entries(writing, embedder, priors, plans)
+    carried = await discussion_writes.carried_maps(
+        [(priors.get(e.source_uri), e.content, e.metadata) for e in writing]
+    )
+    embedded = await _embed_entries(writing, embedder, priors, plans, carried)
     now = datetime.now(UTC).replace(tzinfo=None)
-    b = _Bulk(input, stamp, embedder, now, priors, plans, admission, outcomes, links)
+    b = _Bulk(input, stamp, embedder, now, priors, plans, admission, outcomes, links, carried)
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
     stored: list[_BulkStored] = []
     if writing or rebuilding or held:

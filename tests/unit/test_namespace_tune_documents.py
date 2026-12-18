@@ -22,6 +22,8 @@ import pytest
 from server.identity.api.models_namespace_tune import NamespaceTuneInput
 from server.knowledge.app import tune
 from server.knowledge.app.extractors import Service, endpoint_for
+from server.knowledge.domain.chunking import TurnSpan, turn_spans
+from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.settings import settings
 from tests.unit.embedder_tokens import TokenEmbedder, set_windows
@@ -39,6 +41,7 @@ def _long_sections(uri: str, sections: int = 3, chars: int = 4000) -> dict[str, 
 def _row(uri: str, text: str, **kw: Any) -> dict[str, Any]:
     return {
         "source_uri": uri,
+        "revision": 1,
         "title": "T",
         "description": "",
         "ingestion_id": "",
@@ -939,3 +942,67 @@ def test_the_page_says_each_lost_capability_in_the_servers_words() -> None:
     body = page.read_text(encoding="utf-8").split("const CAPABILITY_WORDS", 1)[1].split("};", 1)[0]
     words = dict(re.findall(r'(\w+): "([^"]+)"', body))
     assert words == tune._CAPABILITY_WORDS
+
+
+def _chat(uri: str) -> tuple[dict[str, Any], TurnMap]:
+    """A sampled chat's row and its turn map: ten turns of two speakers."""
+    text, turns = "", []
+    for i, who in enumerate(["ana", "ben"] * 5):
+        text += "\n\n" if text else ""
+        line = f"{who}: " + "word " * 60
+        turns.append(
+            Turn(i + 1, who, -1, None, None, None, len(text), len(text) + len(line), "", None)
+        )
+        text += line
+    tm = TurnMap("chat", "slack_thread", None, "turn", None, "", "", (), tuple(turns), (), False)
+    return _row(uri, text, metadata='{"source_kind": "slack"}'), tm
+
+
+def _cut_turns(monkeypatch: pytest.MonkeyPatch) -> list[tuple[TurnSpan, ...]]:
+    """The turns each text document of the draft is cut with."""
+    seen: list[tuple[TurnSpan, ...]] = []
+    real = tune.chunk_document
+
+    def cut(text: str, **kw: Any) -> Any:
+        seen.append(tuple(kw.get("turns", ())))
+        return real(text, **kw)
+
+    monkeypatch.setattr(tune, "chunk_document", cut)
+    return seen
+
+
+async def test_sampled_chats_are_cut_at_their_turns_read_in_one_read(
+    docs: Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chats = [_chat(f"slack://c/{i}") for i in range(5)]
+    docs.sample = [row for row, _ in chats] + [_long_sections("docs/a.md")]
+    reads: list[list[tuple[str, int]]] = []
+
+    async def turn_maps(org: str, ns: str, pairs: list[tuple[str, int]]) -> Any:
+        reads.append(list(pairs))
+        return {(row["source_uri"], 1): tm for row, tm in chats}
+
+    monkeypatch.setattr(tune.discussion_reads, "turn_maps", turn_maps)
+    seen = _cut_turns(monkeypatch)
+    out, skipped = await _drafts()
+    assert reads == [[(f"slack://c/{i}", 1) for i in range(5)]]
+    assert not [s for s in skipped if s.startswith("chunking")]
+    assert out.chunking.classes == {"chat": 5, "prose": 1}
+    # The chats are the class judged, and every cut of one (the same text, so the same
+    # turns) snaps to its turns.
+    assert seen and set(seen) == {turn_spans(chats[0][1])}
+
+
+async def test_an_unread_turn_map_cuts_the_chats_unsnapped_and_says_so(
+    docs: Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs.sample = [_chat(f"slack://c/{i}")[0] for i in range(5)]
+
+    async def turn_maps(*_: Any) -> Any:
+        raise RuntimeError("the turn maps are not readable")
+
+    monkeypatch.setattr(tune.discussion_reads, "turn_maps", turn_maps)
+    seen = _cut_turns(monkeypatch)
+    out, skipped = await _drafts()
+    assert [s for s in skipped if s.startswith("chunking")] == ["chunking.turns: RuntimeError"]
+    assert out.chunking.classes == {"chat": 5} and seen and not any(seen)

@@ -1,6 +1,7 @@
 """`window_plan`: a text in windows of at most a budget of the embedder's tokens, each
 counted with its context, covering the text with no gap, ending at a boundary near the
-longest end that fits and starting a share of its length after the one before."""
+longest end that fits and starting a share of its length after the one before. A text with
+turns is windowed in whole turns, each window's context naming its speakers."""
 
 from __future__ import annotations
 
@@ -15,7 +16,9 @@ from server.knowledge.domain.chunking import (
     HEADER_MAX_SHARE,
     MAX_CHARS_PER_TOKEN,
     MIN_WINDOW_TOKENS,
+    TurnSpan,
     Window,
+    chunk_context,
     chunk_document,
     embedding_text,
     window_plan,
@@ -23,7 +26,7 @@ from server.knowledge.domain.chunking import (
 from tests.unit.embedder_tokens import TokenEmbedder, window_spec
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "windows"
-NAMES = sorted(p.name for p in FIXTURES.iterdir())
+NAMES = sorted(p.name for p in FIXTURES.iterdir() if not p.name.endswith(".turns.json"))
 
 
 class _Counting(TokenEmbedder):
@@ -225,3 +228,109 @@ def test_a_budget_or_a_share_out_of_range_is_refused(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         _plan("word " * 10, budget, share)
+
+
+def _chat(*turns: tuple[str, str], preamble: str = "") -> tuple[str, list[TurnSpan]]:
+    """A chat's text, its turns `speaker: said` (or `said` alone for no speaker) apart by
+    blank lines after `preamble`, and their spans."""
+    text, spans = preamble, []
+    for speaker, said in turns:
+        text += "\n\n" if text else ""
+        line = f"{speaker}: {said}" if speaker else said
+        spans.append(TurnSpan(len(text), len(text) + len(line), speaker))
+        text += line
+    return text, spans
+
+
+def _turned(
+    text: str, spans: list[TurnSpan], budget: int, share: float = 0.82, **kw: Any
+) -> list[Window]:
+    return _plan(text, budget, share, turns=spans, **kw)
+
+
+# Twelve turns of one speaker, five tokens each: with its context (`Speakers: ana`, three
+# tokens) and the two special tokens, six turns hold 35 tokens and seven 40.
+TWELVE = _chat(*[("ana", "one two three")] * 12)
+
+
+def test_the_next_window_starts_a_share_of_its_turns_later() -> None:
+    text, spans = TWELVE
+    windows = _turned(text, spans, 37, 0.5)
+    assert [w.start for w in windows] == [spans[i].char_start for i in (0, 3, 6)]
+    assert [w.end for w in windows] == [spans[6].char_start, spans[9].char_start, len(text)]
+    assert all(w.header == "Speakers: ana" and w.speakers == ("ana",) for w in windows)
+
+
+def test_a_share_of_one_shares_no_turn() -> None:
+    text, spans = TWELVE
+    windows = _turned(text, spans, 37, 1.0)
+    assert [(w.start, w.end) for w in windows] == [
+        (0, spans[6].char_start),
+        (spans[6].char_start, len(text)),
+    ]
+
+
+def test_a_turn_longer_than_a_window_is_cut_into_parts_that_name_its_speaker() -> None:
+    text, spans = _chat(("ana", "short"), ("ben", "word " * 300), ("chris", "short"))
+    counter = TokenEmbedder()
+    windows = _turned(text, spans, 64)
+    ben = [w for w in windows if w.speakers == ("ben",)]
+    assert len(ben) > 4
+    assert ben[0].start == spans[1].char_start and ben[-1].end == spans[2].char_start
+    for w in ben:
+        assert w.header == "Speakers: ben"
+        assert w.tokens == counter.count_tokens(embedding_text(w.header, text[w.start : w.end]))
+        assert w.tokens <= 64
+    assert [w.speakers for w in windows if w not in ben] == [("ana",), ("chris",)]
+
+
+def test_a_context_names_eight_speakers_then_how_many_more() -> None:
+    names = [f"p{i}" for i in range(12)]
+    expected = "Speakers: p0, p1, p2, p3, p4, p5, p6, p7 and 4 more"
+    assert chunk_context("Standup", "", "", speakers=names) == f"Standup\n{expected}"
+    text, spans = _chat(*[(n, "hi") for n in names])
+    (window,) = _turned(text, spans, 200)
+    assert window.header == expected and window.speakers == tuple(names)
+
+
+def test_an_empty_label_and_a_repeat_are_left_out_of_the_speakers() -> None:
+    assert chunk_context("", "", "", speakers=["", "ana", "ben", "ana"]) == "Speakers: ana, ben"
+    text, spans = _chat(("", "joined the channel"), ("ana", "hi"), ("ana", "again"))
+    (window,) = _turned(text, spans, 64, header="Channel")
+    assert window.header == "Channel\nSpeakers: ana" and window.speakers == ("ana",)
+    (alone,) = _turned(*_chat(("", "joined the channel")), 64, header="Channel")
+    assert alone.header == "Channel" and alone.speakers == ()
+
+
+def test_turns_crossing_a_passage_apart_are_clipped_to_it() -> None:
+    text, spans = _chat(("ana", "visible " * 20), ("ben", "words " * 60))
+    hidden = (spans[1].char_start + 120, spans[1].char_start + 240)
+    windows = _turned(text, spans, 48, apart=[hidden])
+    for w in windows:
+        assert w.end <= hidden[0] or w.start >= hidden[0], w
+        assert w.end <= hidden[1] or w.start >= hidden[1], w
+    inside = [w for w in windows if w.start >= hidden[0]]
+    assert inside and all(w.speakers == ("ben",) for w in inside)
+    assert any(w.start == hidden[0] for w in windows)
+
+
+def test_text_before_the_first_turn_is_a_unit_with_no_speaker() -> None:
+    preamble = (
+        "Notes from the Monday call, kept for the team that missed it, with the open actions below."
+    )
+    text, spans = _chat(("ana", "one two three four five six"), preamble=preamble)
+    # The preamble fits alone and not with the first turn.
+    first, second = _turned(text, spans, 32, 1.0)
+    assert (first.start, first.end, first.header, first.speakers) == (
+        0,
+        spans[0].char_start,
+        "",
+        (),
+    )
+    assert (second.start, second.speakers) == (spans[0].char_start, ("ana",))
+
+
+def test_turn_snapped_planning_stops_at_the_first_window_past_the_most() -> None:
+    text, spans = TWELVE
+    windows = _turned(text, spans, 37, 0.5)
+    assert _turned(text, spans, 37, 0.5, max_windows=1) == windows[:2]
