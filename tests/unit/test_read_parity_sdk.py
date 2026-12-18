@@ -17,11 +17,16 @@ from tests.read_parity import IDENTITY, normalized, refusal_body, unstamped, vec
 VECTORS = vectors()
 
 
+@pytest.fixture(params=list(VECTORS.values()), ids=list(VECTORS))
+def vector(request: pytest.FixtureRequest) -> dict[str, Any]:
+    vector: dict[str, Any] = request.param
+    return vector
+
+
 @pytest.fixture
-def sent(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> list[tuple[str, Any]]:
+def sent(monkeypatch: pytest.MonkeyPatch, vector: dict[str, Any]) -> list[tuple[str, Any]]:
     """The path and body of each call the SDK posts; each gets the vector's answer or
     refusal."""
-    vector = request.node.callspec.params["vector"]
     status, body = (
         (vector["refusal"]["status"], refusal_body(vector["refusal"]))
         if "refusal" in vector
@@ -44,7 +49,6 @@ def sent(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> lis
     return bodies
 
 
-@pytest.mark.parametrize("vector", VECTORS, ids=[v["op"] for v in VECTORS])
 async def test_the_sdk_sends_the_request_and_returns_the_answer(
     vector: dict[str, Any], sent: list[tuple[str, Any]]
 ) -> None:

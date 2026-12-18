@@ -295,5 +295,5 @@
     },
     "namespaces_skipped": []
   },
-  "volatile": ["/memory/fallback_elapsed_ms", "/memory/retrieval_work"]
+  "volatile": ["/memory/fallback_elapsed_ms", "/memory/retrieval_work/loop_lag_ms", "/memory/retrieval_work/stage_ms"]
 }

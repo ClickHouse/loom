@@ -2,10 +2,10 @@
 HTTP, the Python SDK, `loom call` and MCP, or the same refusal (`tests/read_parity.py`).
 
 A module fixture writes the rows the requests name into a fresh org: the memory
-`parity-note`, the document `parity/runbook.md` and the run `run-parity`. Every leg reads
-with a viewer token of that one namespace, and the vector's org is replaced by the
-fixture's. MCP answers in its own shape, so its leg is compared with the HTTP answer after
-the server's MCP shaping; an op MCP keeps off answers `OP_NOT_ON_MCP` there instead.
+`parity-note` and the document `parity/runbook.md`. Every leg reads with a viewer token of
+that one namespace, and the vector's org is replaced by the fixture's. MCP answers in its
+own shape, so its leg is compared with the HTTP answer after the server's MCP shaping; an op
+MCP keeps off answers `OP_NOT_ON_MCP` there instead.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -76,25 +76,27 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Respons
     )
 
 
-def _mcp(p: Parity, method: str, params: dict[str, Any], session: str = "") -> httpx.Response:
+def _mcp(
+    base: str, token: str, method: str, params: dict[str, Any], session: str = ""
+) -> httpx.Response:
     headers = {
-        "Authorization": f"Bearer {p.viewer}",
+        "Authorization": f"Bearer {token}",
         "Accept": "application/json, text/event-stream",
         **({"Mcp-Session-Id": session} if session else {}),
     }
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     r = past_rate_limit_sync(
-        lambda: httpx.post(f"{p.base}/mcp?toolset=all", json=body, headers=headers, timeout=60)
+        lambda: httpx.post(f"{base}/mcp?toolset=all", json=body, headers=headers, timeout=60)
     )
     assert r.status_code == 200 and "error" not in r.json(), r.text[:400]
     return r
 
 
-def _session(p: Parity) -> str:
+def _session(base: str, token: str) -> str:
     """A new MCP session whose client name is the requests' agent, so the connection
     calls as that agent."""
     hello = {"protocolVersion": _MCP_PROTOCOL, "capabilities": {}, "clientInfo": {"name": AGENT}}
-    return _mcp(p, "initialize", hello).headers["Mcp-Session-Id"]
+    return _mcp(base, token, "initialize", hello).headers["Mcp-Session-Id"]
 
 
 @pytest.fixture(scope="module")
@@ -113,15 +115,14 @@ def parity(control_plane_url: str) -> Parity:
     seed: list[tuple[str, dict[str, Any]]] = [
         ("memory.set", {**scope, "agent": AGENT, "memory_key": "parity-note", "value": {"text": NOTE}}),
         ("knowledge.add", {**scope, "source_uri": "parity/runbook.md", "title": "Release runbook", "content": RUNBOOK, "tags": ["parity"]}),
-        ("run.begin", {**scope, "agent": AGENT, "run_id": "run-parity", "goal": "Check the release runbook"}),
-        ("run.complete", {**scope, "run_id": "run-parity", "status": "completed", "final_response": "The runbook is current."}),
     ]  # fmt: skip
     for op, body in seed:
         r = _post(control_plane_url, writer, op, body)
         assert r.status_code == 200, f"{op}: {r.text[:300]}"
-    p = Parity(control_plane_url, org, token("viewer"), frozenset())
-    listed = _mcp(p, "tools/list", {}, _session(p)).json()["result"]["tools"]
-    return Parity(control_plane_url, org, p.viewer, frozenset(t["name"] for t in listed))
+    viewer = token("viewer")
+    session = _session(control_plane_url, viewer)
+    listed = _mcp(control_plane_url, viewer, "tools/list", {}, session).json()["result"]["tools"]
+    return Parity(control_plane_url, org, viewer, frozenset(t["name"] for t in listed))
 
 
 def _http(p: Parity, op: str, body: dict[str, Any]) -> tuple[int, Any]:
@@ -167,11 +168,12 @@ def _mcp_call(p: Parity, op: str, body: dict[str, Any]) -> tuple[dict[str, Any],
         if tool in p.tools
         else {"name": "loom_op", "arguments": {"op": op, "arguments": args}}
     )
-    result = _mcp(p, "tools/call", params, _session(p)).json()["result"]
+    session = _session(p.base, p.viewer)
+    result = _mcp(p.base, p.viewer, "tools/call", params, session).json()["result"]
     return args, result
 
 
-@pytest.mark.parametrize("vector", VECTORS, ids=[v["op"] for v in VECTORS])
+@pytest.mark.parametrize("vector", list(VECTORS.values()), ids=list(VECTORS))
 def test_every_leg_gives_the_same_answer(
     parity: Parity,
     vector: dict[str, Any],

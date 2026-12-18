@@ -193,5 +193,5 @@
     "pending_extraction": 0,
     "derived_aggregate": null
   },
-  "volatile": ["/fallback_elapsed_ms", "/retrieval_work"]
+  "volatile": ["/fallback_elapsed_ms", "/retrieval_work/loop_lag_ms", "/retrieval_work/stage_ms"]
 }

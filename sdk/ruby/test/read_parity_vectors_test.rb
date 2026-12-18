@@ -35,25 +35,29 @@ class ReadParityVectorsTest < LoomTest
       assert_equal [refusal.fetch("code"), refusal.fetch("status")], [error.code, error.status]
     else
       respond_json(200, vector.fetch("answer"))
-      volatile = vector.fetch("volatile")
-      assert_equal normalized(vector.fetch("answer"), volatile), normalized(client(**IDENTITY).call(op, request), volatile)
+      dropped = vector.fetch("volatile").map { |path| pointer(path) }
+      assert_equal normalized(vector.fetch("answer"), dropped), normalized(client(**IDENTITY).call(op, request), dropped)
     end
     assert_equal ["/v1/#{op}"], @server.requests.map(&:path)
     assert_equal normalized(request), normalized(unstamped(sent_body, request))
   end
 
-  # +value+ without the members +volatile+ points at and without every object key whose
-  # value is null.
-  def normalized(value, volatile = [], at = [])
-    dropped = volatile.map { |path| path.delete_prefix("/").split("/").map { |t| t.gsub("~1", "/").gsub("~0", "~") } }
+  # The reference tokens of an RFC 6901 JSON pointer.
+  def pointer(path)
+    path.delete_prefix("/").split("/").map { |t| t.gsub("~1", "/").gsub("~0", "~") }
+  end
+
+  # +value+ without the members +dropped+ names (each one a +pointer+'s tokens) and without
+  # every object key whose value is null.
+  def normalized(value, dropped = [], at = [])
     case value
     when Hash
       value.each_with_object({}) do |(key, item), kept|
         next if item.nil? || dropped.include?([*at, key])
 
-        kept[key] = normalized(item, volatile, [*at, key])
+        kept[key] = normalized(item, dropped, [*at, key])
       end
-    when Array then value.each_with_index.map { |item, i| normalized(item, volatile, [*at, i.to_s]) }
+    when Array then value.each_with_index.map { |item, i| normalized(item, dropped, [*at, i.to_s]) }
     else value
     end
   end

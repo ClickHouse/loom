@@ -36,11 +36,12 @@ IDENTITY = {"org": "acme", "namespace": "team", "agent": "parity"}
 STAMPS = {**IDENTITY, "user_id": "-", "session_id": "-", "run_id": "-"}
 
 
-def vectors() -> list[dict[str, Any]]:
-    """Every vector, in file name order."""
-    return [
-        json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS_DIR.glob("*.json"))
-    ]
+def vectors() -> dict[str, dict[str, Any]]:
+    """Every vector by its file stem, in file name order."""
+    return {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(VECTORS_DIR.glob("*.json"))
+    }
 
 
 def pointer(path: str) -> tuple[str, ...]:

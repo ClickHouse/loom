@@ -14,6 +14,6 @@
   "refusal": {
     "status": 404,
     "code": "RESOURCE_NOT_FOUND",
-    "why": "A dataset comes from a spreadsheet or CSV file the document extractor reads, and the test runs no extractor."
+    "why": "The seed ingests no spreadsheet or CSV file, and only an ingest job of such a file publishes a dataset."
   }
 }

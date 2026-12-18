@@ -10,12 +10,10 @@ from typing import Any
 import pytest
 
 from server.operations.registry import OPERATIONS_BY_NAME
-from tests.read_parity import IDENTITY, ROOT, VECTORS_DIR, resolves
+from tests.read_parity import IDENTITY, ROOT, resolves, vectors
 
 CENSUS = ROOT / "tests" / "unit" / "new_op_roles.json"
-VECTORS = {
-    path.stem: json.loads(path.read_text(encoding="utf-8")) for path in VECTORS_DIR.glob("*.json")
-}
+VECTORS = vectors()
 ANSWERED = {"op", "request", "answer", "volatile"}
 REFUSED = {"op", "request", "refusal"}
 
@@ -35,7 +33,7 @@ def test_every_read_only_census_op_has_a_vector() -> None:
     assert sorted(read_only - VECTORS.keys()) == []
 
 
-@pytest.mark.parametrize("stem", sorted(VECTORS))
+@pytest.mark.parametrize("stem", list(VECTORS))
 def test_the_vector_is_a_call_its_op_answers(stem: str) -> None:
     vector = VECTORS[stem]
     assert vector.keys() in (ANSWERED, REFUSED), sorted(vector)
