@@ -1495,7 +1495,8 @@ async def get_many_by_keys(
     # read once more with sequential consistency. Keys the caller never wrote
     # cost that one extra read; correctness of the ones it did wins.
     wanted = {k for k in memory_keys if k}
-    if len({r["memory_key"] for r in rows}) < len(wanted) and _reads_a_miss_again():
+    # A strong read located them sequentially already: its miss is final.
+    if len({r["memory_key"] for r in rows}) < len(wanted) and not strong and _reads_a_miss_again():
         again = await ch.query_all(sequential_sql, params=params)
         # A consistent read can only add rows; never let it shrink the answer.
         if len(again) >= len(rows):

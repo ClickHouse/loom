@@ -146,6 +146,14 @@ async def test_bulk_read_retries_once_when_some_keys_are_missing(
     assert sorted(r.memory_key for r in rows) == ["b", "k"]
     assert len(ch.sqls) == 2 and "select_sequential_consistency = 1" in ch.sqls[1]
 
+    # a strong read locates with the setting already, so its miss is final
+    ch = _CHMany([[_ROW], [_ROW, row_b]])
+    rows = await memory_repo.get_many_by_keys(
+        _ident(), ["k", "b"], ch=ch, strong=True, scope=WHOLE_NAMESPACE
+    )  # type: ignore[arg-type]
+    assert [r.memory_key for r in rows] == ["k"]
+    assert len(ch.sqls) == 1 and "select_sequential_consistency = 1" in ch.sqls[0]
+
     # every key present first time → one query; nothing asked → no query
     ch = _CHMany([[_ROW, row_b]])
     assert (

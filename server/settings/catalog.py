@@ -942,9 +942,11 @@ class ClickHouseSettings(BaseModel):
     # balancer's idle cutoff (8 s) so loom closes first: a peer-closed pooled
     # TLS connection is never reaped under uvloop (`LOOM_UVICORN_LOOP=uvloop`).
     ch_keepalive_timeout: float = 5.0
-    # A point lookup that MISSES right after a write (get after set, verify,
-    # update_by_id, delete) re-reads once with select_sequential_consistency=1.
-    # Costs only on a miss; a no-op on single-node MergeTree.
+    # A point lookup that MISSES right after a write (verify, update_by_id, delete)
+    # re-reads once with select_sequential_consistency=1, and a read that feeds a write
+    # reads that way at once. A read that already has it (memory.get, in its own-write
+    # scope, which this setting does not turn off) is not sent again. Costs only on a
+    # miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage
