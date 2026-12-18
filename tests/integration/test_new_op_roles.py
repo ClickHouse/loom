@@ -70,6 +70,7 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     },
     "identity.members_in": {"group": "group:eng", "persons": ["p@example.com"]},
+    "instance.export": {"orgs": ["canary"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
     # A fresh id: the role gate refuses a writer before any job is read.
     "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
