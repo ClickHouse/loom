@@ -1963,3 +1963,36 @@ def test_a_transitively_referenced_project_is_indexed_through_the_closure(
     assert selected == ["a"]
     partial = _merged(tmp_path, selected, members, tree)
     assert partial["kept"] == full["kept"]
+
+
+def test_an_unreferenced_config_does_not_steal_a_members_document(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "b"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["src", "../shared"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src", "../shared"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "shared/s.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["b"]
+    tree = _MOD.load_tree(tmp_path)
+    owners = _MOD.ownership_of(tree, tmp_path, members) or {}
+    assert owners.get("shared/s.ts") == "b"
+    assert "a" not in owners.values()
+    full = _merged(tmp_path, members, tree=tree)
+    assert full["kept"] == {"b/src/b.ts": "b", "shared/s.ts": "b"}
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "shared/s.ts", "export const s = 2;\n")
+    _commit(tmp_path, "touch shared outside member")
+    _members, selected, _dropped, head_tree, _base_tree = _selection(
+        tmp_path, base, ["shared/s.ts"]
+    )
+    assert selected == ["b"]
+    delta = _merged(tmp_path, selected, members, head_tree)
+    assert delta["kept"] == full["kept"]

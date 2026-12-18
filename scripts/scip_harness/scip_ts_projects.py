@@ -789,21 +789,35 @@ def path_aliases(
     return sorted(out)
 
 
+def _ownership_pool(
+    tree: _Tree, checkout: Path | None, members: list[str] | tuple[str, ...]
+) -> dict[str, str]:
+    """The owner candidate set: the selected/known member identities plus the
+    project identities of every config path reachable by a cycle-safe
+    transitive walk over projectReferences starting at each member's config.
+    Extension-only shared bases and unreferenced configs never enter."""
+    names: dict[str, str] = {}
+    for project in members:
+        ident = project_identity(project, checkout)
+        names.setdefault(ident, _member_config(project, checkout))
+        for config in _closure_configs(tree, project, checkout):
+            names.setdefault(_config_project_name(config), config)
+    return names
+
+
 def ownership_of(
     tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
 ) -> dict[str, str] | None:
     """`owner(file)`: the emitting project chosen deterministically among the
-    projects whose parsed fileNames hold the file, preferring the most specific
-    in-scope member. Files that resolve to one physical path through symlinks
-    form one ownership group; the chosen owner is recorded under every spelling
-    and the canonical path. None when the oracle did not read the tree."""
+    candidate projects whose parsed fileNames hold the file, preferring the most
+    specific in-scope member. Candidates are exactly the member set plus its
+    transitive projectReferences closure (`_ownership_pool`). Files that
+    resolve to one physical path through symlinks form one ownership group; the
+    chosen owner is recorded under every spelling and the canonical path. None
+    when the oracle did not read the tree."""
     if tree.fallback:
         return None
-    names = _project_name_to_config(tree, checkout)
-    for project in extra_projects:
-        ident = project_identity(project, checkout)
-        if ident not in names:
-            names[ident] = _member_config(project, checkout)
+    names = _ownership_pool(tree, checkout, extra_projects)
     cache_key = (str(checkout) if checkout is not None else "", tuple(sorted(names)))
     cached = tree._ownership_cache.get(cache_key)
     if cached is not None:
@@ -1170,7 +1184,7 @@ def _covered_umbrella(disc: _Discovery, entry: dict[str, Any], seen: set[str]) -
         )
         if member not in members:
             members.append(member)
-    owners = ownership_of(tree, checkout)
+    owners = ownership_of(tree, checkout, members)
     member_ids = {project_identity(member, checkout) for member in members}
     entry_id = _config_project_name(entry["path"])
     if owners is None or not any(
@@ -1205,7 +1219,7 @@ def _expand_references(disc: _Discovery, config: str, seen: set[str]) -> None:
                 disc.expanded.add(member_config)
                 for member_path in covered:
                     disc.add(member_path)
-                owners = ownership_of(disc.tree, disc.checkout) or {}
+                owners = ownership_of(disc.tree, disc.checkout, [project, *covered]) or {}
                 project_id = project_identity(project, disc.checkout)
                 if any(owners.get(name) == project_id for name in member["fileNames"]):
                     disc.add(project)
