@@ -81,7 +81,8 @@ describe("Library row renders", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Preview Handbook 2" }));
     const bare = await screen.findByRole("dialog");
-    expect(within(bare).getByText(/Uploaded/)).toBeInTheDocument();
+    // No file and no owner named: the time it was added, with no claim it was uploaded.
+    expect(within(bare).getByText(/Added/)).toBeInTheDocument();
     expect(within(bare).queryByRole("link", { name: /Source link/ })).toBeNull();
     expect(within(bare).queryByText(/Source date/)).toBeNull();
   });

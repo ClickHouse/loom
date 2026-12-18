@@ -38,6 +38,7 @@ const ROWS = [
     original_filename: "",
     description: "",
     tags: [],
+    ingested_at: "2026-09-28T12:00:00Z",
     has_blob: false,
   },
 ];
@@ -190,19 +191,45 @@ describe("Library preview", () => {
   });
 
   it("opens a document with no original file on its text, with nothing in the file's place", async () => {
-    api.getKnowledge.mockResolvedValue({ found: true, content: "Pasted words.", source_uri: "notes/text-only" });
+    api.getKnowledge.mockResolvedValue({
+      found: true,
+      content: "Pasted words.",
+      source_uri: "notes/text-only",
+      text_owner: { kind: "loom" },
+    });
     render(<Documents />);
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Preview Text only" }));
     await settle();
     const d = screen.getByRole("dialog");
     expect(d).toHaveTextContent("Pasted words.");
-    expect(screen.getByRole("button", { name: "Extracted text (what your agents search)" })).toHaveAttribute(
+    // Written as text, not uploaded: no file, so nothing was extracted.
+    expect(d).toHaveTextContent(/Added as text/);
+    expect(d).not.toHaveTextContent(/Uploaded/);
+    expect(screen.getByRole("button", { name: "Text (what your agents search)" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
     expect(d).not.toHaveTextContent("No original file preserved");
     expect(api.fetchKnowledgePreview).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ kind: "source", source_name: "Wiki" }, "Synced from Wiki"],
+    [{ kind: "repository", repo_name: "acme/shop" }, "Mirrored from acme/shop"],
+    [{ kind: "file" }, "Uploaded"],
+  ])("labels a document by where its text comes from (%o)", async (owner, label) => {
+    api.getKnowledge.mockResolvedValue({
+      found: true,
+      content: "Words.",
+      source_uri: "notes/text-only",
+      text_owner: owner,
+    });
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Text only" }));
+    await settle();
+    expect(screen.getByRole("dialog")).toHaveTextContent(label);
   });
 
   it("says a text it could not read, where the text would be", async () => {

@@ -1841,8 +1841,12 @@ page, with its query string. There a person can:
   in. The empty Documents page names the kinds of file the deployment reads
   (`knowledge.formats`); where it reads none, it says that a document is added by pasting
   its text, offers no drop target, and **Add document** opens on **Paste text**;
-- preview and download a document and edit its metadata; a document with no original
-  file, such as pasted text, opens on its text;
+- preview and download a document and edit its metadata. The preview says how the
+  document came in, by where its text is changed: **Uploaded**, **Added as text**,
+  **Synced from** its source or **Mirrored from** its repository. A document with no
+  original file, such as pasted text, opens on its **Text**, which a file's preview calls
+  **Extracted text**. **Rests on**, **Built from** and **Properties** are drawn only when
+  the document names a decision, a source or a property;
 - move documents with **Move to…** on a row or a selection (`knowledge.move`), to a
   collection the person adds to, My files or the namespace at the top ([moving
   documents](knowledge.md#moving-documents)); beside the tree, a row dragged onto a
@@ -2018,11 +2022,11 @@ dashboard](living-documents.md#documents-page)).
 
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
-it **Not checked for hidden text**, and **Holds hidden text**, in the figures line
-(on a phone, in the **View** menu), lists only those holding it
+it **Not checked for hidden text**, and **Holds hidden text**, in the toolbar's
+**Filters** menu (on a phone, the **View** menu), lists only those holding it
 (`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the
-passages (`knowledge.get include_hidden`): a banner above **Extracted text** lists each
+passages (`knowledge.get include_hidden`): a banner above the text lists each
 one with where it sits in the original, and, for someone who can write there, **Show to
 agents** or **Hide from agents** beside each, **Show all to agents** and **Reset**
 (`knowledge.update_metadata hidden_visible`; a choice a server a release behind ignored
@@ -2199,12 +2203,12 @@ prefix another admin set since the dialog opened stays.
 On the Documents page, a lock on a row says the document is protected (its words name who
 protected it and when, or the prefix that covers it), and the preview says the same with
 **Remove protection** for a document protected one by one. **Protected only**, in the
-figures line beside **Holds hidden text** (on a phone, in the **View** menu), lists only
-protected documents (`knowledge.list` `protected`); a server that
-ignores it drops the filter and says why. With documents selected, **Protect…** protects
-each one (`knowledge.update_metadata` `protected`), skipping a repository's documents
-(protected in the repository) and those protected already, and **Remove protection**
-removes each one's protection; a document the server refuses is named with its reason.
+toolbar's **Filters** menu beside **Holds hidden text** (on a phone, the **View** menu),
+lists only protected documents (`knowledge.list` `protected`); a server that ignores it
+drops the filter and says why. With documents selected, **Protect…** protects each one
+(`knowledge.update_metadata` `protected`), skipping a repository's documents (protected in
+the repository) and those protected already, and **Remove protection** removes each one's
+protection; a document the server refuses is named with its reason.
 
 ### Draft review
 
@@ -2219,7 +2223,7 @@ queue says it is a new document and names the documents publishing marks replace
 callout of a marked section an open draft clears offers **Review the draft** first, and
 **Replace…** on a document with open drafts says the new revision outdates them, with
 **Review the draft**. A row with an open draft shows **Draft waiting**, and **Has draft**
-beside **Protected only** (on a phone, in the **View** menu) lists only those rows
+in the same **Filters** menu (on a phone, the **View** menu) lists only those rows
 (`knowledge.list` `has_open_draft`; a
 server that ignores it drops the filter and says why).
 

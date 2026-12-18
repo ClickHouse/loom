@@ -70,7 +70,6 @@ export const DOCS_TEXT = {
   "ui.decision.kind.expired": "· expired",
   // The document view's Rests on panel.
   "ui.rests_on.title": "Rests on",
-  "ui.rests_on.empty": "Rests on no decision.",
   "ui.rests_on.unread": "Couldn't read the decisions this document rests on; try again.",
   "ui.rests_on.retry": "Retry",
   "ui.rests_on.see_stale": "see Possibly stale",
@@ -306,7 +305,6 @@ export const DOCS_TEXT = {
   "ui.links.state.returned": "Back to the text used",
   "ui.links.state.unreadable": "A source you can't read",
   "ui.links.into_revised": "Built from an older revision",
-  "ui.links.from_empty": "Not built from other documents.",
   "ui.links.into_empty": "Nothing here was built from this document.",
   "ui.links.into_unread": "What was built from this document could not be read.",
   "ui.links.into_more": "and more",
@@ -314,7 +312,6 @@ export const DOCS_TEXT = {
   "ui.links.properties": "Properties",
   "ui.links.property": "Property",
   "ui.links.value": "Value",
-  "ui.links.properties_empty": "No frontmatter properties.",
   // After a text write: the frontmatter values not served as properties, each `key: why`.
   "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
   "ui.links.replaced_by": "Replaced by {title}",
