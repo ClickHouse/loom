@@ -6,7 +6,6 @@ the size alone, the same row an oversize source has always produced."""
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import os
 import subprocess
 from pathlib import Path
@@ -80,7 +79,15 @@ def test_a_capped_read_of_a_missing_path_or_a_directory_is_none(tmp_path: Path) 
 def _pipe_capacity() -> int:
     r, w = os.pipe()
     try:
-        return int(fcntl.fcntl(w, fcntl.F_GETPIPE_SZ))  # a page size's multiple
+        # Measure how much a writer can queue with the reader stopped.
+        os.set_blocking(w, False)
+        chunk = bytes(65_536)
+        queued = 0
+        while True:
+            try:
+                queued += os.write(w, chunk)
+            except BlockingIOError:
+                return queued
     finally:
         os.close(r)
         os.close(w)
