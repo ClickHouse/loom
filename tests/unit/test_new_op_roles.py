@@ -1,12 +1,12 @@
 """The surface census of the ops being added and of the existing ops whose surface changes.
 
 `tests/unit/new_op_roles.json` holds one row for every op of `EFFORT_OPS` the registry
-serves, sorted by op: its role, the scope of the callers its handler admits, whether an
-org-wide id alone addresses it, its MCP placement (a curated roster, `loom_op`, or hidden),
-its dashboard placement (a call site, the name of a reason constant of
-`server/operations/dashboard.py`, or `named` for an existing op's literal reason), its
+serves, sorted by op: its role, the scope of the callers its handler admits, whether it
+reads, whether an org-wide id alone addresses it, its MCP placement (a curated roster,
+`loom_op`, or hidden), its dashboard placement (a call site, the name of a reason constant
+of `server/operations/dashboard.py`, or `named` for an existing op's literal reason), its
 feature page and whether it is new. These tests hold each column equal to what the server
-declares; `tests/integration/test_new_op_roles.py` sends each row a call from below its
+declares, and a new op that reads or that an id alone addresses to its out-of-reach case; `tests/integration/test_new_op_roles.py` sends each row a call from below its
 role and from outside its scope, and `tests/unit/test_where_to_use_it.py` reads each row's
 feature page.
 
@@ -179,13 +179,25 @@ EFFORT_OPS: dict[str, Literal["new", "changed"]] = {
     ),
 }
 
-COLUMNS = ("op", "required_role", "scope", "id_addressed", "mcp", "dashboard", "doc_page", "kind")
+COLUMNS = (
+    "op",
+    "required_role",
+    "scope",
+    "reads",
+    "id_addressed",
+    "mcp",
+    "dashboard",
+    "doc_page",
+    "kind",
+)
 ROLES = ("viewer", "writer", "admin", "org_admin", "platform_admin")
 SCOPES = ("namespace", "org", "deployment", "worker", "bot")
 PLACEMENTS = ("roster", "loom_op", "hidden")
 
-# The openings of a built refusal, and how every one ends.
-_OPENINGS = (f"{OPERATOR_READ}, ", f"{PERSON_DECISION}: ", f"{_CREDENTIAL_INPUT}; ")
+# The openings of a built refusal, and how every one ends. The credential refusal names
+# where the user sets the credential, and no command.
+_CREDENTIAL_OPENING = f"{_CREDENTIAL_INPUT}; "
+_OPENINGS = (f"{OPERATOR_READ}, ", f"{PERSON_DECISION}: ", _CREDENTIAL_OPENING)
 _ENDING = f". {_TELL_THE_USER}"
 
 # A leakage case of an op, as `tests/integration/` names it.
@@ -272,7 +284,7 @@ def refusal_problems(text: str, *, new: bool) -> list[str]:
     middle = text[len(opening) : -len(_ENDING)]
     if not middle.strip():
         return ["a built refusal names where the user does it"]
-    if opening != _OPENINGS[2] and ", or " not in middle:
+    if opening != _CREDENTIAL_OPENING and ", or " not in middle:
         return [
             "a person's decision or an operator's read names the place, then ', or ', the command"
         ]
@@ -287,13 +299,28 @@ def leakage_cases(root: Path = ROOT / "tests" / "integration") -> frozenset[str]
     )
 
 
+def leakage_case(op: str) -> str:
+    """The name of `op`'s out-of-reach case."""
+    return f"test_{op.replace('.', '_')}_out_of_reach_answers_as_missing"
+
+
+def missing_leakage_case(row: dict[str, Any], cases: frozenset[str]) -> str | None:
+    """The out-of-reach case a new row that reads, or that an org-wide id addresses, lacks;
+    None when it has one or needs none. The `reads` column decides, whatever the role: an
+    admin's read and an audited read need a case as a viewer's does."""
+    if row["kind"] != "new" or not (row["reads"] or row["id_addressed"]):
+        return None
+    case = leakage_case(row["op"])
+    return None if case in cases else case
+
+
 def test_each_row_has_the_census_columns_in_op_order() -> None:
     assert _ids(ROWS) == sorted(_ids(ROWS)), "keep tests/unit/new_op_roles.json sorted by op"
     for row in ROWS:
         assert tuple(row) == COLUMNS, (row.get("op"), tuple(row))
         assert row["required_role"] in ROLES and row["scope"] in SCOPES, row
         assert row["mcp"] in PLACEMENTS and row["kind"] in ("new", "changed"), row
-        assert isinstance(row["id_addressed"], bool), row
+        assert isinstance(row["reads"], bool) and isinstance(row["id_addressed"], bool), row
         assert row["doc_page"] is None or isinstance(row["doc_page"], str), row
 
 
@@ -327,6 +354,15 @@ def test_the_scope_matches_the_ops_flags(row: dict[str, Any]) -> None:
     )
     assert scope != "namespace" or not op.skip_namespace_authz, f"{op.name} skips the check"
     assert scope != "org" or op.skip_namespace_authz, f"{op.name} is gated on a namespace"
+
+
+@pytest.mark.parametrize("row", _registered(), ids=_ids(_registered()))
+def test_the_reads_column_agrees_with_the_registry(row: dict[str, Any]) -> None:
+    """The registry tells a read only of a viewer op that is idempotent, unaudited and not
+    marked `writes`, and a write only of an op marked `writes`; the row decides the rest."""
+    op = _op(row)
+    assert row["reads"] or not op.read_only, f"{op.name} is read-only: it reads"
+    assert not (row["reads"] and op.writes), f"{op.name} is marked writes: it does not read"
 
 
 @pytest.mark.parametrize("row", _registered(), ids=_ids(_registered()))
@@ -412,11 +448,8 @@ def test_a_new_row_names_its_feature_page(row: dict[str, Any]) -> None:
 def test_a_new_read_or_id_addressed_row_has_its_leakage_case(row: dict[str, Any]) -> None:
     """A new op that reads, or that an org-wide id addresses, has an out-of-reach case under
     tests/integration/: the answer for a row out of reach is the answer for a missing one."""
-    op = OPERATIONS_BY_NAME.get(row["op"])
-    if row["kind"] != "new" or op is None or not (op.read_only or row["id_addressed"]):
-        return
-    case = f"test_{op.name.replace('.', '_')}_out_of_reach_answers_as_missing"
-    assert case in leakage_cases(), f"add {case} under tests/integration/"
+    case = missing_leakage_case(row, leakage_cases())
+    assert case is None, f"add {case} under tests/integration/"
 
 
 def test_the_leakage_scan_finds_a_case(tmp_path: Path) -> None:
@@ -425,6 +458,20 @@ def test_the_leakage_scan_finds_a_case(tmp_path: Path) -> None:
         "def helper_out_of_reach_answers_as_missing():\n    pass\n"
     )
     assert leakage_cases(tmp_path) == {"test_x_y_out_of_reach_answers_as_missing"}
+
+
+def test_an_admin_read_or_an_id_addressed_write_needs_its_leakage_case() -> None:
+    """Over probe rows: the gate reads the row's columns, not the op's role."""
+    base: dict[str, Any] = {"required_role": "admin", "id_addressed": False, "kind": "new"}
+    admin_read = {**base, "op": "probe.audit_read", "reads": True}
+    by_id_write = {**base, "op": "probe.by_id", "reads": False, "id_addressed": True}
+    for row in (admin_read, by_id_write):
+        case = leakage_case(row["op"])
+        assert missing_leakage_case(row, frozenset()) == case
+        assert missing_leakage_case(row, frozenset({case})) is None
+        assert missing_leakage_case({**row, "kind": "changed"}, frozenset()) is None
+    write = {**base, "op": "probe.write", "reads": False}
+    assert missing_leakage_case(write, frozenset()) is None
 
 
 @pytest.mark.parametrize("row", _registered(), ids=_ids(_registered()))

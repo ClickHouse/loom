@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -120,17 +120,18 @@ def _server_requires_a_bearer(control_plane_url: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def ctx(control_plane_url: str) -> Iterator[Ctx]:
-    """A fresh org with two namespaces; tokens are minted with the server's own secret, as
-    `mint_test_token` mints them, once for the module."""
-    from server.auth.jwt import mint_token
-
-    def mint(**kw: Any) -> str:
-        return mint_token(ttl_seconds=600, **kw)
-
-    org = unique_org("op-roles")
+def census_org() -> tuple[str, str, str]:
+    """One fresh org for the module's calls, and its two namespaces."""
     suffix = uuid.uuid4().hex[:6]
-    yield Ctx(control_plane_url, org, f"roles-a-{suffix}", f"roles-b-{suffix}", mint)
+    return unique_org("op-roles"), f"roles-a-{suffix}", f"roles-b-{suffix}"
+
+
+@pytest.fixture
+def ctx(
+    control_plane_url: str, census_org: tuple[str, str, str], mint_test_token: Callable[..., str]
+) -> Ctx:
+    """The module's org and namespaces, with the suite's minter of tokens the server trusts."""
+    return Ctx(control_plane_url, *census_org, mint_test_token)
 
 
 def _body(ctx: Ctx, op: str) -> dict[str, Any]:
@@ -197,8 +198,9 @@ def test_a_caller_below_the_role_or_outside_the_scope_is_refused(
         assert _checked(op, "below", _send(ctx, below, op, body)) == _REFUSAL["below"], op
     caller, token = _outside(ctx, row)
     if row["id_addressed"]:
-        real = {**body, **_SEEDS[op](ctx)}
-        missing = {**real, **{k: str(uuid.uuid4()) for k in _SEEDS[op](ctx)}}
+        seeded = _SEEDS[op](ctx)
+        real = {**body, **seeded}
+        missing = {**real, **{k: str(uuid.uuid4()) for k in seeded}}
         seen, random = _send(ctx, token, op, real), _send(ctx, token, op, missing)
         assert _checked(op, caller, seen) == _checked(op, caller, random), op
         assert sorted(seen.json()) == sorted(random.json()), op

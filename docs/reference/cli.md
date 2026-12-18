@@ -590,8 +590,8 @@ one of its own arguments or flags already sets.
 `loom call <op> --help` prints the op's section of the
 [operations reference](./operations.md) as the server serves it. When the server does not
 serve that section, the command prints the fields the installed SDK knows (how each is
-written, its type, `required`, its values) with the role the op needs, and the reason on
-standard error. `loom call --list [PREFIX]` prints the server's operations with the role
+written, its type, `required`, its values) with the role the op needs and its maturity, or
+`contract <n> (<maturity>)` once the op's schema is pinned, and the reason on standard error. `loom call --list [PREFIX]` prints the server's operations with the role
 each needs and marks one the installed SDK lacks with the route to call it by; when the
 server's list cannot be read it prints the installed table, with one line on standard
 error. Neither exits 1: a server that cannot be asked gives the installed table, exit 0.

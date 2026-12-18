@@ -39,8 +39,9 @@ AGENT_READ = (
 )
 WORKER_PROTOCOL = "a worker subject's protocol with the server"
 SERVER_PAGE = "a page the server renders, not a dashboard view"
-# Interim only: an op a later change gives a control. The text after "NOT_YET_IN_DASHBOARD: "
-# names that control, and the change that adds the call site deletes the entry.
+# Interim only: an op a later change gives a control. Its reason is
+# f"{NOT_YET_IN_DASHBOARD}: <the control that will call it>", and the change that adds the
+# call site deletes the entry.
 NOT_YET_IN_DASHBOARD = "not in the dashboard yet; a later change adds the control that calls it"
 
 

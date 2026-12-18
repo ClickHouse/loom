@@ -159,7 +159,6 @@ def sdk_answers(monkeypatch: pytest.MonkeyPatch, answer: Answer) -> list[tuple[s
 
     def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
         kw["transport"] = httpx.MockTransport(respond)
-        kw.pop("http2", None)
         return real(*args, **kw)
 
     client.__wrapped__ = real  # type: ignore[attr-defined]
