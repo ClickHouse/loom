@@ -26,6 +26,7 @@ from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.domain import hidden_text, list_order
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
@@ -294,9 +295,10 @@ async def get_many_by_uris(
     read, and the newer version answers: the head serves a commit ClickHouse does not
     have yet, and ClickHouse a write of a build that commits no heads (one serving
     beside this one in a rolling upgrade, or after a rollback), which the source's next
-    commit adopts (`pg_documents.commit`). A head that owes nothing while ClickHouse
-    holds no row at its version, read with sequential consistency, was erased by such a
-    build: it is dropped, not served.
+    commit adopts (`pg_documents.commit`). At one version ClickHouse's copy answers,
+    with ERASED for a person's name the head holds so (`_erased_names`). A head that owes
+    nothing while ClickHouse holds no row at its version, read with sequential
+    consistency, was erased by such a build: it is dropped, not served.
 
     With `own_write` the read sees the caller's own acknowledged write on any replica
     (`_first_read`)."""
@@ -450,10 +452,22 @@ async def _newest(
                 newest.pop(uri, None)
     for uri, head in heads.items():
         # At one version ClickHouse's copy answers: it differs only by a stamp made in
-        # place (an older build's erasure tombstone, an erased original).
+        # place (an older build's erasure tombstone, an erased original), and by a name
+        # a user erasure replaced, which the head answers (`_erased_names`).
         if uri not in newest or int(newest[uri]["version"]) < int(head.row["version"]):
             newest[uri] = head.row
+        elif int(newest[uri]["version"]) == int(head.row["version"]):
+            newest[uri] = _erased_names(newest[uri], head.row)
     return newest
+
+
+def _erased_names(row: dict[str, Any], head: Mapping[str, Any]) -> dict[str, Any]:
+    """`row`, ClickHouse's copy at the head's version, with ERASED in each person column
+    (`PERSON_COLUMNS`) the head holds it in. A user erasure rewrites the head before
+    ClickHouse, and a replica read without sequential consistency may not hold that
+    rewrite yet: a write would store the name again."""
+    erased = {c: ERASED for c in PERSON_COLUMNS if c in row and head.get(c) == ERASED}
+    return {**row, **erased} if erased else row
 
 
 def _first_read(own_write: bool, *, postgres: bool) -> AbstractContextManager[None]:

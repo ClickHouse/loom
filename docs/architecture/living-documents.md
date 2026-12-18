@@ -1139,8 +1139,11 @@ rewrite ended (until a read finds the claims free, and at most the claim's 60 se
 and a margin, since a claim is never renewed and one live after that was taken by a write
 that reads the rewritten row), then looks again and rewrites again until a read finds no
 version that names the user. After three rewrites a name still found fails the step,
-which the saga runs again. `knowledge.move` writes its copy and its tombstone from the
-rows it read under its claims. A note names no one for `<erased>`
+which the saga runs again. A write reads the rewritten row with sequential consistency
+under the ClickHouse authority; under the Postgres authority the head, rewritten first,
+answers for the name ([storage authority](storage-authority.md#knowledge-documents)).
+`knowledge.move` writes its copy and its tombstone, and `knowledge.restore` the row it
+brings back, from the rows read under their claims. A note names no one for `<erased>`
 (`mark_notes.actor_label`): an agent's refusal says only that the document is protected,
 and only an admin of the namespace removes the protection. Both predicates read a
 principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any

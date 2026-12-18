@@ -128,6 +128,61 @@ async def test_under_postgres_the_newer_of_the_head_and_clickhouse_answers(
 
 
 @pytest.mark.asyncio
+@pytest.mark.review_rules  # the store's own read of a protection, not the stand-in
+@pytest.mark.parametrize(("ch_version", "erased"), [(5, True), (6, False)])
+async def test_under_postgres_a_name_the_head_holds_erased_answers_at_its_version(
+    monkeypatch: pytest.MonkeyPatch, ch_version: int, erased: bool
+) -> None:
+    """Fails when ClickHouse's copy at the head's version answers for a person column the
+    head holds as `<erased>`: a user erasure rewrites the head before ClickHouse, and a
+    replica read without sequential consistency may not hold that rewrite, so a write
+    would store the name again under its claim. Every other column is ClickHouse's, a
+    name the head still holds too, and so is a row newer than the head (the second
+    case, which pins the bound and fails nothing alone)."""
+    from server.core import pg
+    from server.erasure.domain.scopes import ERASED
+    from server.knowledge.store import documents, pg_documents
+
+    ana, bo, uri = "human:ana@example.com", "human:bo@example.com", "kb://policy.md"
+    stored = {
+        **_doc_row(),
+        "title": "clickhouse",
+        "published_by": ana,
+        "protected_by": ana,
+        "protected_at": datetime(2026, 5, 1, tzinfo=UTC),
+        "hidden_visible_by": bo,
+    }
+    head = {**stored, "version": 5, "title": "head", "published_by": ERASED, "protected_by": ERASED}
+
+    async def _heads(
+        org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
+    ) -> dict[str, Any]:
+        row = {c: head[c] for c in columns} if columns else head
+        return {uri: pg_documents.Head(row, owed=False)}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "heads", _heads)
+    name = ERASED if erased else ana
+    ch = StubCH()
+    ch.query_all_returns.append([{**stored, "version": ch_version}])
+    out = await get_one("clickhouse", "ns", uri, own_write=True, ch=ch)
+    assert out is not None
+    assert (out.title, out.published_by, out.protected_by, out.hidden_visible_by) == (
+        "clickhouse",
+        name,
+        name,
+        bo,
+    )
+    # A read of the protection alone answers the same name.
+    narrow = {c: stored[c] for c in ("source_uri", "protected_by", "protected_at")}
+    ch.query_all_returns.append([{**narrow, "version": ch_version}])
+    assert (await documents.protections("clickhouse", "ns", [uri], ch=ch))[uri] == (
+        name,
+        stored["protected_at"],
+    )
+
+
+@pytest.mark.asyncio
 async def test_under_postgres_a_newer_deleted_row_hides_the_live_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

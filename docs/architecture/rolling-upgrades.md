@@ -8957,18 +8957,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 446. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
-     `knowledge.move`, an ingest's publication and a duplicate's resolution; no
-     migration, no stored form): N's write reads again, under its source's claim, a
-     document whose row names a person, and stores `<erased>` where a user erasure
-     wrote it. N's user erasure waits for the writes that held a claim when its
-     rewrite ended and rewrites again until no version names the user. An N-1 server's
-     write does not read the person columns under its claim, and stores a name it read
-     before the erasure's rewrite. Names an erasure rewrote while servers of both builds
-     ran are rewritten by
+     `knowledge.move`, `knowledge.restore` and an ingest's publication; no migration, no
+     stored form): N's write reads again, under its source's claim, a document whose row
+     names a person, and stores `<erased>` where a user erasure wrote it. Under the
+     Postgres authority N's read answers `<erased>` for a name the source's head holds
+     so at the head's version, where N-1 answers the name a replica may still hold. N's
+     user erasure waits for the writes that held a claim when its rewrite ended and
+     rewrites again until no version names the user. An N-1 server's write does not read
+     the person columns under its claim, and stores a name it read before the erasure's
+     rewrite. Names an erasure rewrote while servers of both builds ran are rewritten by
      `loom erasure-re-verify --completed-since <start of the roll> --resume` once every
      server runs N: for each user erasure completed since, it rewrites the names set
      before the erasure's census. Both builds store rows of one form, and a rollback
      needs no step. `tests/unit/test_knowledge_write_claims.py`,
+     `tests/unit/test_knowledge_restore.py`, `tests/unit/test_documents_repo.py`,
      `tests/unit/test_erasure_document_people_step.py` and
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.

@@ -2579,7 +2579,12 @@ serves a commit ClickHouse does not have yet, and ClickHouse a row a build that 
 no heads wrote (one written before the namespace had heads, or by an older replica
 during a [rolling upgrade](rolling-upgrades.md)). At one version ClickHouse's copy
 answers: it differs from the head only by a stamp made in place, such as an older
-build's erasure tombstone or an erased original. The source's next commit inserts or
+build's erasure tombstone or an erased original. One column is the head's there: a
+person's name (`published_by`, `protected_by`, `hidden_visible_by`) the head holds as
+`<erased>`. A user erasure rewrites the head before ClickHouse, and a replica read
+without sequential consistency may not hold that rewrite yet, so a write under its
+source's claim would store the name again. A row no head backs is read as the replica
+holds it. The source's next commit inserts or
 replaces the head over that row: a commit is refused only by a head newer than what its
 writer read, and of two concurrent first commits the second is refused. A head that owes
 ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
