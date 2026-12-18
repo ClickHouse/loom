@@ -317,6 +317,29 @@ async def test_a_page_keeps_its_first_pages_window(world: _World) -> None:
         await _search(top_k=2, page=unfiltered.next_page, since=LAST_MONDAY)
 
 
+async def test_a_page_keeps_its_first_pages_tag_filter(world: _World) -> None:
+    """Fails when a page call serves the parked tail under a hard tag filter the first
+    page did not apply: an agent that saw `wip` rows and asked for the next page with
+    `exclude_tags` would get the parked `wip` rows back."""
+    for i in range(4):
+        world.row(f"row-{i}", 0.9 - i / 10, valid_at=SAID)
+    first = await _search(top_k=2, paging=True, exclude_tags=["wip", "draft"])
+    assert first.next_page
+    again = await _search(top_k=2, page=first.next_page, exclude_tags=["draft", "wip"])
+    assert _keys(again) == ["row-2", "row-3"]
+    # A page call that sends no tag filter reads the page as parked.
+    assert _keys(await _search(top_k=2, page=first.next_page)) == ["row-2", "row-3"]
+    changed = "tags, tags_every and exclude_tags cannot change between pages"
+    for other in ({"exclude_tags": ["draft"]}, {"tags": ["x"], "exclude_tags": ["wip", "draft"]}):
+        with pytest.raises(ValidationError, match=changed):
+            await _search(top_k=2, page=first.next_page, **other)
+    unfiltered = await _search(top_k=2, paging=True)
+    with pytest.raises(ValidationError, match=changed):
+        await _search(top_k=2, page=unfiltered.next_page, exclude_tags=["wip"])
+    # A soft `tags` is a boost, not a filter: it asks nothing of the parked tail.
+    assert _keys(await _search(top_k=2, page=unfiltered.next_page, tags=["x"], tags_soft=True))
+
+
 def test_the_fact_leg_narrows_its_scan_to_the_window() -> None:
     """Fails when `until` compares the search copy's created_at, its embed time: an undated
     row revised or re-embedded after the bound would fall out of the leg, though its head

@@ -109,7 +109,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     and sessions distinct. Canonical rows carry status even without a vector.
     Hard tags additionally require a matching searchable parent, and excluded tags a
     parent key whose searchable rows carry none of them, among the rows within the read's
-    user, session and run bounds (`_read_bounds`). Both stages and neighbour
+    user, session and run bounds (`read_bounds`). Both stages and neighbour
     windows use this predicate. Long point-write chunks have a synthetic session; the
     pool checks those against their current value.
 
@@ -124,7 +124,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     required tags' semi-join and the excluded keys' anti-join, over the mirror's tags.
     """
     from server.core.tag_sql import excluded_where, required_where
-    from server.memory.domain.search_sql import hard_tag_filter
+    from server.memory.domain.search_sql import hard_tag_filter, read_bounds
 
     identity, state = _chunk_parent_state(q, params)
     parent = "" if pg.enabled() else _unserved_parent_pred(identity, state, chunks)
@@ -133,7 +133,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
         return parent
     # A key's rows the read may reach, as the fact leg bounds them: a row outside the
     # read's user, session or run decides nothing about the chunks it serves.
-    bounds = _read_bounds(q, params)
+    bounds = read_bounds(q, params, alias="")
 
     def parents(test: str) -> str:
         where = " AND ".join([*identity, *bounds, *state, test])
@@ -145,25 +145,6 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
         # A key, not a row: the key of a row carrying one leaves every row's chunks out.
         parent += f"\nAND c.parent_memory_key NOT IN {parents(excluded_where(hard, params))}"
     return parent
-
-
-def _read_bounds(q: SearchQuery, params: dict[str, Any]) -> list[str]:
-    """The user, session and run bounds of the read over `loom.memory_embeddings`, as
-    `_build_where` binds them (the same parameter names as the chunks' own bounds)."""
-    bounds: list[str] = []
-    if q.user_id is not None:
-        bounds.append("user_id = {user_id:String}")
-        params["user_id"] = q.user_id
-    if q.session_id is not None:
-        bounds.append("session_id = {session_id:String}")
-        params["session_id"] = q.session_id
-    if q.session_ids:
-        bounds.append("session_id IN {session_ids:Array(String)}")
-        params["session_ids"] = [str(s) for s in q.session_ids]
-    if q.run_id is not None:
-        bounds.append("run_id = {run_id:String}")
-        params["run_id"] = q.run_id
-    return bounds
 
 
 def _unserved_parent_pred(identity: list[str], state: list[str], chunks: str) -> str:
@@ -683,25 +664,15 @@ def _chunk_identity_pred(q: SearchQuery, params: dict[str, Any]) -> str:
     the caller's session pick) holds here as on the fact leg; session_id
     leads the chunk table's sort key after the namespace, so it also prunes
     the scan."""
+    from server.memory.domain.search_sql import read_bounds
+
     terms: list[str] = []
     if q.scope == "private" and q.agent not in ("*", "-"):
         terms.append("AND c.agent = {agent:String}")
         params["agent"] = q.agent
-    if q.run_id is not None:
-        terms.append("AND c.run_id = {run_id:String}")
-        params["run_id"] = q.run_id
-    # A user-bounded read (read_scope own_user, a pinned token, a user filter)
-    # reads only chunks stamped with that user; chunks stamped '-' are excluded
-    # (fail closed).
-    if q.user_id is not None:
-        terms.append("AND c.user_id = {user_id:String}")
-        params["user_id"] = q.user_id
-    if q.session_id is not None:
-        terms.append("AND c.session_id = {session_id:String}")
-        params["session_id"] = q.session_id
-    if q.session_ids:
-        terms.append("AND c.session_id IN {session_ids:Array(String)}")
-        params["session_ids"] = [str(x) for x in q.session_ids]
+    # A user-bounded read (read_scope own_user, a pinned token, a user filter) reads only
+    # chunks stamped with that user; chunks stamped '-' are excluded (fail closed).
+    terms += [f"AND {bound}" for bound in read_bounds(q, params, alias="c")]
     return "\n          ".join(terms)
 
 

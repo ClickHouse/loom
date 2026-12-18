@@ -51,6 +51,7 @@ from server.memory.domain import code_change, record_kinds
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
+from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.search_types import is_shared_row
 from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
@@ -60,6 +61,15 @@ if TYPE_CHECKING:
     from server.memory.domain.retrieval_calibration import RetrievalCalibration
 
 log = logging.getLogger(__package__)
+
+
+def _parked_tag_filter(input: MemorySearchInput) -> list[Any] | None:
+    """The request's hard tag filter as a parked page stores it, `[tags, match, exclude]`
+    with each list sorted, since neither match depends on order; None without one."""
+    tag_filter = hard_tag_filter(input)
+    if tag_filter is None:
+        return None
+    return [sorted(tag_filter.tags), tag_filter.match, sorted(tag_filter.exclude)]
 
 
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
@@ -113,6 +123,13 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         # The parked tail holds the rows dated inside the first page's window alone.
         raise ValidationError(
             "since and until cannot change between pages: send the first page's or none"
+        )
+    parked_tags = _parked_tag_filter(input)
+    if parked_tags is not None and parked_tags != payload.get("tag_filter"):
+        # The parked tail holds the rows the first page's hard tag filter kept alone.
+        raise ValidationError(
+            "tags, tags_every and exclude_tags cannot change between pages: "
+            "send the first page's or none"
         )
     # The ranking's notes, and the note of a failed head read for the tail.
     _degradations.restore(payload.get("degraded"))
@@ -695,6 +712,7 @@ async def _finish_search_output(
                 degraded=[*ctx.pool_degraded, *tail_degraded],
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
+                tag_filter=_parked_tag_filter(input),
             )
             _blob_key = await _pages.store_page(
                 get_client(),

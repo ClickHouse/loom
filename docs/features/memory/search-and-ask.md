@@ -110,16 +110,6 @@ predicate has live memories in other categories, the search computes over those 
 the answer `[category filter broadened]`. A revised memory is live: the amounts written
 with the value it replaced still count beside those of its current value.
 
-A hard tag filter (`tags` without `tags_soft`, and `exclude_tags` always) holds on every
-result drawn from memory rows. Facts, the current-state observation and a computed date
-difference come only from the rows it keeps. A chunk of a row's value is tested by its
-key, among the rows the read reaches (its user, session and run bounds): it is served when
-some live row of that key passes the required tags and none carries an excluded tag, so
-another writer's row under the same key decides for it too. Records, entity summaries and
-`derived_aggregate` carry no tags to check, so a search with a hard tag filter serves none
-of them. A session digest is written from a session's turns, not
-from memory rows, and is served as without the filter.
-
 `LOOM_READS_LLM_FREE=true` applies the same rule to every search, whatever its recipe or budget, and
 to every other read: a search also skips the spelling-fix embedding and runs no
 namespace reranker (a reranker is a model call, so only one the request names runs, and never
@@ -151,6 +141,17 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `bodies`, `body_budget_tokens`                                 | How much of each value rides the hit (`full`, `excerpt`, `none`, `unit`, `source`).                                                                                |
 | `short_summaries`                                              | A `kind:summary` row is served by its first 200 characters under `full` too ([kinds](#kinds)). Off by default.                                                     |
 | `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                                  |
+
+A hard tag filter (`tags` without `tags_soft`, and `exclude_tags` always) holds on every
+result drawn from memory rows. Facts, the current-state observation and a computed date
+difference come only from the rows it keeps. A chunk of a row's value is tested by its
+key, among the rows the read reaches (its user, session and run bounds): it is served when
+some live row of that key passes the required tags and none carries an excluded tag, so
+another writer's row under the same key decides for it too. Records, entity summaries and
+`derived_aggregate` carry no tags to check, so a search with a hard tag filter serves none
+of them. A session digest is written from a session's turns, not from memory rows, and is
+served as without the filter. A `page` call reads the rows the first page's filter kept: one
+that sends `tags`, `tags_every` or `exclude_tags` other than the first page's answers 422.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))

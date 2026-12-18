@@ -91,10 +91,36 @@ def reads_whole_namespace(q: Any) -> bool:
     sort-key predicates (agent, user_id, session_id, session_ids) applies. `q` is a
     memory.search or memory.search_trace input after `pin_read_filters`, which drops a `-`
     or empty user or session. A blank agent counts as whole, as memory.search reads every
-    agent for it. A new sort-key predicate in `_build_where` is added here too."""
+    agent for it. A new sort-key predicate in `read_bounds` is added here too."""
     if q.scope != "private" or agent_filter(q.agent):
         return False
     return q.user_id is None and q.session_id is None and not q.session_ids
+
+
+def read_bounds(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The read's user, session and run bounds over a table of memory rows (`alias.` on
+    each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
+    `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
+    them, bound a read with these alone, so a row outside the read decides nothing."""
+    col = f"{alias}." if alias else ""
+    bounds: list[str] = []
+    if q.user_id is not None:
+        bounds.append(f"{col}user_id = {{user_id:String}}")
+        params["user_id"] = q.user_id
+    # Read scope. `session_id` sits in the sort key of memory_embeddings next to user_id,
+    # so both predicates prune parts before the distance sort: the cheapest place to bound
+    # how far one read can reach.
+    if q.session_id is not None:
+        bounds.append(f"{col}session_id = {{session_id:String}}")
+        params["session_id"] = q.session_id
+    if getattr(q, "session_ids", None):
+        # The caller's session set; same sort-key prune.
+        bounds.append(f"{col}session_id IN {{session_ids:Array(String)}}")
+        params["session_ids"] = [str(s) for s in q.session_ids]
+    if q.run_id is not None:
+        bounds.append(f"{col}run_id = {{run_id:String}}")
+        params["run_id"] = q.run_id
+    return bounds
 
 
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
@@ -175,22 +201,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # Hard tag filter — `tags` unless tags_soft, in which case they become a ranking
     # boost (built in vector_search) rather than an eligibility gate; `exclude_tags`.
     where += hard_tag_where(q, params)
-    if q.user_id is not None:
-        where.append("e.user_id = {user_id:String}")
-        params["user_id"] = q.user_id
-    # Read scope. `session_id` sits in the sort key of memory_embeddings next
-    # to user_id, so both predicates prune parts before the distance sort —
-    # the cheapest place to bound how far one read can reach.
-    if q.session_id is not None:
-        where.append("e.session_id = {session_id:String}")
-        params["session_id"] = q.session_id
-    if getattr(q, "session_ids", None):
-        # The caller's session set; same sort-key prune.
-        where.append("e.session_id IN {session_ids:Array(String)}")
-        params["session_ids"] = [str(s) for s in q.session_ids]
-    if q.run_id is not None:
-        where.append("e.run_id = {run_id:String}")
-        params["run_id"] = q.run_id
+    where += read_bounds(q, params)
     if q.category and not q.category_soft:
         # Hard-filter to memory_keys linked to a category with this name;
         # subquery resolves name → id then joins through memory_categories.
