@@ -51,6 +51,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import present
+from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.memory.domain.request_repo import (
     set_request_branch,
@@ -84,14 +85,12 @@ from server.settings import settings
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
-    bind_request,
     errors_more,
     ledger_arguments,
     ledger_identity,
     ledger_keeps_error_message,
     ledger_keeps_result_names,
     op_audit_actor,
-    request_id_from,
     sli_columns,
     validation_errors,
     validation_note,
@@ -171,20 +170,12 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
             raise missing_bearer(surface="op")
         return None
 
-    from server.auth.gateway import effective_auth
+    from server.auth.gateway import effective_auth, refused_acting_for
 
     try:
         return effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:
-        raise _refused_assertion(e) from e
-
-
-def _refused_assertion(e: PermissionError) -> HTTPException:
-    """403 for an `X-Loom-On-Behalf-Of` the bearer may not send, counted as an auth refusal."""
-    from server.observability.metrics import record_auth_refusal
-
-    record_auth_refusal(e, transport="http", surface="op")
-    return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": str(e)})
+        raise refused_acting_for(e, surface="op") from e
 
 
 def _resolve_personal(

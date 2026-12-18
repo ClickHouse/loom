@@ -142,20 +142,102 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
     assert body["reads_org"] is False
     assert isinstance(body["iat"], int)
-    assert set(body) == {
-        "authenticated",
-        "subject",
-        "org",
-        "namespaces",
-        "roles",
-        "wielded_roles",
-        "is_service_account",
-        "delegated",
-        "reads_org",
-        "kid",
-        "exp",
-        "iat",
-    }
+    assert set(body) == _WHOAMI_KEYS
+    # No acting-for header: the bearer's own subject, acting for no one.
+    assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "")
+
+
+_WHOAMI_KEYS = {
+    "authenticated",
+    "subject",
+    "org",
+    "namespaces",
+    "roles",
+    "wielded_roles",
+    "is_service_account",
+    "delegated",
+    "reads_org",
+    "kid",
+    "exp",
+    "iat",
+    "effective_subject",
+    "impersonated_by",
+}
+
+
+class _Counter:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, str]] = []
+
+    def add(self, _n: int, attributes: dict[str, str]) -> None:
+        self.calls.append(attributes)
+
+
+def _whoami_as(subject: str, acting_for: str) -> dict[str, object]:
+    token = mint_token(subject=subject, org="o", namespaces=["n"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": acting_for}
+    r = _client().get("/v1/whoami", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami ignores the acting-for header a trusted caller sends, or reports
+    the acted-for subject's roles in place of the bearer's."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    body = _whoami_as("gateway", "x")
+    assert (body["effective_subject"], body["impersonated_by"]) == ("x", "gateway")
+    assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
+    assert set(body) == _WHOAMI_KEYS
+
+
+def test_whoami_from_an_untrusted_bearer_ignores_the_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    body = _whoami_as("sa:bot", "x")
+    assert (body["subject"], body["effective_subject"], body["impersonated_by"]) == (
+        "sa:bot",
+        "sa:bot",
+        "",
+    )
+
+
+def test_whoami_never_checks_the_acted_for_subject(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subject that is revoked, unknown or of another org is reported as sent: the
+    answer echoes the name and says nothing of its grants, roles or existence."""
+    from server.auth import authz
+
+    async def _refuses(*_a: object, **_k: object) -> None:
+        raise AssertionError("whoami checked the acted-for subject")
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(authz, "check_acted_for", _refuses)
+    body = _whoami_as("gateway", "nobody@other.example.com")
+    assert body["effective_subject"] == "nobody@other.example.com"
+    assert set(body) == _WHOAMI_KEYS
+
+
+def test_whoami_refuses_a_subject_no_trusted_caller_may_act_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grant principal is refused as the op transports refuse it, and counted."""
+    from server.observability import metrics
+
+    counter = _Counter()
+    monkeypatch.setattr(metrics, "_auth_refusals", counter)
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    token = mint_token(subject="gateway", org="o", namespaces=["n"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "group:staff"}
+    r = _client().get("/v1/whoami", headers=headers)
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert [c["loom.transport"] for c in counter.calls] == ["http"]
 
 
 @pytest.mark.parametrize(

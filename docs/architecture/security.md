@@ -1548,7 +1548,13 @@ it. Claim it again at once after such a restore.
 
 **Impersonation.** A subject in `LOOM_TRUSTED_CALLERS` may send `X-Loom-On-Behalf-Of` over
 HTTP to act as another principal. The header's subject becomes the effective subject, and
-`impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
+`impersonated_by` records the caller on its `agent_events` rows. `/v1/whoami` sent with the
+header reports the same resolution: `effective_subject` is the subject a call runs as and
+`impersonated_by` the caller, `""` when the header is ignored, as it is from a bearer
+outside `LOOM_TRUSTED_CALLERS`. It answers for the bearer and its own header only, checks
+nothing of the subject it names, so a revoked or unknown subject is reported as sent, and
+lists none of that subject's roles, groups or grants; a subject no trusted caller may act
+for is refused 403 as on any call. A subject revoked outright
 or deprovisioned, in any case and under any spelling it holds in the org the request acts
 in (itself, and the handle and email of each active account of it whose email is
 verified, less an address that spells another subject), is not acted for (403), nor is a

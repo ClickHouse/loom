@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.input_bounds import ClosedModel
 from server.core.naming import named
+from server.core.request_ids import CALLER_REQUEST_ID
 from server.memory.api.models_common import IdentityName
 
 ReportKindWire = Literal["missing", "incorrect", "outdated", "remove"]
@@ -30,10 +31,8 @@ ResolutionKindWire = Literal["", "memory", "shared", "document"]
 # The ops whose answer a search reference reports.
 SearchOpWire = Literal["search.query", "memory.search", "knowledge.search"]
 HitKindWire = Literal["memory", "document"]
-# The request ids the transport accepts from a caller (`_CALLER_REQUEST_ID` in
-# server/transport/_common.py). A copy, since nothing below the transport imports it;
-# tests/unit/test_knowledge_reports.py holds the two together.
-REQUEST_ID_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
+# The request ids the transports accept from a caller.
+REQUEST_ID_PATTERN = f"^{CALLER_REQUEST_ID.pattern}$"
 # Code-shaped text and no closed list: a code a newer build serves is kept.
 _CODE_PATTERN = r"^[a-z_]{0,40}$"
 

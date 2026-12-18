@@ -9723,6 +9723,18 @@ those tables in ClickHouse as before.
      [rollback](../operations/upgrades.md#rollback) disables those issuers first.
      `tests/unit/test_org_issuers.py` checks N's gate; the mixed-version gate has no
      Postgres leg and does not check this rule.
+474. **The assistant's chat route keeps the caller's request id, and `/v1/whoami` reports
+     the subject the acting-for header resolves to** (no migration, no stored form): N's
+     `POST /v1/assistant/chat/completions` takes a valid `X-Request-Id` as the answer's
+     request id and echoes it on every response, a 401 included, where N-1 mints its own
+     and echoes that, on no 401. N's whoami adds `effective_subject` and `impersonated_by`,
+     resolved from the request's `X-Loom-On-Behalf-Of`, which N-1 ignores. While both
+     builds serve, a client reads the echoed `X-Request-Id`, never assumes its own, and
+     reads a whoami without `effective_subject` as one from a build that does not resolve
+     the header. The ledger's `request_id` column exists on both builds. A rollback leaves
+     nothing behind. `tests/unit/test_assistant_authorization.py` and
+     `tests/unit/test_auth_routes.py` check N's side; the mixed-version gate does not check
+     this rule.
 
 ## What checks them
 
