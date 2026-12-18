@@ -1240,13 +1240,14 @@ def _ms(value: float) -> str:
     return f"{value:.15g} ms"
 
 
-def _timeout_beside_exit(timeouts: dict[str, str], labels: list[str], source: str) -> float | None:
-    """The LOOM_HOOK_TIMEOUT_MS the hooks read with a LOOM_HOOK_EXIT_MS from `source`,
-    None when none is set or the hooks ignore it. `timeouts` maps a source to its raw
-    value, `labels` lists the sources as `hook_override_check` builds them. The same
-    source comes first. Whether the environment or a settings file's `env` wins is not
-    documented, so the environment is next; among settings files a later one wins."""
-    for where in (source, labels[0], *reversed(labels[1:])):
+def _timeout_beside_exit(timeouts: dict[str, str], labels: list[str]) -> float | None:
+    """The LOOM_HOOK_TIMEOUT_MS the hooks read beside any LOOM_HOOK_EXIT_MS, None when
+    none is set or the hooks ignore it. `timeouts` maps a source to its raw value,
+    `labels` lists the sources as `hook_override_check` builds them. The hooks see one
+    value, so every exit override is judged against the same one: whether the
+    environment or a settings file's `env` wins is not documented, so the environment
+    comes first; among settings files a later one wins."""
+    for where in (labels[0], *reversed(labels[1:])):
         if where in timeouts:
             value = _js_number(timeouts[where])
             return value if math.isfinite(value) and value > 0 else None
@@ -1314,7 +1315,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
         elif not (math.isfinite(value) and value > 0):
             why = f"{setting} is not a finite positive number; the hooks ignore it — remove it."
         elif name == "LOOM_HOOK_EXIT_MS":
-            timeout = _timeout_beside_exit(timeouts, labels, source)
+            timeout = _timeout_beside_exit(timeouts, labels)
             why = _exit_grace_message(setting, value, timeout)
         elif value == _HOOK_BOUND_DEFAULT_MS:
             # Not redundant: the measured bound it replaces can be up to 8 s.

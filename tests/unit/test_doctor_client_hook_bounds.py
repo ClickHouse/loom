@@ -174,7 +174,8 @@ def test_the_hook_bound_is_parsed_as_javascript_number_parses_it(raw: str, expec
 
 def test_a_long_run_of_digits_that_is_no_number_is_rejected_at_once(tmp_path: Path) -> None:
     start = time.perf_counter()
-    assert math.isnan(dc._js_number("9" * 200_000 + "ms"))
+    # Large enough that a backtracking pattern fails the bound in seconds, not minutes.
+    assert math.isnan(dc._js_number("9" * 20_000 + "ms"))
     assert time.perf_counter() - start < 1
 
 
@@ -253,12 +254,23 @@ def test_a_timeout_in_a_settings_file_bounds_a_grace_in_the_environment(tmp_path
     assert "equals the 8000 ms grace LOOM_HOOK_TIMEOUT_MS gives without it" in line
 
 
-def test_the_timeout_of_the_graces_own_source_wins(tmp_path: Path) -> None:
+def test_the_environment_timeout_bounds_a_grace_whatever_source_holds_it(tmp_path: Path) -> None:
     project = tmp_path / "repo"
     _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "5000"})
     _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "4000"})
     line = _exit_line(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "6000"}, project)
-    assert "the 8000 ms bound" in line and "exits 5000 ms" in line
+    assert "exits 5000 ms" in line and "the 6000 ms bound" in line
+
+
+def test_a_later_settings_file_timeout_bounds_a_grace_in_an_earlier_one(tmp_path: Path) -> None:
+    # The grace's own file sets the same timeout, but the later file's 4000 ms is the one the
+    # hooks read, so removing the grace would lower it to 4000 ms: not redundant.
+    _settings(tmp_path, {"LOOM_HOOK_EXIT_MS": "8000", "LOOM_HOOK_TIMEOUT_MS": "8000"})
+    project = tmp_path / "repo"
+    _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "4000"}, "settings.local.json")
+    line = _exit_line(tmp_path, {}, project)
+    assert "redundant" not in line
+    assert "stay up to 8000 ms after its last send" in line and "the 4000 ms bound" in line
 
 
 def test_without_one_in_its_source_the_environment_timeout_bounds_the_grace(
