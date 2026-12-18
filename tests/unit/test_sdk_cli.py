@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, cli, cli_output, credentials, ops
+from loom import Agent, cli, cli_memory, cli_output, credentials, ops
 from loom._address import SERVER_PLACEHOLDER
 from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
@@ -128,6 +128,34 @@ def test_loom_memory_get_set_and_search_are_loom_call(wire, capsys, verb, fields
     assert capsys.readouterr() == called
     assert wire.seen[0] == wire.seen[1] and wire.seen[0][1] == f"/v1/memory.{verb}"
     assert wire.seen[0][2]["namespace"] == "team"
+
+
+@pytest.mark.parametrize(
+    ("words", "fields"),
+    [
+        (
+            ["set", "deploy/runbook", "Fridays after 16:00"],
+            ["memory_key=deploy/runbook", "value=Fridays after 16:00"],
+        ),
+        (["set", "deploy/runbook", "value=@-"], ["memory_key=deploy/runbook", "value=@-"]),
+        (["get", "deploy/runbook"], ["memory_key=deploy/runbook"]),
+        (["search", "deploy window", "top_k:=5"], ["query=deploy window", "top_k:=5"]),
+        (["search", "query=deploy window"], ["query=deploy window"]),
+    ],
+)
+def test_loom_memory_takes_the_key_or_the_query_as_its_first_word(
+    words: list[str], fields: list[str]
+) -> None:
+    """Fails when `loom memory get <key>`, `search <query>` or `set <key> <value>` is
+    refused for a word with no `=`, or a `name=value` field is read as the key."""
+    assert cli_memory.as_call(["memory", *words]) == ["call", f"memory.{words[0]}", *fields]
+
+
+def test_a_refused_loom_memory_call_names_the_command_typed(wire, capsys) -> None:
+    """Fails when a refusal of `loom memory set` is printed under `loom call`."""
+    wire.status, wire.body = 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no"}}
+    assert cli.main(["memory", "set", "k", "v", "--org", "acme", "--namespace", "team"]) == 1
+    assert capsys.readouterr().err.startswith("loom memory set: ")
 
 
 def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire, capsys) -> None:

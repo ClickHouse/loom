@@ -1,7 +1,7 @@
 {
  "prog": "loom",
  "usage": null,
- "description": "Loom — vendor-neutral agent memory plane on ClickHouse. The commands that use a running server as you, from `login` to `questions`, come first; the operator's commands (`serve`, `migrate`, `cell`, …) follow.",
+ "description": "Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's commands, from `login`, come first; the server package's client and operator commands follow.",
  "epilog": null,
  "formatter_class": "argparse:HelpFormatter",
  "add_help": true,
@@ -69,7 +69,7 @@
    "type": null,
    "required": true,
    "help": null,
-   "metavar": null,
+   "metavar": "COMMAND",
    "subcommands": {
     "login": {
      "prog": "loom login",
@@ -20439,7 +20439,7 @@
     "memory": {
      "prog": "loom memory",
      "usage": null,
-     "description": "`loom memory`: write, read and search one namespace's memories, change many at once from\na preview file, make a scoped memory apply everywhere, read and settle user corrections,\nread a namespace's memory health, copy a memory into another namespace, and print what a\nmemory rests on.\n\n  loom memory set memory_key=deploy-window value=\"Fridays after 16:00\"\n  loom memory get memory_key=deploy-window\n  loom memory search query=\"deploy window\" top_k=5\n\n`loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and\n`memory.search`: the same `name=value` fields and options, the namespace `--namespace`\nnames or else the token's first, and the operation's answer as JSON\n(`loom memory search --help` prints the operation's reference).\n\n`loom memory apply` previews one change over a set of memories, saves the rows that\nwould change as a plan file, and applies exactly that file\n(`loom memory apply --help`).\n\n`loom memory consolidate` previews the merges of one agent's near-duplicate memories\nto a file, and merges the clusters named by their hash\n(`loom memory consolidate --help`).\n\n`loom memory apply-everywhere` makes a memory kept for one session, branch or person\napply everywhere, or undoes that (`loom memory apply-everywhere --help`).\n\n`loom memory user-corrections` lists the turns where you corrected a coding agent,\ndismisses one, and has a declined offer made again (`loom memory user-corrections --help`).\n\n`loom memory health`, `consolidations` and `extractions` print a namespace's health\nreport or its out-of-date memories, its consolidation runs and its deferred extraction\nbatches (`loom memory health --help`).\n\n`loom memory copy` copies one memory into another namespace (`loom memory copy --help`).\n\n`loom memory chain` prints what a memory rests on, or what rests on it, one sentence per\nedge (`loom memory chain --help`).\n\nWhat the server did not apply or could not read is printed on standard error after the\noutput; with `--json`, only when standard output does not hold the answer, which carries\nboth.\n",
+     "description": "`loom memory`: write, read and search one namespace's memories, change many at once from\na preview file, make a scoped memory apply everywhere, read and settle user corrections,\nread a namespace's memory health, copy a memory into another namespace, and print what a\nmemory rests on.\n\n  loom memory set deploy-window \"Fridays after 16:00\" tags=ops\n  loom memory get deploy-window\n  loom memory search \"deploy window\" top_k:=5\n\n`loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and\n`memory.search`: the same `name=value` fields and options, the namespace `--namespace`\nnames or else the token's first, and the operation's answer as JSON\n(`loom memory search --help` prints the operation's reference). A first word with no\n`=` is the key (`set`: the key, then the value) or the query; a value or query that holds\n`=` is sent as `value=...` or `query=...`.\n\n`loom memory apply` previews one change over a set of memories, saves the rows that\nwould change as a plan file, and applies exactly that file\n(`loom memory apply --help`).\n\n`loom memory consolidate` previews the merges of one agent's near-duplicate memories\nto a file, and merges the clusters named by their hash\n(`loom memory consolidate --help`).\n\n`loom memory apply-everywhere` makes a memory kept for one session, branch or person\napply everywhere, or undoes that (`loom memory apply-everywhere --help`).\n\n`loom memory user-corrections` lists the turns where you corrected a coding agent,\ndismisses one, and has a declined offer made again (`loom memory user-corrections --help`).\n\n`loom memory health`, `consolidations` and `extractions` print a namespace's health\nreport or its out-of-date memories, its consolidation runs and its deferred extraction\nbatches (`loom memory health --help`).\n\n`loom memory copy` copies one memory into another namespace (`loom memory copy --help`).\n\n`loom memory chain` prints what a memory rests on, or what rests on it, one sentence per\nedge (`loom memory chain --help`).\n\nWhat the server did not apply or could not read is printed on standard error after the\noutput; with `--json`, only when standard output does not hold the answer, which carries\nboth.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -23065,17 +23065,17 @@
        "choices_help": [
         {
          "dest": "set",
-         "help": "`loom call memory.set`",
+         "help": "write one memory: KEY VALUE [name=value ...] (`loom call memory.set`)",
          "metavar": "set"
         },
         {
          "dest": "get",
-         "help": "`loom call memory.get`",
+         "help": "read one memory: KEY [name=value ...] (`loom call memory.get`)",
          "metavar": "get"
         },
         {
          "dest": "search",
-         "help": "`loom call memory.search`",
+         "help": "search memories: QUERY [name=value ...] (`loom call memory.search`)",
          "metavar": "search"
         },
         {
@@ -68577,7 +68577,7 @@
     },
     {
      "dest": "memory-search",
-     "help": "Run a memory.search from the shell. Default human output; --json-agent emits a structured envelope agents can pipe through (a `{command, results}` JSON shape).",
+     "help": "Print one line per memory.search hit, with filter flags; --json-agent emits a `{command, results}` JSON envelope for agent pipelines. `loom memory search` sends the same operation with `name=value` fields and the token's default namespace.",
      "metavar": "memory-search"
     },
     {

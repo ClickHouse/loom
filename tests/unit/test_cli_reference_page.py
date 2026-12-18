@@ -78,15 +78,15 @@ def test_every_row_has_three_cells() -> None:
 
 
 def test_the_sdk_commands_are_the_first_rows() -> None:
-    """The page says the SDK's commands are the first rows, from `loom login` to
-    `loom questions`, as `loom --help` lists them first."""
+    """The page says the SDK's commands are the first rows, from `loom login`, as
+    `loom --help` lists them first."""
     top_level = next(
         list(argument["subcommands"])
         for argument in TREE["arguments"]
         if argument.get("subcommands")
     )
     assert top_level[: len(SDK_COMMANDS)] == list(SDK_COMMANDS)
-    assert (top_level[0], top_level[len(SDK_COMMANDS) - 1]) == ("login", "questions")
+    assert top_level[0] == "login"
 
 
 def test_every_fields_link_names_a_registered_op_and_a_heading() -> None:
