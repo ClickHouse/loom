@@ -904,6 +904,38 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
 
 
+@pytest.mark.parametrize("resumed", [True, False])
+def test_a_resumed_speaker_erasure_keeps_the_counts_its_done_steps_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, resumed: bool
+) -> None:
+    """A speaker saga's steps save their counts in the row's `detail`, and a step done in
+    the copy does not run again to count them: the rerun past those steps starts from the
+    trusted row's detail, and status reports its counts once the saga verifies. A rerun
+    of every step starts its own."""
+    from server.erasure.app.handlers import _detail_counts
+    from server.erasure.app.speaker_saga import SPEAKER_STEP_NAMES
+
+    detail = json.dumps({"counts": {"turns_removed": 1}, "suppressed_at": _iso(BEFORE)})
+    ledger = _ledger("in_progress", list(SPEAKER_STEP_NAMES) if resumed else [])
+    ledger |= {"saga_scope": "speaker", "detail": detail}
+    copy = _Copy(
+        monkeypatch,
+        _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])),
+    )
+    identifiers = {"emails": ["a" * 64], "slack_user_ids": [], "speaker_names": []}
+    scope = {"v": "speaker:v1", "namespaces": ["n"], "identifiers": identifiers}
+    scope |= {"preview_sha256": "b" * 64}
+    entry = _erasure(AFTER) | {"scope_type": "speaker", "scope_value": json.dumps(scope)}
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    ((_, kwargs),) = copy.issued
+    row = kwargs["row"]
+    if resumed:
+        assert set(SPEAKER_STEP_NAMES) <= kwargs["previously_completed"]
+        assert row["detail"] == detail and _detail_counts(row["detail"])["turns_removed"] == 1
+    else:
+        assert row["detail"] == ""
+
+
 def test_a_rerun_that_does_not_complete_fails_its_entry(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

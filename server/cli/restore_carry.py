@@ -2468,7 +2468,9 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         if verified_at is not None:
             return f"{WOULD}, {_UNRUN}"
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
-    input_obj, row = _ledger_row(e, run.actor)
+    # The counts and times the done steps saved: a speaker saga's step done does not run.
+    detail = str(trusted["detail"]) if done and trusted is not None else ""
+    input_obj, row = _ledger_row(e, run.actor, detail=detail)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
     if verified_at is not None:
         with restore_carry_apply():
@@ -2573,9 +2575,9 @@ def _not_restored() -> set[str]:
     return set(CH_AUTHORITY_STEPS) | {f"{b.name}.{verb}" for b in all_backends() for verb in verbs}
 
 
-def _ledger_row(e: dict[str, Any], actor: str) -> tuple[Any, Any]:
+def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any]:
     """The request of erasure `e` and the ledger row its run in the copy writes as
-    `actor`."""
+    `actor`, with the `detail` of the copy's trusted row it resumes from, '' for none."""
     from server.erasure.app.saga import input_from_ledger_row, request_row_template
 
     input_obj = input_from_ledger_row(e)
@@ -2593,8 +2595,7 @@ def _ledger_row(e: dict[str, Any], actor: str) -> tuple[Any, Any]:
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
         reference=str(e.get("reference") or ""),
-        # A speaker saga's counts are of its runs in the store: one in the copy starts its own.
-        detail="",
+        detail=detail,
     )
     return input_obj, row
 
