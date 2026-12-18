@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { cleanup, render, screen, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowseEntry, MyNamespaceEntry, OrgNamespace, WhoAmI } from "../api";
@@ -90,7 +91,7 @@ describe("Namespaces in your org for an org admin", () => {
     const section = await managed();
     expect(within(section).getByRole("button", { name: "team-x" })).toBeInTheDocument();
     expect(within(section).getByRole("button", { name: "Invite people to team-x" })).toBeInTheDocument();
-    expect(within(section).getByText(/you are an org admin of adm/)).toBeInTheDocument();
+    expect(within(section).getByText("you administer adm")).toBeInTheDocument();
     // Its own namespace once; a repository and a benchmark namespace are not managed here.
     expect(within(section).getAllByRole("button", { name: "annadmin" })).toHaveLength(1);
     expect(within(section).queryByRole("button", { name: "repo-x" })).toBeNull();
@@ -106,6 +107,44 @@ describe("Namespaces in your org for an org admin", () => {
     const list = await screen.findByTestId("browse-list");
     expect(await within(list).findByRole("button", { name: "Invite people to team-pub" })).toBeInTheDocument();
     expect(within(list).queryByRole("button", { name: "Join" })).toBeNull();
+  });
+
+  it("offers Leave only where a grant is held, never for what the reach alone manages", async () => {
+    useStore.setState({ whoami: who(["ORG_ADMIN"], true) });
+    browse = [pub("team-pub"), pub("team-v")];
+    listMine.mockResolvedValue([mineRow("annadmin", "admin"), mineRow("team-v", "viewer")]);
+    listOrgNamespaces.mockResolvedValue({
+      rows: [org("annadmin"), org("team-x"), org("team-pub"), org("team-v")],
+      truncated: false,
+    });
+    const user = userEvent.setup();
+    render(<Browse />);
+    const section = await managed();
+    const list = await screen.findByTestId("browse-list");
+    const leaves = async (where: HTMLElement, ns: string) => {
+      await user.click(await within(where).findByRole("button", { name: `Actions for ${ns}` }));
+      const menu = await screen.findByRole("menu");
+      const offered = within(menu).queryByRole("menuitem", { name: "Leave" }) !== null;
+      await user.keyboard("{Escape}");
+      return offered;
+    };
+    expect(await leaves(section, "annadmin")).toBe(true);
+    expect(await leaves(section, "team-x")).toBe(false);
+    expect(await leaves(list, "team-pub")).toBe(false);
+    expect(await leaves(list, "team-v")).toBe(true);
+  });
+
+  it("draws the first rows of a long managed list, then all of them on Show all", async () => {
+    useStore.setState({ whoami: who(["ORG_ADMIN"], true) });
+    listMine.mockResolvedValue([]);
+    const names = Array.from({ length: 60 }, (_, i) => `team-${String(i).padStart(2, "0")}`);
+    listOrgNamespaces.mockResolvedValue({ rows: names.map((n) => org(n)), truncated: false });
+    const user = userEvent.setup();
+    render(<Browse />);
+    const section = await managed();
+    expect(within(section).queryByRole("button", { name: "team-59" })).toBeNull();
+    await user.click(within(section).getByRole("button", { name: "Show all 60" }));
+    expect(within(section).getByRole("button", { name: "team-59" })).toBeInTheDocument();
   });
 
   it("says when the org holds more namespaces than the page read", async () => {

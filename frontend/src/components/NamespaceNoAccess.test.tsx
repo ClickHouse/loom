@@ -47,7 +47,7 @@ describe("NamespaceNoAccess", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it("tells a platform admin to check the name, as its role reaches all but a restricted namespace that is not a repository, and passes axe", async () => {
+  it("tells a token that reads past its claim to check the name or ask for a grant, and passes axe", async () => {
     useStore.setState({ reachRefused: "group-b-shared" });
     const { container } = render(<NamespaceNoAccess namespace="group-b-shared" />);
     expect(
@@ -55,7 +55,7 @@ describe("NamespaceNoAccess", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Check the name. A restricted namespace other than a repository also needs a grant and a token that names it. You can keep working in team.",
+        "Check the name. A restricted namespace or a repository may need a grant: ask one of its admins. You can keep working in team.",
       ),
     ).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);

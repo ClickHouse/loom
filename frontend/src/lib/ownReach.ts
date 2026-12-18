@@ -48,19 +48,22 @@ export async function reachAtBoot(org: string, linked: string | null, saved: str
   return readable;
 }
 
-/** The org's namespaces an org admin reads (`namespace.list`, one page), shared by the boot
- *  and Namespaces in your org for 30 s. A repository is its maintainers' (an org admin's
- *  reach covers none) and a collection opens in the Library: neither is listed. */
+/** The org's memory namespaces an org or platform admin manages (`namespace.list`, one
+ *  page), shared by the boot's picker rows and Namespaces in your org for 30 s. A repository
+ *  is its maintainers' (an org admin's reach covers none), a collection opens in the
+ *  Library, and the other kinds are reference data or someone's own: none is listed. */
 export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]; truncated: boolean }> {
+  // ponytail: namespace.list filters by tag, not kind, so the other kinds spend the
+  // 2,000-row page too; a kind filter on the op lifts that ceiling.
   return shared(`org-namespaces:${org}`, 30_000, () =>
     listOrgNamespaces(org).then((r) => ({
-      rows: r.rows.filter((n) => n.kind !== "code" && n.kind !== "collection" && n.kind !== "personal"),
+      rows: r.rows.filter((n) => (n.kind || "memory") === "memory"),
       truncated: r.truncated,
     })),
   );
 }
 
-/** An org admin's org namespaces as token rows in the store, so the picker and the header
+/** An org or platform admin's org namespaces as token rows in the store, so the picker and the header
  *  search list them beside the person's own. Fail-quiet: without the list, links still open
  *  through `reachAtBoot`. */
 export async function reachOrg(org: string): Promise<void> {
@@ -70,7 +73,7 @@ export async function reachOrg(org: string): Promise<void> {
     listed.rows.map((n) => ({
       namespace: n.namespace,
       role: "jwt",
-      kind: (n.kind || "memory") as MyNamespaceEntry["kind"],
+      kind: "memory",
       visibility: n.visibility,
       description: n.description,
       joined_at: null,

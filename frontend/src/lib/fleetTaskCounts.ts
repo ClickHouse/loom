@@ -51,7 +51,8 @@ export function useFleetTaskCounts(opts: { selectedAlone?: boolean } = {}): Flee
   const myNamespaces = useStore((s) => s.myNamespaces);
   const membershipSettled = useStore((s) => s.membershipSettled);
   const seq = useStore((s) => s.taskCountsSeq);
-  const view = identity ? fleetView(myNamespaces, membershipSettled, identity.namespace) : null;
+  const reached = useStore((s) => s.reachedNamespaces);
+  const view = identity ? fleetView(myNamespaces, membershipSettled, identity.namespace, reached) : null;
   const fleet = view?.kind === "ready" ? view.fleet : NO_FLEET;
   const ready = view?.kind === "ready" || (!!opts.selectedAlone && view?.kind === "empty");
   const org = identity?.org ?? "";

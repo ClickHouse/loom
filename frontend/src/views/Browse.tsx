@@ -1,4 +1,14 @@
-import { memo, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -113,7 +123,9 @@ export function Browse() {
   } | null>(null);
   const [searchReads, setSearchReads] = useState(0);
   const [showAll, setShowAll] = useState(false);
+  const [managedAll, setManagedAll] = useState(false);
   const publicList = useRef<HTMLDivElement | null>(null);
+  const managedList = useRef<HTMLDivElement | null>(null);
   // The browse read failed: its error, in place of the public list; Retry reads again.
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
@@ -217,6 +229,7 @@ export function Browse() {
       setRows(null);
       setError(null);
       setShowAll(false);
+      setManagedAll(false);
       // Nothing of the last org's page or search stays: its answer is not this org's.
       setFull(false);
       setSearched(null);
@@ -263,15 +276,10 @@ export function Browse() {
   );
   // An org admin manages every memory namespace of its org (`authz.org_reach`): the org's
   // list adds those no admin grant names, in name order after them.
-  const orgManaged = useMemo(
-    () => new Set((orgRows?.rows ?? []).filter((r) => !r.kind || r.kind === "memory").map((r) => r.namespace)),
-    [orgRows],
-  );
+  const orgManaged = useMemo(() => new Set((orgRows?.rows ?? []).map((r) => r.namespace)), [orgRows]);
   const managedMemory: Array<{ namespace: string; visibility: string; description?: string }> = [
     ...granted,
-    ...(orgRows?.rows ?? []).filter(
-      (r) => orgManaged.has(r.namespace) && !granted.some((g) => g.namespace === r.namespace),
-    ),
+    ...(orgRows?.rows ?? []).filter((r) => !granted.some((g) => g.namespace === r.namespace)),
   ];
   const managedCode = adminNs.filter((r) => isCodeKind(r.kind));
   const managedTracker = adminNs.filter((r) => isTrackerKind(r.kind));
@@ -347,7 +355,8 @@ export function Browse() {
     return matches.length === rows.length ? rows : matches;
   }, [rows, serverRows, typedName]);
   const shown = useMemo(() => (showAll ? filtered : filtered.slice(0, ROW_CAP)), [showAll, filtered]);
-  const managedShown = managedMemory.filter((r) => matchesSpace(r, typedName));
+  const managedMatches = managedMemory.filter((r) => matchesSpace(r, typedName));
+  const managedShown = managedAll ? managedMatches : managedMatches.slice(0, ROW_CAP);
   // A namespace name no listed row carries may be a private one to request, even beside
   // partial matches; a repository's or collection's name points to its page instead.
   // Active rows only (a pending request grants nothing); the "you read" lines use this,
@@ -515,11 +524,11 @@ export function Browse() {
             <SectionHeading
               level={2}
               label="Namespaces you manage"
-              count={managedShown.length}
-              // An org admin's reach is why the org's namespaces are here.
-              caption={orgManaged.size > 0 ? `you are an org admin of ${identity.org}` : undefined}
+              count={managedMatches.length}
+              // An org or platform admin's reach is why the org's namespaces are here.
+              caption={orgManaged.size > 0 ? `you administer ${identity.org}` : undefined}
             />
-            <div className="mt-2 space-y-2">
+            <div ref={managedList} className="mt-2 space-y-2">
               {managedShown.map((r) => (
                 <SpaceRow
                   key={r.namespace}
@@ -528,9 +537,14 @@ export function Browse() {
                   description={r.description}
                   members={memberCount(r.namespace)}
                   standing="admin"
+                  role={myRole.get(r.namespace)}
+                  inherited={inherited.has(r.namespace)}
                   actions={rowActions}
                 />
               ))}
+              {managedShown.length < managedMatches.length && (
+                <ShowAll rows={managedMatches} list={managedList} onShow={() => setManagedAll(true)} />
+              )}
             </div>
           </section>
         )}
@@ -626,27 +640,7 @@ export function Browse() {
             >
               {publicRows}
               {shown.length < filtered.length && (
-                <Button
-                  type="empty"
-                  htmlType="button"
-                  onClick={() => {
-                    const next = filtered[ROW_CAP];
-                    setShowAll(true);
-                    // The button goes away: the focus moves to the first row it drew.
-                    if (next)
-                      window.setTimeout(
-                        () =>
-                          publicList.current
-                            ?.querySelector<HTMLElement>(
-                              `[data-focus-key="${CSS.escape(`space:${next.namespace}`)}"] [data-row-open]`,
-                            )
-                            ?.focus(),
-                        0,
-                      );
-                  }}
-                >
-                  {`Show all ${filtered.length}`}
-                </Button>
+                <ShowAll rows={filtered} list={publicList} onShow={() => setShowAll(true)} />
               )}
             </div>
           )}
@@ -824,6 +818,41 @@ interface SpaceActions {
  * Memoised: two hundred rows of badges, buttons and menus rendered again on every
  * keystroke in the search.
  */
+/** "Show all N" under a list cut at ROW_CAP. The button goes away: the focus moves to the
+ *  first row it drew. */
+function ShowAll({
+  rows,
+  list,
+  onShow,
+}: {
+  rows: readonly { namespace: string }[];
+  list: RefObject<HTMLDivElement | null>;
+  onShow: () => void;
+}) {
+  return (
+    <Button
+      type="empty"
+      htmlType="button"
+      onClick={() => {
+        const next = rows[ROW_CAP];
+        onShow();
+        if (next)
+          window.setTimeout(
+            () =>
+              list.current
+                ?.querySelector<HTMLElement>(
+                  `[data-focus-key="${CSS.escape(`space:${next.namespace}`)}"] [data-row-open]`,
+                )
+                ?.focus(),
+            0,
+          );
+      }}
+    >
+      {`Show all ${rows.length}`}
+    </Button>
+  );
+}
+
 const SpaceRow = memo(function SpaceRow({
   namespace,
   visibility,
@@ -891,9 +920,9 @@ const SpaceRow = memo(function SpaceRow({
           .then(() => toast(`Copied ${namespace}`, "ok"))
           .catch(() => toast("Couldn't copy the name", "error")),
     },
-    // A token's claim is no grant to leave: the token names the namespace. Nor is its
-    // creator's grant, which namespace.leave does not drop.
-    ...(member && role !== "jwt" && !inherited
+    // Only a grant held is left: an org admin's reach holds none, a token's claim names the
+    // namespace, and namespace.leave does not drop the creator's grant a client reads through.
+    ...(member && role && role !== "jwt" && !inherited
       ? [{ label: "Leave", icon: "cross" as const, danger: true, onSelect: () => actions.leave(namespace) }]
       : []),
   ];

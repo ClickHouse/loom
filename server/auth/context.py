@@ -532,8 +532,9 @@ def reads_past_claims(auth: AuthInfo) -> bool:
     """Whether the gate admits `auth` in its own org past the namespaces its claim names
     and its grants: a platform or org admin's own reach there (`authz.own_reach`), or a
     flat `*` claim (`flat_star_claim`) in a tenant org (not blank, `-` or `*`). A
-    restricted namespace and a collection keep their own gates either way. `/v1/whoami`
-    answers it, so the dashboard opens a link to such a namespace."""
+    restricted namespace and a collection keep their own gates either way, and an org
+    admin's reach covers no repository. `/v1/whoami` answers it, so the dashboard opens a
+    link to such a namespace."""
     from server.auth.authz import own_reach
     from server.core.cell import ORG_FREE
 
@@ -629,6 +630,7 @@ __all__ = [
     "readable_collections",
     "readable_named_claims",
     "reads_every_namespace",
+    "reads_past_claims",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

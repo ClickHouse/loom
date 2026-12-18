@@ -36,7 +36,8 @@ export function fleetNamespaces(rows: readonly FleetRow[], selected: string, lim
   return { namespaces: ordered.slice(0, limit), total: names.length };
 }
 
-/** What a surface that reads the fleet may do now. `pending`: the boot's membership read has
+/** What a surface that reads the fleet may do now. `reached`: the store's rows reach added
+ *  (`reachedNamespaces`), which are no membership: only the selected one joins the fleet. `pending`: the boot's membership read has
  *  not settled, so it sends nothing (a list shows its skeleton, a badge no count). `empty`:
  *  nothing survives the rule (a role-less user), so it sends nothing and shows its empty
  *  state. `ready`: the fleet, with `fallback` when the membership read failed and the
@@ -47,6 +48,7 @@ export function fleetView(
   myNamespaces: readonly MyNamespaceEntry[] | null,
   membershipSettled: boolean,
   selected: string,
+  reached: readonly MyNamespaceEntry[] = [],
 ): FleetView {
   if (myNamespaces === null) {
     if (!membershipSettled) return { kind: "pending" };
@@ -55,6 +57,8 @@ export function fleetView(
       ? { kind: "ready", fleet: { namespaces: [selected], total: 1 }, fallback: true }
       : { kind: "empty" };
   }
-  const fleet = fleetNamespaces(myNamespaces, selected);
+  // withReached put these very row objects in myNamespaces.
+  const rows = myNamespaces.filter((r) => r.namespace === selected || !reached.includes(r));
+  const fleet = fleetNamespaces(rows, selected);
   return fleet.namespaces.length > 0 ? { kind: "ready", fleet, fallback: false } : { kind: "empty" };
 }

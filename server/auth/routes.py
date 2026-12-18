@@ -150,8 +150,6 @@ async def whoami(request: Request) -> dict[str, object]:
         "wielded_roles": [r.name for r in info.wielded_roles],
         "is_service_account": info.is_service_account,
         "delegated": bool(info.creator),
-        # The gate admits the token past its claim and grants in its own org
-        # (`context.reads_past_claims`): an org or platform admin's reach, or a `*` claim.
         "reads_org": reads_past_claims(info),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),

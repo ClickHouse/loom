@@ -1012,13 +1012,14 @@ describe("a link's namespace", () => {
     expect(savedDefault()).toBe(false);
   });
 
-  it("denies the link of an org admin token the server says reads nothing past its claim (one of org `*`)", async () => {
+  it("denies the link of an org admin token of org `*`, which the server says reads nothing past its claim", async () => {
     window.history.replaceState(null, "", "/memories?namespace=team-x");
     serve(MINE, ["ORG_ADMIN"], { "team-x": { found: true, active: true, kind: "memory" } }, [NS], {
-      whoami: { reads_org: false },
+      whoami: { org: "*", reads_org: false },
     });
     render(<App />);
-    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to team-x" }) !== null);
+    await until(() => screen.queryByRole("heading", { level: 1, name: /team-x$/ }) !== null);
+    expect(useStore.getState().deniedNamespace).toBe("team-x");
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
     expect(calls.some((c) => c.path === "namespace.list")).toBe(false);
   });

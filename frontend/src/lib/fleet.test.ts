@@ -3,6 +3,7 @@ import type { MyNamespaceEntry } from "../api";
 import { repositoryText } from "../test/opNames";
 import { rememberKinds } from "./boot";
 import { FLEET_LIMIT, fleetNamespaces, fleetView } from "./fleet";
+import { useStore } from "./state";
 
 // The fleet rule, case by case from the shared fixture every copy of the rule is tested
 // against. null in a frontend-only checkout, which has no tests tree.
@@ -69,5 +70,28 @@ describe("fleetView", () => {
       fleet: { namespaces: ["team", "zeta"], total: 2 },
       fallback: false,
     });
+  });
+
+  it("leaves out the rows reach added but the selected one", () => {
+    // An org admin's org list (`reachOrg`) joins the picker, never the person's fleet.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ann", org: "o", namespaces: [], roles: ["org_admin"], reads_org: true },
+      reachedNamespaces: [],
+    });
+    useStore.getState().setMyNamespaces([row("team")]);
+    useStore.getState().addReachedNamespaces([row("org-a", { role: "jwt" }), row("org-b", { role: "jwt" })]);
+    const { myNamespaces, reachedNamespaces } = useStore.getState();
+    expect(myNamespaces?.map((r) => r.namespace)).toEqual(["team", "org-a", "org-b"]);
+    expect(fleetView(myNamespaces, true, "team", reachedNamespaces)).toEqual({
+      kind: "ready",
+      fleet: { namespaces: ["team"], total: 1 },
+      fallback: false,
+    });
+    expect(fleetView(myNamespaces, true, "org-a", reachedNamespaces)).toEqual({
+      kind: "ready",
+      fleet: { namespaces: ["org-a", "team"], total: 2 },
+      fallback: false,
+    });
+    useStore.setState({ whoami: null, myNamespaces: null, reachedNamespaces: [] });
   });
 });

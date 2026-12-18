@@ -108,7 +108,7 @@ export function isSelectableNamespace(m: Pick<MyNamespaceEntry, "namespace" | "k
 }
 
 /** The server's `kind` for `namespace`, from the membership rows the app holds (list_mine's,
- *  plus the rows platform reach added); undefined when the rows do not name it (or were
+ *  plus the rows reach added: `reachedNamespaces`); undefined when the rows do not name it (or were
  *  never loaded). */
 export function kindOf(
   namespace: string,
@@ -186,8 +186,8 @@ export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamesp
 }
 
 /** Whether a link may open `namespace`, from what the picker lists: a claim names it, or an
- *  active row of `mine` does: a grant, a live claim's token row, or a row platform reach
- *  added (`reachedNamespaces` in the store). A pending request reads nothing, and without
+ *  active row of `mine` does: a grant, a live claim's token row, or a row reach added
+ *  (`reachedNamespaces` in the store). A pending request reads nothing, and without
  *  rows (list_mine failed) only the claims count. A token the server admits past its claim
  *  and grants (`readsOrg`: an org or platform admin, a `*` claim) reads more than it lists:
  *  boot asks namespace.get for its link (`reachAtBoot`), which adds the row. */

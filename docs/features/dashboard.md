@@ -2613,10 +2613,10 @@ shows the same namespace.
   `namespace.get` for it. Found live, the namespace opens,
   and its pages, the picker and the header search's Jump to follow its kind. Not found (a
   repository before its first index pass has no namespace row yet), deleted, or refused (a
-  restricted namespace other than a repository), the page above opens. Where a request is
-  waiting, it says so. Otherwise it says Loom finds no namespace by that name that the role
-  reaches, and that such a restricted namespace also needs a grant and a token that names
-  it. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. When `namespace.get` cannot answer, the link opens and the server answers each read.
+  restricted namespace, or a repository, which an org admin's reach does not cover), the
+  page above opens. Where a request is waiting, it says so. Otherwise it says Loom finds no
+  namespace by that name that the role reaches, and that a restricted namespace or a
+  repository may need a grant from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
   way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
   included, and opens it when found live.

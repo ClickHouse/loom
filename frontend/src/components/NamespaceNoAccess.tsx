@@ -16,7 +16,8 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   const openNamespacePicker = useStore((s) => s.openNamespacePicker);
   const current = identity?.namespace ?? "";
   // Boot asked namespace.get for the link of a token that reads past its claim (`readsOrg`),
-  // which found nothing live or refused it (a restricted namespace that is not a repository).
+  // which found nothing live or refused it (a restricted namespace, or a repository past an
+  // org admin's reach).
   const refused = useStore((s) => s.reachRefused === namespace);
   const copy = unchecked
     ? { title: "Try again in a moment", why: "Loom could not read your memberships just now.", lead: "Until then you" }
@@ -29,7 +30,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
       : refused
         ? {
             title: "Loom finds no namespace by this name that your role reaches",
-            why: "Check the name. A restricted namespace other than a repository also needs a grant and a token that names it.",
+            why: "Check the name. A restricted namespace or a repository may need a grant: ask one of its admins.",
             lead: "You",
           }
         : {
