@@ -63,7 +63,10 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
 `Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
 and for one with an `@` after its host, which is written `%40`; the message does not
-repeat the value.
+repeat the value. It raises `ArgumentError` too for an `api_key` (the argument, the
+configured key, `LOOM_API_KEY` or `~/.loom/token`) that holds a character outside
+printable ASCII once it is stripped, such as a line break or a tab inside it, or a byte
+order mark at the start of the token file; the message holds no part of the key.
 
 ### Tokens
 
@@ -81,7 +84,11 @@ client = Loom::Client.new(token_provider: ->(refused) { MyVault.loom_token(renew
 The credential, first found wins: `token_provider:`, `api_key:`, the configured
 `token_provider`, the configured `api_key`, `LOOM_API_KEY`, then the first line of
 `~/.loom/token` (what `loom mint-token --save` writes). Passing both `api_key:` and
-`token_provider:` raises `ArgumentError`. A stored `loom login` session is not read yet.
+`token_provider:` raises `ArgumentError`. A provider's token is sent stripped. One that
+then holds a character outside printable ASCII is not sent: the call raises
+`ArgumentError`, which names the provider by its `label`, or as the token provider when
+it has none, and holds no part of the token. A stored `loom login` session is not read
+yet.
 
 ### Session protection
 
@@ -178,7 +185,10 @@ unless the client declares [session protection](#session-protection).
 - `request_options:` takes `idempotency_key:` (your own key, for a job that may run twice),
   `retry_policy:` (fields set over the client's policy for this call) and
   `automatic_capture:` (the application sends this call on its own; see
-  [Session protection](#session-protection)).
+  [Session protection](#session-protection)). An `idempotency_key` is sent as its text.
+  One that is not printable ASCII, or that has a space at either end, raises
+  `ArgumentError` before anything is sent, with a message that holds no part of the key;
+  `client.call` does the same.
 - `Loom::Generated::OPS` holds every op's spec: idempotency, read-only, role, maturity,
   its fields and the required ones. `client.call("some.op", { ... })` calls an op this
   version of the gem does not know yet. An op name is a String of two or more parts joined
