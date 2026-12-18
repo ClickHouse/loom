@@ -145,7 +145,8 @@ export async function saveWindow(payload, { view, env, now, deadline, deps }) {
     }),
     deadline,
   );
-  if (briefEnabled(env) && Date.now() < deadline) {
+  // The timer can fire while the wall clock still shows a millisecond left.
+  if (r !== undefined && briefEnabled(env) && Date.now() < deadline) {
     await within(deps.briefHandOff("save", payload, { view, headers: SAVE_HEADERS }), deadline);
   }
   if (r?.status === "sent") return answer(startedLine(r), r.id);
