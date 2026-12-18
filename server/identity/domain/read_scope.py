@@ -525,7 +525,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     # and the transport refuses a body naming a user other than the token's pin.
     # Not here: writes to tables keyed without a user (records, decisions,
     # procedure_runs, conversation threads, context blobs), which would fold
-    # into or overwrite another user's row.
+    # into or overwrite another user's row. The two deletes' cleanup by key is the one
+    # exception, named in their entries.
     "conversation.save_message": "a write: the turn is saved as the pinned user, and a "
     "stored turn another user owns is refused, not claimed",
     "conversation.unsave_message": "a write: only the pinned user's saved row changes; "
@@ -544,8 +545,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "files is a learnings candidate, never a memory: for the token's signed agent "
         "when the token is pinned to one user (`read_user_id`), else for the body's agent"
     ),
-    "memory.delete": "a write",
-    "memory.delete_version": "a write: it reads the version it ends under the read scope",
+    "memory.delete": "a write: its cleanup by key reaches every user's run ledger and "
+    "summaries of the key",
+    "memory.delete_version": "a write: it reads the version it ends under the read scope, "
+    "and its cleanup by key is memory.delete's",
     "memory.touch": "a write",
     "memory.lock": "a write",
     "memory.unlock": "a write",

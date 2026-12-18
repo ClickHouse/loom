@@ -879,6 +879,19 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     or a 423 (W's own lock), or an append's exact unsupported authority refusal. Each of
     V's rows and its usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
+    ids = list(seed.memory_ids_v)
+
+    # Settle first: a write's own follow-ups (entity re-emits) may still bump a version.
+    def _stable() -> tuple[dict[str, tuple[Any, ...]], dict[tuple[str, str], int]] | None:
+        first = (_v_rows(ch_client, seed), _v_usage(ch_client, seed, ids))
+        return (
+            first if first == (_v_rows(ch_client, seed), _v_usage(ch_client, seed, ids)) else None
+        )
+
+    rows_before, usage_before = wait_until(_stable, max_wait=30.0, description="V's rows to settle")
+    assert set(ids) <= set(rows_before), "V's facts are missing before the walk"
+    assert len({rows_before[i][2] for i in ids}) == len(ids), "each fact needs its own nonce"
+    # Each fact's exact coordinates, read once V's rows have settled.
     shas: list[str] = []
     exact: list[dict[str, Any]] = []
     for key, session in zip(seed.keys_v, ("sess-1", "sess-2", "-"), strict=True):
@@ -907,18 +920,6 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
                 "version": str(got["version"]),
             }
         )
-    ids = list(seed.memory_ids_v)
-
-    # Settle first: a write's own follow-ups (entity re-emits) may still bump a version.
-    def _stable() -> tuple[dict[str, tuple[Any, ...]], dict[tuple[str, str], int]] | None:
-        first = (_v_rows(ch_client, seed), _v_usage(ch_client, seed, ids))
-        return (
-            first if first == (_v_rows(ch_client, seed), _v_usage(ch_client, seed, ids)) else None
-        )
-
-    rows_before, usage_before = wait_until(_stable, max_wait=30.0, description="V's rows to settle")
-    assert set(ids) <= set(rows_before), "V's facts are missing before the walk"
-    assert len({rows_before[i][2] for i in ids}) == len(ids), "each fact needs its own nonce"
 
     leaks: dict[str, str] = {}
     bad: dict[str, int] = {}
@@ -1130,12 +1131,7 @@ def test_a_pinned_token_cannot_write_as_another_user(
     ]:
         r = _post(control_plane_url, tokens["pinned_u"], op, body)
         assert r.status_code == 403, f"{op}: {r.status_code} {r.text}"
-    r = _post(
-        control_plane_url,
-        tokens["namespace"],
-        "memory.get",
-        {**ident, "memory_key": seed.keys_v[0], "session_id": "sess-1"},
-    )
+    r = _post(control_plane_url, tokens["namespace"], "memory.get", exact)
     assert r.status_code == 200 and seed.nonce_v in r.text, r.text
 
 

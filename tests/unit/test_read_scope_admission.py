@@ -268,7 +268,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
 def test_a_pinned_token_never_names_another_user_on_any_op(name: str) -> None:
     op = OPERATIONS_BY_NAME[name]
     for other in ("u2", "*"):
-        with pytest.raises(AuthInsufficientError):
+        with pytest.raises(AuthInsufficientError, match="pinned to user_id"):
             gates.read_scope(op, PINNED, SimpleNamespace(user_id=other, session_id="-"))
 
 
