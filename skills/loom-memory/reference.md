@@ -35,7 +35,8 @@ Full layout with key patterns and the read side:
 holds the wrong shape, run `namespace.audit` and show the owner its
 findings before any rework: `memory.move` keeps an old key readable
 through a redirect. When the namespace is being used as an object store,
-`context.pack` carries a `namespace_health` block.
+a `context.pack` that reads the whole namespace carries a
+`namespace_health` block; one narrowed to one user or session carries none.
 
 ## Writing a fact
 

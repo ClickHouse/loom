@@ -7,9 +7,10 @@ how to read a `memory.set` receipt, how to write a document over the revision it
 read, and how to report a fact that is not its to change; its `loom-memory` and
 `loom-mentor` skills say who settles a conflict and through which call; its
 prompt-recall hook keeps the server's label legend by the label words it knows;
-and its README repeats the docs' paragraph on undecided memories. The server is
-the reference for each: a test reads the plugin's file and the server's model,
-setting, MCP routing or page.
+its README repeats the docs' paragraph on undecided memories; and each text that
+promises the namespace health block or the Stop hook's line says which sessions
+get them. The server is the reference for each: a test reads the plugin's file
+and the server's model, setting, MCP routing, read scope list or page.
 
 The plugin also holds two rules for values it reads from the machine before any
 request: which token a header carries, and how a repository address is read. Each
@@ -108,6 +109,37 @@ _KEPT_CONTROLS = "\t\n\r"
 # closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
 WHY_UNDECIDED_END = "`memory.list undecided_only` lists them."
+# The guide page that says which packs carry the health block, and its words for the
+# requests that get none.
+HEALTH_GUIDE = ROOT / "docs" / "guides" / "optimize-namespace.md"
+HEALTH_CONDITION = "narrowed to one user or session"
+# How a text names the pack's health block.
+HEALTH_BLOCK = "`namespace_health`"
+# The folders whose Markdown an agent or a plugin user reads.
+HEALTH_ROOTS = (
+    "integrations/claude-code-plugin",
+    "integrations/codex-plugin",
+    "skills",
+    "server/transport/served_skills",
+)
+# A phrase of each paragraph that says a pack carries the health block or that the Stop
+# hook's line arrives, and the files that hold it.
+HEALTH_TEXTS = {
+    "`namespace_health` block": (
+        "integrations/claude-code-plugin/skills/loom-memory/reference.md",
+        "integrations/claude-code-plugin/skills/loom-optimize/SKILL.md",
+        "integrations/codex-plugin/skills/loom-memory/reference.md",
+        "integrations/codex-plugin/skills/loom-optimize/SKILL.md",
+        "skills/loom-memory/reference.md",
+        "server/transport/served_skills/loom-memory/reference.md",
+    ),
+    "`namespace_health` section": ("integrations/claude-code-plugin/README.md",),
+    "(`loom-namespace-health`) audits": (
+        "integrations/claude-code-plugin/skills/loom-memory/reference.md",
+        "integrations/codex-plugin/skills/loom-memory/reference.md",
+    ),
+    "**loom-namespace-health.**": ("integrations/claude-code-plugin/hooks/HOOKS.md",),
+}
 
 
 def test_the_plugin_skip_list_is_the_servers_default() -> None:
@@ -543,6 +575,44 @@ def test_session_answer_only_where_a_capture_runs() -> None:
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "The user decides it by pinning it." in text, path
         assert "capture adopts" not in text, path
+
+
+def _paragraphs(path: Path) -> list[str]:
+    """The paragraphs of a Markdown file, each on one line: a blank line, a list item
+    and a table row each start one."""
+    text = path.read_text(encoding="utf-8")
+    return [" ".join(part.split()) for part in re.split(r"\n\s*\n|\n(?=- |\| )", text)]
+
+
+def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() -> None:
+    """Fails when a paragraph that says a pack carries the `namespace_health` block, or
+    that the Stop hook's line arrives, does not say that a request narrowed to one user
+    or session gets none, in the guide page's words: an agent in such a session waits
+    for a cue that never comes. Fails too when a text of the plugins or the skills
+    names the block outside the table, and when the read scope list serves
+    `namespace.audit` to a narrowed token, which the texts say it refuses."""
+    from server.identity.domain.read_scope import honours_read_scope
+
+    guide = [p for p in _paragraphs(HEALTH_GUIDE) if HEALTH_BLOCK in p]
+    assert guide and all(HEALTH_CONDITION in p for p in guide), HEALTH_GUIDE.name
+    assert not honours_read_scope("namespace.audit")
+
+    unsaid = []
+    for phrase, files in HEALTH_TEXTS.items():
+        for name in files:
+            promises = [p for p in _paragraphs(ROOT / name) if phrase in p]
+            if not promises or not all(HEALTH_CONDITION in p for p in promises):
+                unsaid.append((name, phrase))
+    assert unsaid == []
+
+    tabled = {name for files in HEALTH_TEXTS.values() for name in files}
+    named = {
+        path.relative_to(ROOT).as_posix()
+        for root in HEALTH_ROOTS
+        for path in (ROOT / root).rglob("*.md")
+        if HEALTH_BLOCK in path.read_text(encoding="utf-8")
+    }
+    assert named - tabled == set()
 
 
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:

@@ -33,8 +33,9 @@ abstains on a near-verbatim question. These rules prevent that:
 Full layout with key patterns and the read side:
 `docs/guides/investigation-agent-memory.md`. For a namespace that already
 holds the wrong shape, run `namespace.audit`. You do not have to go looking:
-when the namespace is being used as an object store, `context.pack` carries
-a `namespace_health` block.
+when the namespace is being used as an object store, a `context.pack` that
+reads the whole namespace carries a `namespace_health` block; one narrowed
+to one user or session carries none.
 
 ## Writing a fact
 
