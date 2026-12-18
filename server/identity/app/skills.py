@@ -573,6 +573,7 @@ async def handle_skill_list(input: SkillListInput) -> SkillListOutput:
         and skill_catalog.matches(input.query, r.name, r.description)
     ]
     if input.count_only:
+        # A count serves no row: the leg's hits count the matches, as `total` does.
         return SkillListOutput(
             total=len(matched),
             coverage=fanout_coverage("skills", unread=team.skipped, hits=len(matched)),

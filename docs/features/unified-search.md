@@ -38,10 +38,14 @@ flowchart LR
 ### Sections, the deadline and coverage
 
 Each corpus is a section, and every section the request selects runs at once under one deadline: what is left
-of the op's latency budget (`ops.capabilities` publishes it) less 300 ms for assembling the answer. A section still
-running at the deadline is cancelled, its ClickHouse statements stop, and it answers
-`{"results": [], "cut_off": "deadline"}`; the sections that finished are served, and the answer leaves within 250
-ms of the deadline. A call with no request budget waits for every section.
+of the op's latency budget (`ops.capabilities` publishes it) less 300 ms for assembling the answer, and never less
+than 500 ms after the request's preparation (the namespaces, the tracker discovery and the knowledge scope). The
+budget leaves out waits on model providers, a call still in flight included, so a slow embedder or reranker moves
+the deadline out. A section still running at the deadline is cancelled, its ClickHouse statements stop, and it
+answers `{"results": [], "cut_off": "deadline"}`; the sections that finished are served, and the answer leaves
+within 250 ms of the deadline. The knowledge section's last check of its mirrored items, which runs once every
+section answered, keeps to the same deadline: cut there, none of its hits is served. A call with no request budget
+waits for every section.
 
 `sections` names the corpora to search: `memory`, `knowledge`, `profile`, `conversations` and `tracker`, every one
 when unset. A corpus left out is not searched, answers `{"results": [], "skipped": "sections"}` (the tracker section
@@ -95,8 +99,10 @@ never used for this leg.
 The optional `live` section contains at most ten hits marked `live=true`, with
 their provider, identifier, title and URL. Results are returned to the caller and
 never ingested or stored. It has one five-second budget across at most three
-registrations; queries over 1,000 characters, tags, `since` or `until`, and later pages
-do not run it.
+registrations (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`), and as a section of the search
+it also ends at the search's deadline, which comes first under the default
+`search.query` budget; queries over 1,000 characters, tags, `since` or `until`, and later
+pages do not run it.
 Timeout or unavailability leaves the indexed sections unchanged. An attempted
 private read still marks the whole response for protected-client handling.
 

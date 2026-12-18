@@ -428,7 +428,7 @@ async def test_search_query_passes_the_window_to_memory_knowledge_and_repo_decis
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", decision_search)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
-    monkeypatch.setattr(fanout, "_prepare_knowledge", knowledge)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge)
     monkeypatch.setattr(fanout, "search_profile", nothing)
     monkeypatch.setattr(fanout, "_conversation_leg", nothing)
     monkeypatch.setattr(fanout, "tracker_leg", nothing)

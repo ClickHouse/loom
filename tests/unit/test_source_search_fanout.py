@@ -108,7 +108,7 @@ def install(monkeypatch, *, ordinary_needs_widen=False, fail_ordinary_wider=Fals
     monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
     monkeypatch.setattr(knowledge_search, "run_checked_search", leaf)
     monkeypatch.setattr(source_access, "prepare", prepare)
-    monkeypatch.setattr(fanout, "prepare", prepare)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare", prepare)
     monkeypatch.setattr(repo_docs, "run_repo_search", repository)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)

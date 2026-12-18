@@ -20,7 +20,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import nullcontext
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
@@ -37,7 +36,7 @@ from server.core.read_envelope import (
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import live_search, repo_docs, source_publication
-from server.knowledge.app.source_access import ReadPlan, prepare
+from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
 from server.memory.api.models_loom_search import LiveSearchHit, LiveSearchResults
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
@@ -55,7 +54,8 @@ from server.memory.app.loom_search.sections import (
     Deadline,
     SearchPlan,
     SectionResult,
-    failed,
+    finish_section,
+    note_dropped,
     register_section,
     run_sections,
 )
@@ -72,7 +72,7 @@ if TYPE_CHECKING:
         ConversationSearchInput,
         ConversationSearchOutput,
     )
-    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 
 log = logging.getLogger(__name__)
 
@@ -258,16 +258,6 @@ async def _conversation_leg(conv_input: ConversationSearchInput) -> Conversation
     return await handle_conversation_search(conv_input, deletable=False)
 
 
-async def _prepare_knowledge(
-    input: KnowledgeSearchInput, repo_namespace: str
-) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
-    try:
-        request = await repo_docs.resolve_repo_search(input, repo_namespace=repo_namespace)
-        return request, await prepare(input.org, request.namespaces)
-    except Exception as error:  # noqa: BLE001 — a failed knowledge scope leaves other sections available
-        return error, ReadPlan(input.org)
-
-
 async def _run_knowledge(
     prepared: repo_docs.RepoSearchRequest | Exception, plan: ReadPlan
 ) -> repo_docs.RepoSearch:
@@ -425,20 +415,17 @@ def _conversations_section(conv: ConversationSearchOutput) -> dict[str, Any]:
     return {**conv_dump, "results": conv_hits}
 
 
-def _fatal(errors: Iterable[BaseException], *, reviewed_only: bool) -> BaseException | None:
-    """The first section error that is the call's answer rather than its section's: a
-    query too long to embed, a refusal of the memory leg under `reviewed_only`, or a
+def _raise_fatal(results: Iterable[SectionResult], *, reviewed_only: bool) -> None:
+    """Raise the first section error that is the call's answer rather than its section's:
+    a query too long to embed, a refusal of the memory leg under `reviewed_only`, or a
     cancellation."""
-    return next(
-        (
-            error
-            for error in errors
-            if isinstance(error, VectorInputTooLargeError)
+    for error in (r.error for r in results if r.error is not None):
+        if (
+            isinstance(error, VectorInputTooLargeError)
             or (reviewed_only and isinstance(error, ValidationError))
             or not isinstance(error, Exception)
-        ),
-        None,
-    )
+        ):
+            raise error
 
 
 def _searched(name: str, value: Any) -> SectionResult:
@@ -477,22 +464,6 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         # excerpts), rebuilt below from the rows kept; this render gives its instructions.
         render="reader",
         reviewed_only=plan.input.reviewed_only,
-        since=plan.input.since,
-        until=plan.input.until,
-    )
-
-
-def _knowledge_input(plan: SearchPlan) -> KnowledgeSearchInput:
-    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-
-    return KnowledgeSearchInput(
-        org=plan.org,
-        namespace=plan.namespace,
-        query=plan.query,
-        top_k=plan.top_k,
-        tags=[t for t in plan.input.tags if t],
-        namespace_scope=plan.namespace_scope,
-        include_turns=plan.input.include_turns,
         since=plan.input.since,
         until=plan.input.until,
     )
@@ -541,8 +512,10 @@ class _MemorySection:
 
 class _KnowledgeSection:
     """The knowledge search plus the scoped repository's documents, over the scope
-    `search_sections` prepared. Its value is the search before its publication check,
-    which `search_sections` runs once every section has answered."""
+    `build_plan` prepared, less the rules promoted for another bot. Over mirrored items
+    its value is the search before its publication check, which `search_sections` runs
+    once every section has answered (`finish_section`), so a permission revoked
+    meanwhile is caught."""
 
     name = "knowledge"
     parkable = True
@@ -552,9 +525,12 @@ class _KnowledgeSection:
         return _skipped(self.name, "filtered_out") if plan.input.reviewed_only else None
 
     async def run(self, plan: SearchPlan) -> SectionResult:
-        if plan.knowledge is None:
-            raise RuntimeError("search_sections prepares the knowledge scope")
-        return _searched(self.name, await _run_knowledge(*plan.knowledge))
+        assert plan.knowledge is not None  # build_plan prepares it whenever the section runs
+        prepared, read = plan.knowledge
+        first = await _run_knowledge(prepared, read)
+        if read.marked:
+            return _searched(self.name, first)
+        return _searched(self.name, await _published_knowledge(first, read, plan.agent))
 
 
 class _ProfileSection:
@@ -654,10 +630,9 @@ class _LiveSection:
             return _searched(self.name, LiveSearchResults(results=hits))
 
 
-_KNOWLEDGE = _KnowledgeSection()
 for _section in (
     _MemorySection(),
-    _KNOWLEDGE,
+    _KnowledgeSection(),
     _ProfileSection(),
     _ConversationsSection(),
     _TrackerSection(),
@@ -683,10 +658,10 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     reads the namespaces of `plan`, and the knowledge section leaves out the rules
     promoted for a bot other than the one `request_rule_agent(plan.agent)` names.
 
-    The knowledge scope and source access are prepared before any section starts, so
-    a read of mirrored items runs every section as private work. The knowledge
-    section's publication check runs once every section answered, so a permission
-    revoked meanwhile is caught.
+    A read of mirrored items (the knowledge scope `build_plan` prepared) runs every
+    section as private work, and its knowledge section's publication check runs once
+    every section answered, so a permission revoked meanwhile is caught, under the same
+    deadline (`finish_section`): cut there, nothing of its searches is served.
 
     Under `reviewed_only` the memory section alone runs, with the field, so its check
     filters the rows before the cut; the others report themselves skipped, and
@@ -699,16 +674,21 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     `until` reach the memory leg, its repository decisions and the knowledge leg; the
     profile, conversation and tracker legs take no date. A leading home fact withholds
     none of the turns a search for exact text found."""
-    if "knowledge" in plan.sections and _KNOWLEDGE.applies(plan) is None:
-        prepared = await _prepare_knowledge(_knowledge_input(plan), plan.repo_namespace)
-        plan = replace(plan, knowledge=prepared)
     read = plan.knowledge[1] if plan.knowledge is not None else ReadPlan(plan.org)
+    reviewed_only = plan.input.reviewed_only
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
     with private_work() if read.marked else nullcontext(), scan_slots.counting(plan.org):
         results = {r.name: r for r in await run_sections(plan, deadline)}
-        errors = (r.error for r in results.values() if r.error is not None)
-        if (fatal := _fatal(errors, reviewed_only=plan.input.reviewed_only)) is not None:
-            raise fatal
+        _raise_fatal(results.values(), reviewed_only=reviewed_only)
+        knowledge = results.get("knowledge")
+        if read.marked and knowledge is not None and knowledge.leg.state == "searched":
+            first = knowledge.value
+            knowledge = await finish_section(
+                knowledge, lambda: _published_knowledge(first, read, plan.agent), deadline
+            )
+            _raise_fatal([knowledge], reviewed_only=reviewed_only)
+            results["knowledge"] = knowledge
+        note_dropped(results.values())
 
         # The QA verdict leads when the question is a defect report.
         payload: dict[str, Any] = {}
@@ -716,7 +696,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         if tracker is not None and tracker.error is None and isinstance(tracker.value, dict):
             payload["tracker"] = tracker.value
         payload["memory"], models, settled, moved = _served_memory(plan, results.get("memory"))
-        await _serve_the_others(plan, results, read, payload)
+        _serve_the_others(plan, results, payload)
 
         lead = answer_first(
             payload,
@@ -771,22 +751,11 @@ def _served_memory(
     return drop_flagged_hits(dumped), models, found._settled_input, moved
 
 
-async def _serve_the_others(
-    plan: SearchPlan, results: dict[str, SectionResult], read: ReadPlan, payload: dict[str, Any]
+def _serve_the_others(
+    plan: SearchPlan, results: dict[str, SectionResult], payload: dict[str, Any]
 ) -> None:
-    """The knowledge, profile, conversations and live sections of `payload`. The
-    knowledge section's publication check runs here; when it fails, its result in
-    `results` becomes the failure."""
-    knowledge = results.get("knowledge")
-    if knowledge is not None and knowledge.leg.state == "searched":
-        try:
-            payload["knowledge"] = await _published_knowledge(knowledge.value, read, plan.agent)
-        except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
-            results["knowledge"] = failed("knowledge", error)
-            payload["knowledge"] = results["knowledge"].value
-    else:
-        payload["knowledge"] = _unserved(plan, knowledge)
-    for name in ("profile", "conversations"):
+    """The knowledge, profile, conversations and live sections of `payload`."""
+    for name in ("knowledge", "profile", "conversations"):
         section = results.get(name)
         if section is not None and section.leg.state == "searched":
             payload[name] = section.value

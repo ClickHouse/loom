@@ -1,19 +1,20 @@
 """Plans and stand-ins for tests of `search.query`'s sections.
 
-`search_plan` builds the plan `search_sections` reads from the fields a test names,
-resolving the fan-out through `namespaces_to_search` as `build_plan` does, so a test
-that patches the fan-out reads it. It prepares no tracker search and narrows no
-consent: a test names its tracker plan and patches what it checks.
+`search_plan` builds the plan through `build_plan`, with the reads that depend on the
+request's connection stood in by the fields a test names. The fan-out and the knowledge
+scope are read as `build_plan` reads them, so a test that patches them reads its own.
+Consent is not narrowed: a test that checks it patches `narrow_to` and calls the handler.
 """
 
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 from typing import Any, Literal
+from unittest import mock
 
 from server.core.read_envelope import Coverage
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.app.loom_search.plan import SECTION_NAMES
 from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
 
@@ -43,14 +44,13 @@ async def search_plan(
     narrowed: bool | None = None,
     **fields: Any,
 ) -> SearchPlan:
-    """The plan of a `SearchInput` of these fields, over the namespaces the fan-out
-    gives. The tracker section is listed only with a `tracker_plan`, and live only when
-    `live` is set. `narrowed` defaults to the bound request scope's."""
-    from server.auth.fanout import namespaces_to_search
+    """`build_plan`'s plan of a `SearchInput` of these fields. The code scope's
+    repository namespace is `repo_namespace`, the tracker preparation answers
+    `tracker_plan` (raises it, for an error), and the read is narrowed below the
+    namespace when `narrowed` says so, by default when the bound request scope is."""
     from server.identity.app.request_scope import request_scope
-
-    if narrowed is None:
-        narrowed = request_scope().narrowed
+    from server.memory.app.loom_search import plan
+    from server.observability import capture_consent
 
     input = SearchInput(
         org=org,
@@ -60,28 +60,26 @@ async def search_plan(
         namespace_scope=namespace_scope,
         **fields,
     )
-    read, skipped = await namespaces_to_search(org, namespace, namespace_scope)
-    sections = set(input.sections or SECTION_NAMES)
-    if tracker_plan is None and not input.reviewed_only and not narrowed:
-        sections.discard("tracker")
-    if input.live:
-        sections.add("live")
-    return SearchPlan(
-        input=input,
-        org=org,
-        namespace=namespace,
-        agent=agent,
-        query=query,
-        top_k=input.top_k,
-        namespace_scope=namespace_scope,
-        namespaces=tuple(read),
-        namespaces_skipped=tuple(skipped),
-        repo_namespace=repo_namespace,
-        tracker=tracker_plan,
-        sections=frozenset(sections),
-        narrowed=narrowed,
-        view=input.coverage,
-    )
+
+    async def repository(_org: str) -> str:
+        return repo_namespace
+
+    async def tracker(*_args: Any, **_kwargs: Any) -> TrackerSearchPlan | None:
+        if isinstance(tracker_plan, BaseException):
+            raise tracker_plan
+        return tracker_plan
+
+    async def no_consent(*_args: Any) -> None:
+        return None
+
+    scope = request_scope() if narrowed is None else SimpleNamespace(narrowed=narrowed)
+    with (
+        mock.patch.object(plan, "repo_namespace_in_scope", repository),
+        mock.patch.object(plan, "prepare_tracker_search", tracker),
+        mock.patch.object(plan, "request_scope", lambda: scope),
+        mock.patch.object(capture_consent, "narrow_to", no_consent),
+    ):
+        return await plan.build_plan(input)
 
 
 def answered(payload: dict[str, Any]) -> tuple[dict[str, Any], Coverage]:

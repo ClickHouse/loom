@@ -12777,10 +12777,14 @@ fn search_query() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::SearchOutput =
-        serde_json::from_str("{\"coverage\":{\"complete\":false,\"summary\":\"sample\"}}").unwrap();
+    let value: clickhouse_loom::SearchOutput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "search.query:coverage"
+    );
     assert_eq!(
         encoded["tracker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

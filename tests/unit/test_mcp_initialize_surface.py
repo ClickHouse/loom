@@ -456,8 +456,9 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     assert set(schema["properties"]) == sections | {"live", "tracker", "coverage"}
     assert schema["properties"]["live"]["type"] == "object"
     assert "live" not in schema.get("required", [])
-    # Every answer carries its coverage, so a strict client may rely on it.
-    assert "coverage" in schema["required"]
+    # Every answer of this build carries its coverage, but a strict client must still
+    # accept a previous build's answer, which has none during a rolling upgrade.
+    assert "coverage" not in schema.get("required", [])
 
     payload = SearchOutput.model_validate(
         {**{key: {"results": []} for key in sections}, "coverage": SEARCHED}

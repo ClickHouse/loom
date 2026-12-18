@@ -112,6 +112,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(policy_gate, "gate", _policy)
     monkeypatch.setattr(ratelimit_mod, "get_limiter", lambda: _Limiter())
     monkeypatch.setattr(handler_mod, "search_sections", _sections)
+    # The stand-in sections read no knowledge scope.
+    monkeypatch.setattr(
+        "server.memory.app.loom_search.plan._prepare_knowledge", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr("server.auth.fanout.resolve_fanout", _fanout)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     for mod in (mcp_call, mcp_outcome):

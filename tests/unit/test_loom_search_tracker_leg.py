@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from typing import Any
 
 import pytest
@@ -204,20 +203,59 @@ def test_the_text_block_leads_with_the_verdict() -> None:
     assert ql.tracker_text_lines(None) == []
 
 
-def test_the_handler_gathers_the_leg_and_leads_the_payload_with_it() -> None:
-    from server.memory.app.loom_search import fanout
+async def test_the_tracker_section_runs_beside_the_others_and_leads_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the tracker is not a section that runs with the others and is listed in
+    coverage, or when its verdict does not lead the payload and the text."""
+    import math
 
-    fan = inspect.getsource(fanout.search_sections)
-    assert "tracker_leg(plan.query, plan=plan.tracker, top_k=plan.top_k)" in inspect.getsource(
-        fanout._TrackerSection.run
-    ), "the tracker is a section run beside the others"
-    assert 'payload["tracker"] = tracker.value' in fan
-    answer = inspect.getsource(mcp_tools.search_answer)
-    assert "lines = _count_lines(" in answer, "the text opens with the lines that lead"
-    src = inspect.getsource(mcp_tools._count_lines)
-    assert 'return tracker_text_lines(payload.get("tracker"), top_k) + [' in src, (
-        "the text opens with the verdict"
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.app.loom_search import fanout
+    from server.transport.mcp_runs import caller_session
+    from tests.unit._search_plan import NO_DEADLINE, search_plan
+
+    async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
+        return [namespace], []
+
+    async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
+        out = MemorySearchOutput(results=[], embedding_model="fake")
+        out._settled_input = inp
+        return out
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    asked: list[str] = []
+
+    async def tracker(query: str, *, plan: Any, top_k: int) -> dict[str, Any]:
+        asked.append(query)
+        return ql.lean_tracker_section(_out(verdict="duplicate_of"), {})
+
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
+    monkeypatch.setattr(fanout, "tracker_leg", tracker)
+    plan = await search_plan(
+        org="acme",
+        namespace="home",
+        query=DRAFT,
+        namespace_scope="this",
+        sections=["memory", "tracker"],
+        tracker_plan=ql.TrackerSearchPlan("acme", ("tracker-clickhouse",), math.inf, 1),
     )
-    assert fan.index('payload["tracker"]') < fan.index('payload["memory"]'), (
-        "tracker is the first section"
-    )
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert asked == [DRAFT]
+    assert list(payload)[0] == "tracker"
+    assert [(leg.leg, leg.state) for leg in cov.legs] == [
+        ("memory", "searched"),
+        ("tracker", "searched"),
+    ]
+    payload.pop(fanout.SERVED_MEMORY_HITS)
+    text = mcp_tools.search_answer(
+        {**payload, "coverage": cov.model_dump()},
+        {"query": DRAFT},
+        "home",
+        caller_session(None, ""),
+    )["content"][0]["text"]
+    assert text.index("this looks ALREADY REPORTED") < text.index("loom_search '")

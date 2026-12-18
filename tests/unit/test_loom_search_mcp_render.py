@@ -438,9 +438,11 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     from unittest.mock import AsyncMock
 
-    monkeypatch.setattr(
-        "server.memory.app.loom_search.plan.prepare_tracker_search", AsyncMock(return_value=None)
-    )
+    # The stand-in sections read no tracker or knowledge scope.
+    for prepared in ("prepare_tracker_search", "_prepare_knowledge"):
+        monkeypatch.setattr(
+            f"server.memory.app.loom_search.plan.{prepared}", AsyncMock(return_value=None)
+        )
     for mod in (handler_mod, mcp_tools):
         monkeypatch.setattr(mod, "search_sections", _sections, raising=False)
     for mod in (mcp_call, mcp_tools):

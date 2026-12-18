@@ -19055,7 +19055,7 @@ export interface SearchSectionHit {
 }
 
 export interface SearchQueryOutput {
-  coverage: Coverage;
+  coverage?: Coverage | null;
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
   memory?: SearchSection;

@@ -23,6 +23,8 @@ from tests.integration._resources import past_rate_limit, unique_org
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 BUDGET_MS = 1500
+# How far past its deadline the answer may leave.
+CUT_GRACE_S = 0.25
 FACT = "the harbor ferry leaves pier seven at quarter past six every weekday"
 QUESTION = "when does the harbor ferry leave pier seven"
 
@@ -44,7 +46,8 @@ async def test_a_hung_section_is_cut_off_and_the_others_are_served_by_the_deadli
     control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the search waits for a hung section past its deadline plus the grace,
-    leaves it running, drops the sections that answered, or calls the answer complete."""
+    leaves it running, drops the sections that answered, or calls the answer complete.
+    The deadline leaves out the waits on model providers, as the budget does."""
     from server.core import request_work
     from server.core.ch import get_client
     from server.memory.api.models_loom_search import SearchInput
@@ -101,15 +104,17 @@ async def test_a_hung_section_is_cut_off_and_the_others_are_served_by_the_deadli
             with request_work.bind(request_work.begin()):
                 began = time.monotonic()
                 out = await handler.handle_search(search)
-                return out, time.monotonic() - began
+                took = time.monotonic() - began
+                return out, took - request_work.provider_wait_ms() / 1000
 
         out, took = await asyncio.create_task(timed())
     finally:
         overrides.clear("search.query")
         await client.disconnect()
 
-    assert took < BUDGET_MS / 1000 + sections.CUT_GRACE_S, took
+    assert took < BUDGET_MS / 1000 + CUT_GRACE_S, took
     assert cancelled.is_set()
+    assert out.coverage is not None
     legs = {leg.leg: leg for leg in out.coverage.legs}
     assert (legs["memory"].state, legs["knowledge"].state) == ("searched", "searched")
     assert legs["memory"].hits and legs["knowledge"].hits

@@ -328,7 +328,7 @@ def indexed(monkeypatch):
     monkeypatch.setattr(capture_consent, "narrow_to", nothing)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
-    monkeypatch.setattr(fanout, "_prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
     monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
     monkeypatch.setattr(fanout, "_published_knowledge", published)
     monkeypatch.setattr(fanout, "search_profile", no_rows)

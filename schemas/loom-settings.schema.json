@@ -4044,7 +4044,7 @@
           "exclusiveMinimum": 0,
           "maximum": 5.0,
           "type": "number",
-          "description": "Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further."
+          "description": "Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further, and under `search.query` the search's section deadline does too."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,

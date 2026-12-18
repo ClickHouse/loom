@@ -389,16 +389,16 @@ def held_back_note(coverage: Mapping[str, Any], memory: Mapping[str, Any]) -> st
     ]
     if not held:
         return ""
-    # A leg names one reason: the memory rows under the precision floor count with the
-    # answer that led, and the trims say how many they are.
-    below = int((coverage.get("trimmed") or {}).get("below_floor") or 0)
+    weak = ": too weak to be an answer (explain=true shows them)."
     reasons = {h.get("reason") for _, h in held}
-    split = below if reasons != {"below_precision_floor"} else 0
-    counts = [(name, int(h["count"]) - (split if name == "memory" else 0)) for name, h in held]
-    parts = ", ".join(
-        [f"{n} {name}" for name, n in counts if n > 0]
-        + ([f"{split} below the precision floor"] if split else [])
-    )
+    if reasons == {"below_precision_floor"}:
+        return f" Withheld {_counted(held, 0)} hit(s){weak}"
+    # A leg names one reason: the memory rows under the precision floor count with the
+    # memory leg's other held-back rows, and the trims say how many they are. They get a
+    # clause of their own, after the one of the reason the other rows share.
+    below = int((coverage.get("trimmed") or {}).get("below_floor") or 0)
+    parts = _counted(held, below)
+    floor = f" Withheld {below} memory hit(s){weak}" if below else ""
     if "home_fact_leads" in reasons:
         rows = [h for h in memory.get("results") or () if isinstance(h, Mapping)]
         lead = next(
@@ -411,10 +411,18 @@ def held_back_note(coverage: Mapping[str, Any], memory: Mapping[str, Any]) -> st
         )
         return (
             f" Withheld {parts} hit(s) from other namespaces/conversations: "
-            f"the memory fact [{lead}] answers (explain=true shows them)."
+            f"the memory fact [{lead}] answers (explain=true shows them).{floor}"
         )
     if "tracker_verdict_leads" in reasons:
-        return f" Withheld {parts} hit(s): the tracker verdict answers (explain=true shows them)."
-    if "loom_output" in reasons:
-        return f" Withheld {parts} hit(s) quoting Loom's own output."
-    return f" Withheld {parts} hit(s): too weak to be an answer (explain=true shows them)."
+        return (
+            f" Withheld {parts} hit(s): the tracker verdict answers "
+            f"(explain=true shows them).{floor}"
+        )
+    return f" Withheld {parts} hit(s) quoting Loom's own output.{floor}"
+
+
+def _counted(held: list[tuple[str, Mapping[str, Any]]], below: int) -> str:
+    """`held`'s counts by section ("2 memory, 1 conversations"), the memory leg's less
+    the `below` rows under the precision floor; a section left with none is not named."""
+    counts = ((name, int(h["count"]) - (below if name == "memory" else 0)) for name, h in held)
+    return ", ".join(f"{n} {name}" for name, n in counts if n > 0)

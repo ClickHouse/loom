@@ -3136,7 +3136,8 @@ class KnowledgeSettings(BaseModel):
     # Its token response cannot prove this registration setting; false disables it.
     connect_notion_read_content_only: bool = False
     # Seconds for the whole optional live-search leg, including final membership checks.
-    # At most five; provider credential deadlines may shorten it further.
+    # At most five; provider credential deadlines may shorten it further, and under
+    # `search.query` the search's section deadline does too.
     knowledge_live_search_timeout_s: float = Field(default=5.0, gt=0, le=5.0)
     # Connected registrations searched per live-search request, from one to three.
     knowledge_live_search_max_sources: int = Field(default=3, ge=1, le=3)

@@ -213,7 +213,7 @@ async def test_section_gather_preserves_typed_refusal(
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
-    monkeypatch.setattr(fanout, "_prepare_knowledge", prepare)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", prepare)
     monkeypatch.setattr(fanout, "_run_knowledge", unavailable)
     monkeypatch.setattr(fanout, "search_profile", _nothing)
     monkeypatch.setattr(fanout, "_conversation_leg", unavailable)

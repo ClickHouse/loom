@@ -144,6 +144,38 @@ def test_without_a_verdict_only_loom_output_goes() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("memory", "other", "note"),
+    [
+        (
+            {"count": 3, "reason": "below_precision_floor"},
+            ("conversations", {"count": 2, "reason": "loom_output"}),
+            " Withheld 2 conversations hit(s) quoting Loom's own output."
+            " Withheld 3 memory hit(s): too weak to be an answer (explain=true shows them).",
+        ),
+        (
+            {"count": 4, "reason": "tracker_verdict_leads"},
+            ("knowledge", {"count": 2, "reason": "tracker_verdict_leads"}),
+            " Withheld 1 memory, 2 knowledge hit(s): the tracker verdict answers"
+            " (explain=true shows them)."
+            " Withheld 3 memory hit(s): too weak to be an answer (explain=true shows them).",
+        ),
+    ],
+    ids=["beside_loom_output", "beside_a_verdict"],
+)
+def test_rows_below_the_floor_get_a_clause_of_their_own(
+    memory: dict[str, Any], other: tuple[str, dict[str, Any]], note: str
+) -> None:
+    """Fails when the memory rows under the precision floor are named under the reason
+    the other held-back hits share, as if they quoted Loom's output or the verdict had
+    answered for them."""
+    coverage = {
+        "legs": [{"leg": "memory", "held_back": memory}, {"leg": other[0], "held_back": other[1]}],
+        "trimmed": {"below_floor": 3},
+    }
+    assert af.held_back_note(coverage, {"results": []}) == note
+
+
 def test_a_hint_note_quoting_a_loom_refusal_stays() -> None:
     hint = {
         "memory_key": "hint:aa",

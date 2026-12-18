@@ -132,7 +132,7 @@ async def test_independently_cancelled_knowledge_child_is_propagated(monkeypatch
     async def namespaces(org, namespace, *_args, **_kwargs):
         return [namespace], []
 
-    monkeypatch.setattr(fanout, "_prepare_knowledge", prepare)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", prepare)
     monkeypatch.setattr(fanout, "_run_knowledge", cancelled)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "search_profile", empty)

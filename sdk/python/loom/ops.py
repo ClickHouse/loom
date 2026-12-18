@@ -33895,7 +33895,7 @@ class SearchQueryBody(TypedDict, total=False):
 class SearchQueryOutput(TypedDict, total=False):
     'The sections, each `{"results": [...], ...}` as its plane\'s search'
 
-    coverage: Required["Coverage"]
+    coverage: NotRequired[Optional["Coverage"]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     memory: NotRequired["SearchSection"]

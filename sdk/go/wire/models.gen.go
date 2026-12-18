@@ -20111,7 +20111,7 @@ type SearchOutput struct {
 	DidYouMean    *map[string]string                   `json:"did_you_mean,omitempty"`
 	Mirrored      *bool                                `json:"mirrored,omitempty"`
 	Degraded      *[]string                            `json:"degraded,omitempty"`
-	Coverage      Coverage                             `json:"coverage"`
+	Coverage      Optional[Coverage]                   `json:"coverage,omitempty"`
 	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
 	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
 	Memory        *SearchSection                       `json:"memory,omitempty"`

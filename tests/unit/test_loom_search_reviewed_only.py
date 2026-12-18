@@ -87,7 +87,7 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     monkeypatch.setattr(repo_docs, "resolve_repo_search", recorded("knowledge_scope"))
     monkeypatch.setattr(repo_docs, "run_repo_search", recorded("knowledge"))
-    monkeypatch.setattr(fanout, "prepare", recorded("knowledge_scope"))
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare", recorded("knowledge_scope"))
     monkeypatch.setattr(fanout, "search_profile", recorded("profile"))
     monkeypatch.setattr(fanout, "_conversation_leg", recorded("conversations"))
     monkeypatch.setattr(fanout, "tracker_leg", recorded("tracker"))

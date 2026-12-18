@@ -12,19 +12,21 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, sections
 from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
 from server.memory.app.loom_search.sections import (
-    CUT_GRACE_S,
+    SECTION_MIN_WINDOW_S,
+    BudgetDeadline,
     SearchPlan,
     SectionResult,
     register_section,
@@ -35,6 +37,10 @@ from tests.unit._search_plan import NO_DEADLINE, search_plan
 
 ORG = "acme"
 HOME = "home"
+# How far past its deadline the answer may leave.
+CUT_GRACE_S = 0.25
+# The knowledge section's last step, which the `reads` fixture stands in.
+_PUBLISHED_KNOWLEDGE = fanout._published_knowledge
 
 
 class _At:
@@ -124,6 +130,7 @@ def _plan(*names: str, **fields: Any) -> SearchPlan:
         sections=frozenset(names),
         narrowed=False,
         view="summary",
+        knowledge=None,
     )
 
 
@@ -245,6 +252,66 @@ def test_a_second_section_of_a_name_is_refused(registry: Callable[..., None]) ->
         register_section(_Other("memory", _serving({})))
 
 
+@pytest.fixture
+def search_budget_ms(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], None]]:
+    """Sets `search.query`'s latency budget for the test and binds a request to it."""
+    from server.observability import budgets
+    from server.operations import registry  # loaded before the request's time starts
+    from server.settings import settings
+
+    assert "search.query" in registry.OPERATIONS_BY_NAME
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+
+    def budget(ms: int) -> None:
+        budgets.get_overrides().set("search.query", ms)
+        request_work.begin()
+
+    yield budget
+    budgets.get_overrides().clear("search.query")
+
+
+async def test_a_provider_call_in_flight_extends_the_budget_deadline(
+    registry: Callable[..., None], search_budget_ms: Callable[[int], None]
+) -> None:
+    """Fails when the deadline taken from the op's budget passes while a section still
+    waits on a model provider, which the budget leaves out: a slow embedder would cut
+    every section that waits on it."""
+
+    async def embedding_then_hits() -> Any:
+        with request_work.provider_wait():
+            await asyncio.sleep(1.0)
+        return {"results": [{"memory_key": "a"}]}
+
+    registry(
+        _Stub("memory", embedding_then_hits),
+        _Stub("profile", _serving({"results": []}, after_s=0.05)),
+    )
+    search_budget_ms(700)  # 0.4 s left past the reserve, which the embedder outlasts
+    results = await run_sections(_plan("memory", "profile"), BudgetDeadline(min_window_s=0.0))
+    assert _states(results) == [("memory", "searched", None), ("profile", "searched", None)]
+    assert results[0].value == {"results": [{"memory_key": "a"}]}
+
+
+async def test_a_spent_budget_still_gives_the_sections_their_window(
+    registry: Callable[..., None], search_budget_ms: Callable[[int], None]
+) -> None:
+    """Fails when a preparation that spent the op's budget leaves the sections no time,
+    so every one is cut before it reads and the answer is empty, or when the window lets
+    a slow section hold the answer past it."""
+    cancelled: list[str] = []
+    registry(
+        _Stub("memory", _serving({"results": [{"memory_key": "a"}]}, after_s=0.05)),
+        _Stub("profile", _blocking(cancelled, "profile")),
+    )
+    search_budget_ms(100)
+    await asyncio.sleep(0.15)  # the preparation spent the budget
+    deadline = BudgetDeadline()
+    results = await run_sections(_plan("memory", "profile"), deadline)
+    assert _states(results) == [("memory", "searched", None), ("profile", "cut_off", "deadline")]
+    assert time.monotonic() < deadline.made + SECTION_MIN_WINDOW_S + CUT_GRACE_S
+    assert cancelled == ["profile"]
+
+
 @dataclass
 class _Reads:
     """What the stood-in reads answer and what they were asked."""
@@ -303,7 +370,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
-    monkeypatch.setattr(fanout, "_prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
     monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
     monkeypatch.setattr(fanout, "_published_knowledge", published)
     monkeypatch.setattr(fanout, "search_profile", profile)
@@ -317,6 +384,84 @@ _TRACKER = TrackerSearchPlan(ORG, ("tracker-a",), deadline=math.inf, namespace_l
 
 def _legs(cov: Coverage) -> dict[str, tuple[str, str | None]]:
     return {leg.leg: (leg.state, leg.reason) for leg in cov.legs}
+
+
+@dataclass
+class _FirstPass:
+    """A knowledge search's first pass whose one hit is a rule promoted for another bot,
+    so serving it asks for a wider search; over mirrored items, renewing it waits until
+    it is cancelled."""
+
+    stopped: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        from types import SimpleNamespace
+
+        from server.knowledge.api.models_knowledge import KnowledgeSearchOutput, _SearchHit
+
+        rule = _SearchHit(
+            source_uri="rule",
+            content="Ship on a weekday.",
+            chunk_idx=0,
+            tags=["source-kind:assistant_turn", "agent:another-bot"],
+            distance=0.2,
+            similarity=0.8,
+            score=0.8,
+            namespace=HOME,
+        )
+        self.output = KnowledgeSearchOutput(results=[rule], embedding_model="fake")
+        self.request = SimpleNamespace(
+            base=SimpleNamespace(input=SimpleNamespace(top_k=1)), wider=lambda k: k
+        )
+
+    async def blocked(self, step: str) -> Any:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            self.stopped.append(step)
+            raise
+
+    async def current(self) -> Any:
+        return await self.blocked("renewal")
+
+    def discard(self) -> None:
+        self.stopped.append("discarded")
+
+
+@pytest.mark.parametrize("mirrored", [False, True], ids=["widening", "mirror_renewal"])
+async def test_a_knowledge_step_past_the_deadline_is_cut_and_served_nowhere(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch, mirrored: bool
+) -> None:
+    """Fails when a knowledge step that runs past the deadline is not cut, keeps running
+    once cut, or leaves a part of its searches to be served: the widening past another
+    bot's rules, which runs in the section, and over mirrored items the publication
+    check, which runs once every section answered."""
+    from server.knowledge.app import repo_docs
+    from server.knowledge.app.source_access import ReadPlan
+
+    first = _FirstPass()
+
+    async def scope(*_args: Any) -> tuple[str, ReadPlan]:
+        return "knowledge", ReadPlan(ORG, marked=mirrored)
+
+    async def first_pass(*_args: Any) -> _FirstPass:
+        return first
+
+    async def widening(*_args: Any) -> Any:
+        return await first.blocked("widening")
+
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", scope)
+    monkeypatch.setattr(fanout, "_run_knowledge", first_pass)
+    monkeypatch.setattr(fanout, "_published_knowledge", _PUBLISHED_KNOWLEDGE)
+    monkeypatch.setattr(repo_docs, "run_repo_search", widening)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    deadline = _At(0.4)
+    payload, cov = await fanout.search_sections(plan, deadline)
+    assert time.monotonic() < deadline.at + CUT_GRACE_S
+    assert _legs(cov)["knowledge"] == ("cut_off", "deadline")
+    assert _legs(cov)["memory"] == ("searched", None)
+    assert payload["knowledge"] == {"results": [], "cut_off": "deadline"}
+    assert first.stopped == ["renewal" if mirrored else "widening", "discarded"]
 
 
 async def test_one_selected_section_is_the_one_leg(reads: _Reads) -> None:

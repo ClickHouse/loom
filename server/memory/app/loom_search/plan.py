@@ -1,23 +1,30 @@
 """`build_plan`: what a `search.query` request reads, settled before any section starts.
 
-The namespaces come from one read, so the coverage never names a namespace the sections
-did not read. Prompt text is captured at the most restrictive consent of every namespace
-read, the code scope's repository namespace and every planned tracker namespace
-included, before any section runs.
+The plan's own namespaces come from one read, so the coverage never names a fan-out
+namespace the sections did not read; the knowledge and conversation searches resolve
+their own fan-out, and each search names the readable namespaces it left unread itself.
+Prompt text is captured at the most restrictive consent of every namespace read, the
+code scope's repository namespace and every planned tracker namespace included, before
+any section runs.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Final, Literal, get_args
+from typing import TYPE_CHECKING, Final, Literal, get_args
 
 from server.code.app.repo_scope import repo_namespace_in_scope
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app import repo_docs
+from server.knowledge.app.source_access import ReadPlan, prepare
 from server.memory.api.models_loom_search import SearchInput, SectionName
 from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, prepare_tracker_search
 from server.memory.app.search import date_window
 from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
 log = logging.getLogger(__name__)
 
@@ -30,10 +37,12 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     `all_mine` search also reads the caller's memory-kind namespaces; when they cannot
     be resolved it narrows to `namespace`, never widens.
 
-    The tracker search is prepared here, so its targets share the consent; its error
-    is kept for the tracker section to report. Under `reviewed_only` or a narrowed read
-    it is not prepared and the section reports itself skipped. A caller with no
-    readable tracker namespace has no tracker corpus, so the section is not listed."""
+    The tracker search is prepared here when the request selects it, so its targets
+    share the consent; its error is kept for the tracker section to report. Under
+    `reviewed_only` or a narrowed read it is not prepared and the section reports itself
+    skipped. A caller with no readable tracker namespace has no tracker corpus, so the
+    section is not listed. The knowledge scope and source access are prepared after the
+    consent is narrowed, unless the knowledge section does not run."""
     from server.auth.fanout import namespaces_to_search
     from server.observability.capture_consent import narrow_to
 
@@ -50,7 +59,8 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     # page, its documents only).
     repo_namespace = await repo_namespace_in_scope(input.org)
     narrowed = request_scope().narrowed
-    prepared = not (input.reviewed_only or narrowed)
+    sections = set(input.sections or SECTION_NAMES)
+    prepared = "tracker" in sections and not (input.reviewed_only or narrowed)
     tracker = await _tracker(input) if prepared else None
     consent = [*read, repo_namespace] if repo_namespace else list(read)
     if isinstance(tracker, TrackerSearchPlan) and tracker.org == input.org:
@@ -58,7 +68,6 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     await narrow_to(input.org, consent)
     if isinstance(tracker, TrackerSearchPlan) and tracker.org != input.org:
         await narrow_to(tracker.org, list(tracker.namespaces))
-    sections = set(input.sections or SECTION_NAMES)
     if prepared and tracker is None:
         sections.discard("tracker")
     # A live hit is undated: under a window, tags or a later page the live sources are
@@ -67,6 +76,13 @@ async def build_plan(input: SearchInput) -> SearchPlan:
         input.reviewed_only or date_window.asked(input) or input.page.strip() or input.tags
     ):
         sections.add("live")
+    # The knowledge plane records no review by another person: under `reviewed_only` its
+    # section is skipped, and no scope is resolved for it.
+    knowledge = (
+        await _prepare_knowledge(_knowledge_input(input, namespace_scope), repo_namespace)
+        if "knowledge" in sections and not input.reviewed_only
+        else None
+    )
     return SearchPlan(
         input=input,
         org=input.org,
@@ -82,6 +98,7 @@ async def build_plan(input: SearchInput) -> SearchPlan:
         sections=frozenset(sections),
         narrowed=narrowed,
         view=input.coverage,
+        knowledge=knowledge,
     )
 
 
@@ -92,3 +109,34 @@ async def _tracker(input: SearchInput) -> TrackerSearchPlan | BaseException | No
         return await prepare_tracker_search(input.query, org=input.org, top_k=input.top_k)
     except Exception as e:  # noqa: BLE001 — the tracker section reports it; the others answer
         return e
+
+
+def _knowledge_input(
+    input: SearchInput, namespace_scope: Literal["this", "all_mine"]
+) -> KnowledgeSearchInput:
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+
+    return KnowledgeSearchInput(
+        org=input.org,
+        namespace=input.namespace,
+        query=input.query,
+        top_k=input.top_k,
+        tags=[t for t in input.tags if t],
+        namespace_scope=namespace_scope,
+        include_turns=input.include_turns,
+        since=input.since,
+        until=input.until,
+    )
+
+
+async def _prepare_knowledge(
+    input: KnowledgeSearchInput, repo_namespace: str
+) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
+    """The knowledge scope (with the repository's documents) and its source access, or
+    the error resolving it raised with an empty access, which the knowledge section
+    reports."""
+    try:
+        request = await repo_docs.resolve_repo_search(input, repo_namespace=repo_namespace)
+        return request, await prepare(input.org, request.namespaces)
+    except Exception as error:  # noqa: BLE001 — a failed knowledge scope leaves other sections available
+        return error, ReadPlan(input.org)

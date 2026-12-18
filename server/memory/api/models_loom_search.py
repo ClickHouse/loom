@@ -203,8 +203,9 @@ class SearchOutput(BaseModel):
     # namespace limit, cut off by the deadline, unavailable, or skipped by the request),
     # the hits held back behind a leading answer, and one sentence. An answer for another
     # time carries the past-time block instead: only memory of the addressed namespace is
-    # searched then.
-    coverage: Coverage
+    # searched then. Set on every answer; the null default lets a client of this build
+    # decode a previous build's answer, which has a block only for another time.
+    coverage: Coverage | None = None
     # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
     # names, or a scoped defect report's duplicate-check verdict even with no matches;
     # absent for empty general search or an unavailable, failed or timed-out leg. A match

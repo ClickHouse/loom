@@ -305,9 +305,10 @@ def held_budget_ms(op_name: str, priced_ms: int, *, consumer: str) -> int:
 
 
 def request_time_left_s(op_name: str) -> float:
-    """Seconds left of the bound request's latency budget for `op_name`, its provider waits
-    left out as the budget leaves them out: 0 once spent, `inf` with no request bound (a
-    worker pass, a test) or no budget for the op."""
+    """Seconds left of the bound request's judged budget for `op_name` (`judged_budget_ms`):
+    its provider waits, one still in flight included, and the gates' waits the op's budget
+    does not price are left out, as the budget leaves them out. 0 once spent, `inf` with no
+    request bound (a worker pass, a test) or no budget for the op."""
     import time
 
     from server.core import request_work
@@ -317,7 +318,7 @@ def request_time_left_s(op_name: str) -> float:
         from server.operations.registry import OPERATIONS_BY_NAME
 
         op = OPERATIONS_BY_NAME.get(op_name)
-        budget_ms = effective_budget_ms(op_name, op.budget_p99_ms) if op is not None else 0
+        budget_ms = judged_budget_ms(op_name, op.budget_p99_ms) if op is not None else 0
     except Exception:  # noqa: BLE001 — a budget lookup never fails a request
         budget_ms = 0
     if bag is None or budget_ms <= 0:
