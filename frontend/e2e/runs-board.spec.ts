@@ -253,13 +253,24 @@ test("the PR field asks for a repository first and stays focusable", async ({ pa
   await board(page);
   const field = page.getByRole("textbox", { name: "Pull request" });
   await expect(field).toHaveAttribute("aria-disabled", "true");
-  await expect(field).toHaveAccessibleDescription("Pick a repository first");
+  await expect(field).toHaveAccessibleDescription("Pick a repository to filter by PR number");
+  await expect(page.getByText("Pick a repository to filter by PR number")).toBeVisible();
   await page.getByRole("button", { name: "Repository" }).focus();
   await page.keyboard.press("Tab");
   await expect(field).toBeFocused();
   await page.keyboard.type("812");
   await expect(field).toHaveValue("");
 });
+
+// Fails when the filters overflow their row at a desktop width, so its sideways-scroll edge
+// cuts the last one.
+for (const width of [1400, 1920]) {
+  test(`every filter fits its row at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await board(page);
+    await expect(page.getByRole("button", { name: "Refresh" })).toBeInViewport({ ratio: 1 });
+  });
+}
 
 test("a fifth run is refused for Compare, and the board says why", async ({ page }) => {
   await board(page);

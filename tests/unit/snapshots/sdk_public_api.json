@@ -67,6 +67,16 @@
       "ops",
       "fields"
     ],
+    "publication": [
+      "publication_id",
+      "namespace",
+      "marker_uri",
+      "retry"
+    ],
+    "published_only": [
+      "hits",
+      "namespace"
+    ],
     "run_scope": [
       "begin_kwargs"
     ],
@@ -5127,8 +5137,12 @@
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "Publication",
+    "PublicationError",
+    "PublicationSet",
     "Question",
     "ROLE_RANK",
     "RateLimit",

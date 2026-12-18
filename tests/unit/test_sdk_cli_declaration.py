@@ -469,6 +469,9 @@ def test_every_function_that_chooses_text_or_json_reaches_the_notes() -> None:
 # The commands with no `--json`, each with what it prints of an answer's notes.
 _NO_JSON = {
     "call": "prints the answer as JSON, then the line of ignored fields",
+    "memory get": "runs as `call memory.get`",
+    "memory set": "runs as `call memory.set`",
+    "memory search": "runs as `call memory.search`",
     "login": "signs in and prints no op's answer",
     "logout": "signs out and prints no op's answer",
     "whoami": "prints the stored session as JSON",

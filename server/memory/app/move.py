@@ -272,9 +272,12 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     if moved_from(source.source_trace) is not None:
         return True
     org, namespace, key = source.org, source.namespace, source.memory_key
+    # Only the versions' move markers are read: no state.
     into, (versions, _) = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),
-        upstream_reads.ladder_versions(org, namespace, [key], scope=WHOLE_NAMESPACE, ch=ch),
+        upstream_reads.ladder_versions(
+            org, namespace, [key], scope=WHOLE_NAMESPACE, states=False, ch=ch
+        ),
     )
     mine = str(source.memory_id)
     return any(map(counted, into)) or any(

@@ -402,6 +402,46 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
+# A hypothesis version the ladder reads, so `ladder_versions` reads the kind versions'
+# states with its second statement.
+_LADDER_ROWS = rows_by_substring(
+    {
+        "AS aside": [
+            {
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "memory_id": "00000000-0000-0000-0000-000000000001",
+                "version": 1_700_000_000_000_000_000,
+                "status": "active",
+                "sha256": "a" * 64,
+                "actor": "",
+                "memory_type": "hypothesis",
+                "tombstoned_at": None,
+                "invalid_at": None,
+                "expires_at": None,
+                "valid_to": None,
+                "on_expire": "",
+                "superseded_by": "",
+                "duplicate_of": "",
+                "verified_by": "",
+                "verified_at": None,
+                "verified_sha256": "",
+                "redacted_at": None,
+                "redaction_reason": "",
+                "pinned": 0,
+                "lock_mode": "",
+                "lock_until": None,
+                "correction": 0,
+                "aside": 0,
+                "moved": "",
+            }
+        ]
+    }
+)
+
+
 async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of upstream notes: the watched edges out of keys and into them, the
     namespace's edge windows, the versions of keys without their text and their changes
@@ -436,9 +476,19 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
     await operator_edges.any_counted_edge(ORG, NS, ch=ch)
     since = datetime(2026, 1, 1, tzinfo=UTC)
-    await upstream_reads.changed_upstreams(
-        ORG, NS, {"k1": since, "k2": since}, scope=scope, limit=2_000, ch=ch
-    )
+    # Whether the namespace holds kind rows, and the changes with and without their states.
+    await upstream_reads.holds_state_rows(ORG, NS, scope=scope, ch=ch)
+    for states in (False, True):
+        await upstream_reads.changed_upstreams(
+            ORG,
+            NS,
+            {"k1": since, "k2": since},
+            scope=scope,
+            limit=2_000,
+            states=states,
+            declared={"k1": since},
+            ch=ch,
+        )
     # The keys the rows a move retired went to.
     moved = "00000000-0000-0000-0000-000000000001"
     await upstream_reads.keys_of_ids(ORG, NS, [moved], scope=scope, ch=ch)
@@ -1302,7 +1352,13 @@ def cases() -> list[Case]:
         ),
         Case("memory_repo.related", MR, _related_by_entities, {}, rows=_RELATED_ROWS),
         Case("memory_repo.past_time", MR, _past_time_reads, {"narrowed": (False, True)}),
-        Case("memory_repo.upstream", MR, _upstream_reads, {"narrowed": (False, True)}),
+        Case(
+            "memory_repo.upstream",
+            MR,
+            _upstream_reads,
+            {"narrowed": (False, True)},
+            rows=_LADDER_ROWS,
+        ),
         Case(
             "memory_repo.finders",
             MR,

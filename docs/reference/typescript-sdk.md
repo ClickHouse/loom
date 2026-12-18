@@ -359,6 +359,49 @@ await session.note(blob.pointer);
 await session.close();
 ```
 
+## Publications
+
+`bot.publication(publicationId, { namespace, markerUri, retry })` writes a set of
+documents, or other writes, that readers see whole or not at all: the parts first, then
+one marker document that lists them. It works as the Python SDK's helper does, and the
+[Python SDK reference](python-sdk.md#publications) has the rules: the id, the keys, the
+manifest, retries and the 24-hour replay window.
+
+```ts
+const pub = bot.publication("handbook-v3");
+await pub.add("handbook/intro", introText, { title: "Introduction" });
+await pub.add("handbook/setup", setupText);
+await pub.write("memory.set", { memory_key: "handbook/version", value: "v3" }, { part: "version" });
+await pub.complete();
+
+const published = await bot.publication("handbook-v3").read(); // a PublicationSet, or null
+const reply = await bot.call("knowledge.search", { query: "install" });
+const hits = await bot.publishedOnly(reply.results);
+```
+
+- `pub.add(sourceUri, content, { part, title, tags, metadata, ...fields })` and
+  `pub.write(op, body, { part })` resolve to a `PartResult` (`part`, `op`, `sha256`,
+  `sourceUri`, `docId`, `revision`, `replayed`). Each part is sent with the
+  `Idempotency-Key` `pub:<id>:<32 hex>`, so sending it again is stored once. Two parts
+  cannot write one address, and no part writes the marker's address.
+- `pub.complete()` writes the marker and resolves to a `PublicationSet`. There is no
+  block form: call `complete()` once every part resolved. It rejects with a
+  `LoomError` of category `input` with no part written or a write in flight, and with
+  `PublicationError` (`part`, `outcome`) when a part's last write failed or a
+  document part was held as a draft or refused. Only a `failed` part is written
+  again: a `draft` or `conflict` answer replays for 24 hours, so that set takes a
+  new id.
+- `pub.read()` resolves to the set, or `null` unless the marker exists and every
+  document part is live at its manifest revision; it fetches each document part's
+  whole text to compare revisions. `bot.publishedOnly(hits, { namespace })`
+  drops each hit tagged `publication:<id>` whose set has no marker or whose revision is
+  not the manifest's.
+- `CallResult.replayed` is true when the server answered from its replay of an
+  earlier send of the key.
+
+The keys and digests are computed with Web Crypto (`globalThis.crypto.subtle`), and
+the two SDKs compute the same keys (`sdk/testdata/publication_vectors.json`).
+
 ## Pagination
 
 `paginate(fetchPage)` walks a cursor-paginated op until `next_cursor` stops;
