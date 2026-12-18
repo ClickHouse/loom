@@ -9,7 +9,7 @@ import itertools
 import math
 import random
 import statistics
-from collections.abc import Callable
+from collections.abc import Sequence
 
 import pytest
 
@@ -291,20 +291,25 @@ def test_a_statistic_that_is_the_mean_of_deltas_has_the_paired_bootstraps_bounds
     assert again == stat
 
 
-def _undefined_every(nth: int, start: int) -> Callable[[object], float | None]:
-    """A statistic undefined on every `nth` call, counting calls from `start`."""
-    calls = itertools.count(start)
-    return lambda drawn: None if next(calls) % nth == 0 else 1.0
+def _spend_per_pass(drawn: Sequence[tuple[float, int]]) -> float | None:
+    """Spend over correct answers, as a cost-of-pass: undefined in a draw without one."""
+    correct = sum(c for _, c in drawn)
+    return sum(spend for spend, _ in drawn) / correct if correct else None
 
 
 def test_a_statistic_undefined_in_too_many_resamples_raises() -> None:
-    rows, clusters = list(range(10)), [str(i) for i in range(10)]
-    # Calls 0..999 are the resamples: every 50th undefined is 2%, over the 1% allowed.
-    with pytest.raises(ValueError, match="undefined in 20 of 1000 resamples"):
-        bootstrap_statistic(rows, _undefined_every(50, 0), clusters, resamples=1000)
-    # Calls 1..1000: every 200th is 0.5%, counted and left out; call 1001 is the whole set.
-    res = bootstrap_statistic(rows, _undefined_every(200, 1), clusters, resamples=1000)
-    assert (res.resamples, res.undefined, res.value) == (995, 5, 1.0)
+    def rows(correct: int) -> list[tuple[float, int]]:
+        return [(1.0, int(i < correct)) for i in range(10)]
+
+    clusters = [str(i) for i in range(10)]
+    # A draw of 10 clusters misses all 3 correct ones with chance 0.7^10, about 2.8%: over
+    # the 1% allowed.
+    with pytest.raises(ValueError, match=r"undefined in \d+ of 1000 resamples"):
+        bootstrap_statistic(rows(3), _spend_per_pass, clusters, resamples=1000)
+    # It misses all 4 with chance 0.6^10, about 0.6%: those draws are counted and left out.
+    res = bootstrap_statistic(rows(4), _spend_per_pass, clusters, resamples=1000)
+    assert 0 < res.undefined <= 10 and res.resamples == 1000 - res.undefined
+    assert res.value == 2.5
 
 
 def test_the_ratio_of_two_independent_means_is_bootstrapped_within_each_arm() -> None:

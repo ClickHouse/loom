@@ -42,7 +42,7 @@ import math
 import statistics
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -66,6 +66,7 @@ from bench.bootstrap import (
 )
 from bench.goal_records import (
     BASES,
+    JUDGE_FAILURE,
     PER_QUESTION,
     CohortComponents,
     CohortPlan,
@@ -162,30 +163,45 @@ BATCHED_CUT = 0.9
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class _Arm:
-    """One arm's rows: its ok trials and its cluster by question, and the questions its
-    proof names broken."""
+    """One arm's rows: its ok trials and its cluster by question, the questions its proof
+    names broken, and the questions its rows show the label judge grades."""
 
     ok: Mapping[str, tuple[Row, ...]]
     clusters: Mapping[str, str]
     broken: Mapping[str, str]
+    judged: frozenset[str]
+
+    def on(self, cases: Collection[str]) -> _Arm:
+        """The arm over `cases` alone."""
+        return _Arm(
+            {c: rows for c, rows in self.ok.items() if c in cases},
+            {c: cl for c, cl in self.clusters.items() if c in cases},
+            {c: reason for c, reason in self.broken.items() if c in cases},
+            self.judged.intersection(cases),
+        )
 
 
 def _arm(rows: Iterable[Row], proofs: Iterable[Proof | None] = (), *, pooled: bool = False) -> _Arm:
     """`pooled` keys questions by cohort and case, for an arm read over every cohort."""
     ok: dict[str, list[Row]] = defaultdict(list)
     clusters = {}
+    judged = set()
     for r in sorted(rows, key=lambda r: (r.cohort, r.case_id, r.trial)):
         key = f"{r.cohort}/{r.case_id}" if pooled else r.case_id
         clusters[key] = f"{r.cohort}/{r.cluster}" if pooled else r.cluster
         if r.status == "ok":
             ok[key].append(r)
+        # The judge grades only a question with gold: a label, gold evidence or a judge
+        # failure on any of its trials, ok or broken, shows it has gold.
+        if r.label or r.gold_in_reach is not None or r.broken_reason == JUDGE_FAILURE:
+            judged.add(key)
     broken = {
         f"{p.cohort}/{case}" if pooled else case: reason
         for p in proofs
         if p is not None
         for case, reason in p.broken.items()
     }
-    return _Arm({k: tuple(v) for k, v in ok.items()}, clusters, broken)
+    return _Arm({k: tuple(v) for k, v in ok.items()}, clusters, broken, frozenset(judged))
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -368,21 +384,24 @@ def _labels(arm: _Arm) -> dict[str, list[str]]:
     }
 
 
-def _gate(
+def _quality_gate(
     m: Manifest, a: _Arm, b: _Arm, *, band_pp: float, min_delta_pp: float
 ) -> tuple[GateResult | WithheldResult, dict[str, list[str]], dict[str, list[str]]]:
+    """The answer-quality gate of B against A. Its run health counts every question either
+    arm's rows show is judged, so one broken in both arms or labelled in neither stays in
+    the broken share or reads unfinished, never drops out."""
     la, lb = _labels(a), _labels(b)
-    judged = sorted(la.keys() | lb.keys())
+    judged = a.judged | b.judged
     result = paired_gate(
-        {c: la[c] for c in judged if c in la},
-        {c: lb[c] for c in judged if c in lb},
+        la,
+        lb,
         clusters={**a.clusters, **b.clusters},
         band_pp=band_pp,
         min_delta_pp=min_delta_pp,
         calibration=m.calibration,
         resamples=RULES.resamples,
         seed=RULES.seed,
-        expected=judged,
+        expected=sorted(judged),
         broken_a={c: r for c, r in a.broken.items() if c in judged},
         broken_b={c: r for c, r in b.broken.items() if c in judged},
         confirm_few_clusters=FEW_CLUSTERS,
@@ -400,12 +419,13 @@ Null = Callable[[], tuple[float, int] | None]  # the A/A arm's null band and its
 
 
 def _aa_null(m: Manifest, b: _Arm, aa: _Arm | None) -> tuple[float, int] | None:
-    """The A/A arm's null band and its n: B against the A/A arm on the questions both
-    ran. One per cohort, whichever arm B is then gated against."""
+    """The A/A arm's null band and its n: B against the A/A arm over the A/A arm's
+    questions. One per cohort, whichever arm B is then gated against."""
     if aa is None or not aa.ok:
         return None
-    on_aa = _Arm({c: b.ok[c] for c in aa.ok if c in b.ok}, b.clusters, b.broken)
-    result, _, _ = _gate(m, on_aa, aa, band_pp=DEFAULT_BAND_PP, min_delta_pp=0.0)
+    result, _, _ = _quality_gate(
+        m, b.on(aa.clusters.keys()), aa, band_pp=DEFAULT_BAND_PP, min_delta_pp=0.0
+    )
     if isinstance(result, WithheldResult) or result.n == 0:
         return None
     return band_from_null(result), result.n
@@ -426,7 +446,7 @@ def _quality(m: Manifest, a: _Arm, b: _Arm, null: Null, j: float | None) -> dict
     if j is None or j < RULES.j_floor:
         return {"verdict": "withheld", "reason": "no gate runs under this judge"}
     band_pp = _band(null(), _usable(a, b))
-    result, la, lb = _gate(m, a, b, band_pp=band_pp, min_delta_pp=-m.plan.margin_pp)
+    result, la, lb = _quality_gate(m, a, b, band_pp=band_pp, min_delta_pp=-m.plan.margin_pp)
     if isinstance(result, WithheldResult):
         return {"verdict": "withheld", "reason": result.reason, "excluded": result.excluded}
     return {
@@ -720,6 +740,9 @@ def cost_sentence(c: Mapping[str, Any]) -> int:
 
 
 def time_sentence(c: Mapping[str, Any]) -> int:
+    """The first time sentence that applies; upper bounds decide, never a point. A missing
+    bound falls through to the last sentence, and the lint withholds it
+    (`time_verdict_basis`)."""
     answer = c["pairs"][A5].get("answer_time", {})
     if answer.get("ub") is not None and answer["ub"] < 1:
         return 1
@@ -1360,7 +1383,9 @@ def _table_quality(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
     if b is None or table is None:
         return _unmeasurable(f"no proved {TABLE_ARM} rows beside B")
     need = judged_set_size(j, m.plan.margin_pp)
-    result, _, lt = _gate(m, b, table, band_pp=DEFAULT_BAND_PP, min_delta_pp=-m.plan.margin_pp)
+    result, _, lt = _quality_gate(
+        m, b, table, band_pp=DEFAULT_BAND_PP, min_delta_pp=-m.plan.margin_pp
+    )
     if isinstance(result, WithheldResult):
         return _unmeasurable(f"the gate is withheld: {result.reason}")
     trials = sum(len(lt[c]) for c in result.keys)
@@ -1591,6 +1616,8 @@ def _cohort_findings(
             problems.append(
                 "time to first evidence and time to answer against A5 are not both measured"
             )
+        elif "ub" not in (answer.get("p95_ratio") or {}):
+            problems.append("the p95 ratio of time to answer against A5 is not measured")
         elif sd is None:
             problems.append("the plan records no spread of time to answer")
         elif (n := min(first["n"], answer["n"])) < (

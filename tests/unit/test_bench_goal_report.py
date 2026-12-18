@@ -156,6 +156,70 @@ def test_a_record_changed_after_the_manifest_is_refused_naming_the_file_and_both
     assert not (tmp_path / "out").exists()
 
 
+def _section(**changes: Any) -> Callable[[gw.World], None]:
+    return lambda w: w.section("cohort-a").update(changes)
+
+
+MALFORMED: dict[str, tuple[Callable[[gw.World], None], dict[str, Any], str]] = {
+    # case: (edit of the fixture world, keys set in its manifest, the refusal)
+    "held_back as a list": (
+        lambda w: None,
+        {"held_back": ["cohort-a"]},
+        "manifest.json: held_back is not an object",
+    ),
+    "a held-back entry as a list": (
+        lambda w: None,
+        {"held_back": {"cohort-a": []}},
+        "manifest.json: held_back.cohort-a is not an object",
+    ),
+    "exceptions as an object": (
+        lambda w: None,
+        {"exceptions": {"cohort": "cohort-a"}},
+        "manifest.json: exceptions is not a list of objects",
+    ),
+    "worker cost as a list": (
+        lambda w: None,
+        {"worker_cost": [0.1]},
+        "manifest.json: worker_cost is not an object",
+    ),
+    "a model span of two entries": (
+        _section(models=[["model-a", gw.WINDOW[0]]]),
+        {},
+        "components.json: cohorts.cohort-a.models[0] is not a list of 3 entries",
+    ),
+    "an integration's weeks as a list": (
+        _section(integrations={"integration-a": [[1, 40, 0]]}),
+        {},
+        "components.json: cohorts.cohort-a.integrations.integration-a is not an object",
+    ),
+    "a fallback cell of two entries": (
+        _section(integrations={"integration-a": {"2026-03-02": [1, 40]}}),
+        {},
+        "components.json: cohorts.cohort-a.integrations.integration-a.2026-03-02 is not a list "
+        "of 3 entries",
+    ),
+    "a week that is not a date": (
+        _section(integrations={"integration-a": {"week 10": [1, 40, 0]}}),
+        {},
+        "components.json: cohorts.cohort-a.integrations.integration-a.week 10 is not an "
+        "ISO-8601 date",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", MALFORMED)
+def test_a_malformed_manifest_is_refused_naming_the_file_and_the_key(
+    name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit, keys, refusal = MALFORMED[name]
+    w = gw.world()
+    edit(w)
+    path = gw.write(w, tmp_path / "records")
+    path.write_text(json.dumps({**json.loads(path.read_text()), **keys}), encoding="utf-8")
+    code = gr.main(["--from", str(path), "--out", str(tmp_path / "out")])
+    assert (code, capsys.readouterr().err) == (2, f"goal_report: refused: {refusal}\n")
+
+
 # ---------------------------------------------------------------- verdict sentences
 
 
@@ -230,6 +294,20 @@ def test_each_time_sentence_follows_the_upper_bounds(
     assert sentence(1.02, 1.05, 1.15) == 3
     assert sentence(1.02, 1.05, 1.1) == 2
     assert sentence(0.99, 1.3, 1.5) == 1
+
+
+def test_a_time_sentence_without_its_p95_bound_is_caught(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = run(tmp_path, gw.world(), capsys)
+    r.edit(lambda s: cohort_of(s, "cohort-a")["pairs"]["a5"]["answer_time"].pop("p95_ratio"))
+    code, _, err = r.check(capsys)
+    assert code == 1
+    assert (
+        "stored report.json: error time_verdict_basis [cohort-a]: a time verdict needs a "
+        "guarded cohort and enough paired timings: the p95 ratio of time to answer against A5 "
+        "is not measured"
+    ) in err
 
 
 def test_a_saving_needs_a_baseline_from_before_the_step(
@@ -534,6 +612,40 @@ def test_a_gate_on_fewer_judged_questions_than_the_judge_needs_is_withheld(
         "points under judge J 0.90 needs 309"
     ) in r.err
     assert r.verdict("cohort-a", "quality:a0")["withheld_by"] == "judged_set_small"
+
+
+@pytest.mark.parametrize(
+    "changes, withheld",
+    [
+        (
+            {
+                "status": "broken",
+                "broken_reason": "judge_failure",
+                "label": "",
+                "gold_in_reach": None,
+            },
+            "an arm's broken-run share exceeds the failure limit",
+        ),
+        ({"label": ""}, "an arm has unfinished items"),
+        ({"label": "", "gold_in_reach": None}, None),
+    ],
+    ids=["broken in every arm", "labelled in no arm", "without gold"],
+)
+def test_a_judged_question_lost_in_every_arm_stays_in_the_gates_run_health(
+    changes: dict[str, Any], withheld: str | None, tmp_path: Path
+) -> None:
+    """400 questions, 25 of them lost alike in every arm. A judge failure is a broken run
+    in each arm, 6.25% of the questions, above the 5% limit; gold evidence without a label
+    reads unfinished; a question with neither label nor gold is not judged and leaves the
+    gate, which compares the other 375."""
+    w = gw.replay_world(gw.Cohort("cohort-a", 400))
+    w.change_rows(lambda r: case(r) < 25, **changes)
+    w.proofs = gw.proofs_of(w.rows)
+    quality = cohort_of(gr.compute(manifest_of(tmp_path, w)), "cohort-a")["pairs"]["a0"]["quality"]
+    if withheld is None:
+        assert quality["verdict"] == "pass" and quality["n"] == 375
+    else:
+        assert quality == {"verdict": "withheld", "reason": withheld, "excluded": 25}
 
 
 # ---------------------------------------------------------------- proofs

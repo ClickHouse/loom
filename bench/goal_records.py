@@ -43,6 +43,8 @@ Basis = Literal["measured", "estimated", "modelled"]
 BASES: Final = frozenset(get_args(Basis))
 ReportKind = Literal["baseline", "replay", "after_cutover"]
 REPORT_KINDS: Final = get_args(ReportKind)
+# The broken reason of a trial the label judge could not grade: its question has gold.
+JUDGE_FAILURE: Final = "judge_failure"
 # The per-question figures the report reads from a decomposition cohort: tokens, tool
 # definition tokens per model call, model calls, turns, tool calls, and the mean time to
 # first evidence (None when no question found any) and to the answer, in ms.
@@ -471,7 +473,6 @@ def _cohort_components(name: str, section: Mapping[str, Any], at: _Keys) -> Coho
 
     calls = at.get(section, "calls", where)
     definitions = mean("components", "definitions", "tokens") or 0.0
-    integrations = at.get(section, "integrations", where)
     return CohortComponents(
         cohort=name,
         window_start=at.utc(section, "window_start", where),
@@ -493,15 +494,30 @@ def _cohort_components(name: str, section: Mapping[str, Any], at: _Keys) -> Coho
         prompt_versions=at.spans(section, "prompt_versions", where),
         live_query_turns=at.get(section, "live_query_turns", where),
         dependent_chain_turns=at.get(section, "dependent_chain_turns", where),
-        integrations=None
-        if integrations is None
-        else {
-            integration: {date.fromisoformat(week): tuple(cell) for week, cell in weeks.items()}
-            for integration, weeks in integrations.items()
-        },
+        integrations=_integrations(section, where, at),
         tool_calls_by_class=at.obj(section, "tool_calls_by_class", where),
         tokens_basis=at.get(section, "tokens_basis", where),
     )
+
+
+def _integrations(
+    section: Mapping[str, Any], where: str, at: _Keys
+) -> dict[str, dict[date, tuple[int, int, int]]] | None:
+    """integration -> week (its Monday) -> (fallback questions, questions in scope,
+    read-before-write lookups); None when the decomposition ran without a map."""
+    if at.get(section, "integrations", where) is None:
+        return None
+    integrations = at.obj(section, "integrations", where)
+    where = f"{where}.integrations"
+    out: dict[str, dict[date, tuple[int, int, int]]] = {}
+    for integration in integrations:
+        weeks: dict[date, tuple[int, int, int]] = {}
+        for week, cell in at.obj(integrations, integration, where).items():
+            key = f"{where}.{integration}.{week}"
+            fallback, in_scope, lookups = at.fixed(cell, 3, key)
+            weeks[at.day(week, key)] = (fallback, in_scope, lookups)
+        out[integration] = weeks
+    return out
 
 
 def load_manifest(path: Path) -> Manifest:
@@ -511,6 +527,8 @@ def load_manifest(path: Path) -> Manifest:
     records it names."""
     raw = _read_json(path)
     at = _Keys(path.name)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path.name}: not a JSON object")
     root = path.parent
     questions: dict[Path, list[QuestionRecord]] = {}  # a file two cohorts' entries share
 
@@ -527,7 +545,7 @@ def load_manifest(path: Path) -> Manifest:
     if kind not in REPORT_KINDS:
         raise ValueError(f"{path.name}: step.kind {kind!r} is not one of {', '.join(REPORT_KINDS)}")
     step = Step(at.get(step_raw, "name", "step"), kind, at.utc(step_raw, "started_at", "step"))
-    run = _run_files(raw.get("run"), root, at)
+    run = _run_files(at.maybe(raw, "run"), root, at)
     if kind != "baseline" and not {"plan", "rows", "proofs"} <= run.keys():
         raise ValueError(f"{path.name}: a {kind} report needs the run's plan, rows and proofs")
     calibration = None
@@ -541,6 +559,7 @@ def load_manifest(path: Path) -> Manifest:
         for key in ("baseline_report", "rollup")
     )
     classes = optional("replay_classes")
+    held_back = at.maybe(raw, "held_back") or {}
     return Manifest(
         root=root,
         step=step,
@@ -552,8 +571,8 @@ def load_manifest(path: Path) -> Manifest:
         calibration=calibration,
         baseline_report=baseline,
         held_back={
-            cohort: _held_back(cohort, entry, named, questions, at)
-            for cohort, entry in (raw.get("held_back") or {}).items()
+            cohort: _held_back(cohort, at.obj(held_back, cohort, "held_back"), named, questions, at)
+            for cohort in held_back
         },
         exceptions=tuple(
             OwnerException(
@@ -562,14 +581,14 @@ def load_manifest(path: Path) -> Manifest:
                 reason=at.get(e, "reason", f"exceptions[{i}]"),
                 figures=at.obj(e, "figures", f"exceptions[{i}]"),
             )
-            for i, e in enumerate(raw.get("exceptions") or ())
+            for i, e in enumerate(at.objects(raw, "exceptions"))
         ),
         cutovers=tuple(
             (at.get(c, "cohort", f"cutovers[{i}]"), at.utc(c, "at", f"cutovers[{i}]"))
-            for i, c in enumerate(raw.get("cutovers") or ())
+            for i, c in enumerate(at.objects(raw, "cutovers"))
         ),
         worker_cost=None
-        if (w := raw.get("worker_cost")) is None
+        if (w := at.maybe(raw, "worker_cost")) is None
         else WorkerCost(
             usd=at.get(w, "usd", "worker_cost"),
             questions=at.get(w, "questions", "worker_cost"),
@@ -580,14 +599,14 @@ def load_manifest(path: Path) -> Manifest:
         replay_classes=None if classes is None else _class_recall(classes),
         rollup=rollup,
         live_legs=None
-        if (legs := raw.get("live_legs")) is None
+        if (legs := at.maybe(raw, "live_legs")) is None
         else LiveLegs(
             window_start=at.utc(legs, "window_start", "live_legs"),
             window_end=at.utc(legs, "window_end", "live_legs"),
             legs=at.obj(legs, "legs", "live_legs"),
         ),
         stale_hits=None
-        if (hits := raw.get("stale_hits")) is None
+        if (hits := at.maybe(raw, "stale_hits")) is None
         else StaleHits(
             window_start=at.utc(hits, "window_start", "stale_hits"),
             window_end=at.utc(hits, "window_end", "stale_hits"),
@@ -611,7 +630,7 @@ def _verified(root: Path, relative: str, sha256: str) -> Path:
     return path
 
 
-def _run_files(run: Any, root: Path, at: _Keys) -> dict[str, Path]:
+def _run_files(run: Mapping[str, Any] | None, root: Path, at: _Keys) -> dict[str, Path]:
     """The run folder's files the manifest pins, by `RUN_FILES` key: `run` is {"folder",
     "sha256": {file name: digest}}."""
     if run is None:
@@ -697,34 +716,64 @@ class _Keys:
 
     def get(self, obj: Mapping[str, Any], key: str, where: str = "") -> Any:
         if key not in obj:
-            raise ValueError(f"{self.file}: no {f'{where}.' if where else ''}{key}")
+            raise ValueError(f"{self.file}: no {_key(where, key)}")
         return obj[key]
 
     def obj(self, obj: Mapping[str, Any], key: str, where: str = "") -> Mapping[str, Any]:
         value = self.get(obj, key, where)
         if not isinstance(value, dict):
-            raise ValueError(f"{self.file}: {f'{where}.' if where else ''}{key} is not an object")
+            raise ValueError(f"{self.file}: {_key(where, key)} is not an object")
+        return value
+
+    def maybe(self, obj: Mapping[str, Any], key: str, where: str = "") -> Mapping[str, Any] | None:
+        """An optional object: None when the key is absent or null."""
+        return None if obj.get(key) is None else self.obj(obj, key, where)
+
+    def objects(self, obj: Mapping[str, Any], key: str, where: str = "") -> list[Mapping[str, Any]]:
+        """An optional list of objects: [] when the key is absent or null."""
+        value = obj.get(key)
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+            raise ValueError(f"{self.file}: {_key(where, key)} is not a list of objects")
+        return value
+
+    def fixed(self, value: Any, size: int, at: str) -> list[Any]:
+        """A list of exactly `size` entries, such as a [name, first, last] triple."""
+        if not isinstance(value, list) or len(value) != size:
+            raise ValueError(f"{self.file}: {at} is not a list of {size} entries")
         return value
 
     def number(self, obj: Mapping[str, Any], key: str, where: str = "") -> float:
         value = self.get(obj, key, where)
         if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ValueError(f"{self.file}: {f'{where}.' if where else ''}{key} is not a number")
+            raise ValueError(f"{self.file}: {_key(where, key)} is not a number")
         return value
 
     def utc(self, obj: Mapping[str, Any], key: str, where: str = "") -> datetime:
         """An ISO-8601 timestamp with its zone, in UTC; a naive one is refused."""
-        return self._utc(self.get(obj, key, where), f"{f'{where}.' if where else ''}{key}")
+        return self._utc(self.get(obj, key, where), _key(where, key))
+
+    def day(self, value: str, at: str) -> date:
+        try:
+            return date.fromisoformat(value)
+        except ValueError as e:
+            raise ValueError(f"{self.file}: {at} is not an ISO-8601 date") from e
 
     def spans(
         self, obj: Mapping[str, Any], key: str, where: str
     ) -> tuple[tuple[str, datetime, datetime], ...]:
         """[name, first, last] triples."""
-        at = f"{where}.{key}"
-        return tuple(
-            (str(name), self._utc(first, at), self._utc(last, at))
-            for name, first, last in self.get(obj, key, where)
-        )
+        at = _key(where, key)
+        value = self.get(obj, key, where)
+        if not isinstance(value, list):
+            raise ValueError(f"{self.file}: {at} is not a list")
+        spans = []
+        for i, entry in enumerate(value):
+            span = f"{at}[{i}]"
+            name, first, last = self.fixed(entry, 3, span)
+            spans.append((str(name), self._utc(first, span), self._utc(last, span)))
+        return tuple(spans)
 
     def _utc(self, value: Any, at: str) -> datetime:
         try:
@@ -734,6 +783,11 @@ class _Keys:
         if when.tzinfo is None:
             raise ValueError(f"{self.file}: {at} is naive; write it in UTC with Z")
         return when.astimezone(UTC)
+
+
+def _key(where: str, key: str) -> str:
+    """A key's path in its document."""
+    return f"{where}.{key}" if where else key
 
 
 @functools.cache

@@ -1323,7 +1323,8 @@ fixtures. A refusal names an input by its name, hash and count, never by its con
 `bench/goal_report.py` writes the measured-goal report from stored records alone
 ([method](./methodology.md#the-measured-goal-report)). It runs offline and spends
 nothing. A manifest names each record file by its path, relative to the manifest, and its
-sha256; `bench/fixtures/goal_report/manifest.json` is a synthetic one with every part:
+sha256; `bench/fixtures/goal_report/manifest.json` is a synthetic one with every part but
+owner exceptions:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/goal_report.py \
@@ -1339,7 +1340,7 @@ prints the difference from the stored files, and lints the stored `report.json`,
 hand edit fails under the rule it breaks. The exit code is 0 when the report is clean, 1
 on a lint error or a `--check` difference, and 2 when the manifest or a record is
 refused: a file the manifest names that is missing, or whose sha256 differs, is refused
-by name with both digests.
+by name with both digests, and an entry of the wrong shape by its file and key.
 
 The manifest holds `step` (`name`, `kind` as `baseline`, `replay` or `after_cutover`,
 and `started_at`, the report's date), `components` and `run`: the run folder and the
@@ -1349,11 +1350,11 @@ leave out `run`: it prints the decomposition and the lever caps, plus each cohor
 figures when the run folder is there, and never a B column or a verdict. The optional
 parts:
 
-- `held_back`: per cohort, `{"questions": {path, sha256}, "arms": {"a0": <cohort>, "b":
-<cohort>}}`, or `{"cannot_split": "<reason>"}`. The questions file is the
-  `questions.jsonl` of a `bench/trace_decompose.py` run over the held-back window whose
-  cohort file gives each arm its own cohort and groups spans by conversation or run, so
-  each unit is one conversation or run.
+- `held_back`: per cohort, `{"cannot_split": "<reason>"}` or
+  `{"questions": {path, sha256}, "arms": {"a0": <cohort>, "b": <cohort>}}`. The questions
+  file is the `questions.jsonl` of a `bench/trace_decompose.py` run over the held-back
+  window whose cohort file gives each arm its own cohort and groups spans by conversation
+  or run, so each unit is one conversation or run.
 - `live_legs`: `window_start`, `window_end` and `legs`, the count of live-search legs
   over the window by `"<state>:<reason>"` (for example `"skipped:identity"`), saved
   from the deployment's metrics as the window's increase summed by state and reason.

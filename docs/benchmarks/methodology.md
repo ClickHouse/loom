@@ -817,7 +817,10 @@ cohort with fewer than 30 units is reported and not gated.
 **Statistics.** Each measure compares B with A0 and with A5 over the questions both arms
 answered, with a 95% interval from a bootstrap over the items' clusters. A question
 enters only when both arms have an ok trial with a value; the rest are counted by reason,
-never filled in.
+never filled in. The answer-quality gate reads run health over every question a row shows
+is judged, by a label, gold evidence or a judge failure: a question broken in both arms
+counts in each arm's broken share, and one left without a label reads unfinished and
+withholds the gate.
 
 | Measure                                | Statistic                                                                                                                                                                                                                 |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -829,7 +832,7 @@ never filled in.
 | cost-of-pass                           | (model cost + Loom cost) ÷ correct trials, as ln(B) − ln(A) by a bootstrap of the statistic. A resample with no correct trial in an arm is undefined; with more than 1% of resamples undefined, the cell is not measured. |
 | upstream calls                         | B − A paired difference of per-system calls.                                                                                                                                                                              |
 | selection errors                       | Each arm's share of questions with evidence in reach that no call addressed, and the paired difference.                                                                                                                   |
-| Loom-side cost                         | B − A paired difference of ledger cost; B's includes Loom's measured background cost per question.                                                                                                                        |
+| Loom-side cost                         | B − A paired difference of ledger cost; B's includes Loom's background cost per question unless it is modelled.                                                                                                           |
 | cost per answer                        | Each arm's mean spend per trial, for an answer app.                                                                                                                                                                       |
 
 Every figure carries its basis: measured, estimated or modelled. A modelled figure prints
@@ -918,7 +921,7 @@ as well, so a hand edit is named by the rule it breaks.
 | `claim_after_failed_guard`   | Cost sentence 3 or 4 for a cohort whose guard failed.                                                                                             |
 | `cutover_without_exception`  | A recorded cutover of a cohort whose guard failed, without an owner exception that carries figures.                                               |
 | `decomposition_stale`        | A verdict on a decomposition window that ended more than 14 days before the step.                                                                 |
-| `no_held_back`               | After a cutover, a gated cohort that can split its traffic without a held-back window, or with an arm of no unit.                                 |
+| `no_held_back`               | After a cutover, a gated guarded cohort that can split its traffic without a held-back window, or with an arm of no unit.                         |
 | `window_change`              | A main cohort's window holding more than one model or prompt version, or recording none.                                                          |
 | `baseline_missing`           | Cost sentence 3 or 4 without a stored baseline report dated before the step.                                                                      |
 | `addressable_exceeded`       | Cost sentence 3 with a tokens-per-question cut beyond the addressable share, or with the share not measured.                                      |

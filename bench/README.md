@@ -327,6 +327,13 @@ External harnesses with loom plugged in live in their own folders:
   ledger rows before any number prints, then labels and rows in a run folder (dry
   unless `--paid`). Synthetic inputs in `fixtures/read_surface/`
   ([method](../docs/benchmarks/methodology.md#read-surface-against-per-system-tools)).
+- **`goal_report.py`** — the measured-goal report from stored records alone: a manifest
+  pins the decomposition, a `read_surface.py` run folder and the held-back window by
+  sha256, and the command writes `report.md` and `report.json` with each measure's paired
+  interval, the cost and time verdicts, the triggers and the lint that withholds a verdict
+  outside the decision rule. `--check` regenerates the report byte for byte and fails on
+  any difference. Synthetic records in `fixtures/goal_report/`
+  ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
 
 ## Workload
 
