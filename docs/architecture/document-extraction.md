@@ -541,6 +541,70 @@ sheet of 100,000 by 20 numbers (62 MB inflated, 4 MB zipped) extracts in about 9
 characters. A block it cut is marked (`attrs.keys_truncated`, `attrs.section_truncated`) and the artifact's
 `coverage.lost` names what it lost (`exact_keys`, `section_path`); the block's text and locator still hold all of it.
 
+## The transcriber
+
+The reference extractor started with `LOOM_EXTRACTOR_STT=on` (the image target `stt`) transcribes speech instead of
+parsing documents: it declares the formats `audio` and `video` alone, each with a `media` block of what its
+transcripts hold, and answers with an artifact of no blocks whose `transcript` is in the transcript upload form
+([the contract](../reference/extractor-contract.md#the-transcriber)). The Loom server routes neither format, so it reads
+no format from a transcriber's capabilities. The document mode never loads the decoder or a model runtime.
+
+**A job.** The service spools the body into a directory of its own under `LOOM_EXTRACTOR_STT_WORK_DIR` (mode 0700, the
+file 0600, refused as `too_large` past `LOOM_EXTRACTOR_STT_MAX_BYTES`), then runs three children, each in its own
+session and process group, each inheriting one read-only descriptor and nothing else:
+
+1. A decode child probes the container: the media's first bytes name the demuxer (MP3, AAC, WAV, FLAC, Ogg, Matroska,
+   MP4), which reads through Python's file object, never a path or a URL, so a playlist or a list that names other
+   files is never opened. Every stream's decoder is held to the audio decoders, so no video decoder opens, not even
+   while the streams are probed. Media with no signature it knows is `format_mismatch`, one that does not open
+   `corrupt`, one with no audio stream `no_speech`, an audio codec outside the list `unsupported_format`, and a
+   declared length past the job's bound `too_long` before anything is decoded.
+2. A second decode child writes the first audio stream as mono 16 kHz PCM through its stdout into the job's directory;
+   past the bound's samples it is stopped and the job is `too_long`.
+3. A model process finds the speech regions (a voice activity model, 32 ms frames; runs joined across gaps under 1 s,
+   padded by 200 ms, cut at their quietest frame to at most 30 s), clusters the speakers of the whole recording in one
+   pass so a speaker keeps one label throughout, frees that model, then recognizes each region with word times and
+   log-probabilities. Under a second of speech is `no_speech`.
+
+The service reads the model process's answer as untrusted input, bounded in size and count with every time inside the
+media, then drops each word that starts outside the speech regions and collapses a phrase of up to four words repeated
+five times or more to its first two (`attrs.repeats_dropped`), merges a speaker of under 8 s into the nearest other,
+labels speakers by first appearance, and cuts turns at a speaker change, a gap over 1 s, 60 s or 5,000 words. A word's
+confidence is the probability of its mean token log-probability. A transcript over 50,000 turns is refused as
+`resource_limit`, never cut: those are the upload form's bounds.
+
+| Child         | Confined by                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| decode child  | everything a document child is held to, and always the Landlock ruleset, so it reads no file of the work directory: the inherited descriptor is its one way to the body. Address space `LOOM_EXTRACTOR_MEMORY_MB`; CPU 30 s to probe (60 s of wall time) and 60 s plus 1 s per 20 s of the bound to decode; a file size of 0; no process and no thread, so the decoder runs on one thread; the decoder is imported only once all of this holds                                                                 |
+| model process | no socket, no new privilege, non-dumpable, and the Landlock ruleset with the models directory added; it may start threads and no process (its seccomp filter refuses `fork`, `vfork` and a `clone` without `CLONE_THREAD`, and answers `clone3` with ENOSYS so the C library falls back to `clone`). Address space `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`, with two malloc arenas so threads reserve little of it; CPU three times the media's length plus 300 s; it confines itself before it reads its request |
+
+A job's deadline is the media's length times `deadline_factor` (from 0.1 to 4, 1 by default) plus 240 s, under the
+server's own slack on such a call; past it the answer is `503 timeout`. One job runs per slot
+(`LOOM_EXTRACTOR_CONCURRENCY`), and a call while every slot is taken is `429 busy` with `Retry-After`, since a job can
+hold its slot for an hour and a queued call would hold its caller's connection as long. Whatever ends a job (an
+answer, a refusal, the deadline, the caller's disconnect or a cancel), its children's process groups are killed and its
+directory is removed before the slot is freed, so the transcriber holds nothing of a caller's past the call. One log
+line a job names its id, format, media and speech seconds, speaker and word counts, outcome and wall time, never a file
+name or a word.
+
+**The startup check.** The transcriber refuses to start (exit 78, as above) unless it runs on Linux with Landlock, a
+throwaway child confined as the model process starts a thread and cannot fork, each model file matches its pinned
+SHA-256 (`extractor/loom_extractor/stt/models.py`; the service never downloads one, the image build does), and the
+working directory is a writable directory, from which it removes the job directories a stopped process left. Then it
+transcribes its bundled clip (`extractor/loom_extractor/stt/fixtures/`, a synthesized minute of two voices reading
+public-domain text) under a call's limits and stops the start when a declared capability does not come back: two
+speakers of at least 5 s each, word times in order inside their turns with a median error against the reference of at
+most 0.5 s, a confidence on every word, at most 35% word errors, and 60 s decoded. `/healthz` answers only once it
+passed.
+
+**Sizing.** The `cpu` profile runs a 0.6-billion-parameter transducer quantized to 8 bits, for 25 European languages
+recognized without a hint. A job wants 2 cores; its model process needs 6 GiB of address space for media up to
+7,200 s and 8 GiB up to 10,800 s, as speaker clustering's memory grows with the square of the length, so
+`LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS` is at most 10,800 and the service refuses to start with
+`LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB` under what that length needs. The image carries its decoder built from source on
+an FFmpeg of audio decoders and demuxers only, configured without GPL parts, and its model files, about 700 MB, under
+`/models`, owned by root and read-only to the service ([`extractor/README.md`](../../extractor/README.md#the-transcriber)).
+
 ## Hidden text
 
 An original can hold text its reader never sees: a Word run set vanished, an element styled `display:none`, PDF text
@@ -994,6 +1058,7 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 | Dataset queries            | `server/knowledge/app/query.py`, the plan in `domain/query.py`, SQL in `store/dataset_query.py` |
 | The reference service      | `extractor/loom_extractor/service.py`, one extraction per `child.py` process                    |
 | Format detection, decoding | `extractor/loom_extractor/source.py` (`detect_format`, `decode`, `extract`)                     |
+| The transcriber            | `extractor/loom_extractor/stt/` (`app.py`, `pipeline.py`, `decode.py`, `model.py`)              |
 | SQL                        | `extractor/loom_extractor/sql.py` (`extract_sql`, `detect_dialect`)                             |
 | TOML                       | `extractor/loom_extractor/tomlfile.py`                                                          |
 | Markdown, plain text, HTML | `extractor/loom_extractor/text.py`, heading rules in `markdown.py`                              |

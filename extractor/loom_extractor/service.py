@@ -44,6 +44,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -52,6 +53,10 @@ from starlette.routing import Route
 
 from loom_extractor import child
 from loom_extractor.source import BINARY_PARSED, PARSED_FORMATS
+from loom_extractor.stt.config import SttConfig
+
+if TYPE_CHECKING:
+    from loom_extractor.stt.profiles import Declared
 
 CONTRACT_VERSION = 1
 NAME = "loom-reference"
@@ -102,6 +107,10 @@ class Config:
     # A directory a child may not read (`child.confine`): the user's own data.
     private_dir: str = ""
     windows_runtime: Path | None = None
+    # The transcriber's settings (`LOOM_EXTRACTOR_STT=on`); None runs the document parsers.
+    # In that mode `memory_mb` is the decode child's address space and `concurrency` the
+    # jobs at once; `max_bytes`, `timeout_s` and the OCR settings are not read.
+    stt: SttConfig | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -125,6 +134,7 @@ class Config:
             ocr_languages=env.get("LOOM_EXTRACTOR_OCR_LANGUAGES", d.ocr_languages),
             ocr_max_images=number(env, "LOOM_EXTRACTOR_OCR_MAX_IMAGES", d.ocr_max_images, int),
             private_dir=env.get("LOOM_EXTRACTOR_PRIVATE_DIR", d.private_dir),
+            stt=SttConfig.from_env(env),
         )
         if config.private_dir and not os.path.isabs(config.private_dir):
             raise SystemExit("LOOM_EXTRACTOR_PRIVATE_DIR must be an absolute path")
@@ -143,8 +153,21 @@ class Config:
         return config
 
 
-def _error(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+def _error(
+    status: int, code: str, message: str, headers: Mapping[str, str] | None = None
+) -> JSONResponse:
+    body = {"error": {"code": code, "message": message}}
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+def authorizer(token: str) -> Callable[[Request], bool]:
+    """Whether a request carries `Authorization: Bearer <token>`, compared in constant time."""
+    bearer = f"Bearer {token}".encode()
+
+    def authorized(request: Request) -> bool:
+        return hmac.compare_digest(request.headers.get("authorization", "").encode(), bearer)
+
+    return authorized
 
 
 class _Refused(Exception):
@@ -218,6 +241,16 @@ async def _watch_memory(pid: int, limit: int, stop: Callable[[], None]) -> None:
         await asyncio.sleep(_MEMORY_POLL_S)
 
 
+def child_command(module: str, limits: Mapping[str, object]) -> tuple[list[str], dict[str, str]]:
+    """The argv and environment of a Linux or macOS child that runs `module`: no
+    directory of its own on `sys.path` (`-P`), only its limits on its command line,
+    and no environment beyond what Python needs to find this package and the native
+    libraries' settings (`_NATIVE_ENV`)."""
+    argv = [sys.executable, "-B", "-s", "-P", "-m", module, json.dumps(limits)]
+    env = {"PYTHONPATH": _PACKAGE_ROOT, "PATH": os.defpath, "LC_ALL": "C.UTF-8", **_NATIVE_ENV}
+    return argv, env
+
+
 async def run_child(config: Config, data: bytes, request: dict[str, object]) -> bytes:
     """The artifact JSON of one extraction, or _Refused. The child runs in `/`
     with no environment beyond what Python needs to find this package and the
@@ -243,8 +276,7 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
         env = {**environment(config.windows_runtime), **_NATIVE_ENV}
         cwd = str(config.windows_runtime)
     else:
-        argv = [sys.executable, "-B", "-s", "-P", "-m", _CHILD_MODULE, json.dumps(limits)]
-        env = {"PYTHONPATH": _PACKAGE_ROOT, "PATH": os.defpath, "LC_ALL": "C.UTF-8", **_NATIVE_ENV}
+        argv, env = child_command(_CHILD_MODULE, limits)
         cwd = "/"
     proc = await asyncio.create_subprocess_exec(
         *argv,
@@ -326,12 +358,15 @@ async def _disconnected(request: Request) -> None:
         pass
 
 
-def create_app(config: Config) -> Starlette:
-    slots = asyncio.Semaphore(config.concurrency)
-    bearer = f"Bearer {config.token}".encode()
+def create_app(config: Config, declared: Declared | None = None) -> Starlette:
+    """The service's routes: the document parsers', or with `config.stt` the
+    transcriber's (`stt.app`), serving what `declared` holds."""
+    if config.stt is not None:
+        from loom_extractor.stt import app, profiles
 
-    def authorized(request: Request) -> bool:
-        return hmac.compare_digest(request.headers.get("authorization", "").encode(), bearer)
+        return app.create(config, declared or profiles.Declared({}))
+    slots = asyncio.Semaphore(config.concurrency)
+    authorized = authorizer(config.token)
 
     async def healthz(request: Request) -> Response:
         return JSONResponse({"status": "ok"})

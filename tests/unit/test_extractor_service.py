@@ -433,6 +433,12 @@ def test_the_service_and_the_test_environment_pin_its_parsers_alike() -> None:
         d for d in own["project"]["dependencies"] if not d.startswith(("starlette", "uvicorn"))
     ]
     assert parsers == server["project"]["optional-dependencies"]["extractor"]
+    # The transcriber's decoder and model runtimes: the image's `stt` extra is what
+    # the transcriber tests run on.
+    assert (
+        own["project"]["optional-dependencies"]["stt"]
+        == server["project"]["optional-dependencies"]["transcriber"]
+    )
 
 
 def test_the_image_locks_what_the_tests_ran() -> None:
