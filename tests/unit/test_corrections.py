@@ -551,6 +551,7 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
         session_id="-",
         status="active",
         requires_review=False,
+        source_trace="",
         sensitivity="",
         expires_at=None,
     )

@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { listCorrections, type CorrectionRow } from "../../api/corrections";
 import { PageLink } from "../../components/PageLink";
 import { ListTime, Loading, SectionHeading } from "../../components/ui";
-import { CORRECTIONS_ABSENT, outcomeWords } from "../../lib/corrections";
+import { CORRECTIONS_ABSENT, distinctNames, outcomeWords } from "../../lib/corrections";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import {
@@ -76,9 +76,9 @@ const MUTED = "m-0 text-sm text-text-muted";
 /** Each correction's link as the report's list names it: where it stands, with its attempt
  *  after the first, and the head of its id where two links would read the same. */
 function correctionLinkNames(rows: CorrectionRow[]): string[] {
-  const names = rows.map((r) => `Correction · ${outcomeWords(r)}${r.attempt > 1 ? `, attempt ${r.attempt}` : ""}`);
-  return names.map((name, i) =>
-    names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} · ${rows[i].correction_id.slice(0, 12)}`,
+  return distinctNames(
+    rows.map((r) => `Correction · ${outcomeWords(r)}${r.attempt > 1 ? `, attempt ${r.attempt}` : ""}`),
+    rows.map((r) => r.correction_id),
   );
 }
 

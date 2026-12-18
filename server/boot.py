@@ -549,6 +549,18 @@ def _copy_machine_identities(ch: Any, unfinished: Unfinished) -> Step:
     return machines.copy_step(ch)
 
 
+def _copy_namespace_invites(ch: Any, unfinished: Unfinished) -> Step:
+    from server.identity.store import invites
+
+    return invites.copy_step(ch)
+
+
+def _conflict_allowlist(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import conflict_allowlist_boot
+
+    return conflict_allowlist_boot.mode_step(ch, unfinished)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -620,6 +632,10 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The tokens and bots, revoked and disabled ones too.
     "table_copied:service_accounts": _copy_service_accounts,
     "table_copied:machine_identities": _copy_machine_identities,
+    # The invitations the ClickHouse TTL still keeps, a week past their expiry.
+    "table_copied:namespace_invites": _copy_namespace_invites,
+    # The live conflict-allowlist pairs; the ClickHouse table is kept.
+    "heads_copied:conflict_allowlist": _conflict_allowlist,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for

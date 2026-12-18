@@ -239,6 +239,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # The org's tokens and bots: no token of a deleted org verifies, as its writes are refused.
     Batch("loom.service_accounts", (("name", "text"),)),
     Batch("loom.machine_identities", (("name", "text"),)),
+    # The org's invitations: no link of a deleted org admits anyone.
+    Batch("loom.namespace_invites", (("namespace", "text"), ("invite_id", "text"))),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
@@ -313,6 +315,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch(
         "loom.code_coverage_watches",
         (("namespace", "text"), ("commit_sha", "text"), ("inbox", "text")),
+    ),
+    Batch(
+        "loom.conflict_allowlist",
+        (("namespace", "text"), ("memory_key_a", "text"), ("memory_key_b", "text")),
     ),
 )
 

@@ -125,6 +125,8 @@ describe("Sidebar admin drawer", () => {
     const entry = screen.getByRole("link", { name: /Review queue/ });
     expect(entry).toHaveTextContent("3");
     expect(entry).toHaveAttribute("href", viewHref("admin:review_queue"));
+    // A new tab loads Documents as /library, which every build serves.
+    expect(screen.getByRole("link", { name: /^Documents/ })).toHaveAttribute("href", "/library");
     expect(entry).toHaveAccessibleDescription(/picked above/);
     await userEvent.setup().click(entry);
     expect(useStore.getState().view).toBe("admin:review_queue");

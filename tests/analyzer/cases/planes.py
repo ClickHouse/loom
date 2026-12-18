@@ -1093,6 +1093,13 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_cursors.require_done, pg_cursors.details = real  # type: ignore[assignment]
 
 
+async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The remove reads the live pair, then tombstones it (the case answers the read)."""
+    from server.memory.store import conflicts as C
+
+    await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -1118,7 +1125,6 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlist_pairs(ORG, NS, [("k1", "k2")], ch=ch)
     await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
     await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
-    await C.allowlist_remove(ORG, NS, "k1", "k2", "note", _DT, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
@@ -1971,8 +1977,9 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     a page of the open invitations past the first, the maker read a user erasure's grant
     step takes, and two reads the handler cases never reach, run without mail on input
     naming a handle no row holds and no invitation: the membership read an emailed
-    invitation takes and the kind read an invitation, a notice and an accept take. The
-    handlers read the rest."""
+    invitation takes and the kind read an invitation, a notice and an accept take, and the
+    page the upgrade's boot copies under the Postgres authority. The handlers read the
+    rest."""
     from datetime import UTC, datetime
 
     from server.identity.domain.invites import Invite
@@ -1995,6 +2002,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, 1_700_000_000, 20, after=(made.created_at, made.invite_id), ch=ch
     )
     await invites_repo.made_by(ORG, "user:1", ch=ch)
+    await invites_repo._copy_page(ch, [ORG, NS, made.invite_id], 5000)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
     await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
@@ -2821,9 +2829,11 @@ async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.for_namespace(ORG, NS, ["runbooks", "notes"], ch=ch)
 
 
-# The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
-# `*` claim renders the whole-org branch, the corpus's listed claim the member one.
-_ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
+# The handlers whose reads turn on the caller's claim: the org-wide reads
+# `resolve_org_scope` scopes (an org admin's `*` claim renders the whole-org branch, its
+# own listed claim the reach branch, a listed claim with no reach, `member`, the member
+# one), and memory.for_file, whose gate reads a member's grant on a namespace outside its claim.
+_CLAIMED = frozenset({"cost", "learnings", "audit", "agents", "memory_for_file"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3303,7 +3313,7 @@ def cases() -> list[Case]:
             _handler_drive(module),
             {
                 "filled": (False,) if name in _FILL_INERT else (False, True),
-                **({"claim": ("listed", "*")} if name in _ORG_ROLLUPS else {}),
+                **({"claim": ("listed", "member", "*")} if name in _CLAIMED else {}),
             },
             rows=_memory_ops_rows if name == "_memory_ops" else _HANDLER_ROWS,
         )
@@ -3880,6 +3890,15 @@ def cases() -> list[Case]:
             "server.insights.store.audit",
             _document_check,
             {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "allowlist_remove",
+            "server.memory.store.conflicts",
+            _allowlist_remove,
+            {},
+            rows=lambda sql, _p: (
+                [{"1": 1}] if "SELECT 1 FROM loom.conflict_allowlist" in sql else []
+            ),
         ),
         Case(
             "plane_services",

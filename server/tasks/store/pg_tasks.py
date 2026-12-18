@@ -943,22 +943,6 @@ async def raise_seq(floor: int) -> None:
     await pg.fetchval(_RAISE_SEQ, int(floor))
 
 
-async def namespace_counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[dict[str, Any]]:
-    """The tasks of `orgs` per (org, namespace), and with `keys` ('org/namespace') of those
-    namespaces alone: what an instance export leaves behind."""
-    orgs = [o for o in orgs if not pg.unstorable(o)]
-    if not orgs:
-        return []
-    rows = await pg.fetch(
-        "SELECT org, namespace, count(*) AS n FROM loom.tasks WHERE org = ANY($1::text[]) "
-        "AND ($2::text[] IS NULL OR org || '/' || namespace = ANY($2::text[])) "
-        "GROUP BY org, namespace",
-        orgs,
-        None if keys is None else [k for k in keys if not pg.unstorable(k)],
-    )
-    return [dict(r) for r in rows]
-
-
 # ------------------------------------------------------------------ questions
 #
 # The question reads of `server/tasks/store/questions.py` and `repo.task_waits`. A

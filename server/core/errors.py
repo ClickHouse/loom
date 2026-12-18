@@ -293,6 +293,14 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class NamespaceNotFoundError(LoomServerError):
+    """404 — the namespace is not one the caller may name here: a missing one, or one an
+    org-wide read hides from it, answered alike, with no reason."""
+
+    code = "NAMESPACE_NOT_FOUND"
+    status_code = 404
+
+
 class UnknownBranchError(LoomServerError):
     """404 — a code call named `<repository>@<branch>` and the repository indexes no such
     branch the caller can read. `branches` lists the ones the caller can read; retry

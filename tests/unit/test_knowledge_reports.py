@@ -218,7 +218,9 @@ def _target(
 
 def _stored_row(**columns: Any) -> SimpleNamespace:
     """A memory row as the point lookup returns it: served, awaiting no review."""
-    return SimpleNamespace(**{"status": "active", "requires_review": False, **columns})
+    return SimpleNamespace(
+        **{"status": "active", "requires_review": False, "source_trace": "", **columns}
+    )
 
 
 def _submit(**kw: Any) -> Any:
@@ -1977,6 +1979,7 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
         value = {"text": "x"}
         agent, user_id, session_id = "mcp", "-", "-"
         status, requires_review = "proposed", True
+        source_trace = ""
 
     seen: list[str] = []
 

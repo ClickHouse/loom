@@ -791,17 +791,12 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.cli import instance_export
-    from server.memory.store import pg_working_memory
 
-    async def counts(orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
+    async def counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
         assert orgs == [ORG] and keys == [f"{ORG}/team", f"{ORG}/"]
-        return [{"org": ORG, "namespace": "team", "n": 3}]
+        return [{"org": ORG, "namespace": "team", "n": 3}] if table == "loom.tasks" else []
 
-    async def no_blocks(orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
-        return []
-
-    monkeypatch.setattr(pg_tasks, "namespace_counts", counts)
-    monkeypatch.setattr(pg_working_memory, "counts", no_blocks)
+    monkeypatch.setattr(instance_export, "_pg_counts", counts)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _ExportCH()
     left = await instance_export._left_behind(ch, [ORG], {ORG: ["team"]})
@@ -812,7 +807,7 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     ]
     # ClickHouse-only counts them in ClickHouse, with no Postgres read.
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pg_tasks, "namespace_counts", None)
+    monkeypatch.setattr(instance_export, "_pg_counts", None)
     ch = _ExportCH()
     await instance_export._left_behind(ch, [ORG], None)
     assert "FROM loom.tasks FINAL WHERE" in ch.sent[-1]

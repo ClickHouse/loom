@@ -49,7 +49,6 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
 )
-from server.core.hashing import served_content_sha256
 from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.knowledge.api.models_corrections import (
     KnowledgeCorrectionsApplyInput,
@@ -154,20 +153,6 @@ class _Refused(Exception):
         self.outcome = outcome
 
 
-def _own_write(correction_id: str, item: dict[str, Any], head: MemoryGetOutput) -> bool:
-    """Whether `head` is the row this plan published for `item`: it carries the item's
-    trace and the hash of the item's value. An update that keeps the row's text keeps the
-    trace; the hash holds the match to the plan's own text. A procedure is the item's
-    when it serves the item's graph, whoever revised it to that graph."""
-    if item["value"] is None:
-        return False
-    if item["action"] == plan_rules.PROCEDURE:
-        return plans.serving_digest(head) == graph_digest(plans.proposed_graph(item))
-    return head.source_trace == correction_trace(
-        correction_id, item["item"]
-    ) and head.content_sha256 == served_content_sha256(item["value"])
-
-
 def _applied(item: dict[str, Any], written: Any, **promotion: Any) -> dict[str, Any]:
     """The `applied` outcome of an item `written` as a memory row; `promotion` holds
     what a definition item's promotion adds."""
@@ -206,7 +191,7 @@ async def _found_again(
     from server.memory.app import definition_review
     from server.memory.app.procedure_evolve import pending_revision
 
-    if head is None or not _own_write(row["correction_id"], item, head):
+    if head is None or not plans.own_write(row["correction_id"], item, head):
         return None, False
     if item["action"] == plan_rules.PROCEDURE:
         value: dict[str, Any] = dict(head.value)  # type: ignore[arg-type]
