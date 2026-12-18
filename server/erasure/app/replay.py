@@ -16,10 +16,13 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   worker about accounts written after the erasure, and `authority_copy.forget`, which
   reaches a pre-copy, something only a ClickHouse-authority deployment has. A user
   erasure's rewrite of the user's name on other writers' documents runs whatever the
-  restored checkpoint names, as in every run of the saga: no count reopens it. The
-  erasure's ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
-  row the recovery worker never resumes, and the saga's `completed` row and
-  `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres restore
+  restored checkpoint names, as in every run of the saga: no count reopens it. It
+  rewrites a name set before the erasure completed, in Postgres's heads and owed rows
+  and on ClickHouse's versions, and keeps one set since: Postgres was not restored, so
+  it may hold a name the erasure did not cover. The erasure's ClickHouse row reads
+  `failed` with REPLAY_PENDING_REASON while they run, a row the recovery worker never
+  resumes, and the saga's `completed` row and `erasure.completed` audit row (actor
+  REPLAY_ACTOR) once all ran. After a Postgres restore
   only the Postgres steps run, on the restored copy, which a restore leaves with nothing
   written after the point, and the `loom.erasure_ledger` row is completed once they ran;
   ClickHouse's row and audit trail are as they were. The promoted node of a failover may
@@ -55,6 +58,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Literal
 
 from server.core import pg
@@ -256,8 +260,10 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     # What the restored ledger says, from a row checkpointed before the point (its steps'
     # deletes are in every table the backup copied after its start) or one an earlier
     # run of the reconcile wrote: completed, nothing runs again; still running, the
-    # steps it names as done do not (the saga was running at the point), but the name
-    # rewrite, which no checkpoint skips. The pending row keeps that list for a run again.
+    # steps it names as done do not run again (the saga was running at the point),
+    # except the name rewrite, which runs whatever the checkpoint names, and only for a
+    # name set before the erasure completed. The pending row keeps that list for a run
+    # again.
     trusted = await erasure_ledger.trusted_row(
         input.org, erasure_id, before=point, actor=REPLAY_ACTOR
     )
@@ -273,7 +279,13 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         current_step=len(done),
         failure_reason=REPLAY_PENDING_REASON,
     )
-    steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in done]
+    # A name set since the erasure completed is a write it did not cover: Postgres,
+    # which was not restored, may hold one, and ClickHouse a version published from it.
+    steps = [
+        (n, partial(step, before=completed_at) if n == DOCUMENT_PEOPLE_STEP else step)
+        for n, step in _replayed(input.scope_type, restored)
+        if n not in done
+    ]
     await _run_steps(input, erasure_id, steps, row)
     names = [n for n, _ in steps_for(input.scope_type)]
     await checkpoint(

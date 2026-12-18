@@ -633,7 +633,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   build ran is not recorded, and runs again), which run again would delete what the user
   wrote after them. A replay after a ClickHouse restore runs a user erasure's rewrite of
   the user's name on other writers' documents (`document_people.scrub`) whatever that
-  checkpoint lists. Its restored ledger row reads completed once every step ran; until
+  checkpoint lists, and rewrites only a name set before the erasure completed, in
+  Postgres's heads and owed rows and on ClickHouse's versions: a name set since is a
+  write the erasure did not cover. Its restored ledger row reads completed once every
+  step ran; until
   then, after a ClickHouse restore, it reads `failed` with "replay after a restore
   pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
   runs. One whose restored row read completed before the point, or that an earlier run

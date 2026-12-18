@@ -620,12 +620,14 @@ flowchart TD
   until no version names the user
   ([living documents](../../architecture/living-documents.md#review-drafts)). The
   rewrite is a step of its own, `document_people.scrub`, which a user erasure runs after
-  every other step and the external backends and before it records its held documents
-  and counts. While a document still names the user after three rewrites that step
-  fails: `erasure.status` names it in `failure_reason` and counts the versions that still
-  name the user in `residue`, `erasure_recovery` retries it, and the erasure ends
-  abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log names
-  how many documents still name the user and their namespaces.
+  its deletes and the external backends, and before it records its held documents and
+  counts. An attempt that fails at an external backend's delete has not run the
+  rewrite: an erasure abandoned there has rewritten no name, and a resume once the
+  backend answers runs it. While a document still names the user after three rewrites
+  that step fails: `erasure.status` names it in `failure_reason` and counts the versions
+  that still name the user in `residue`, `erasure_recovery` retries it, and the erasure
+  ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
+  names how many documents still name the user and their namespaces.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -1014,9 +1016,13 @@ a pass that never gets through, such as one whose listing a replica refuses, fir
 ### Abandoned sagas
 
 After 5 attempts the worker marks the request `failed` for good and writes an
-`erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
-then escalate. An attempt that found a namespace's credit-retraction claim held by
-another erasure's step is not counted; one that found it held by a credit retraction is.
+`erasure.abandoned` audit row, with `reason`, `last_error` and `completed_steps`. The
+steps an abandoned erasure lists and counts (`completed_steps` on that audit row,
+`current_step` on `erasure.status`, `steps_completed_count` on `erasure.list`) are those
+its last run ended with: a step that run opened again and did not finish is not among
+them. A person must then escalate. An attempt that found a namespace's credit-retraction
+claim held by another erasure's step is not counted; one that found it held by a credit
+retraction is.
 With ClickHouse alone, an attempt whose `memory.refusals` drain met a write fence left to
 expire is not counted either: that fence expires within one lease TTL, about 142 s at the
 defaults, and the next run takes it over. The server log's

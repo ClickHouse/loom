@@ -1021,10 +1021,10 @@ async def _saga_user_id(
 
     await _marks.bump(org, _marks.ORG_WIDE, "erasure")
 
-    for name, fn in authority_steps(USER_STEPS):
-        if name == DOCUMENT_PEOPLE_STEP:
-            people = fn  # held back: run after the backends
-        elif name in DOCUMENT_STEPS and name != "chunk_vectors.drop":
+    steps = dict(authority_steps(USER_STEPS))
+    people = steps.pop(DOCUMENT_PEOPLE_STEP)  # held back: run after the backends
+    for name, fn in steps.items():
+        if name in DOCUMENT_STEPS and name != "chunk_vectors.drop":
             await _step(name, _beside_holds_by_user, fn, org, user_id)
         else:
             await _step(name, fn, org, user_id)
@@ -1041,9 +1041,9 @@ async def _saga_user_id(
             user_id,
             stub=isinstance(backend, StubBackend),
         )
-    # The user's name on other writers' documents, after every other step and the
-    # backends: the step fails while a name is still stored, and no delete waits
-    # behind it.
+    # The user's name on other writers' documents, after the deletes and the external
+    # backends and before the record of held documents and the census: the step fails
+    # while a name is still stored, and no delete waits behind it.
     await _step(DOCUMENT_PEOPLE_STEP, _beside_holds_by_user, people, org, user_id)
     # The held documents the steps skipped, kept until their holds are released.
     await _step(

@@ -1140,9 +1140,9 @@ rewrite ended (until a read finds the claims free, and at most the claim's 60 se
 and a margin, since a claim is never renewed and one live after that was taken by a write
 that reads the rewritten row), then looks again and rewrites again until a read finds no
 version that names the user. The rewrite counts the versions it rewrites with sequential
-consistency, as the address read does. The erasure runs the step after every other step
-and the external backends, and before it records its held documents and counts, and
-every run of the erasure runs it, a resumed one whose checkpoint names it too. While a
+consistency, as the address read does. The erasure runs the step after its deletes and
+the external backends, and before it records its held documents and counts, and every
+run of the erasure runs it, a resumed one whose checkpoint names it too. While a
 document still names the user after three rewrites the step fails: the erasure's status
 names the step and counts the versions that still name the user, `erasure_recovery`
 retries it, the erasure ends abandoned after 5 attempts, and the server log

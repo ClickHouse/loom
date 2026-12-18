@@ -417,6 +417,48 @@ async def test_an_erasure_abandoned_at_the_name_rewrite_does_not_list_it_as_comp
     assert subject["completed_steps"] == kept
 
 
+async def test_a_namespace_erasure_abandoned_at_a_step_its_census_reopened_does_not_list_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace saga whose checkpoint names every Loom step, resumed with a census
+    count for `loom.memory` on the attempt that spends the budget: the count opens
+    `memory.tombstone` again, the step fails, and neither the abandoned row's
+    `steps_completed` nor the `erasure.abandoned` audit row's `completed_steps` lists
+    it. The steps the run did not open again stay listed. Fails when the terminal row
+    adds the checkpoint the attempt started from to the steps the run ended with."""
+    rows, audits = _recorded(monkeypatch)
+    abandonments: list[dict[str, Any]] = []
+    emit = saga.audit.emit
+
+    async def _emit(**kw: Any) -> None:
+        if kw["event_type"] == "erasure.abandoned":
+            abandonments.append(kw["subject"])
+        await emit(**kw)
+
+    async def times_out(org: str, namespace: object) -> int:
+        raise TimeoutError("a mutation timed out")
+
+    owner = "memory.tombstone"  # the step that owns `loom.memory` in the census
+    steps = tuple((name, times_out if name == owner else fn) for name, fn in NAMESPACE_STEPS)
+    monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
+    monkeypatch.setattr(saga.audit, "emit", _emit)
+    done = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
+    row = _ledger_row(attempts=4, requested_at=_now(), done=done)
+    row["residue"] = json.dumps({"loom.memory": 1})
+    result = recovery.RecoveryResult()
+    cfg = recovery.RecoveryConfig(max_attempts=5)
+    await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
+    assert result.failed_permanently == 1 and audits[-1] == "erasure.abandoned"
+    failed, abandoned = rows[-2:]
+    assert failed["failure_reason"].startswith(f"{owner}: ")
+    assert abandoned["failure_reason"].startswith(f"max_attempts (5) exceeded; last: {owner}: ")
+    kept = sorted(set(done) - {owner})
+    assert failed["steps_completed"] == kept
+    assert abandoned["steps_completed"] == kept and abandoned["current_step"] == len(kept)
+    (subject,) = abandonments
+    assert subject["completed_steps"] == kept
+
+
 async def test_a_resume_runs_the_name_rewrite_its_checkpoint_names_and_no_record_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

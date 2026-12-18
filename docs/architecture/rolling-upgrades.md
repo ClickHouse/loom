@@ -10066,18 +10066,22 @@ in ClickHouse as before.
 489. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
-     step after every other step and the external backends, and at every run of the
-     erasure, whatever its checkpoint names. A build without the step ignores its name
+     step after its deletes and the external backends, and before it records its held
+     documents and counts, at every run of the erasure, whatever its checkpoint names. A
+     replay after a ClickHouse restore (`loom reconcile`) runs it too, and rewrites only
+     a name set before the erasure completed. A build without the step ignores its name
      in `steps_completed`. An erasure such a build began and N resumes runs the step:
-     where that build's `documents.tombstone` rewrote the names, the step reads them
-     once and finds none. An erasure N began and such a build resumes is completed by
-     that build's own steps. A build whose `documents.tombstone` rewrites the names
-     skips that step where N checkpointed it, counts the versions that name the user in
-     its census, spends that attempt, and rewrites them in the next, which the count
-     reopens. A build with no rewrite of these names completes the erasure without
-     one, and `loom erasure-re-verify --completed-since <start of the roll> --resume`,
-     run once every server runs N, rewrites them. A rollback needs no step.
-     `tests/unit/test_erasure_document_people_step.py`,
+     where that build's `documents.tombstone` rewrote the names, the step reads them once
+     and finds none. An erasure N began and such a build resumes is completed by that
+     build's own steps. A build whose `documents.tombstone` rewrites the names skips that
+     step where N checkpointed it, counts the versions that name the user in its census,
+     spends that attempt, and rewrites them in the next attempt, which the count reopens,
+     or at a resume once the attempts ran out. A build with no rewrite of these names
+     completes the erasure without one, and
+     `loom erasure-re-verify --completed-since <start of the roll> --resume`, run once
+     every server runs N, rewrites them. A rollback needs no step: the step's name stays
+     in the stored rows of the erasures that ran it, and a build without the step keeps
+     and ignores it. `tests/unit/test_erasure_document_people_step.py`,
      `tests/unit/test_erasure_resume_reopens_steps.py`,
      `tests/unit/test_erasure_step_order.py`,
      `tests/unit/test_erasure_claim_busy_retry.py` and
