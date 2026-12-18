@@ -8264,11 +8264,15 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      the code registry holds** (no migration): N refuses the `repo`, `repos`,
      `repo_name`, `document_repo` and `source.repo` an op takes when, after its leading
      scheme with any remote-helper prefixes, or after the prefixes alone when it starts
-     with no scheme, the value read holds an `@` and holds `://` or a `:` followed by an
-     `@` with no `/`, `\` or `:` between them: a 422 `VALIDATION_FAILED` whose text
-     holds no part of the value. A URL that starts with its scheme is so refused when,
-     with the user info after that scheme cut, it holds an `@` and a second `://`, or a
-     `:` before an `@` in one part of its path, in its query or in its fragment.
+     with no scheme, the value read holds an `@` and holds `://`, or a `:` followed by
+     an `@` with no `/`, `\` or `:` between them, or, after a scheme other than `file`,
+     starts with a `/`, `?` or `#` (an empty authority): a 422 `VALIDATION_FAILED`
+     whose text holds no part of the value. A URL that starts with its scheme is so
+     refused when, with the user info after that scheme cut, it holds an `@` and a
+     second `://`; or, anywhere after the scheme, a `:` followed by an `@` with no `/`,
+     `\` or `:` between them, in one part of its path for example; or an empty
+     authority under a scheme other than `file`. A `:` followed by an `@` with a `/`
+     between them does not refuse a URL with a host.
      `--repo` of `loom decisions extract` exits 2 for such a value and for one over
      1,024 characters, before it connects. A replica of N-1 takes the value as sent,
      so while both builds serve one request is stored by one replica and refused by

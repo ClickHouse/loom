@@ -1450,15 +1450,20 @@ def test_the_row_a_delete_writes_holds_the_repository_without_the_user_info_of_i
 
 @pytest.mark.parametrize(
     "refused",
-    ["ci:made-up@git.example/acme/api", "https:///ci:made-up@git.example/acme/api"],
-    ids=["no-scheme", "past-the-scheme"],
+    [
+        "ci:made-up@git.example/acme/api",
+        "https:///ci:made-up@git.example/acme/api",
+        "https:///made-up@git.example/acme/api",
+    ],
+    ids=["no-scheme", "past-the-scheme", "login-after-an-empty-authority"],
 )
 def test_a_stored_repository_the_type_refuses_is_answered_empty(mem, fleet, refused: str) -> None:
     """Fails when a stored repository the wire type of a repository reference refuses (a
-    value that, as read, may still hold user info: with no scheme at its start, or past
-    the scheme it starts with) is named in `repos` of `session.brief_get`, answered as
-    `repo` or in `repos` by `session.brief_list`, carried forward by a save that sends
-    no `repo`, or written to the row a delete writes."""
+    value that, as read, may still hold user info: with no scheme at its start, past the
+    scheme it starts with, or after an empty authority) is named in `repos` of
+    `session.brief_get`, answered as `repo` or in `repos` by `session.brief_list`,
+    carried forward by a save that sends no `repo`, or written to the row a delete
+    writes."""
     key = "work/api"
     _save(brief_key=key, repo="org/docs", branch="main", sections={"goal": "g"})
     _save(brief_key=key, repo=NAMED, branch="feat/x", sections={"status": "s"})

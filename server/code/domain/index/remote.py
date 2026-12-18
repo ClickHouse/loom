@@ -284,11 +284,14 @@ _HELPERS = re.compile(_HELPER_PREFIX, re.IGNORECASE)
 # next `:`, so the value is searched in one pass.
 _PASSWORD = re.compile(r":[^/\\@:]*@")
 # It names the one place where the reader cuts a user info, so the one place where a
-# reference the type takes may hold one. A refused value can start with its scheme: the
-# text holds for it too.
+# reference the type takes may hold one, and then the forms that name a repository with
+# no URL: a refused value can hold no user info, and a caller over MCP reads this line
+# alone. A refused value can start with its scheme: the text holds for it too. After
+# the longest path a typed field has, the text is whole in the error text a request
+# ledger row keeps.
 _USER_INFO_ELSEWHERE = (
     "a repository reference holds user info only right after the scheme of a URL, such as "
-    "ssh://login@host/path"
+    "ssh://login@host/path; otherwise use repo:<id>, owner/name or a code namespace"
 )
 
 
@@ -296,17 +299,28 @@ def _may_hold_user_info(read: str) -> bool:
     """Whether a value `without_user_info` read may still hold user info: after its
     leading scheme with any remote-helper prefixes, or after the prefixes alone when it
     starts with no scheme, it holds an `@` and holds `://`, or a `:` followed by an `@`
-    with no `/`, `\\` or `:` between them. The reader cuts a user info only right after
-    the scheme a value starts with, so one that stands anywhere else is still in the
-    value read: after a second scheme, or in the path, the query or the fragment of a
-    URL."""
+    with no `/`, `\\` or `:` between them, or, after a scheme other than `file`, starts
+    with a `/`, `?` or `#` (an empty authority). The reader cuts a user info only out
+    of the authority right after the scheme a value starts with, so one that stands
+    anywhere else is still in the value read: after a second scheme, in the path, the
+    query or the fragment of a URL, or after an empty authority, where the URL of a
+    remote names its host. A `file` URL names a local path, which can hold an `@`. A
+    `:` followed by an `@` with a `/` between them does not refuse a URL with a host."""
     if "@" not in read:
         return False
-    start = _SCHEME.match(read) or _HELPERS.match(read)
+    scheme = _SCHEME.match(read)
+    start = scheme or _HELPERS.match(read)
     assert start is not None  # `_HELPERS` matches the empty text
     # Neither a scheme nor a prefix holds an `@`: the one found above stands after them.
     rest = read[start.end() :]
-    return "://" in rest or _PASSWORD.search(rest) is not None
+    if "://" in rest or _PASSWORD.search(rest) is not None:
+        return True
+    # The name of the scheme stands between the last `::` of the prefixes and its `://`.
+    return (
+        scheme is not None
+        and rest.startswith(("/", "?", "#"))
+        and scheme.group()[:-3].rpartition("::")[2].lower() != "file"
+    )
 
 
 def reference_or_refusal(value: str) -> tuple[str, str]:
@@ -344,10 +358,11 @@ def _read_reference(value: str | None) -> str | None:
 # An op field that takes a repository reference is declared with one of these, so what
 # the op stores, matches, answers and quotes is the value `without_user_info` reads
 # (tests/unit/test_repo_reference_fields.py walks every op's input for it). The type
-# refuses a value that may still hold user info as read: one that holds, after its
-# leading scheme and remote-helper prefixes, an `@` and either `://` or a `:` followed
-# by an `@` with no `/`, `\` or `:` between them. A repository whose URL is refused is
-# named by its `repo:<id>`, its `owner/name` or its code namespace. The bound a
+# refuses a value that may still hold user info as read: one that, after its leading
+# scheme and remote-helper prefixes, holds an `@` and holds `://`, or a `:` followed by
+# an `@` with no `/`, `\` or `:` between them, or, after a scheme other than `file`,
+# starts with a `/`, `?` or `#` (an empty authority). A repository whose URL is refused
+# is named by its `repo:<id>`, its `owner/name` or its code namespace. The bound a
 # field declares is checked first, on the value as sent: `RepoReference` for
 # `repo: str = Field(...)`, `OptionalRepoReference` for `repo: str | None = Field(...)`,
 # and a list item that declares a bound states it before the validator:

@@ -5,7 +5,8 @@ on the value as sent; a reference over the type's cap is refused unread; one tha
 read, may still hold user info is refused with a text that holds no part of it (after
 its leading scheme with any remote-helper prefixes, or after the prefixes alone when it
 starts with no scheme, it holds an `@` and holds `://`, or a `:` followed by an `@`
-with no `/`, `\\` or `:` between them); and every option of a command the server
+with no `/`, `\\` or `:` between them, or, after a scheme other than `file`, starts
+with a `/`, `?` or `#`: an empty authority); and every option of a command the server
 package adds to the `loom` program that takes one declares how it is read."""
 
 from __future__ import annotations
@@ -31,7 +32,11 @@ from server.code.api.models_repos import CodeReposInput
 from server.code.domain.index import remote
 from server.code.domain.index.remote import REFERENCE_CHARS_MAX, without_user_info
 from server.identity.api.models_skills import SkillSaveInput
+from server.knowledge.api.models_inspect import KnowledgeInspectInput
+from server.knowledge.domain.check_rules import CHECK_TEXTS_MAX
+from server.observability.event_args import bounded_error, validation_error_text
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.transport._common import validation_errors
 from tests.unit.code_fixtures import assert_linear
 from tests.unit.nesting_transports import IDENT, wire
 from tests.unit.test_checkout import TYPED, _repository_options
@@ -42,7 +47,7 @@ READ = "https://git.example/acme/api.git"
 # What the type answers for a value that, as read, may still hold user info.
 REFUSAL = (
     "a repository reference holds user info only right after the scheme of a URL, such as "
-    "ssh://login@host/path"
+    "ssh://login@host/path; otherwise use repo:<id>, owner/name or a code namespace"
 )
 # Values the type refuses: none starts with a URL scheme, each holds an `@`, and after
 # any remote-helper prefix each holds `://`, or a `:` followed by an `@` with no `/`, `\`
@@ -70,16 +75,18 @@ REFUSED = [
 ]
 # Values the type refuses that start with a URL scheme: what follows the scheme and any
 # remote-helper prefixes, as the rule reads the value, holds an `@` and holds `://`, or
-# a `:` followed by an `@` with no `/`, `\` or `:` between them.
+# a `:` followed by an `@` with no `/`, `\` or `:` between them, or, after a scheme
+# other than `file`, starts with a `/`, `?` or `#` (an empty authority).
 REFUSED_PAST_THE_SCHEME = [
     # A second `://` and an `@`: a second URL after a space or in the path.
     "https://git.example/acme/api.git https://ci:made-up@git.example/acme/api.git",
     "https://proxy.example/https://ci:made-up@git.example/acme/api.git",
     "https://proxy.example/https://made-up@git.example/acme/api.git",
     "https://proxy.example/https://git.example/acme/api@v2",
-    # An empty authority.
+    # A `:` followed by an `@` with no `/`, `\` or `:` between them, anywhere after the
+    # scheme: after an empty authority, in one part of the path, in the query, in the
+    # fragment, and from a port to an `@` in the query.
     "https:///ci:made-up@git.example/acme/api",
-    # A `:` before an `@` in one part of the path, in the query or in the fragment.
     "https://git.example/ci:made-up@other.example/acme/api",
     "helper::https://git.example/ci:made-up@other.example/acme/api",
     "https://git.example/acme/api?u=ci:made-up@x",
@@ -89,6 +96,16 @@ REFUSED_PAST_THE_SCHEME = [
     "ssh://git.example/acme:team@corp/api.git",
     "file:///srv/git/ci:x@corp/api.git",
     "https://git.example:8443/api:x@v2",
+    "https://git.example:8443?ref=a@b",
+    # An `@` after an empty authority under a scheme other than `file`: a login alone, a
+    # password that holds a raw `/` or `\`, and an authority that ends at a `?` or a `#`.
+    "https:///made-up@git.example/acme/api",
+    "https:///ci:made/up@git.example/acme/api",
+    "https:///ci:made\\up@git.example/acme/api",
+    "ssh:///made-up@git.example/acme/api",
+    "helper::https:///made-up@git.example/acme/api",
+    "https://?made-up@git.example/acme/api",
+    "https://#made-up@git.example/acme/api",
 ]
 # Values the type reads as the rule does: with an `@`, without a scheme, or with a second
 # `://` and no `@`.
@@ -116,14 +133,20 @@ KEPT = [
     "https://git.example:8443/acme/api@v2",
     "ssh://git@git.example:2222/acme/api@v2",
     "ssh://git.example/api@v2",
-    "file:///srv/git/team@corp/api.git",
     "https://git.example/acme/a:b/api@v2",
     "https://[2001:db8::1]:8443/acme/api@v2",
     "helper::https://git.example/acme/api@v2",
+    # A `:` in one part of the path of a URL with a host and an `@` in a later part, and
+    # a `:` in the query with a `/` before the `@`.
+    "https://git.example/acme:team/corp@v2/api.git",
+    "https://git.example/acme/api?ref=a:b/c@d",
+    # A `file` URL has an empty authority and names a local path, which can hold an `@`:
+    # with the scheme in any case, and after a remote-helper prefix.
+    "file:///srv/git/team@corp/api.git",
+    "FILE:///srv/git/team@corp/api.git",
+    "helper::file:///srv/git/team@corp/api.git",
     # A second `://` and no `@`.
     "https://proxy.example/https://git.example/acme/api",
-    # An empty authority before an `@` with no `:`: the shape of the `file:` URL above.
-    "https:///made-up@git.example/acme/api",
 ]
 # The names a field that takes a repository reference goes by; one ending in `_repo` too.
 _NAMES = {"repo", "repos", "repo_name", "document_repo", "repository", "remote", "git_remote"}
@@ -273,9 +296,10 @@ def test_every_typed_field_refuses_a_value_that_may_hold_user_info_as_read(
 ) -> None:
     """Fails when a typed field takes a value that, after its leading scheme with any
     remote-helper prefixes, or after the prefixes alone when it starts with no scheme,
-    holds an `@` with `://`, or after a `:` with no `/`, `\\` or `:` between them, when
-    the refusal is not the one text, or when the refusal as the transport writes it holds
-    a part of the value."""
+    holds an `@` with `://`, or after a `:` with no `/`, `\\` or `:` between them, or
+    after an empty authority under a scheme other than `file`, when the refusal is not
+    the one text, or when the refusal as the transport writes it holds a part of the
+    value."""
     annotation = FIELDS[name]
     for value in REFUSED + REFUSED_PAST_THE_SCHEME:
         with pytest.raises(ValidationError) as refused:
@@ -292,9 +316,9 @@ def test_every_typed_field_keeps_a_value_the_rule_reads(name: str) -> None:
     """Fails when a typed field refuses a `login@host:path`, a path after a `:` whose
     `@` stands after a `/`, an address after one remote-helper prefix or two, a local
     path with an `@`, a value without an `@`, a URL with user info right after its
-    scheme, or a URL that past its scheme holds an `@`, no second `://` and no `:`
-    followed by an `@` with no `/`, `\\` or `:` between them, or reads one otherwise
-    than the rule does."""
+    scheme, a URL with a host that past its scheme holds an `@`, no second `://` and no
+    `:` followed by an `@` with no `/`, `\\` or `:` between them, or a `file` URL with
+    an `@` in its path, or reads one otherwise than the rule does."""
     annotation = FIELDS[name]
     assert [_validate(annotation, value) for value in KEPT] == [
         without_user_info(value) for value in KEPT
@@ -396,6 +420,19 @@ def test_a_refused_value_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [len(value)] * len(sends)
 
 
+def test_a_request_ledger_row_keeps_the_refusal_whole() -> None:
+    """Fails when the error text a request ledger row keeps cuts the refusal of the typed
+    field with the longest path, the `repo` of the last text `check_texts` of
+    `knowledge.inspect` takes: the row would lack the other ways to name a repository."""
+    text = {"repo": "acme/api", "repo_path": "docs/a.md", "content": ""}
+    last = {**text, "repo": "ci:made-up@git.example/acme/api"}
+    body = {"org": "o", "namespace": "n", "check_texts": [text] * (CHECK_TEXTS_MAX - 1) + [last]}
+    with pytest.raises(ValidationError) as refused:
+        KnowledgeInspectInput.model_validate(body)
+    kept = bounded_error(validation_error_text(validation_errors(refused.value)))[1]
+    assert kept == f"check_texts.{CHECK_TEXTS_MAX - 1}.repo: Value error, {REFUSAL}"
+
+
 @pytest.mark.parametrize("head", ["", "https://h/"], ids=["no-scheme", "past-the-scheme"])
 def test_the_refusal_is_decided_in_one_pass(head: str) -> None:
     """Fails when deciding the refusal costs more than one pass over the value read,
@@ -415,18 +452,23 @@ def test_the_refusal_is_decided_in_one_pass(head: str) -> None:
 @pytest.mark.parametrize("loom_op", [False, True], ids=["listed-tool", "wrapper-tool"])
 @pytest.mark.parametrize(
     "value",
-    ["ci:made-up@git.example/acme/api", "https:///ci:made-up@git.example/acme/api"],
-    ids=["no-scheme", "past-the-scheme"],
+    [
+        "ci:made-up@git.example/acme/api",
+        "https:///ci:made-up@git.example/acme/api",
+        "https:///made-up@git.example/acme/api",
+    ],
+    ids=["no-scheme", "past-the-scheme", "after-an-empty-authority"],
 )
 def test_a_refused_reference_over_http_and_mcp_holds_no_part_of_the_value(
     monkeypatch: pytest.MonkeyPatch, loom_op: bool, value: str
 ) -> None:
-    """Fails when `code.why` with a `repo` the type refuses, one with no scheme or one
-    that starts with its scheme, reaches its handler over HTTP or MCP, when the HTTP 422
-    is not the one `value_error` of the field, when the MCP answer of a whole call, of a
-    call that leaves out a required argument or of a call with a misspelled key lacks
-    the field's line or holds an `example`, or when a request ledger row of any of those
-    calls holds a part of the value."""
+    """Fails when `code.why` with a `repo` the type refuses, one with no scheme, one
+    that starts with its scheme or one with a login after an empty authority, reaches
+    its handler over HTTP or MCP, when the HTTP 422 is not the one `value_error` of the
+    field, when the MCP answer of a whole call, of a call that leaves out a required
+    argument or of a call with a misspelled key lacks the field's line or holds an
+    `example`, or when a request ledger row of any of those calls holds a part of the
+    value."""
     ran: list[str] = []
 
     async def _handler(inp: Any) -> CodeWhyOutput:
