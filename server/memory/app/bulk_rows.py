@@ -195,6 +195,9 @@ class _BulkWriteState:
     # (earlier row, later row) of each templated pair inside the batch left unretired
     # because the earlier row outranks the later one: flagged for review after the insert.
     outranked: list[tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=list)
+    # The ids of the batch's rows a refused retirement flagged `conflicted`, once the flag
+    # landed: their keys join the response's `conflicted` list.
+    flagged: set[str] = field(default_factory=set)
     # What the batch carries across its passes (`bulk_set` passes one in).
     retry: BatchRetry = field(default_factory=BatchRetry)
     # Identity dedup: entry key -> the keeper key that holds its bytes, and the keepers' ids

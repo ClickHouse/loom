@@ -145,15 +145,16 @@ async def test_third_set_inside_the_window_starts_a_bulk(
     clock = ManualClock(t=loop.time())
     monkeypatch.setattr(loop, "time", clock.monotonic)
     t: Any = agent.transport
-    t.row_verdicts = {"d": "merge", "e": "conflict"}
-    t.bulk_extra = {"merged": ["d"], "conflicted": ["e"]}
-    pending = asyncio.gather(*[agent.memory.set(k, {"v": k}) for k in "abcde"])
+    # f's flag did not land; a refused retirement flagged the duplicate g.
+    t.row_verdicts = {"d": "merge", "e": "conflict", "f": "conflict", "g": "duplicate"}
+    t.bulk_extra = {"merged": ["d"], "conflicted": ["e", "g"]}
+    pending = asyncio.gather(*[agent.memory.set(k, {"v": k}) for k in "abcdefg"])
     await asyncio.sleep(0)
     await agent.memory.flush_sets()
     results = await pending
     assert sorted(t.paths()) == ["/v1/memory.bulk_set", "/v1/memory.set", "/v1/memory.set"]
     bulk = [p for path, p in t.calls if path == "/v1/memory.bulk_set"][0]
-    assert [e["memory_key"] for e in bulk["entries"]] == ["c", "d", "e"]
+    assert [e["memory_key"] for e in bulk["entries"]] == ["c", "d", "e", "f", "g"]
     # Identity rides the bulk payload once, not on the entries.
     assert bulk["org"] == "o" and bulk["namespace"] == "n" and bulk["agent"] == "ag"
     assert all("org" not in e for e in bulk["entries"])
@@ -165,6 +166,7 @@ async def test_third_set_inside_the_window_starts_a_bulk(
     assert by_key["e"]["conflict_verdict"] == "conflict"
     # The status each row holds, as memory.set alone answers it.
     assert by_key["e"]["status"] == "conflicted" and "status" not in by_key["c"]
+    assert "status" not in by_key["f"] and by_key["g"]["status"] == "conflicted"
 
 
 async def test_a_coalesced_set_keeps_the_rows_own_verdict(

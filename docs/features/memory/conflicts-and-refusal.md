@@ -651,10 +651,10 @@ Only a refused templated substitution changes what the write answers: `conflict`
 listed). A refusal on any other path is settled after the write's verdict. A write
 whose same-key retirement was refused answers the verdict it was written with and the
 `status` its row then holds: `conflicted` once the flag landed on it, as when a
-templated substitution is refused. A `memory.bulk_set` whose pair inside the batch was
-refused answers the verdict the row was written with, and its `conflicted` list does not
-name the key. Either pair shows in the Review queue, on a read of either row and in the
-audit row.
+templated substitution is refused. `memory.bulk_set` answers each entry with the verdict
+its row was written with, and its `conflicted` list names the key of every row a refusal
+flagged, a pair inside the batch included. Each pair shows in the Review queue, on a read
+of either row and in the audit row.
 
 A row is listed once a re-read after the write finds its superseded version at the head;
 one a later write overtook is not. One the re-read could not see is listed with

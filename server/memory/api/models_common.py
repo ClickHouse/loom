@@ -157,7 +157,8 @@ def set_next_hint(
     were not linked (`relations_unlinked`). A merge into another key names that key
     (`merged_into_key`), with the user that holds it when that is another than the
     caller's (`merged_into_user`): the key the call named holds no row, so a read of it
-    misses. A first merge into the caller's own key, a duplicate, a clear write: empty.
+    misses. A first merge into a row the caller may not read, a duplicate, a clear write:
+    empty.
     """
     if verdict == "conflict" and peers:
         p = peers[0]
@@ -182,7 +183,7 @@ def set_next_hint(
     if merged_into_key:
         user = f", user_id={merged_into_user!r}" if merged_into_user else ""
         hints.append(
-            f"nothing was stored under this key: loom already holds this fact as "
+            f"nothing was stored under this key. Loom already holds this fact as "
             f"{merged_into_key!r}, so read or revise it there "
             f"(memory.get(memory_key={merged_into_key!r}{user}))."
         )
@@ -195,7 +196,7 @@ def set_next_hint(
     elif repeated_merge and peers:
         p = peers[0]
         hints.append(
-            f"loom already holds this fact as {p.memory_key!r} and has now "
+            f"Loom already holds this fact as {p.memory_key!r} and has now "
             "heard it more than once; nothing was written. If later writes should not "
             f"replace it, memory.set(memory_key={p.memory_key!r}, value=..., pinned=true) "
             "keeps it."

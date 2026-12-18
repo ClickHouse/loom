@@ -320,11 +320,11 @@ class _SetCoalescer:
             if waits and str(row["memory_key"]) in proposed:
                 row["status"] = "proposed"
                 row["advisories"] = [_REVIEW_ADVISORY, *(row.get("advisories") or [])]
-            elif row["version"] and row["conflict_verdict"] == "duplicate":
+            elif row["version"] and str(row["memory_key"]) in conflicted:
                 # The status the row holds, as memory.set alone answers it.
-                row["status"] = "duplicate"
-            elif row["conflict_verdict"] == "conflict" and str(row["memory_key"]) in conflicted:
                 row["status"] = "conflicted"
+            elif row["version"] and row["conflict_verdict"] == "duplicate":
+                row["status"] = "duplicate"
             fut.set_result(row)
         return unchecked, checked
 

@@ -537,7 +537,8 @@ async def test_a_bulk_entry_whose_peer_was_left_live_answers_conflict(monkeypatc
     bulk_set._answer_conflict(state, plan, {"held": [_peer("o1", "k1")]})
     held, retired = state.results
     assert (held.conflict_verdict, retired.conflict_verdict) == ("conflict", "refines")
-    assert (plan.refined, plan.conflicted) == (["retired"], ["held"])
+    # `conflicted` names the key once its flag landed (`_bulk_settle_verdicts`).
+    assert (plan.refined, plan.conflicted) == (["retired"], [])
     # The answer names the row left live, and its hint no row that retired.
     assert [p.memory_id for p in held.peers] == ["o1"]
     assert "'k1'" in held.next and "k2" not in held.next
@@ -581,7 +582,7 @@ async def test_a_pair_inside_one_batch_from_a_lower_source_retires_nothing(
 ) -> None:
     state, pairs = await _batch_pairs(monkeypatch, "asserted", "external")
     assert pairs == [] and [r["status"] for r in state.memory_rows] == ["active", "active"]
-    assert flagged == [("new", ["old"], "ns")]
+    assert flagged == [("new", ["old"], "ns")] and state.flagged == {"new"}
     _one_refusal(emitted, "newest_wins_contradiction", "old", "new")
 
 
@@ -591,7 +592,7 @@ async def test_a_pair_inside_one_batch_of_one_standing_retires_as_before(
     state, pairs = await _batch_pairs(monkeypatch, "extracted", "extracted")
     assert pairs == [("old", "new")]
     assert [r["status"] for r in state.memory_rows] == ["superseded", "active"]
-    assert flagged == [] and emitted == []
+    assert flagged == [] and emitted == [] and state.flagged == set()
 
 
 async def test_a_derived_row_inside_one_batch_stands_as_its_lowest_source(

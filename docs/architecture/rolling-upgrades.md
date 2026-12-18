@@ -9403,20 +9403,6 @@ before.
      serves as `other`. `tests/unit/test_provenance.py`,
      `tests/unit/test_proposal_sources.py` and
      `tests/unit/test_memory_provenance_thread.py` check N's side; the mixed-version gate
-
-459. **`memory.set` answers the status its row holds and names the key a merge folded it
-     into** (no migration, no stored form): N answers a write whose conflict was flagged
-     with `status: "conflicted"`, the status its row holds once a conflict's mark, a
-     refused substitution or a refused same-key retirement flagged it, where N-1 answers
-     `active`; a proposal answers `proposed` on both. N's answer to a write merged into
-     another key carries a `next` that names that key, and its user when that is another
-     than the caller's, where N-1's first such merge answers no such `next` (only the
-     `relations not linked` hint when the write sent relations into another writer's row);
-     `merged_into_key` names the key on both. While both builds serve, a client sees
-     either answer for the same write. Nothing is stored, so a rollback leaves nothing
-     behind. `tests/unit/test_memory_set_verdict.py`,
-     `tests/unit/test_standing_retirement.py` and
-     `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
      does not check this rule.
 
 459. **A `namespace.register` that omits `tags` keeps the stored tags, and the
@@ -9567,6 +9553,23 @@ before.
      `frontend/src/lib/role.test.ts`, `frontend/src/views/Browse.orgAdmin.test.tsx` and
      `frontend/src/App.boot.test.tsx` check N's side;
      the mixed-version gate does not check this rule.
+
+466. **`memory.set` answers the status its row holds and names the key a merge folded it
+     into** (no migration, no stored form): N answers a write whose conflict was flagged
+     with `status: "conflicted"`, the status its row holds once a conflict's mark, a
+     refused substitution or a refused same-key retirement flagged it, where N-1 answers
+     `active`; a proposal answers `proposed` on both. N's answer to a write merged into
+     another key carries a `next` that names that key, and its user when that is another
+     than the caller's, where N-1's first such merge answers no such `next` (only the
+     `relations not linked` hint when the write sent relations into another writer's row);
+     `merged_into_key` names the key on both. N's `memory.bulk_set` lists in `conflicted`
+     the key of each row a refusal flagged, and not a refused substitution whose flag did
+     not land, where N-1 lists the second and not the first. While both builds serve, a
+     client sees either answer for the same write. Nothing is stored, so a rollback leaves
+     nothing behind. `tests/unit/test_memory_set_verdict.py`,
+     `tests/unit/test_standing_retirement.py`, `tests/unit/test_bulk_moved_mark.py` and
+     `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

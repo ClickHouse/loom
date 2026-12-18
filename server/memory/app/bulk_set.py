@@ -699,11 +699,11 @@ def _answer_conflict(
 ) -> None:
     """The entries of `held` (key -> the peers left live) answer `conflict` with those
     peers, not `refines`: each was left live and flagged beside the entry's row, as
-    `memory.set` answers, or, under the review rule, recorded on the proposal alone."""
+    `memory.set` answers, or, under the review rule, recorded on the proposal alone. The
+    `conflicted` list names the key once the flag landed (`state.flagged`)."""
     if not held:
         return
     plan.refined = [k for k in plan.refined if k not in held]
-    plan.conflicted += sorted(set(held) - set(plan.conflicted))
     for res in state.results:
         if res.conflict_verdict == "refines" and res.memory_key in held:
             res.conflict_verdict = "conflict"
@@ -1035,6 +1035,7 @@ async def _bulk_post_insert_links(
             follows=same_key_pairs,
             policy=_row_policy(state.namespace_row),
             agent=input.agent,
+            flagged=state.flagged,
         )
 
     # Value-update supersession (memory.app.value_updates). Runs after the
@@ -1133,7 +1134,7 @@ async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkW
         )
         for older, newer in state.outranked
     ]
-    await refuse_outranked(
+    state.flagged |= await refuse_outranked(
         org=input.org, namespace=input.namespace, kept=kept, path=NEWEST_WINS_CONTRADICTION
     )
 
@@ -1185,6 +1186,7 @@ async def _bulk_settle_verdicts(
                     ch=ch,
                     record_into=refined_out,
                     refused=refused,
+                    flagged=state.flagged,
                 )
             except Exception as e:  # noqa: BLE001 — the write stands
                 log.warning("bulk_set: apply_refines failed for %s: %s", new_id, e)
@@ -1199,6 +1201,9 @@ async def _bulk_settle_verdicts(
                 reason=reason,
                 agent=input.agent,
             )
+    # A row a refused retirement flagged holds `conflicted`, as memory.set answers it.
+    flagged_keys = {state.key_of.get(i, "") for i in state.flagged} - {""}
+    plan.conflicted += sorted(flagged_keys - set(plan.conflicted))
     # Merges and identity duplicates reinforce the row that already holds the fact. A
     # restatement is the same fact said again under the same key: the usage fold turns the
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
