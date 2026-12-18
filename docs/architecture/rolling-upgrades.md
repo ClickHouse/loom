@@ -10053,7 +10053,7 @@ in ClickHouse as before.
      `tests/unit/test_legal_hold_ops.py` and `tests/unit/test_legal_holds_domain.py`
      check the gate and the N-1 reader; the mixed-version gate does not check this rule.
 
-488. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
+489. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
      no migration, no stored form): N's `loom migrate`, and a boot of N that applies
      migration files, adds `content_text` and `context_text` to the table's
      `exclude_materialize_skip_indexes_on_merge` after the files when the setting is off
@@ -10070,7 +10070,7 @@ in ClickHouse as before.
      and `tests/integration/test_text_index_merges.py` check N's side; the mixed-version
      gate does not check this rule.
 
-489. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
+490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
      its field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N
      holds the tables, the `record.publish` publisher that sends a job's rows to
      `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that

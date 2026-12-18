@@ -677,7 +677,7 @@ after the commit.
 A `record.publish` job carries the rows themselves (`server/memory/store/pg_records.py`).
 No record write commits a head or a job yet: under the Postgres authority a record write
 still inserts into the ClickHouse record tables, and the steps that send, erase and purge
-heads find none ([rolling upgrades](rolling-upgrades.md), rule 489). `records` holds one
+heads find none ([rolling upgrades](rolling-upgrades.md), rule 490). `records` holds one
 row per active keyed record; a commit that supersedes or retires one deletes its head,
 its `record_fields` rows with it, and puts the closed version in its job beside the new
 record's rows, so history stays in ClickHouse, and a record with no key lives in the
