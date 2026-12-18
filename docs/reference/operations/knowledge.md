@@ -1300,6 +1300,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
+| `contains_whole` | `bool` | `False` | With contains: match the literal only where it does not continue into a letter, digit, '_', '-', or a '.' or ':' before a letter or digit, on either side. |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |

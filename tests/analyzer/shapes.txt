@@ -1805,6 +1805,7 @@
 69715c50fa49	SELECT namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, max(version) AS top FROM loom.decision_sources WHERE org = {org:String} AND state != ? AND doc_namespace IN {ns:Arr
 6981143cbecb	SELECT toString(memory_id) AS id, uniqExact(day) AS days FROM loom.memory_served_daily WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date} GROUP BY memory_id HAVING days >= {mi
 6983b4c8b3a8	SELECT start_line, end_line, content, context_description FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String} AND tombstoned_at IS NULL ORDER BY s
+698c7a9ebd29	SELECT namespace, source_uri, chunk_idx, doc_version, JSONExtractUInt(chunk_metadata, ?) AS revision, dated_at FROM loom.chunks PREWHERE (dated_at, namespace, source_uri, doc_version) < ({c_at:DateTim
 699eba42ed5b	SELECT ? AS one FROM loom.memory_instruction_refs WHERE org = {org:String} LIMIT ?
 69a567e4df7d	SELECT if(has({pool:Array(UInt32)}, revision), {head:UInt32}, revision) AS rev, count() AS samples, quantileExact(?)(steps_taken) AS p50_steps, quantileExact(?)(duration_ms) AS p50_duration_ms, quanti
 69acab3e7116	SELECT count() AS n FROM loom.entity_canonical_map WHERE org = {org:String} AND namespace = {ns:String}

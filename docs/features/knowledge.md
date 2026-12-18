@@ -2631,6 +2631,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `order`             | `relevance` | `recent` returns the documents that hold a word of the query, newest first, one hit per document ([ordering by date](#ordering-by-date)).                                                                                                        |
 | `match`             | `any`       | `all` keeps only the chunks whose text or context holds every word of the query ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                      |
 | `contains`          | unset       | Keep only the chunks whose text holds this exact string, in any case ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                 |
+| `contains_whole`    | `false`     | With `true`, match `contains` only as a whole identifier ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                             |
 | `lexical_weight`    | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
 | `namespace_scope`   | `all_mine`  | `this` searches only `namespace`, and for a collection the collections inside it the caller reads; `all_mine` fans out over the caller's namespaces.                                                                                             |
 | `uri_prefix`        | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
@@ -2809,10 +2810,10 @@ source.
 
 ### Matching every word or an exact string
 
-Two fields of `knowledge.search` keep only the chunks that hold what the request names.
-Both filter every leg in every `search_mode`, the pass over a
-[mirrored source's](#who-reads-a-sources-copies) copies and a search at a record time,
-and both only narrow the namespaces the request reads.
+Two fields of `knowledge.search` keep only the chunks that hold what the request names,
+and a third says how the string of one of them matches. They filter every leg in every
+`search_mode`, the pass over a [mirrored source's](#who-reads-a-sources-copies) copies
+and a search at a record time, and they only narrow the namespaces the request reads.
 
 - `match: "all"` keeps a chunk when its text or its context (title, description,
   breadcrumb) holds every word of the query. The default, `any`, leaves the lexical leg
@@ -2824,17 +2825,28 @@ and both only narrow the namespaces the request reads.
   200 characters. It finds what words split: an error code, a UUID, a hyphenated setting
   name, a quoted log line. It reads the chunk's text and not its context. A string that
   occurs nowhere answers an empty page.
+- `contains_whole: true` matches the `contains` string only as a whole identifier: where
+  it does not continue into an identifier character on either side. An identifier
+  character is an ASCII letter, a digit, `_` or `-`, and also a `.` or `:` that a letter
+  or digit follows. With it, `x-ab-12` is found in `ref x-ab-12 here`,
+  `REF X-AB-12 HERE`, `see (x-ab-12) now` and `ends x-ab-12.`, and not in `x-ab-123`,
+  `xx-ab-12` or `x-ab-12.5`. An end of the string that is no identifier character (a
+  parenthesis, a space, a letter outside ASCII) has nothing to continue. Without
+  `contains` the flag has no effect.
 
 ```bash
 loom call knowledge.search query="quota error" contains=ERR_QUOTA_EXCEEDED
 loom call knowledge.search query="replica lag alert" match=all search_mode=lexical
 loom call knowledge.search query="" contains=3f2a9c1e-7b4d-4e8a-9c0f-5d6e7f8a9b0c \
   search_mode=lexical order=recent
+loom call knowledge.search query="" contains=x-ab-12 contains_whole:=true \
+  search_mode=lexical order=recent
 ```
 
 ```python
 hits = await agent.knowledge.search("quota error", contains="ERR_QUOTA_EXCEEDED")
 hits = await agent.knowledge.search("replica lag alert", match="all")
+hits = await agent.knowledge.search("deploy", contains="x-ab-12", contains_whole=True)
 ```
 
 With `contains`, a search [ordered by date](#ordering-by-date) needs no word in its
@@ -2843,7 +2855,11 @@ them in `ignored_args` and answers without the filter
 ([rolling upgrades](../architecture/rolling-upgrades.md)); the Python client's `search`
 and `search_page` raise `LoomError` on such an answer. One that orders by date refuses
 such a search whose query holds no word with 422 `ORDER_RECENT_NEEDS_A_WORD`, since it
-does not read `contains`.
+does not read `contains`. A server that predates `contains_whole` names it in
+`ignored_args` and matches the string anywhere in the text; the Python and TypeScript
+clients raise `NotAppliedError` on such an answer. A cursor carries the flag: a page read
+with it is not continued by the same search without it, which is refused with 422
+`CURSOR_FILTERS_CHANGED`.
 
 Each word of `match: "all"` is one term of every leg's statement,
 `(hasAnyTokens(content_lc, [word]) OR hasAnyTokens(context_lc, [word]))`. `contains` is
@@ -2853,6 +2869,17 @@ ASCII letters and digits with a separator before and after it inside the string,
 statement also asks for those tokens with `hasAllTokens(content_lc, [...])`. The
 string's first and last run are never among them, because the text may continue them:
 `rror-42-ab` is in `error-42-abc`, and only `42` is a whole token of it.
+
+`contains_whole` adds one term after those:
+`match(content_lc, concat({whole_l:String}, regexpQuoteMeta(lowerUTF8({needle:String})), {whole_r:String}))`.
+ClickHouse lowers and escapes the string, so its letters fold as in the position term.
+The two bounds are fixed RE2 patterns chosen by the string's first and last character,
+bound as parameters: the left one refuses an identifier character before the string,
+and the right one an identifier character after it. A string whose two ends are no
+identifier characters matches whole wherever it matches, and its statement carries no
+such term. The text index takes only the string's whole inner tokens from the term, the
+ones the `contains` guard already names, so a search with the flag is pruned as one
+without it.
 
 `loom.chunks` builds its two text indexes when rows are inserted, and its merges leave
 them out. A part that still has its index is pruned by the tokens of a term. A merged

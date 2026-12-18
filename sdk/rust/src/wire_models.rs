@@ -2904,7 +2904,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("knowledge.outline", &[("include_hidden", "")]),
     (
         "knowledge.search",
-        &[("include_hidden", ""), ("include_turns", "")],
+        &[
+            ("contains_whole", ""),
+            ("include_hidden", ""),
+            ("include_turns", ""),
+        ],
     ),
     (
         "knowledge.synthesize",
@@ -6847,6 +6851,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub contains_whole: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub lexical_weight: Option<f64>,
     #[serde(
         default,
@@ -6958,6 +6968,7 @@ impl KnowledgeSearchInput {
             cursor: None,
             r#match: None,
             contains: None,
+            contains_whole: None,
             lexical_weight: None,
             narrow_spans: None,
             include_turns: None,
@@ -7054,6 +7065,10 @@ impl KnowledgeSearchInput {
     }
     pub fn contains_null(mut self) -> Self {
         self.contains = Some(None);
+        self
+    }
+    pub fn contains_whole(mut self, contains_whole: bool) -> Self {
+        self.contains_whole = Some(contains_whole);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {

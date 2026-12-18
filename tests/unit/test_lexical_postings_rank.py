@@ -24,6 +24,7 @@ from server.knowledge.app import copy_freshness, lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import KeptCH, ddl
@@ -232,7 +233,8 @@ def _filters() -> list[dict[str, Any]]:
         {"formats": ["sql", ""]},
         {"block_types": ["sql_statement"]},
         {"every_token": ["alpha"]},
-        {"contains": "Beta"},
+        {"docset": DocSetFilter(contains="Beta")},
+        {"docset": DocSetFilter(contains="Beta", contains_whole=True)},
         {"shared_only": True, "uri_prefixes": ["notes/"], "tags": ["blue"]},
     ]
 

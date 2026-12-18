@@ -10214,6 +10214,7 @@ type KnowledgeSearchInput struct {
 	Cursor             Optional[string] `json:"cursor,omitempty"`
 	Match              *string          `json:"match,omitempty"`
 	Contains           Optional[string] `json:"contains,omitempty"`
+	ContainsWhole      *bool            `json:"contains_whole,omitempty"`
 	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
 	IncludeTurns       *bool            `json:"include_turns,omitempty"`

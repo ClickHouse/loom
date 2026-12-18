@@ -615,7 +615,7 @@ def _query_at(
         formats=list(input.formats),
         block_types=list(input.block_types),
         every_token=words if input.match == "all" else [],
-        contains=input.contains or "",
+        docset=live.docset_of(input),
         tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],
         record_ns=asked.k,
