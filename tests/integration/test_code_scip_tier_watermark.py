@@ -2574,7 +2574,9 @@ async def test_a_late_batch_whose_ancestry_read_fails_waits_for_a_pass_that_read
     built = ScipDelta(commit=c["b"], files=[_symbol_file(TS, "app.f")])
     await _stage(repo, org, ns, built, producer="scip-typescript")
     await _apply_uploads(org, monkeypatch, _ago(120))
-    await _stage(repo, org, ns, ScipDelta(commit=c["a"], files=[caller]), producer="scip-typescript")
+    await _stage(
+        repo, org, ns, ScipDelta(commit=c["a"], files=[caller]), producer="scip-typescript"
+    )
     await _apply_uploads(org, monkeypatch, _ago(90))
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
     assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
@@ -2599,3 +2601,88 @@ async def test_a_late_batch_whose_ancestry_read_fails_waits_for_a_pass_that_read
     assert (await repo.get_scip_batch(org, ns, again) or {}).get("status") == "applied"
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_a_later_build_listed_with_unchanged_rows(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`base`, `a` and `b` hold the same bytes of `web/app.ts` and `web/lib.ts`, and `a`
+    changes only the project's `tsconfig.json`, which resolves the file's import to
+    `lib.g`. The builds of `base` and of `b`, which changes the configuration again, list
+    the file with the same symbol and no call, so `b`'s finds every row unchanged. A late
+    batch of `a` then finds both files listed by `b`'s build: it leaves `web/app.ts` as
+    that build wrote it, without the call, marked stale at `a`, and applies `web/lib.ts`,
+    on which the two builds agree, writing nothing."""
+    lib = "web/lib.ts"
+    git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS, lib])
+    org, ns = unique_org("scip-ts-unchanged"), "code-ts-unchanged"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, lib], _ago(180), c["b"], blobs["b"])
+    plain = [_symbol_file(TS, "app.f"), _symbol_file(lib, "lib.g")]
+    await _stage(
+        repo, org, ns, ScipDelta(commit=c["base"], files=plain), producer="scip-typescript"
+    )
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    rebuilt = ScipDelta(commit=c["b"], base=c["a"], files=plain)
+    await _stage(repo, org, ns, rebuilt, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.scip_stale_paths(org, ns, [TS, lib]) == set()
+    call = ScipEdge(from_qualified_name="app.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=TS, symbols=_symbol_file(TS, "app.f").symbols, edges=[call])
+    late = ScipDelta(commit=c["a"], base=c["base"], files=[caller, _symbol_file(lib, "lib.g")])
+    await _stage(repo, org, ns, late, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    assert await repo.scip_stale_paths(org, ns, [TS, lib]) == {TS}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_whose_symbol_a_later_build_wrote_at_another_path(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` declares `p.Moved` in `p/old.go`, and `b` moves it to `p/new.go` in the same
+    package and deletes `p/old.go`. The build of `b` wrote the symbol's row at the new
+    path, under the key the old one holds (its name and signature), so a late batch of
+    `a` that lists `p/old.go` would replace it. The batch finds the key's row a later
+    build wrote and leaves the file, marked stale at `a`: the symbol stays at
+    `p/new.go`."""
+    old, new = "p/old.go", "p/new.go"
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    c: dict[str, str] = {}
+    for name in ("base", "a", "b"):
+        (root / "p").mkdir(exist_ok=True)
+        if name == "b":
+            (root / old).unlink()
+            (root / new).write_text("package p\n\nfunc Moved() {}\n")
+        else:
+            (root / old).write_text(f"package p\n\n// {name}\nfunc Moved() {{}}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", name)
+        c[name] = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-go-moved"), "code-go-moved"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [new], _ago(180), c["b"])
+
+    def moved(path: str) -> ScipFile:
+        return ScipFile(path=path, symbols=[ScipSymbol(qualified_name="p.Moved", line_start=3)])
+
+    built = ScipDelta(commit=c["b"], files=[moved(new)], deleted_files=[old])
+    await _stage(repo, org, ns, built, producer="go")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert (await _names(repo, org, ns, new), await _names(repo, org, ns, old)) == (
+        {"p.Moved"},
+        set(),
+    )
+    await _stage(repo, org, ns, ScipDelta(commit=c["a"], files=[moved(old)]), producer="go")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["a"]
+    assert await _names(repo, org, ns, new) == {"p.Moved"}
+    assert await _names(repo, org, ns, old) == set()
+    assert old in await repo.scip_stale_marks(org, ns, "go", value=c["a"])

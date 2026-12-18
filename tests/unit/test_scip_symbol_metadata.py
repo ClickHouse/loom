@@ -48,7 +48,11 @@ def _live(symbol: sd.ScipSymbol) -> dict[str, Any]:
     )
 
 
-async def _reconcile(live: dict[str, Any], symbol: sd.ScipSymbol) -> sd._RoundSink:
+async def _reconcile(
+    live: dict[str, Any], symbol: sd.ScipSymbol, *, restamp: bool = False
+) -> sd._RoundSink:
+    """The rows the file's key diff writes at `b`, without the row a build that finds a file
+    unchanged writes again unless `restamp`."""
     sink = sd._RoundSink()
     await sd._apply_file(
         CodeRepo(),
@@ -62,6 +66,7 @@ async def _reconcile(live: dict[str, Any], symbol: sd.ScipSymbol) -> sd._RoundSi
         spans=[],
         fn_symbol_spans=[],
         sink=sink,
+        restamp=restamp,
     )
     return sink
 
@@ -106,3 +111,17 @@ async def test_provenance_changes_alone_do_not_rewrite_identical_metadata() -> N
 async def test_unstored_documentation_suffix_does_not_rewrite_the_row() -> None:
     live = _live(_symbol(doc="x" * 2000 + "before"))
     assert not (await _reconcile(live, _symbol(doc="x" * 2000 + "after"))).symbols
+
+
+@pytest.mark.asyncio
+async def test_a_file_whose_rows_are_unchanged_writes_one_again_at_the_build_s_commit() -> None:
+    """A build that lists a file and finds every row unchanged writes one of them again at
+    its commit, so a late delta of an older commit reads the file as that build's
+    (`scip_delta._written_past`); a file already at the build's commit writes none."""
+    live = _live(_symbol())
+    (row,) = (await _reconcile(live, _symbol(), restamp=True)).symbols
+    assert row["indexed_commit"] == "b" * 40
+    assert {k: row[k] for k in ("symbol_id", "path", "start_line", "doc_comment")} == {
+        k: live[k] for k in ("symbol_id", "path", "start_line", "doc_comment")
+    }
+    assert not (await _reconcile(row, _symbol(), restamp=True)).symbols

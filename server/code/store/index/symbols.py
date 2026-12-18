@@ -997,6 +997,32 @@ class SymbolsMixin(CodeRepoBase):
                 found[str(r["path"])] = {str(c or "").rstrip("\0") for c in r["commits"]}
         return found
 
+    async def scip_key_commits(
+        self, org: str, ns: str, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        """(qualified_name, symbol_id) -> the commit of the newest version of the compiler
+        tier's symbol row of that key, live or a tombstone, at any path, for each of `keys`
+        holding one. The row's key holds no path: a build that moved a symbol to another
+        file wrote the row that a delta of the file it left would replace."""
+        out: dict[tuple[str, str], str] = {}
+        for batch in _batched(sorted(set(keys)), 1000):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT qualified_name, symbol_id,
+                       toString(argMax(indexed_commit, version)) AS commit
+                FROM loom.code_symbols
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = 'scip' AND {key_match}
+                GROUP BY qualified_name, symbol_id
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+            for r in rows:
+                key = (str(r["qualified_name"]), str(r["symbol_id"]))
+                out[key] = str(r["commit"] or "").rstrip("\0")
+        return out
+
     async def file_revisions(
         self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
     ) -> dict[str, tuple[str, str]]:
