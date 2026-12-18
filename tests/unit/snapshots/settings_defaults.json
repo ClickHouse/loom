@@ -767,6 +767,7 @@
  "knowledge_source_worker_turn_concurrency": 1,
  "knowledge_sources_max_per_namespace": 8,
  "knowledge_store_check_behind_interval_seconds": 15,
+ "knowledge_text_index_merges": false,
  "knowledge_transcript_low_confidence": 0.6,
  "knowledge_upload_max_bytes": 67108864,
  "knowledge_upload_ttl_seconds": 86400,

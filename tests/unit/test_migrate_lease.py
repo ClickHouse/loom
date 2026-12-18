@@ -49,6 +49,8 @@ def _runner(monkeypatch, tmp_path: Path, *, applied_reads: list[dict[str, str]],
     monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
     monkeypatch.setattr(mig, "_acquire_lease", lambda ch: lease)
+    # the table holds the wanted merge exclusion (test_table_settings_step.py)
+    monkeypatch.setattr(mig.table_settings, "pending", lambda ch: None)
     return d, applied, recorded
 
 

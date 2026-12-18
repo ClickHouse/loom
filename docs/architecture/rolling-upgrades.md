@@ -10053,6 +10053,22 @@ in ClickHouse as before.
      `tests/unit/test_legal_hold_ops.py` and `tests/unit/test_legal_holds_domain.py`
      check the gate and the N-1 reader; the mixed-version gate does not check this rule.
 
+488. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
+     no migration, no stored form): N's `loom migrate`, and a boot of N that applies
+     migration files, sets the table's `exclude_materialize_skip_indexes_on_merge` from
+     the setting after the files, `''` when it is on and `'content_text,context_text'`
+     when it is off, and only when the value differs. N-1 runs no such step and leaves the
+     value as it finds it. The setting changes merges from the next merge on, whichever
+     build wrote the parts, and both builds read the same columns either way. N's ranked
+     lexical statement and its tie-group statement carry a `hasAnyTokens` guard on the
+     query's tokens as the text indexes split them, which keeps every row the candidate
+     test keeps, so N and N-1 return the same rows from the same table. A rollback leaves
+     the value the last N run set: N-1 serves with it, and turning the setting off and
+     running N's `loom migrate` before the rollback restores the default.
+     `tests/unit/test_table_settings_step.py`, `tests/unit/test_knowledge_lexical_sql.py`
+     and `tests/integration/test_text_index_merges.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

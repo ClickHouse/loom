@@ -8,6 +8,8 @@ the query, which every leg filters by; a literal string's are the document-set f
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from server.core import bm25
@@ -21,6 +23,16 @@ CANDIDATE = "hasAny(words, {toks:Array(String)})"
 # A chunk with no text is left out of the corpus statistics and the document
 # frequencies, so it is no lexical candidate either, whatever its context.
 HAS_TEXT = "content_lc != ''"
+# The bytes the text indexes' tokenizer splits at and the score's `splitByNonAlpha`
+# keeps inside a word: `~`, the control bytes and DEL.
+_INDEX_SPLIT = re.compile(r"[\x00-\x1f~\x7f]+")
+# A candidate holds one of the query's index tokens (`index_tokens`) in its text or its
+# context, so a part or granule the text indexes say holds none is skipped. It keeps
+# every row `CANDIDATE` keeps: `CANDIDATE` still decides.
+TOKEN_GUARD = (
+    "(hasAnyTokens(content_lc, {itoks:Array(String)}) "
+    "OR hasAnyTokens(context_lc, {itoks:Array(String)}))"
+)
 KEY = "namespace, source_uri, chunk_idx, doc_version"
 # The exact-key leg. A chunk is a candidate when its `keys` hold one of the query's
 # keys, and it is scored by how many of them it holds. The query's keys are not bound
@@ -62,6 +74,29 @@ def every_token(tokens: list[str]) -> tuple[list[str], dict[str, Any]]:
     return where, {f"every{i}": [token] for i, token in enumerate(tokens)}
 
 
+def index_tokens(tokens: Sequence[str]) -> list[str]:
+    """Each of `tokens` as the text indexes split it, each once, in order. A chunk whose
+    words hold a token holds each of its pieces as an index token, so a guard on them
+    drops no candidate. [] when a token is all separators: no index token stands for
+    it, and a guard without it would drop the chunks that hold it."""
+    pieces: list[str] = []
+    for token in tokens:
+        parts = [part for part in _INDEX_SPLIT.split(token) if part]
+        if not parts:
+            return []
+        pieces += parts
+    return list(dict.fromkeys(pieces))
+
+
+def guarded(where: list[str], params: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+    """`where` and `params` with `TOKEN_GUARD` on the tokens `params["toks"]`, unless no
+    index token stands for one of them."""
+    itoks = index_tokens(params["toks"])
+    if not itoks:
+        return where, params
+    return [*where, TOKEN_GUARD], {**params, "itoks": itoks}
+
+
 def text_index_settings(where: list[str]) -> dict[str, Any]:
     """The `query_all` arguments of a statement filtered by `where`: direct read from
     the text index off when a term names a text-index function, and nothing otherwise."""
@@ -88,8 +123,9 @@ async def ranked(
     one's key, its score and the score's bits, which say whether two keys tie. The
     table is a plain MergeTree, so one key can hold several rows; the statement keeps
     the best-scored row of each, so a key takes one place of the window. It names
-    neither the vector nor `content`, and a text-index function only in a `match` or
-    `contains` term of `where`."""
+    neither the vector nor `content`; the token guard lets the text indexes skip the
+    parts and granules that hold no query token."""
+    where, params = guarded(where, params)
     return await ch.query_all(
         f"""
         WITH {WORDS} AS words
@@ -116,7 +152,8 @@ async def tie_group(
     that read's short list, and the vector leg's order otherwise. It returns rows, not
     keys: a `LIMIT 1 BY` the key between the order and the limit is a shape that read
     does not serve, so a key that holds several rows among the nearest is returned
-    once a row and its caller keeps the first."""
+    once a row and its caller keeps the first. It carries the ranking's token guard."""
+    where, params = guarded(where, params)
     tied = f"reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}"
     return await ch.query_all(
         f"""

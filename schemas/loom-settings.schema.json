@@ -4419,6 +4419,11 @@
           "type": "integer",
           "description": "Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval."
         },
+        "knowledge_text_index_merges": {
+          "default": false,
+          "type": "boolean",
+          "description": "True: merges keep loom.chunks' two text indexes, so a literal filter reads the index on every part. False: merged parts lack both and a literal filter scans them. `loom migrate` applies it to the table; set it the same on every process."
+        },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,
           "maximum": 1.0,

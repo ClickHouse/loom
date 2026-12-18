@@ -1975,14 +1975,20 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
     """The adversarial query: B searches its own namespace with A's verbatim
     text. Namespace scoping is in PREWHERE ahead of the ANN scan; this is the
     check that it stays there, and that `all_mine` widens only to the token's
-    own set: for a token scoped to B, not to the grant its subject holds on A."""
+    own set: for a token scoped to B, not to the grant its subject holds on A.
+    The lexical leg's ranking asks the text indexes for the query's words, and a
+    literal filter asks them for its inner words: the indexes are the table's,
+    and the scope stays the request's."""
     for op, extra in (
         ("memory.search", {"agent": "a", "top_k": 10}),
         ("memory.ask", {"agent": "a", "top_k": 10}),
         ("knowledge.search", {"top_k": 10}),
+        ("knowledge.search", {"top_k": 10, "search_mode": "lexical", "match": "all"}),
+        ("knowledge.search", {"top_k": 10, "search_mode": "lexical", "contains": None}),
     ):
         for q in (seed.value_text, seed.nonces[0], seed.nonces[2]):
-            r = _post(
+            literal = {"contains": q} if "contains" in extra else {}
+            r = _past_own_pace(
                 control_plane_url,
                 tokens[who],
                 op,
@@ -1992,6 +1998,7 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
                     "query": q,
                     "namespace_scope": scope,
                     **extra,
+                    **literal,
                 },
             )
             assert r.status_code in _OK_STATUSES, f"{op} {r.status_code}: {r.text[:200]}"

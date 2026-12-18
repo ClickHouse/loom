@@ -482,6 +482,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_import.py": "offline",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
+    "server/core/schema/migrate.py": "text",
+    "server/core/schema/table_settings.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
     "server/core/vectors/placeholders.py": "text",
@@ -504,6 +506,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
     "server/erasure/store/steps_pg.py": "erasure",
+    "server/insights/app/ops.py": "text",
     "server/insights/store/mentor.py": "count",
     "server/insights/store/provider_index.py": "text",
     "server/knowledge/api/models_knowledge.py": "text",
@@ -516,6 +519,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/ingest_run.py": "listed",
     "server/knowledge/app/legal_holds.py": "text",
     "server/knowledge/app/lexical_leg.py": "text",
+    "server/knowledge/app/literal_path.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
@@ -589,6 +593,7 @@ TABLE_MODULES: dict[str, str] = {
     # A speaker preview's statements find one person's words wherever the erasure that
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
+    "server/knowledge/store/text_indexes.py": "text",
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",

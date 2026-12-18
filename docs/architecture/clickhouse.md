@@ -651,13 +651,32 @@ to the next TTL merge.
 
 A part count that keeps rising almost always means merges are failing. A skip index a merge
 cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`. Loom keeps
-such indexes out of merges with `exclude_materialize_skip_indexes_on_merge` (the text
-indexes `content_text` and `context_text` on `chunks`): inserted parts still build the
-index, merged parts do without it. The `clickhouse_parts` check of `ops.health`
-(`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts` events in the
-last quarter hour and reports the error code and this repair; the exception's text stays in
-`system.part_log`. For the same reason memory-content tables carry no rows TTL. The runbook
-is in [troubleshooting](../operations/troubleshooting.md).
+such indexes out of merges with `exclude_materialize_skip_indexes_on_merge`: inserted parts
+still build the index, merged parts do without it. The `clickhouse_parts` check of
+`ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts`
+events in the last quarter hour and reports the error code and this repair; the exception's
+text stays in `system.part_log`. For the same reason memory-content tables carry no rows
+TTL. The runbook is in [troubleshooting](../operations/troubleshooting.md).
+
+On `chunks` the exclusion follows `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`. Off (the default),
+it names both text indexes, `content_text` and `context_text`, so a merged part carries
+neither and a literal filter (`contains`, `match: "all"`) scans it. On, it names none, so
+merges build both and the filter reads the index on every part. The setting covers both
+indexes or neither: one that a merge cannot build fails every merge either way. `loom
+migrate` sets the table's value after the files on every run that is not a dry run
+(`server/core/schema/table_settings.py`), with one `ALTER TABLE … MODIFY SETTING`, a
+metadata change that applies from the next merge whichever build wrote the parts, and only
+when the value differs. It sends no `MATERIALIZE`: the parts merged before the change are
+built out of band ([upgrades](../operations/upgrades.md#text-indexes-on-document-chunks-through-merges)).
+Every process sets the same value, or each `loom migrate` flips the table. A merge that
+fails on one of the two indexes is repaired by turning the setting off and running `loom
+migrate`, not by editing the exclusion: the next run would set it back.
+
+Every statement that names a text-index function reads the index as a skip index only
+(`query_plan_direct_read_from_text_index = 0`, `lexical.text_index_settings`). A direct
+read answers the filter from the index's posting lists and can drop rows under
+`ORDER BY … LIMIT`; the skip-index read keeps the gain of skipping the granules no posting
+names and reads the rows of the rest.
 
 `memory_embeddings` also names `embedding_hnsw_idx` in that setting, an index no migration
 declares. The setting does nothing unless an operator adds a vector index of that name by
@@ -1738,14 +1757,14 @@ tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
-| Table             | Index                        | Indexed expression   | Tokenizer         |
-| ----------------- | ---------------------------- | -------------------- | ----------------- |
-| `chunks`          | `content_text`               | `content_lc`         | `splitByNonAlpha` |
-| `chunks`          | `context_text`               | `context_lc`         | `splitByNonAlpha` |
-| `code_chunks`     | `idx_code_chunks_content_ng` | `lower(content)`     | `ngrams(3)`       |
-| `code_chunks`     | `idx_code_chunks_lexemes`    | `lexemes`            | `splitByNonAlpha` |
-| `conversations`   | `content_text`               | `lowerUTF8(content)` | `splitByNonAlpha` |
-| `memory_evidence` | `content_lc_text`            | `content_lc`         | `splitByNonAlpha` |
+| Table             | Index                        | Indexed expression   | Tokenizer         | Merged parts                               |
+| ----------------- | ---------------------------- | -------------------- | ----------------- | ------------------------------------------ |
+| `chunks`          | `content_text`               | `content_lc`         | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `chunks`          | `context_text`               | `context_lc`         | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `code_chunks`     | `idx_code_chunks_content_ng` | `lower(content)`     | `ngrams(3)`       | yes                                        |
+| `code_chunks`     | `idx_code_chunks_lexemes`    | `lexemes`            | `splitByNonAlpha` | yes                                        |
+| `conversations`   | `content_text`               | `lowerUTF8(content)` | `splitByNonAlpha` | yes                                        |
+| `memory_evidence` | `content_lc_text`            | `content_lc`         | `splitByNonAlpha` | yes                                        |
 
 All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
@@ -1853,11 +1872,16 @@ key, after the order, keeps the best-scored row of each, and a key takes one pla
 With a `LIMIT BY` between the order and the limit ClickHouse sorts every candidate and
 not the first `2 × top_k`, so the statement's memory grows with the candidates of the
 query's words, by one key and one score for each.
-It names no vector, no `content` and no text-index function. A candidate is
-decided on the words the score counts, so no candidate scores 0: the text indexes'
-tokenizer splits at `~` and at control bytes, where the `splitByNonAlpha` function the
-score uses does not. The search ordered by date is the read of `chunks` that uses the
-two text indexes.
+It names no vector and no `content`. A candidate is decided on the words the score
+counts, so no candidate scores 0. Beside that test a token guard lets the text indexes
+skip the parts and granules that hold no query token: `hasAnyTokens` over each of the two
+columns, with the query's tokens as the indexes split them (`lexical.index_tokens`). The
+indexes' tokenizer also splits at `~`, at the control bytes and at DEL, where the
+`splitByNonAlpha` function the score uses does not, so `head~1` is guarded by `head` and
+`1`: a chunk whose words hold a token holds each of its pieces as an index token, and the
+guard keeps every candidate. A query token made only of those bytes has no piece, and the
+statement then carries no guard. The statement that orders a tie group carries the same
+guard.
 
 **The row read** fetches the hit's columns and `cosineDistance(embedding, query)` at
 exact keys, at most 64 a statement, under the same filters as the ranking. It returns

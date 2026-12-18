@@ -159,6 +159,8 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", lambda ch, configured: False)
     monkeypatch.setattr(mig, "_run_file", statements)
     monkeypatch.setattr(mig, "_record", record)
+    # the table holds the wanted merge exclusion (test_table_settings_step.py)
+    monkeypatch.setattr(mig.table_settings, "pending", lambda ch: None)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     state.run = lambda: mig.main(["--migrations-dir", str(tmp_path)], check_server=False)
     return state
