@@ -101,6 +101,17 @@ class Location:
         return cls(bucket, key)
 
 
+# The suffixes of the roots a cell writes under beside `document_s3_prefix`: the prefix
+# itself (the originals), the compiler-tier upload parts (`scip_root`) and the context
+# offloads (`offload_root`).
+ROOT_SUFFIXES = ("", "-scip", "-offloads")
+
+
+def roots() -> list[str]:
+    """Every root this cell writes under, each ending in '/'."""
+    return [f"{settings.document_s3_prefix}{suffix}/" for suffix in ROOT_SUFFIXES]
+
+
 def root_prefix() -> str:
     return f"{settings.document_s3_prefix}/"
 

@@ -1205,10 +1205,10 @@ things, in order:
    deployment id the directory records, or state the directory has not placed there.
    These are checked by the router, in the registration's own transaction, from counts
    prepare sends: a cell the directory has no row for may hold no tenancy, `first`, mode
-   or own row, and a later one no object under its prefix but prepare's probe and no
-   live process without its `LOOM_CELL`. A rerun counts the tenancy and state rows and
-   the prefix's objects as its own; a later cell's processes run with its `LOOM_CELL` on
-   every run, which prepare checks itself.
+   or own row, and a later one no object under its prefix or the roots beside it but
+   prepare's probe and no live process without its `LOOM_CELL`. A rerun counts the tenancy
+   and state rows and the prefix's objects as its own; a later cell's processes run with its
+   `LOOM_CELL` on every run, which prepare checks itself.
 2. **It registers the cell** in the directory as `attaching`, under the directory lock: its
    host, the deployment id read from the cell, the SHA-256 of the credential it calls the
    router with, and its bucket name and prefix, checked against every other cell's, prepared
@@ -2223,9 +2223,10 @@ and refuses on any failure, naming it:
 - its configured orgs collide with no org placed in another cell or configured on one;
 - its stores are not another cell's: a probe key written to a reserved name of its
   `loom._migration_lock` KeeperMap is visible to no other cell and every other cell's
-  probe is invisible to it (a ClickHouse without a Keeper refuses); its bucket prefix is
-  neither a path prefix of another cell's in a bucket of the same name, on any endpoint,
-  nor has one, and probe objects are listed in neither direction;
+  probe is invisible to it (a ClickHouse without a Keeper refuses); its bucket prefix shares
+  no object with another cell's in a bucket of the same name, on any endpoint, each counted
+  with the roots beside it, as registration checks, and probe objects are listed in neither
+  direction;
 - every live process of every cell runs a build whose predecessor also runs the tenancy
   check (below), and a heartbeat that reports its tenancy mode, fingerprint and the
   `LOOM_CELL` it runs with;

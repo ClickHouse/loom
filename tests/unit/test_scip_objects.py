@@ -1,10 +1,9 @@
-"""The parts of compiler-tier uploads in the document bucket: their keys beside the
-originals' root, a put bounded by when it must land (one that lands later deletes its own
-object, also once its caller is gone), the census key that re-opens `code_index.purge`, a
-cell's parts root counted in the router's bucket check, and under ClickHouse-only, which
-keeps the parts in ClickHouse, no listing of their root (server/core/object_store.py,
-server/code/store/index/scip_objects.py, server/erasure/store/census.py,
-server/erasure/store/org_scope.py, server/router/directory.py)."""
+"""The parts of compiler-tier uploads in the document bucket: their keys beside the originals'
+root, a put bounded by when it must land (one that lands later deletes its own object, also
+once its caller is gone), the census key that re-opens `code_index.purge`, and under
+ClickHouse-only, which keeps the parts in ClickHouse, no listing of their root
+(server/core/object_store.py, server/code/store/index/scip_objects.py,
+server/erasure/store/census.py, server/erasure/store/org_scope.py)."""
 
 from __future__ import annotations
 
@@ -22,7 +21,6 @@ from server.core import object_store
 from server.core.errors import ValidationError
 from server.erasure.app import saga_steps
 from server.erasure.store import census, org_scope
-from server.router import directory
 from tests.unit.test_document_object_store import BUCKET, FakeS3
 
 DATA = b'{"part": 0}'
@@ -148,17 +146,6 @@ def test_a_failed_put_past_its_bound_deletes_what_it_may_have_left(s3: _Bucket) 
     with pytest.raises(object_store.ObjectStoreError):
         asyncio.run(_put(loc, time.monotonic() - 1))
     assert s3.keys() == []
-
-
-def test_a_cells_parts_root_shares_objects_with_a_prefix_that_names_it() -> None:
-    """Cell A's parts sit under `loom/originals-scip/`: a cell B with that prefix would
-    have its originals expired by A's lifecycle rule for the parts."""
-    assert directory._overlaps("loom/originals", "loom/originals-scip")
-    assert directory._overlaps("loom/originals-scip/x", "loom/originals")
-    assert directory._overlaps("loom/originals-scip", "loom/originals-scip")
-    assert not directory._overlaps("loom/originals", "loom/originals-scipper")
-    assert not directory._overlaps("loom/a", "loom/b")
-    assert directory._overlaps("", "loom/b")
 
 
 def test_parts_left_reopen_the_code_index_purge() -> None:

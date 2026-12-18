@@ -676,16 +676,17 @@ FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 """
 
 
-# The roots beside a cell's prefix that it writes under: compiler-tier upload parts
-# (`object_store.scip_root`) and context offloads (`object_store.offload_root`).
+# The suffixes of the roots a cell writes under, as `object_store.ROOT_SUFFIXES` names them
+# (the prefix itself, the compiler-tier upload parts and the context offloads), kept here
+# so the router loads no object store client; a unit test holds the two equal.
 _ROOT_SUFFIXES = ("", "-scip", "-offloads")
 
 
 def _overlaps(prefix: str, other: str) -> bool:
-    """Whether two cells' prefixes in one bucket share objects. A cell writes under its
-    prefix and under each root of `_ROOT_SUFFIXES` beside it; two of these roots share
-    objects when one is the other or lies under it, by path segment (`a` holds `a/b`, not
-    `ab`), and the empty prefix holds them all."""
+    """Whether two cells' prefixes in one bucket share objects. A cell writes under the
+    roots `_ROOT_SUFFIXES` names; two of these roots share objects when one is the other or
+    lies under it, by path segment (`a` holds `a/b`, not `ab`), and the empty prefix holds
+    them all."""
     a, b = prefix.strip("/"), other.strip("/")
     if not a or not b:
         return True
