@@ -223,6 +223,12 @@ available metadata. `Error::Api` retains status, code, category, retry hints and
 raw detail. `Error::Transport` reports transport failures; `Error::Protocol`
 reports an invalid successful response.
 
+Calls do not follow redirects. The `Error::Api` for a response with status 301,
+302, 303, 307 or 308 keeps the status and holds one fixed message that names
+`base_url`, the code `HTTP_ERROR` and `retryable` false. No code, category,
+retry hint or detail is read from that response's body, and no part of the body
+or of the `Location` header is in the error.
+
 The default timeout is 60 seconds per HTTP attempt, including the response
 body. Call options override client defaults for one call. Retries after
 dispatch require declared idempotence. Declared idempotent writes reuse one
