@@ -467,7 +467,7 @@ async def _read_channels(t: _Turn) -> None:
     with sequential_reads():  # a replica behind the last turn would hide a copy
         t.all = await store.every_copy(t.src.org, *home(t.src))
     t.archived = {c["source_uri"] for c in t.all if c.get("import_job")}
-    t.stored = sync.index_with_room(t.result, [c for c in t.all if c.get("searchable")])
+    t.stored = sync.index_with_room(t.result, t.all)
     # Archived copies stay out of the day map: the walk floor never drops to their days, and
     # no listing reads their days again to rewrite or retire them from a partial answer.
     # They stay in `stored`, so a live listing that reaches one rewrites it.

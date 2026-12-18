@@ -32,6 +32,7 @@ from server.knowledge.app import source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.store import archive_imports, source_retirements
+from server.knowledge.store import sources as source_store
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -218,6 +219,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         after="",
         ch=c,  # type: ignore[arg-type]
     ),
+    "source copies": lambda c: source_store.every_copy("acme", "docs", "source:notes", ch=c),  # type: ignore[arg-type]
+    "source copies at addresses": lambda c: source_store.revisions_at(
+        "acme",
+        "docs",
+        "source:notes",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source document count": lambda c: source_store.count_documents(
+        "acme", "docs", "source:notes", ch=c
+    ),  # type: ignore[arg-type]
 }
 
 

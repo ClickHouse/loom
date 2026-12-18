@@ -10490,6 +10490,35 @@ in ClickHouse as before.
      ([document sources](document-sources.md#archive-import)). The mixed-version gate does
      not check this rule.
 
+511. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
+     no statement). In N `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` has no upper bound and
+     defaults to 500,000, and N decodes an assigned source of any `max_documents`, while
+     its `knowledge.source.worker_assign` still stores at most 200,000
+     (`MAX_ASSIGNED_DOCUMENTS`). N-1 ignores an override above 200,000 with a warning,
+     refuses to start with the variable above it, and refuses an assignment above it
+     when it decodes one. So N's `settings.set` of `knowledge_source_max_documents`
+     above 200,000 waits until `machines.fleet_at` says every live process runs the gate
+     migration (409 `PRECONDITION_FAILED`, `reason: "fleet_not_ready"`, through
+     `setting_gates.FLEET_GATED`, until then; nothing is stored); a value at or below
+     200,000 and a clear are never refused. The new default reaches no stored bound: a
+     native source stores none, and an N-1 process holds back new documents past its own
+     default, 50,000, as before. A repository's documents follow the bound, and each
+     build's pass retires what its own selection leaves out: so until the fleet runs the
+     gate migration, N reads a bound above 200,000 as N-1's default, 50,000, and selects
+     the files N-1 selects (`repo_documents._documents_bound`); from then on N makes up
+     to 200,000 of a repository's selected files documents
+     (`repo_documents.MAX_DOCUMENTS`), and a repository of more than 50,000 selected
+     files has the rest written and embedded once. A pass whose fleet cannot be read
+     (`machines.fleet_state` answers None) selects, writes and retires nothing and
+     records no head, so the next pass compares again. N's reads of the stored copies
+     change their statements only, on the same tables. Rolled back, N-1 reads a source N
+     filled past 50,000 at its own paged read's cost and writes no new document to it,
+     and its next pass after a new commit retires a repository's documents past the
+     first 50,000 paths; set the override back to 200,000 or less before the rollback,
+     since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py` and
+     `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

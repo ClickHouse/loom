@@ -387,14 +387,13 @@ async def plan_retention(
     src: KnowledgeSource, state: SourceState, before: Controls, after: Controls, now: datetime
 ) -> Plan:
     """Read outside the sources lease."""
-    rows = await gov_store.plan_items(
+    items, unknown_time = await gov_store.plan_items(
         src.org,
         src.namespace,
         domain.source_tag(src.name),
         types=scope_types(src, after),
         cutoff=after.cutoff(now) or _EPOCH,
     )
-    items = [r for r in rows if r.item_time is not None]
     threads: list[Thread] = []
     if (cut := after.cutoff(now)) is not None and after.rewrites_threads(src.kind):
         oldest = min(live_buckets(now))
@@ -411,7 +410,7 @@ async def plan_retention(
         after,
         now,
         items,
-        len(rows) - len(items),
+        unknown_time,
         _values(src, after),
         state.fingerprint(),
         threads,

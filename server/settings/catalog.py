@@ -3318,8 +3318,12 @@ class KnowledgeSettings(BaseModel):
     )
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
-    # and retires. At most 200,000: each read of the stored copies grows with its square.
-    knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=50_000, ge=1, le=200_000)
+    # and retires. No upper bound: a sync turn's reads of a source's stored copies are
+    # linear in them. `settings.set` refuses a value above 200,000 until every live
+    # process runs this release, and until then a repository's documents read such a
+    # value as 50,000. A repository's checked-in documents and a source assigned to a
+    # worker stay at most 200,000 whatever the value.
+    knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)

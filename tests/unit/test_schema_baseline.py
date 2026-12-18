@@ -340,6 +340,7 @@ def test_the_journal_files() -> None:
         "278_turn_usage_prompt.sql",
         "279_governance_outbox.sql",
         "280_knowledge_source_archive_imports.sql",
+        "281_source_max_documents_gate.sql",
     ]
 
 

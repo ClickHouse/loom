@@ -1964,7 +1964,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `selection` | `str` | required | `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. |
 | `changed_since` | `bool` | `False` | Ask the container only for what changed since the last pass. |
 | `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
-| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. |
+| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. |
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 
 | Output field | Type | Meaning |
@@ -1993,7 +1993,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `selection` | `str` | required | `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. |
 | `changed_since` | `bool` | `False` | Ask the container only for what changed since the last pass. |
 | `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
-| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. |
+| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. |
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 
 | Output field | Type | Meaning |

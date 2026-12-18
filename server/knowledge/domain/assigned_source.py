@@ -42,9 +42,10 @@ ASSIGNMENT = "worker_assignment"
 # A `selected` source's documents, at most; a `listed` one names exactly one container.
 MAX_ASSIGNED_ITEMS = 1000  # not a setting: the assign op's wire contract
 MAX_ITEM_ID_BYTES = 2048  # not a setting: the assign op's wire contract
-# The ceiling `knowledge_source_max_documents` itself has; the op holds a new value to
-# the setting, and a stored one stays readable when the setting is lowered.
-MAX_DOCUMENTS_CEILING = 200_000  # not a setting: the bound of a stored registration
+# An assignment's documents, at most, whatever the setting: each page of the assigned
+# source's copies reads them to the end of its addresses, and each new document counts
+# them, so its reads grow with the square of its copies.
+MAX_ASSIGNED_DOCUMENTS = 200_000  # not a setting: where those reads stay in a turn's budget
 DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
 _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
 
@@ -175,7 +176,9 @@ class AssignedSourceConfig(BaseModel):
     selection: Literal["selected", "listed"]
     # Whether a pass asks the container only for what changed since the last one.
     changed_since: bool
-    max_documents: Annotated[int, Field(ge=1, le=MAX_DOCUMENTS_CEILING)]
+    # Held to the setting and to MAX_ASSIGNED_DOCUMENTS when assigned; decoded whatever its
+    # size, so a stored one stays readable when either is lowered.
+    max_documents: Annotated[int, Field(ge=1)]
     paused: bool
 
 
@@ -296,8 +299,8 @@ def encode_assigned_source(
 __all__ = [
     "ASSIGNMENT",
     "DEFAULT_MAX_DOCUMENTS",
+    "MAX_ASSIGNED_DOCUMENTS",
     "MAX_ASSIGNED_ITEMS",
-    "MAX_DOCUMENTS_CEILING",
     "MAX_ITEM_ID_BYTES",
     "AssignedItem",
     "AssignedSourceConfig",
