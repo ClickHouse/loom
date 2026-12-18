@@ -1359,6 +1359,11 @@ class BackendUnavailableError(LoomServerError):
     model words differently are kept twice. Before the insert it answers without the
     field, and nothing was written.
 
+    A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
+    answers it with `reason: "governance_outbox_unavailable"` when its governance record
+    could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
+    refusal is `retryable`.
+
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
 
@@ -1388,6 +1393,20 @@ class BackendUnavailableError(LoomServerError):
             retry_after_s=retry_after_s,
             **({"reason": reason} if reason else {}),
             **({"retryable": retryable} if retryable is not None else {}),
+        )
+
+
+class GovernanceOutboxUnavailable(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "governance_outbox_unavailable"`: a removal's
+    governance record could not be written before the removal, so nothing was removed.
+    Resend the same call."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The change was not made: its governance record could not be written. "
+            "Retry; nothing changed.",
+            reason="governance_outbox_unavailable",
+            retryable=True,
         )
 
 

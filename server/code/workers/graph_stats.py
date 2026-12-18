@@ -51,7 +51,7 @@ from typing import Any
 from server.code.app.index import erasing
 from server.code.store.index import build_row
 from server.code.store.index.graph_stats import GraphStatsState
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.datetimes import utc_now as _utcnow
@@ -187,28 +187,29 @@ async def first_pass_due() -> bool:
 
 
 async def run_pass() -> CodeGraphStatsResult:
-    result = CodeGraphStatsResult()
-    with record_pass("code_graph_stats") as rec:
-        await _run(result)
-        rec.outcome = {
-            # The row's counters first, under their own names
-            "items_planned": result.legs_planned,
-            "items_done": result.legs_done,
-            "rows_written": result.rows_written(),
-            "files_ranked": result.files_ranked,
-            "test_map_rows": result.test_map_rows,
-            "symbol_stats_rows": result.symbol_stats_rows,
-            "unit_risk_rows": result.unit_risk_rows,
-            "unit_risk_partial": result.unit_risk_partial,
-            "unit_risk_resume": result.unit_risk_resume,
-            "namespaces_refreshed": result.namespaces_refreshed,
-            "jit_risk_fits": result.jit_risk_fits,
-            "jit_risk_fit_n": result.jit_risk_fit_n,
-            "jit_risk_holdout_auc": result.jit_risk_holdout_auc,
-            "jit_risk_skipped": result.jit_risk_skipped,
-            "errors": len(result.errors),
-        }
-    return result
+    with governance_journal.not_journalled("code.reindex"):
+        result = CodeGraphStatsResult()
+        with record_pass("code_graph_stats") as rec:
+            await _run(result)
+            rec.outcome = {
+                # The row's counters first, under their own names
+                "items_planned": result.legs_planned,
+                "items_done": result.legs_done,
+                "rows_written": result.rows_written(),
+                "files_ranked": result.files_ranked,
+                "test_map_rows": result.test_map_rows,
+                "symbol_stats_rows": result.symbol_stats_rows,
+                "unit_risk_rows": result.unit_risk_rows,
+                "unit_risk_partial": result.unit_risk_partial,
+                "unit_risk_resume": result.unit_risk_resume,
+                "namespaces_refreshed": result.namespaces_refreshed,
+                "jit_risk_fits": result.jit_risk_fits,
+                "jit_risk_fit_n": result.jit_risk_fit_n,
+                "jit_risk_holdout_auc": result.jit_risk_holdout_auc,
+                "jit_risk_skipped": result.jit_risk_skipped,
+                "errors": len(result.errors),
+            }
+        return result
 
 
 def _resolve_includes(

@@ -42,6 +42,7 @@ import numpy as np
 
 from server.core import (
     election_fence,
+    governance_journal,
     jobs,
     org_quota,
     org_registry,
@@ -1569,6 +1570,14 @@ def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[
     return sorted(set(keys) | set(admission.head_keys))
 
 
+async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
+    """The rows a commit writes after its heads, in its transaction: a removal's governance
+    record (`governance_journal.commit_pending`), so the removal and its record commit
+    together, then the jobs the commit caused."""
+    await governance_journal.commit_pending(conn)
+    await jobs.enqueue_all(caused, conn=conn)
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -1695,7 +1704,7 @@ async def commit_versions(
             kept = len(scopes) == 1
             if not kept:
                 await conn.execute(_RETRY)
-        await jobs.enqueue_all(caused, conn=conn)
+        await _commit_followers(conn, caused)
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],

@@ -2933,8 +2933,17 @@ def pg_census(scope_type: str) -> dict[str, str]:
     return {t: step for t, step in PG_CENSUS.items() if t not in PG_NAMESPACE_ONLY}
 
 
+# The governance outbox, in Postgres and in ClickHouse (`census.NO_MEMORY_CONTENT`).
+GOVERNANCE_OUTBOX_REASON = (
+    "One row per removal or governance change: ids, org-salted person hashes, offsets and "
+    "replay values, never memory content. Actor, user, subject and pattern ids and a "
+    "keep-out entry's person hashes stay plain until the row is journalled and sealed, so an "
+    "erased person's ids remain here until then and for at most the keep period (the "
+    "longest backup interval plus 7 days) after it, when the row's day leaves the outbox."
+)
 # The Postgres tables that hold none, with the reason.
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
+    "loom.governance_outbox": GOVERNANCE_OUTBOX_REASON,
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",
     "loom.authority_mover_scopes": (

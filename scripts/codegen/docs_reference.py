@@ -18,6 +18,8 @@ table it carries. A region's name picks its renderer:
 - `schema`: the tables, views and materialized views in `schemas/schema.sql`
 - `status_ops`, `status_switches`: each op group's stable and experimental ops (op
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
+- `journalled_removals`: every delete path on a content table and its class, from
+  `server.core.governance_journal.REMOVAL_PATHS`
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -732,6 +734,35 @@ def render_schema() -> str:
     return "\n".join(out) + "\n"
 
 
+# --- journalled removals ------------------------------------------------------
+
+
+def render_journalled_removals() -> str:
+    """Every delete path on a content table, from `governance_journal.REMOVAL_PATHS`: its
+    class, the kind its record carries, and why a path that records nothing needs none."""
+    from server.core.governance_journal import ALL, REMOVAL_PATHS, PathRule
+
+    def tables(rule: PathRule) -> str:
+        if ALL in rule.tables:
+            return "every content table"
+        return ", ".join(f"`{t}`" for t in sorted(rule.tables))
+
+    rows = []
+    for path, rule in sorted(REMOVAL_PATHS.items(), key=lambda kv: (kv[1].cls, kv[0])):
+        kind = _code(rule.kind) or (f"through `{rule.through}`" if rule.through else "")
+        rows.append(
+            f"| `{path}` | {rule.cls} | {kind} | {_cell(tables(rule))} | {_cell(rule.reason)} |"
+        )
+    return "\n".join(
+        [
+            f"{len(REMOVAL_PATHS)} delete paths.\n",
+            "| Path | Class | Record kind | Tables | Why no record |",
+            "| --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 RENDERERS: dict[str, Callable[[], str]] = {
     "operations": render_operations,
     "workers": render_workers,
@@ -741,6 +772,7 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "status_switches": render_status_switches,
     "schema": render_schema,
     "admin_routes": render_admin_routes_table,
+    "journalled_removals": render_journalled_removals,
 }
 
 

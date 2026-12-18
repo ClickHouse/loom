@@ -112,6 +112,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "erasure_ledger": "copied in the window, org unit",
     "speaker_erasure_items": "empty by design",
     "audit_outbox": "empty by design",
+    "governance_outbox": "empty by design",
     "knowledge_heads": "copied, scope unit",
     "knowledge_deliveries": "empty by design",
     "erased_documents": "empty by design",

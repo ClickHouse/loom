@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ModelCallDeferred, ModelCallRefused
 from server.knowledge.app import gaps as gaps_app
@@ -135,8 +135,9 @@ async def build_namespace(org: str, namespace: str) -> int | None:
     groups: list[Group] = []
     if refused:
         # The builds go with the misses: a user erasure finds a namespace through them.
-        await gaps_store.delete_builds(org, namespace)
-        await gaps_store.delete_misses(org, namespace)
+        with governance_journal.not_journalled("knowledge.gaps_off"):
+            await gaps_store.delete_builds(org, namespace)
+            await gaps_store.delete_misses(org, namespace)
     else:
         rows = await gaps_store.miss_groups(
             org,

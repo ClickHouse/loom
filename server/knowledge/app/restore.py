@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
-from server.core import org_quota
+from server.core import governance_journal, org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -384,36 +384,37 @@ async def _undo(
     its row deleted when an erasure may cover it, as the erasure deletes every row it
     reaches, else the newest row written back retired. False when a legal hold placed
     meanwhile refuses retiring the live row again: the document stays restored."""
-    # not served: a restore writes rows back; it serves no text
-    org, ns, uri = doc.org, doc.namespace, doc.source_uri
-    if erased:
-        # Under the Postgres authority the restored head and any delivery of it go first,
-        # so no publication brings the row back.
-        await documents_repo.drop_committed(org, ns, uri, restored)
-        await restore_repo.delete_row(org, ns, uri, restored)
-    else:
-        newest = await documents_repo.get_one(org, ns, uri, include_superseded=True)
-        if newest is not None and newest.revision == doc.revision:
-            try:
-                await documents_repo.insert_one(
-                    documents_repo.build_document_row(
-                        newest,
-                        version=documents_repo.version_past(max(restored, newest.version)),
-                        superseded_at=newest.superseded_at or at,
-                    ),
-                    admission=NO_NEW_TEXT,
-                    over=newest.version,
-                )
-            except PublicationPending:
-                pass  # the retired row is committed: the delivery worker publishes it
-            except (HeadMoved, DocumentErased):
-                pass  # a later write took the source, or an erasure removed it
-            except (LegalHoldError, HoldsUnreadableError) as e:
-                if newest.superseded_at is None:
-                    log.info("knowledge.restore: %s kept restored: %s", uri, e.code)
-                    return False
-    await _relist(doc, ingestions, at)
-    return True
+    with governance_journal.not_journalled("knowledge.restore_undo"):
+        # not served: a restore writes rows back; it serves no text
+        org, ns, uri = doc.org, doc.namespace, doc.source_uri
+        if erased:
+            # Under the Postgres authority the restored head and any delivery of it go first,
+            # so no publication brings the row back.
+            await documents_repo.drop_committed(org, ns, uri, restored)
+            await restore_repo.delete_row(org, ns, uri, restored)
+        else:
+            newest = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+            if newest is not None and newest.revision == doc.revision:
+                try:
+                    await documents_repo.insert_one(
+                        documents_repo.build_document_row(
+                            newest,
+                            version=documents_repo.version_past(max(restored, newest.version)),
+                            superseded_at=newest.superseded_at or at,
+                        ),
+                        admission=NO_NEW_TEXT,
+                        over=newest.version,
+                    )
+                except PublicationPending:
+                    pass  # the retired row is committed: the delivery worker publishes it
+                except (HeadMoved, DocumentErased):
+                    pass  # a later write took the source, or an erasure removed it
+                except (LegalHoldError, HoldsUnreadableError) as e:
+                    if newest.superseded_at is None:
+                        log.info("knowledge.restore: %s kept restored: %s", uri, e.code)
+                        return False
+        await _relist(doc, ingestions, at)
+        return True
 
 
 async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None:

@@ -1,0 +1,708 @@
+"""The governance journal's write side: the outbox, and the rule every removal follows.
+
+A removal takes served rows out of a table that can hold memory content (the erasure
+census's `content_tables`) at a caller's request: a delete, a clear, a redaction, a
+source, collection or namespace removal, an erasure, a background retirement. It writes one
+restrictive record to the governance outbox before its first write (`removal`), so a
+restore that reaches a point after it can take the rows out again. Inside the removal its
+ClickHouse inserts are quorum inserts and its mutations wait for every active replica
+(`ch.quorum_writes`). A removal whose head commits in Postgres writes its record in that
+transaction instead (`commit_pending`).
+
+The outbox follows the memory authority: Postgres under the Postgres authority, else
+ClickHouse (`outbox_store`). With no journal store configured no record is written, and
+the write rule holds all the same.
+
+Every delete path on a content table has an entry in `REMOVAL_PATHS`: a removal, which
+records, or a replace or housekeeping delete, which says why it needs no record (a newer
+version supersedes the row, or no reader is served it). A unit test finds each function
+that deletes from a content table and fails until its path is classified
+(`tests/unit/test_governance_removal_paths.py`); docs/architecture/governance-journal.md
+describes the rule.
+
+Core imports no plane: callers pass their actor, identity and the ids of a record's body.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from collections import Counter
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
+from typing import Any, Final, Literal
+
+from server.core import ch
+from server.core.error_summary import error_summary
+from server.core.errors import GovernanceOutboxUnavailable
+from server.core.logging_config import request_id_var
+from server.core.store import governance_outbox as outbox
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+Effect = Literal["restrictive", "widening"]
+FiledOn = Literal["namespace", "org", "deployment"]
+DeleteClass = Literal["removal", "replace", "housekeeping"]
+Via = Literal["op", "route", "worker", "cli"]
+
+# A PathRule's tables: every content table.
+ALL: Final = "*"
+# The migration that created the outbox; `machines.fleet_at` reads it from
+# `instances.schema_version`, which counts ClickHouse migrations.
+OUTBOX_MIGRATION: Final = 278
+# not a setting: a record is ids, hashes and offsets, so a larger body is a caller's bug
+BODY_MAX_BYTES: Final = 16_384
+# not a setting: as BODY_MAX_BYTES; a long list is paged (`paged`)
+BODY_MAX_IDS: Final = 500
+# The ids one body of a paged list holds (`paged`): 200 SHA-256 hex digests with their
+# quotes and commas take 13.4 KB.
+BODY_PAGE_IDS: Final = 200
+# Keys that would carry memory or document text, refused at any depth of a body.
+CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
+# The namespace of the deterministic record ids: a widening change's, and an erasure's.
+OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+
+
+@dataclass(frozen=True)
+class Change:
+    """One governance record. `body` holds ids, offsets, filters and org-salted person
+    hashes, never memory content (`canonical`)."""
+
+    kind: str
+    effect: Effect
+    org: str
+    namespace: str
+    filed_on: FiledOn
+    body: Mapping[str, Any]
+    change_id: str = ""  # '' -> the request id, else a fresh id
+    actor: str = ""
+    agent: str = "-"
+    user_id: str = "-"
+    session_id: str = "-"
+    record_id: str = ""  # '' -> a fresh uuid4 (restrictive) or a uuid5 of the change (widening)
+
+
+@dataclass(frozen=True)
+class PathRule:
+    """How a delete path on content tables is journalled.
+
+    A `removal` with a `kind` records before its writes; one with `through` is recorded by
+    the nested removal it calls. A `replace` or `housekeeping` delete records nothing, and
+    its `reason` says why."""
+
+    cls: DeleteClass
+    tables: frozenset[str]  # census names ("loom.memory", "pg:loom.memory_current") or {ALL}
+    via: Via
+    kind: str = ""
+    through: str = ""
+    reason: str = ""
+    since: int = OUTBOX_MIGRATION
+
+
+_MEMORY = frozenset(
+    {
+        "loom.memory",
+        "loom.memory_embeddings",
+        "loom.memory_vectors",
+        "pg:loom.memory_current",
+        "pg:loom.memory_revisions",
+    }
+)
+_DOCUMENTS = frozenset(
+    {
+        "loom.documents",
+        "loom.chunks",
+        "loom.chunk_vectors",
+        "loom.chunk_terms",
+        "pg:loom.knowledge_heads",
+    }
+)
+_CONVERSATIONS = frozenset(
+    {
+        "loom.conversations",
+        "loom.conversation_threads",
+        "loom.conversation_embeddings",
+        "pg:loom.conversation_threads",
+    }
+)
+
+_SOURCES = _DOCUMENTS | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
+_EVERY = frozenset({ALL})
+
+
+def _removal(tables: frozenset[str], via: Via = "op") -> PathRule:
+    return PathRule("removal", tables, via)
+
+
+# Path id -> rule. A recording removal's kind is its path id.
+_PATHS: dict[str, PathRule] = {
+    # -- removals: a record before the first write
+    "memory.delete": _removal(_MEMORY),
+    "memory.delete_version": _removal(_MEMORY),
+    "memory.clear": _removal(_MEMORY),
+    "memory.redact": _removal(
+        frozenset(
+            {
+                "loom.memory",
+                "loom.code_answers",
+                "pg:loom.memory_current",
+                "pg:loom.memory_redactions",
+            }
+        )
+    ),
+    "knowledge.delete": _removal(_DOCUMENTS),
+    "knowledge.bulk_delete": _removal(_DOCUMENTS),
+    "knowledge.move.source": _removal(_DOCUMENTS),
+    "knowledge.source.remove": _removal(_SOURCES),
+    "knowledge.source_retire": _removal(_SOURCES, "worker"),
+    "conversation.unsave": _removal(
+        frozenset(
+            {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
+        )
+    ),
+    "working_memory.delete": _removal(frozenset({"loom.working_memory", "pg:loom.working_memory"})),
+    "session.brief_delete": _removal(
+        frozenset(
+            {"loom.session_briefs", "loom.session_brief_revisions", "loom.session_brief_marks"}
+        )
+    ),
+    "skill.delete": _removal(frozenset({"loom.skills"})),
+    "connected_account.remove": _removal(
+        frozenset({"loom.connected_accounts", "loom.knowledge_sources"})
+    ),
+    "blacklist.sweep": _removal(frozenset({"loom.memory", "pg:loom.memory_current"})),
+    "facts.expire_by_adapter": _removal(
+        frozenset({"loom.entity_triples", "loom.entity_triple_memories"})
+    ),
+    "collection.delete": _removal(_EVERY),
+    "code.repo.remove": _removal(_EVERY),
+    "code.repo.remove_all": _removal(_EVERY),
+    "namespace.delete": _removal(_EVERY),
+    "erasure.request": _removal(_EVERY),
+    # -- removals another removal records
+    "conversation.delete": PathRule(
+        "removal",
+        _CONVERSATIONS,
+        "op",
+        through="erasure.request",
+        reason="the session erasure saga it opens records it",
+    ),
+    "tracker.source.remove": PathRule(
+        "removal",
+        _EVERY,
+        "op",
+        through="namespace.delete",
+        reason="each of the source's namespaces is removed by namespace.delete, which records it",
+    ),
+    # -- replace: a newer row serves in the removed row's place
+    "memory.move": PathRule(
+        "replace",
+        _MEMORY,
+        "op",
+        reason=(
+            "the moved copy is the row a restore lacks; the source key stays live in a "
+            "restore, as the recovery point left it"
+        ),
+    ),
+    "memory.consolidate": PathRule(
+        "replace",
+        _MEMORY,
+        "op",
+        reason="the summary serves in the members' place; a restore leaves the members live",
+    ),
+    "knowledge.reingest": PathRule(
+        "replace",
+        _DOCUMENTS
+        | {
+            "loom.datasets",
+            "loom.dataset_rows",
+            "loom.discussion_turns",
+            "pg:loom.knowledge_datasets",
+        },
+        "op",
+        reason=(
+            "a new version supersedes the old one, or a writer takes back its own write; "
+            "a restore keeps the version the recovery point held"
+        ),
+    ),
+    "knowledge.restore_undo": PathRule(
+        "replace",
+        frozenset({"loom.documents", "pg:loom.knowledge_heads"}),
+        "op",
+        reason=(
+            "takes back a document restore's own write-back; the delete that first retired "
+            "the document recorded it"
+        ),
+    ),
+    "code.reindex": PathRule(
+        "replace",
+        frozenset({"loom.code_index_state", "loom.code_files", "loom.code_chunks"}),
+        "worker",
+        reason="re-derived from the repository at its indexed commit; a restore re-indexes",
+    ),
+    "conversation.state_reconcile": PathRule(
+        "replace",
+        frozenset({"loom.conversations", "pg:loom.conversation_states"}),
+        "cli",
+        reason=(
+            "brings the message heads and their projection together after a restore, run by "
+            "`loom reconcile` once the erasures ran again"
+        ),
+    ),
+    "store.superseded": PathRule(
+        "replace",
+        frozenset(
+            {"loom.instance_transfers", "loom.legal_holds", "loom.shared", "loom.shared_versions"}
+        ),
+        "worker",
+        reason="drops versions below a newer row of the same key, which serves in their place",
+    ),
+    "store.derived": PathRule(
+        "replace",
+        frozenset(
+            {
+                "loom.entity_communities",
+                "loom.entity_edge_rows",
+                "loom.decision_sources",
+                "loom.memory_code_links",
+            }
+        ),
+        "worker",
+        reason="derived rows rebuilt from the memories and documents they come from",
+    ),
+    # -- housekeeping: no reader is served the rows, or a recorded removal reaches them
+    "memory.expiry_sweep": PathRule(
+        "housekeeping",
+        frozenset({"loom.memory", "pg:loom.memory_current"}),
+        "worker",
+        reason=(
+            "reads already skip an expired row; a restored one keeps its past expires_at "
+            "and the next pass expires it again"
+        ),
+    ),
+    "knowledge.retired_purge": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunks", "loom.chunk_vectors", "loom.chunk_terms"}),
+        "worker",
+        reason="removes chunk versions no reader is served",
+    ),
+    "knowledge.document_purge": PathRule(
+        "housekeeping",
+        _DOCUMENTS
+        | {
+            "loom.document_blobs",
+            "loom.blob_uploads",
+            "pg:loom.document_catalog",
+            "pg:loom.document_uploaders",
+        },
+        "worker",
+        reason="purges rows and originals a recorded removal already took out of service",
+    ),
+    "code.answer_cache": PathRule(
+        "housekeeping",
+        frozenset({"loom.code_answers"}),
+        "op",
+        reason=(
+            "invalidates a cached answer whose cited code changed; a restored stale entry "
+            "fails the same hash check on its next read"
+        ),
+    ),
+    "decision.purge": PathRule(
+        "housekeeping",
+        _MEMORY | {"loom.memory_versions", "loom.decision_reviews", "loom.entity_triple_rows"},
+        "worker",
+        reason=(
+            "removes the decisions mined from a document a recorded removal or erasure took "
+            "out, as that removal's cascade"
+        ),
+    ),
+    "erasure.fence": PathRule(
+        "housekeeping",
+        _EVERY,
+        "op",
+        reason="deletes a row a running or recent erasure raced or left; the erasure recorded it",
+    ),
+    "namespace.gc": PathRule(
+        "housekeeping", _EVERY, "worker", reason="finishes a namespace.delete that recorded it"
+    ),
+    "org.delete.worker": PathRule(
+        "housekeeping", _EVERY, "worker", reason="finishes an org deletion its op recorded"
+    ),
+    "pg.delivery": PathRule(
+        "housekeeping",
+        _MEMORY | _DOCUMENTS,
+        "worker",
+        reason=(
+            "publishes Postgres-held rows, removals included, to their ClickHouse projection; "
+            "each removal was recorded at its Postgres commit"
+        ),
+    ),
+    "projection.repair": PathRule(
+        "housekeeping",
+        _MEMORY | _DOCUMENTS,
+        "worker",
+        reason="rewrites a projection row from its Postgres head",
+    ),
+    "pg.retention_sweep": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "pg:loom.idempotency",
+                "pg:loom.memory_journal",
+                "pg:loom.memory_redactions",
+                "pg:loom.memory_vector_stage",
+                "pg:loom.knowledge_deliveries",
+                "pg:loom.conversation_threads",
+                "pg:loom.conversation_states",
+            }
+        ),
+        "worker",
+        reason=(
+            "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
+            "deliveries, expired replay keys and conversation heads past their retention, "
+            "which a restore brings back past it again"
+        ),
+    ),
+    "store.settled": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "loom.memory_webhook_outbox",
+                "loom.memory_extraction_queue",
+                "loom.memory_projection_failures",
+                "loom.code_coverage_watches",
+                "loom.knowledge_uploads",
+                "loom.learnings_queue",
+                "loom.instance_transfer_parts",
+                "loom.agent_run_claims",
+                "loom.idempotency",
+                "pg:loom.idempotency",
+                "pg:loom.task_outbox",
+                "pg:loom.learning_candidates",
+                "pg:loom.knowledge_deliveries",
+                "pg:loom.memory_unconfirmed",
+                "pg:loom.memory_vector_stage",
+            }
+        ),
+        "worker",
+        reason=(
+            "drops queue, outbox, delivery, staging and claim rows once their work is done "
+            "or the authority holds their copy; no reader is served them"
+        ),
+    ),
+    "knowledge.gaps_off": PathRule(
+        "housekeeping",
+        frozenset({"loom.search_misses", "loom.knowledge_gaps"}),
+        "worker",
+        reason=(
+            "drops the stored misses and gap builds of a namespace whose capture level is "
+            "off; the worker drops them again while the level stays off"
+        ),
+    ),
+    "conversation.state_retention": PathRule(
+        "housekeeping",
+        frozenset({"loom.conversations", "pg:loom.conversation_states"}),
+        "worker",
+        reason="removes message heads whose message has no row left; no reader is served them",
+    ),
+    "tasks.reminder_posted": PathRule(
+        "housekeeping",
+        frozenset({"loom.tasks", "loom.task_events"}),
+        "worker",
+        reason="removes a reminder once it is posted, the end of its life",
+    ),
+}
+REMOVAL_PATHS: Final[Mapping[str, PathRule]] = {
+    path: replace(rule, kind=path) if rule.cls == "removal" and not rule.through else rule
+    for path, rule in _PATHS.items()
+}
+
+
+def _rule(path: str, *, recording: bool) -> PathRule:
+    rule = REMOVAL_PATHS[path]
+    if recording and (rule.cls != "removal" or not rule.kind):
+        raise ValueError(f"{path} is not a recording removal path")
+    if not recording and rule.cls == "removal" and not rule.through:
+        raise ValueError(f"{path} is a removal; use removal()")
+    return rule
+
+
+# -- where records go ---------------------------------------------------------------------
+
+
+def store() -> Literal["bucket", "postgres"] | None:
+    """The journal store: the configured one, else the document bucket when originals go
+    to S3, else Postgres under the Postgres authority, else none."""
+    if settings.governance_journal_store:
+        return settings.governance_journal_store
+    if settings.document_object_store == "s3":
+        return "bucket"
+    return "postgres" if settings.storage_authority == "postgres" else None
+
+
+def outbox_store() -> Literal["clickhouse", "postgres"] | None:
+    """Where records wait for the journal: the memory authority's store, whatever table the
+    change touches, so the drainer reads one outbox; none without a journal store."""
+    if store() is None:
+        return None
+    return "postgres" if settings.storage_authority == "postgres" else "clickhouse"
+
+
+def canonical(body: Mapping[str, Any]) -> str:
+    """The body as stored: sorted keys, no spaces, UTF-8. Refuses a content key at any
+    depth, a list of more than BODY_MAX_IDS items and more than BODY_MAX_BYTES: a
+    ValueError, a caller's bug, since bodies are built from ids."""
+    _check_body(body)
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    if len(text.encode()) > BODY_MAX_BYTES:
+        raise ValueError(f"a governance record body is over {BODY_MAX_BYTES} bytes")
+    return text
+
+
+def _check_body(value: Any) -> None:
+    if isinstance(value, Mapping):
+        if refused := CONTENT_KEYS.intersection(value):
+            raise ValueError(f"a governance record body holds content keys {sorted(refused)}")
+        for item in value.values():
+            _check_body(item)
+    elif isinstance(value, list | tuple):
+        if len(value) > BODY_MAX_IDS:
+            raise ValueError(f"a governance record body lists more than {BODY_MAX_IDS} items")
+        for item in value:
+            _check_body(item)
+
+
+def paged(key: str, ids: Sequence[Any], **rest: Any) -> list[dict[str, Any]]:
+    """The bodies of a removal over a long list: `rest` and a page of at most
+    BODY_PAGE_IDS of `ids` under `key` each, one record per page."""
+    items = list(ids)
+    return [
+        {**rest, key: items[i : i + BODY_PAGE_IDS]}
+        for i in range(0, max(len(items), 1), BODY_PAGE_IDS)
+    ]
+
+
+def erasure_record_id(erasure_id: str) -> str:
+    """The record id of an erasure: the same for every run of its saga."""
+    return str(uuid.uuid5(OUTBOX_NS, "erasure:" + erasure_id))
+
+
+# -- writing ------------------------------------------------------------------------------
+
+# Refused outbox writes by effect, and the records left unwritten after a failed removal
+# (`removal_after_error`), since this process started.
+FAILED: Counter[str] = Counter()
+# kind -> when its last refusal was logged (`time.monotonic()`).
+_WARNED: dict[str, float] = {}
+
+
+def _row(change: Change, n: int) -> dict[str, Any]:
+    change_id = change.change_id or request_id_var.get() or uuid.uuid4().hex
+    record_id = change.record_id or (
+        str(uuid.uuid5(OUTBOX_NS, f"{change_id}:{change.kind}:{n}"))
+        if change.effect == "widening"
+        else str(uuid.uuid4())
+    )
+    return {
+        "record_id": record_id,
+        "org": change.org,
+        "namespace": change.namespace,
+        "kind": change.kind,
+        "effect": change.effect,
+        "filed_on": change.filed_on,
+        "change_id": change_id,
+        "actor": change.actor,
+        "body": canonical(change.body),
+        "agent": change.agent,
+        "user_id": change.user_id,
+        "session_id": change.session_id,
+    }
+
+
+async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> list[str]:
+    """Write the changes' outbox rows and return their record ids; [] with no journal
+    store, writing nothing. A restrictive change calls it before its own write, a widening
+    one after its commit, or inside its Postgres transaction (`pg_conn`). A write that
+    fails is GovernanceOutboxUnavailable, and the change must not be made."""
+    where = outbox_store()
+    if where is None:
+        return []
+    batch = [changes] if isinstance(changes, Change) else list(changes)
+    rows = [_row(c, n) for n, c in enumerate(batch)]
+    if not rows:
+        return []
+    try:
+        if where == "postgres":
+            await outbox.insert_pg(rows, conn=pg_conn)
+        else:
+            with ch.quorum_writes():
+                await outbox.insert_ch(rows)
+    except Exception as e:
+        FAILED[rows[0]["effect"]] += 1
+        kind = rows[0]["kind"]
+        now = time.monotonic()
+        if now - _WARNED.get(kind, -60.0) >= 60.0:
+            _WARNED[kind] = now
+            # The class only: the error's text can name a host.
+            log.warning("governance outbox write refused for %s: %s", kind, type(e).__name__)
+        raise GovernanceOutboxUnavailable() from e
+    return [r["record_id"] for r in rows]
+
+
+def removal_change(
+    path: str,
+    *,
+    org: str,
+    namespace: str,
+    body: Mapping[str, Any],
+    actor: str = "",
+    agent: str = "-",
+    user_id: str = "-",
+    session_id: str = "-",
+    filed_on: FiledOn = "namespace",
+    record_id: str = "",
+) -> Change:
+    """The restrictive record of a removal on `path`."""
+    return Change(
+        _rule(path, recording=True).kind,
+        "restrictive",
+        org,
+        namespace,
+        filed_on,
+        body,
+        actor=actor,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        record_id=record_id or str(uuid.uuid4()),
+    )
+
+
+# The content tables the current task is inside a delete path for.
+_scope: ContextVar[frozenset[str]] = ContextVar("governance_scope", default=frozenset())
+
+
+@dataclass
+class _Pending:
+    """The records of a Postgres-held removal, which its head's transaction writes."""
+
+    changes: list[Change]
+    written: bool = field(default=False)
+
+
+# The innermost removal's; None inside a removal that recorded before its block.
+_pending: ContextVar[_Pending | None] = ContextVar("governance_pending", default=None)
+
+
+def scope_tables() -> frozenset[str]:
+    """The content tables the current task is inside a removal path for ({ALL}: every one)."""
+    return _scope.get()
+
+
+@contextmanager
+def _entered(rule: PathRule) -> Iterator[None]:
+    token = _scope.set(_scope.get() | rule.tables)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+@asynccontextmanager
+async def removal(
+    path: str,
+    *,
+    org: str,
+    namespace: str,
+    body: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    actor: str = "",
+    agent: str = "-",
+    user_id: str = "-",
+    session_id: str = "-",
+    filed_on: FiledOn = "namespace",
+    in_pg_commit: bool = False,
+) -> AsyncIterator[list[str]]:
+    """A removal on `path`: its record (one per body of a `paged` list), then the block's
+    writes as quorum writes. Yields the record ids ([] with no journal store).
+
+    The records are written before the block runs, unless `in_pg_commit` and the outbox
+    is Postgres's: then the head transaction the block commits writes them
+    (`commit_pending`), and when the block ends with no such commit they are written on
+    the way out. A failed write there never hides the block's own error, which is raised
+    as it was."""
+    bodies = [body] if isinstance(body, Mapping) else list(body)
+    changes = [
+        removal_change(
+            path,
+            org=org,
+            namespace=namespace,
+            body=b,
+            actor=actor,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            filed_on=filed_on,
+        )
+        for b in bodies
+    ]
+    pending = _Pending(changes) if in_pg_commit and outbox_store() == "postgres" else None
+    rids = [c.record_id for c in changes] if pending is not None else await record(changes)
+    token = _pending.set(pending)
+    failed = False
+    try:
+        with _entered(REMOVAL_PATHS[path]), ch.quorum_writes():
+            yield rids
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        _pending.reset(token)
+        if pending is not None and (failed or not pending.written):
+            await _flush(pending, failed=failed)
+
+
+async def _flush(pending: _Pending, *, failed: bool) -> None:
+    """The record of a Postgres-held removal whose head commit did not write it, or whose
+    transaction may have rolled back after it did: written again (one row per record id),
+    since replaying a restrictive record only restricts."""
+    try:
+        await record(pending.changes)
+    except Exception as e:
+        if not failed:
+            raise
+        FAILED["removal_after_error"] += 1
+        log.error(
+            "governance removal record not written after a failed removal: %s", error_summary(e)
+        )
+
+
+async def commit_pending(conn: Any) -> None:
+    """Inside a Postgres head transaction: write the innermost removal's pending records on
+    `conn`, so the removal and its record commit together. Every commit in the removal
+    writes them, so a retried commit after a rollback still carries them. No-op outside a
+    Postgres-held removal."""
+    pending = _pending.get()
+    if pending is not None:
+        await record(pending.changes, pg_conn=conn)
+        pending.written = True
+
+
+@contextmanager
+def not_journalled(path: str) -> Iterator[None]:
+    """A replace or housekeeping delete, or a removal recorded by the nested path it calls:
+    no record of its own."""
+    with _entered(_rule(path, recording=False)):
+        yield
+
+
+@contextmanager
+def journalled_by(path: str) -> Iterator[None]:
+    """Writes a record on `path` already covers (an erasure saga's steps, a background
+    batch recorded first), as quorum writes."""
+    with _entered(_rule(path, recording=True)), ch.quorum_writes():
+        yield

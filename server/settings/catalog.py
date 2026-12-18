@@ -6951,6 +6951,12 @@ class StorageSettings(BaseModel):
     # per chunk); past it the request fails as a store error (503).
     document_s3_read_timeout_s: float = Field(default=30.0, gt=0)
 
+    # ---- governance journal ----
+    # Where the governance journal lives: '' picks the document bucket when
+    # document_object_store is s3, else Postgres under the Postgres memory authority, else
+    # none, and no governance outbox row is written. Read at startup.
+    governance_journal_store: Literal["", "bucket", "postgres"] = ""
+
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
     # rows older than that many days, at the first TTL merge of their partition after
@@ -7267,6 +7273,16 @@ class StorageSettings(BaseModel):
             raise ValueError(
                 "LOOM_DOCUMENT_S3_PREFIX must be non-empty, with no leading or trailing '/'"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_governance_journal_store(self) -> StorageSettings:
+        """A journal store the deployment does not have would take no record: refused at
+        startup rather than writing removals with no journal."""
+        if self.governance_journal_store == "bucket" and self.document_object_store != "s3":
+            raise ValueError("governance_journal_store=bucket needs document_object_store=s3")
+        if self.governance_journal_store == "postgres" and self.storage_authority != "postgres":
+            raise ValueError("governance_journal_store=postgres needs storage_authority=postgres")
         return self
 
     @model_validator(mode="after")

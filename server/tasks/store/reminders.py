@@ -3,7 +3,7 @@ began beside."""
 
 from __future__ import annotations
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.tasks.domain import outbox
 
@@ -21,14 +21,19 @@ async def remove_posted(org: str, inbox: str, task_id: str, *, ch: _CHClient | N
     of its table, and wait for every replica: the next pass, or the erasure that began
     meanwhile, then finds neither. Under the Postgres authority the row and its unsent
     events go from Postgres first, and the events in ClickHouse once no send can land."""
-    ch = ch or _default_client()
-    params = {"org": org, "inbox": inbox, "id": task_id}
-    settings = {"lightweight_deletes_sync": 2}
-    if pg.enabled():
-        await _remove_pg(org, task_id)
-    else:
-        await ch.execute(f"DELETE FROM loom.tasks {_ONE_TASK}", params=params, settings=settings)
-    await ch.execute(f"DELETE FROM loom.task_events {_ONE_TASK}", params=params, settings=settings)
+    with governance_journal.not_journalled("tasks.reminder_posted"):
+        ch = ch or _default_client()
+        params = {"org": org, "inbox": inbox, "id": task_id}
+        settings = {"lightweight_deletes_sync": 2}
+        if pg.enabled():
+            await _remove_pg(org, task_id)
+        else:
+            await ch.execute(
+                f"DELETE FROM loom.tasks {_ONE_TASK}", params=params, settings=settings
+            )
+        await ch.execute(
+            f"DELETE FROM loom.task_events {_ONE_TASK}", params=params, settings=settings
+        )
 
 
 async def _remove_pg(org: str, task_id: str) -> None:

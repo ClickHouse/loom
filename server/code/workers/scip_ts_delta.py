@@ -59,6 +59,7 @@ from server.code.app.index.typescript_dependencies import (
     LOCKFILES,
     prepare_dependencies,
 )
+from server.core import governance_journal
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -87,15 +88,16 @@ class CodeScipTsDeltaResult:
 
 
 async def run_pass() -> CodeScipTsDeltaResult:
-    return await run_tier(
-        "code_scip_ts_delta",
-        PRODUCER,
-        WATERMARK,
-        CodeScipTsDeltaResult(),
-        _run_repo,
-        gc_checkout=True,
-        extras=lambda r: {"lockfile_changed": r.lockfile_changed[:5]},
-    )
+    with governance_journal.not_journalled("code.reindex"):
+        return await run_tier(
+            "code_scip_ts_delta",
+            PRODUCER,
+            WATERMARK,
+            CodeScipTsDeltaResult(),
+            _run_repo,
+            gc_checkout=True,
+            extras=lambda r: {"lockfile_changed": r.lockfile_changed[:5]},
+        )
 
 
 def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:

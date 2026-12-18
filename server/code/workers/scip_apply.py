@@ -35,7 +35,7 @@ import pydantic
 
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.scip_jobs import KIND
-from server.core import jobs, org_registry, pg, rmt_carry
+from server.core import governance_journal, jobs, org_registry, pg, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BACKEND_NOT_NOW, ValidationError, caller_text
 from server.core.pg import PostgresUnavailableError
@@ -132,17 +132,18 @@ def tier_for(producer: str) -> str:
 
 
 async def run_pass() -> CodeScipApplyResult:
-    result = CodeScipApplyResult()
-    with record_pass("code_scip_apply") as rec:
-        await _run(result)
-        rec.outcome = {
-            "batches_applied": result.batches_applied,
-            "batches_failed": result.batches_failed,
-            "files": result.files,
-            "symbols_new": result.symbols_new,
-            "edges_new": result.edges_new,
-        }
-    return result
+    with governance_journal.not_journalled("code.reindex"):
+        result = CodeScipApplyResult()
+        with record_pass("code_scip_apply") as rec:
+            await _run(result)
+            rec.outcome = {
+                "batches_applied": result.batches_applied,
+                "batches_failed": result.batches_failed,
+                "files": result.files,
+                "symbols_new": result.symbols_new,
+                "edges_new": result.edges_new,
+            }
+        return result
 
 
 async def _run(result: CodeScipApplyResult) -> None:

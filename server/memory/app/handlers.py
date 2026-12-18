@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import pg, request_work, tenant_slots
+from server.core import governance_journal, pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -952,6 +952,22 @@ def note_webhook_shape() -> None:
     note_budget_shape("webhook_kinds" if kinds else "webhook")
 
 
+def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
+    """The governance removal of `row`'s key on `path`, filed under the row's identity; a
+    Postgres-held head writes its record in the tombstone's commit."""
+    return governance_journal.removal(
+        path,
+        org=row.org,
+        namespace=row.namespace,
+        body=body,
+        actor=writer_actor(),
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        in_pg_commit=pg.enabled(),
+    )
+
+
 async def handle_memory_delete(
     input: MemoryDeleteInput, *, expected_version: int | None = None
 ) -> MemoryDeleteOutput:
@@ -1015,19 +1031,20 @@ async def handle_memory_delete(
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    await _write_tombstone_row(existing, version=version, refuse_value=True)
-    try:
-        tombstoned, downgraded = await _retire_derived(
-            existing,
-            version=version,
-            op="memory.delete",
-            only_its_chunks=expected_version is not None,
-        )
-    finally:
-        # The tombstone is in: a retry finds no live row and returns found=False, so the
-        # event is recorded whatever fails while retiring what was derived from it.
-        if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
-            note_webhook_shape()
+    async with _removal("memory.delete", existing, {"ids": [existing.memory_id]}):
+        await _write_tombstone_row(existing, version=version, refuse_value=True)
+        try:
+            tombstoned, downgraded = await _retire_derived(
+                existing,
+                version=version,
+                op="memory.delete",
+                only_its_chunks=expected_version is not None,
+            )
+        finally:
+            # The tombstone is in: a retry finds no live row and returns found=False, so
+            # the event is recorded whatever fails while retiring what was derived from it.
+            if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
+                note_webhook_shape()
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
@@ -1130,16 +1147,18 @@ async def _delete_version_locked(
         "checked_state_sha256": checked_state_sha256(existing),
     }
     owed = check if pg.enabled() else None
+    body = {"ids": [existing.memory_id], "version": int(input.version)}
     try:
-        if owed is None:
-            await memory_repo.record_delete_check(check, done=False)
-        await _write_tombstone_row(
-            existing,
-            version=version,
-            trace=delete_version_trace(input.version),
-            refuse_value=True,
-            owed=owed,
-        )
+        async with _removal("memory.delete_version", existing, body):
+            if owed is None:
+                await memory_repo.record_delete_check(check, done=False)
+            await _write_tombstone_row(
+                existing,
+                version=version,
+                trace=delete_version_trace(input.version),
+                refuse_value=True,
+                owed=owed,
+            )
     except AdmissionContendedError:
         # The tombstone was refused before it was sent: reconcile the newer head rather than
         # treat it as an uncertain insert. Under Postgres the refused commit took the
@@ -1813,13 +1832,29 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
 
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
-    counts = await memory_repo.bulk_tombstone_scope(
+    # The record names the filter, not the rows: the clear tombstones what it finds.
+    filter_ = {
+        "agent": input.agent,
+        "user_id": input.user_id,
+        "before": naive_utc_now().isoformat(),
+    }
+    async with governance_journal.removal(
+        "memory.clear",
         org=input.org,
         namespace=input.namespace,
-        user_id=user_id,
-        agent=agent,
-        on_tombstoned=announce_page if subscribed else None,
-    )
+        body=filter_,
+        actor=writer_actor(),
+        agent=agent or "-",
+        user_id=user_id or "-",
+        in_pg_commit=pg.enabled(),
+    ):
+        counts = await memory_repo.bulk_tombstone_scope(
+            org=input.org,
+            namespace=input.namespace,
+            user_id=user_id,
+            agent=agent,
+            on_tombstoned=announce_page if subscribed else None,
+        )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),

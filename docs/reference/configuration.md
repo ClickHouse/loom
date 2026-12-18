@@ -2196,6 +2196,12 @@ Storage: document originals, per-table retention and warm-tier moves.
 | `LOOM_DOCUMENT_S3_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds a request to document_s3_bucket may take to connect; past it the request fails as a store error (503). |
 | `LOOM_DOCUMENT_S3_READ_TIMEOUT_S` | `float` | `30.0` |  | Seconds a request to document_s3_bucket may take to answer (a streamed download, per chunk); past it the request fails as a store error (503). |
 
+### Governance journal
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_GOVERNANCE_JOURNAL_STORE` | `'' \| 'bucket' \| 'postgres'` | `''` |  | Where the governance journal lives: '' picks the document bucket when document_object_store is s3, else Postgres under the Postgres memory authority, else none, and no governance outbox row is written. Read at startup. |
+
 ### Retention
 
 Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events, agent_events_private and memory_usage_events, 4 hours by default elsewhere.

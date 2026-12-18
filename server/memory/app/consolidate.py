@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import org_quota, pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -976,115 +976,120 @@ async def _retire_merged(
     persisted column: an omitted column would be zeroed under FINAL (memory_id/tags/
     entities/created_at/pinned/content_sha256) and leave memory.restore nothing to
     restore."""
-    from server.memory.app.set_chunks import tombstone_set_chunks_fail_open
+    with governance_journal.not_journalled("memory.consolidate"):
+        from server.memory.app.set_chunks import tombstone_set_chunks_fail_open
 
-    kept = _canonical_member(cluster, canonical_key)
-    if kept is not None:
-        # The summary wrote over it and has no verbatim chunks: the old value's go.
-        await tombstone_set_chunks_fail_open(
-            org=input.org,
-            namespace=input.namespace,
-            memory_key=canonical_key,
-            user_id=input.user_id,
-            ch=ch,
-        )
-    tombstone_ids = [str(r["memory_id"]) for r in cluster if r is not kept]
-
-    # Each above the head it reads, as a delete's tombstone, and only while that head holds
-    # the text the merge read, unpinned and unlocked: a value written, a pin or a lock since
-    # is not the merge's to undo. Its vector retire carries the tombstone's version.
-    merged = {str(r["memory_id"]): hash_text(r.get("content_sha256")) for r in cluster}
-
-    versions: dict[str, int] = {}
-    held_ids: set[str] = set()  # a row deleted since is not held: it is gone
-
-    def _skip_held(row: memory_repo.MemoryRow) -> bool:
-        if _held_since(row, merged[str(row.memory_id)]):
-            held_ids.add(str(row.memory_id))
-            return True
-        return False
-
-    def _tombstone(existing: memory_repo.MemoryRow, _ts: datetime = now_naive) -> dict[str, Any]:
-        versions[str(existing.memory_id)] = version = memory_repo.version_over(existing)
-        return {"tombstoned_at": _ts, "expires_at": None, "version": version}
-
-    # Under Postgres one moved head refuses the batch: read again, it is skipped as held.
-    # On ClickHouse nothing refuses it, so the first round writes.
-    for _ in range(settings.pg_admission_rounds):
-        try:
-            await memory_repo.write_versions_by_ids(
-                input.org,
-                tombstone_ids,
-                _tombstone,
+        kept = _canonical_member(cluster, canonical_key)
+        if kept is not None:
+            # The summary wrote over it and has no verbatim chunks: the old value's go.
+            await tombstone_set_chunks_fail_open(
+                org=input.org,
                 namespace=input.namespace,
+                memory_key=canonical_key,
+                user_id=input.user_id,
                 ch=ch,
-                skip=_skip_held,
-                strong=True,
             )
-            break
-        except (AdmissionContendedError, MemoryErased) as e:
-            versions.clear()
-            held_ids.clear()
-            log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))
-    else:
-        log.warning("memory.consolidate: merged rows kept changing; left live beside the summary")
-        record_drop(
-            input.org,
-            input.namespace,
-            "consolidate.merge",
-            "retire_contended",
-            item=",".join(str(r["memory_key"]) for r in cluster if r is not kept),
-            n=len(tombstone_ids),
-        )
-        return _Retired([], [str(r["memory_key"]) for r in cluster if r is not kept])
-    held = [r for r in cluster if str(r["memory_id"]) in held_ids]
-    if held:
-        # held since the read (`_held_since`): not the merge's to retire
-        record_drop(
-            input.org,
-            input.namespace,
-            "consolidate.merge",
-            "merged_row_left_live",
-            item=",".join(str(r["memory_key"]) for r in held),
-            n=len(held),
-        )
-    # Search reads loom.memory_embeddings, so the merged-from rows must be
-    # tombstoned THERE too or they keep surfacing beside the canonical —
-    # the duplicate the merge was meant to remove. Non-fatal per row: the
-    # memory-table tombstone is durable, and a stray embedding is a
-    # ranking nuisance, not data loss.
-    for r in cluster:
-        version = versions.get(str(r["memory_id"]))
-        if r is kept or version is None:
-            continue
-        try:
-            await memory_repo.tombstone_embeddings_for_key(
+        tombstone_ids = [str(r["memory_id"]) for r in cluster if r is not kept]
+
+        # Each above the head it reads, as a delete's tombstone, and only while that head holds
+        # the text the merge read, unpinned and unlocked: a value written, a pin or a lock since
+        # is not the merge's to undo. Its vector retire carries the tombstone's version.
+        merged = {str(r["memory_id"]): hash_text(r.get("content_sha256")) for r in cluster}
+
+        versions: dict[str, int] = {}
+        held_ids: set[str] = set()  # a row deleted since is not held: it is gone
+
+        def _skip_held(row: memory_repo.MemoryRow) -> bool:
+            if _held_since(row, merged[str(row.memory_id)]):
+                held_ids.add(str(row.memory_id))
+                return True
+            return False
+
+        def _tombstone(
+            existing: memory_repo.MemoryRow, _ts: datetime = now_naive
+        ) -> dict[str, Any]:
+            versions[str(existing.memory_id)] = version = memory_repo.version_over(existing)
+            return {"tombstoned_at": _ts, "expires_at": None, "version": version}
+
+        # Under Postgres one moved head refuses the batch: read again, it is skipped as held.
+        # On ClickHouse nothing refuses it, so the first round writes.
+        for _ in range(settings.pg_admission_rounds):
+            try:
+                await memory_repo.write_versions_by_ids(
+                    input.org,
+                    tombstone_ids,
+                    _tombstone,
+                    namespace=input.namespace,
+                    ch=ch,
+                    skip=_skip_held,
+                    strong=True,
+                )
+                break
+            except (AdmissionContendedError, MemoryErased) as e:
+                versions.clear()
+                held_ids.clear()
+                log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))
+        else:
+            log.warning(
+                "memory.consolidate: merged rows kept changing; left live beside the summary"
+            )
+            record_drop(
                 input.org,
                 input.namespace,
-                input.agent,
-                input.user_id,
-                str(r.get("session_id") or "-"),
-                str(r["memory_key"]),
-                ts=now_naive,
-                version=version,
+                "consolidate.merge",
+                "retire_contended",
+                item=",".join(str(r["memory_key"]) for r in cluster if r is not kept),
+                n=len(tombstone_ids),
+            )
+            return _Retired([], [str(r["memory_key"]) for r in cluster if r is not kept])
+        held = [r for r in cluster if str(r["memory_id"]) in held_ids]
+        if held:
+            # held since the read (`_held_since`): not the merge's to retire
+            record_drop(
+                input.org,
+                input.namespace,
+                "consolidate.merge",
+                "merged_row_left_live",
+                item=",".join(str(r["memory_key"]) for r in held),
+                n=len(held),
+            )
+        # Search reads loom.memory_embeddings, so the merged-from rows must be
+        # tombstoned THERE too or they keep surfacing beside the canonical —
+        # the duplicate the merge was meant to remove. Non-fatal per row: the
+        # memory-table tombstone is durable, and a stray embedding is a
+        # ranking nuisance, not data loss.
+        for r in cluster:
+            version = versions.get(str(r["memory_id"]))
+            if r is kept or version is None:
+                continue
+            try:
+                await memory_repo.tombstone_embeddings_for_key(
+                    input.org,
+                    input.namespace,
+                    input.agent,
+                    input.user_id,
+                    str(r.get("session_id") or "-"),
+                    str(r["memory_key"]),
+                    ts=now_naive,
+                    version=version,
+                    ch=ch,
+                )
+            except Exception as e:  # noqa: BLE001 — the memory tombstone stands
+                log.warning(
+                    "memory.consolidate: embeddings tombstone failed for %s: %s",
+                    r["memory_key"],
+                    error_summary(e),
+                )
+            # and its verbatim chunks, as memory.delete does: the chunk leg reads them with
+            # no join back to loom.memory
+            await tombstone_set_chunks_fail_open(
+                org=input.org,
+                namespace=input.namespace,
+                memory_key=str(r["memory_key"]),
+                user_id=input.user_id,
                 ch=ch,
             )
-        except Exception as e:  # noqa: BLE001 — the memory tombstone stands
-            log.warning(
-                "memory.consolidate: embeddings tombstone failed for %s: %s",
-                r["memory_key"],
-                error_summary(e),
-            )
-        # and its verbatim chunks, as memory.delete does: the chunk leg reads them with
-        # no join back to loom.memory
-        await tombstone_set_chunks_fail_open(
-            org=input.org,
-            namespace=input.namespace,
-            memory_key=str(r["memory_key"]),
-            user_id=input.user_id,
-            ch=ch,
-        )
-    return _Retired(list(versions), [str(r["memory_key"]) for r in held])
+        return _Retired(list(versions), [str(r["memory_key"]) for r in held])
 
 
 async def _left_alone(

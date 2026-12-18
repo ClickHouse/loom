@@ -25,7 +25,7 @@ from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache, pg, pg_registry, request_work
+from server.core import governance_journal, grant_cache, pg, pg_registry, request_work
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -84,6 +84,7 @@ from server.knowledge.app.sources import (
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget, degradations
 from server.observability.budget_shape import note_budget_shape
@@ -1502,7 +1503,15 @@ async def handle_namespace_delete(
         raise ValidationError("a personal collection goes only with its user's erasure")
     if is_collection(input.namespace):
         raise ValidationError("a collection is deleted with collection.delete, with what it holds")
-    return await delete_namespace(input.org, input.namespace)
+    # namespace_gc deletes what the namespace holds once it is idle: this record covers it.
+    async with governance_journal.removal(
+        "namespace.delete",
+        org=input.org,
+        namespace=input.namespace,
+        body={"namespace": input.namespace},
+        actor=writer_actor(),
+    ):
+        return await delete_namespace(input.org, input.namespace)
 
 
 @pg_registry.landing()

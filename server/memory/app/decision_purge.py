@@ -24,7 +24,14 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Final, Literal
 
-from server.core import ch_params, content_deliveries, lease_writes, pg, rmt_carry
+from server.core import (
+    ch_params,
+    content_deliveries,
+    governance_journal,
+    lease_writes,
+    pg,
+    rmt_carry,
+)
 from server.core.ch import write_limit_s
 from server.memory.app import webhooks
 from server.memory.domain.lineage import ERASURE_CAUSE, EXTRACTOR_AGENT, MemoryKey
@@ -97,16 +104,23 @@ async def purge_decisions(
     window, closed no later than `due_by`; `now` asks for the rebuild at the next audit.
     Idempotent. Answers the keys confirmed purged (edges written `deleted`); the caller
     calls again with the rest."""
-    if vectors not in ("now", "window"):
-        raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
-    confirmed = 0
-    for namespace, names in _groups(keys).items():
-        for start in range(0, len(names), store.GROUP_KEYS):
-            group = names[start : start + store.GROUP_KEYS]
-            confirmed += await _purge_group(
-                org, namespace, group, cause=cause, pass_id=pass_id, vectors=vectors, due_by=due_by
-            )
-    return confirmed
+    with governance_journal.not_journalled("decision.purge"):
+        if vectors not in ("now", "window"):
+            raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
+        confirmed = 0
+        for namespace, names in _groups(keys).items():
+            for start in range(0, len(names), store.GROUP_KEYS):
+                group = names[start : start + store.GROUP_KEYS]
+                confirmed += await _purge_group(
+                    org,
+                    namespace,
+                    group,
+                    cause=cause,
+                    pass_id=pass_id,
+                    vectors=vectors,
+                    due_by=due_by,
+                )
+        return confirmed
 
 
 async def _purge_group(

@@ -6740,6 +6740,13 @@ settings:
   # chunk); past it the request fails as a store error (503). [restart]
   # document_s3_read_timeout_s: 30.0
 
+  # --- governance journal ---
+
+  # Where the governance journal lives: '' picks the document bucket when
+  # document_object_store is s3, else Postgres under the Postgres memory authority, else
+  # none, and no governance outbox row is written. Read at startup. [restart]
+  # governance_journal_store: ""
+
   # --- retention ---
   # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
   # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's

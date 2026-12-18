@@ -10438,6 +10438,17 @@ in ClickHouse as before.
      held build again. `tests/unit/test_vector_index_worker.py` and
      `tests/unit/test_usage_measures.py` check N's reading of the N-1 row, and the
      mixed-version gate does not check this rule.
+508. **The governance outbox** (`loom.governance_outbox`, ClickHouse migration
+     `278_governance_outbox.sql` and Postgres migration `117_governance_outbox.sql`): N
+     writes one row per removal before the removal's first write when a journal store is
+     configured, and runs a removal's ClickHouse writes as quorum writes. N-1 neither
+     reads nor writes either table, so a removal N-1 serves writes no row; a reader that
+     needs every removal's row waits for `machines.fleet_at(ch, OUTBOX_MIGRATION)`
+     ([governance journal](governance-journal.md#rolling-upgrades)). A quorum insert
+     lands as any insert for N-1's reads. A rollback needs no step: N-1 ignores both
+     tables. `tests/unit/test_governance_journal_record.py` and
+     `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 508. **A client's turn names the prompt it answered** (migration
      `278_turn_usage_prompt.sql`; `prompt_id` and `reasoning_tokens` on a turn of

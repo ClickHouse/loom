@@ -22,7 +22,7 @@ from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
-from server.core import pg, pg_registry
+from server.core import governance_journal, pg, pg_registry
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -1311,9 +1311,11 @@ async def handle_tracker_source_remove(
     held: list[str] = []
     for ns in sorted(src.namespaces):
         try:
-            out = await namespace_ops.handle_namespace_delete(
-                NamespaceDeleteInput(org=input.org, namespace=ns)
-            )
+            # Each namespace.delete records its own removal.
+            with governance_journal.not_journalled("tracker.source.remove"):
+                out = await namespace_ops.handle_namespace_delete(
+                    NamespaceDeleteInput(org=input.org, namespace=ns)
+                )
             if getattr(out, "deleted", False):
                 retired.append(ns)
         except LegalHoldError:

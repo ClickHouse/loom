@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -57,7 +58,7 @@ from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import leases, org_quota, pg, pg_registry, write_deadline
+from server.core import governance_journal, leases, org_quota, pg, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -73,6 +74,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.listed_names import quoted_name
+from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -645,13 +647,28 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     await _require_retirable(cfg)
     requester = current_caller()[0] or "code.repo.remove"
     tables = await retire.code_tables_keyed_by_namespace(get_client())
-    registry_off, sources_off = await _deactivate_branch(cfg, requester=requester)
-    out = await _finish_retirement(cfg, registry_off, sources_off, purged_tables=len(tables))
-    out.erasure_id = await erase_namespaces_detached(
-        cfg.org, [cfg.namespace], requester=requester, external=False
-    )
-    out.mirror_removed = await _remove_mirror(cfg)
+    async with _removal("code.repo.remove", cfg.org, cfg.namespace, cfg.repo, [cfg.namespace]):
+        registry_off, sources_off = await _deactivate_branch(cfg, requester=requester)
+        out = await _finish_retirement(cfg, registry_off, sources_off, purged_tables=len(tables))
+        out.erasure_id = await erase_namespaces_detached(
+            cfg.org, [cfg.namespace], requester=requester, external=False
+        )
+        out.mirror_removed = await _remove_mirror(cfg)
     return out
+
+
+def _removal(
+    path: str, org: str, namespace: str, repo: str, namespaces: list[str]
+) -> AbstractAsyncContextManager[list[str]]:
+    """The governance removal of a repository's branch indexes; the erasure that purges
+    them records its own."""
+    return governance_journal.removal(
+        path,
+        org=org,
+        namespace=namespace,
+        body=governance_journal.paged("namespaces", namespaces, repo=repo),
+        actor=writer_actor(),
+    )
 
 
 def _retired_not_erased(out: CodeRepoRemoveAllOutput) -> bool:
@@ -709,27 +726,33 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
                 message=f"{ns} is not a branch index of {cfg.repo}",
             )
         )
-    tables = await retire.code_tables_keyed_by_namespace(get_client()) if mine else []
-    for branch in mine:
-        try:
-            await _require_retirable(branch)
-            registry_off, sources_off = await _deactivate_branch(branch, requester=requester)
-        except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
-            logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
-            out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
-            continue
-        try:
-            done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
-        except Exception as e:  # noqa: BLE001 — a retired branch must be reported as one
-            logger.warning("code.repo.remove_all: %s retired, not erased: %s", branch.label, e)
-            out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=True))
-            continue
-        out.removed.append(done)
-    if out.removed:
-        await _erase_retired(out, requester=requester)
-    by_namespace = {b.namespace: b for b in mine}
-    for r in out.removed:
-        r.mirror_removed = await _remove_mirror(by_namespace[r.namespace])
+    if not mine:
+        return out
+    tables = await retire.code_tables_keyed_by_namespace(get_client())
+    listed_branches = [b.namespace for b in mine]
+    async with _removal(
+        "code.repo.remove_all", input.org, input.namespace, cfg.repo, listed_branches
+    ):
+        for branch in mine:
+            try:
+                await _require_retirable(branch)
+                registry_off, sources_off = await _deactivate_branch(branch, requester=requester)
+            except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
+                logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
+                out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
+                continue
+            try:
+                done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
+            except Exception as e:  # noqa: BLE001 — a retired branch must be reported as one
+                logger.warning("code.repo.remove_all: %s retired, not erased: %s", branch.label, e)
+                out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=True))
+                continue
+            out.removed.append(done)
+        if out.removed:
+            await _erase_retired(out, requester=requester)
+        by_namespace = {b.namespace: b for b in mine}
+        for r in out.removed:
+            r.mirror_removed = await _remove_mirror(by_namespace[r.namespace])
     return out
 
 

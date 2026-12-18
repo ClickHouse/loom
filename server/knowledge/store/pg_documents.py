@@ -16,7 +16,15 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import election_fence, org_quota, org_registry, pg, pg_lease, usage_counts
+from server.core import (
+    election_fence,
+    governance_journal,
+    org_quota,
+    org_registry,
+    pg,
+    pg_lease,
+    usage_counts,
+)
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
@@ -227,6 +235,8 @@ async def commit(
                 int(targets[uri]),
                 lease_s,
             )
+        # A removal's governance record commits with its tombstone (`governance_journal`).
+        await governance_journal.commit_pending(conn)
         # Last, so the counter row is the last lock taken and held only to the commit.
         live = {u for u in uris if by_uri[u].get("superseded_at") is None}
         delta = len(live - was_live) - len(was_live - live)

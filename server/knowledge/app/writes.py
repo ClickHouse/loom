@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.core import org_quota, pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -84,6 +84,7 @@ from server.knowledge.app import (
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.link_targets import LinkPlan
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import (
     access_list,
     document_review,
@@ -223,22 +224,23 @@ async def _drop_own_chunks(
     from, so its text and author do not outlive the erasure. The index rows the write
     put in first are then removed: a namespace whose method is `hnsw` is asked to build
     its index again, and one with no index loses its partitions of the index table."""
-    if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
+    with governance_journal.not_journalled("knowledge.reingest"):
+        if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
+            try:
+                await knowledge_repo.delete_versions(org, namespace, own)
+            except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this
+                log.warning("knowledge write: its erased chunks stay: %s", error_summary(e))
+            await chunk_writes.reset_after_erasure(org, namespace)
         try:
-            await knowledge_repo.delete_versions(org, namespace, own)
-        except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this
-            log.warning("knowledge write: its erased chunks stay: %s", error_summary(e))
-        await chunk_writes.reset_after_erasure(org, namespace)
-    try:
-        await knowledge_repo.retire_versions(
-            org, namespace, own, embedding_models=[embedding_model], when=now
-        )
-    except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this one
-        log.warning(
-            "knowledge write: its unpublished chunks of %d sources stay: %s",
-            len(own),
-            error_summary(e),
-        )
+            await knowledge_repo.retire_versions(
+                org, namespace, own, embedding_models=[embedding_model], when=now
+            )
+        except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this one
+            log.warning(
+                "knowledge write: its unpublished chunks of %d sources stay: %s",
+                len(own),
+                error_summary(e),
+            )
 
 
 # Clock skew between hosts allowed for when an orphan's age is judged by its writer's
@@ -255,17 +257,22 @@ async def _retire_orphans(
     first write's still to commit, which keeps its chunks; one that fails retires its own.
     The age is LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS, never less than an ingest
     pass and a margin for clock skew, the longest a writer holds chunks before its row."""
-    if not source_uris:
-        return {}
-    age_s = max(
-        settings.knowledge_orphan_chunk_min_age_seconds,
-        settings.knowledge_ingest_max_pass_seconds + _CLOCK_SKEW_MARGIN_S,
-    )
-    cut = time.time_ns() - int(age_s * 1_000_000_000)
-    old = await knowledge_repo.count_active_by_uri(org, namespace, source_uris, before_version=cut)
-    if old:
-        await knowledge_repo.mark_docs_superseded(org, namespace, dict.fromkeys(old, cut), when=now)
-    return old
+    with governance_journal.not_journalled("knowledge.reingest"):
+        if not source_uris:
+            return {}
+        age_s = max(
+            settings.knowledge_orphan_chunk_min_age_seconds,
+            settings.knowledge_ingest_max_pass_seconds + _CLOCK_SKEW_MARGIN_S,
+        )
+        cut = time.time_ns() - int(age_s * 1_000_000_000)
+        old = await knowledge_repo.count_active_by_uri(
+            org, namespace, source_uris, before_version=cut
+        )
+        if old:
+            await knowledge_repo.mark_docs_superseded(
+                org, namespace, dict.fromkeys(old, cut), when=now
+            )
+        return old
 
 
 async def _retire_leftovers(
@@ -1752,8 +1759,25 @@ async def handle_knowledge_delete(
     """
     await legal_holds.assert_not_held(input.org, input.namespace, [input.source_uri], verb="delete")
     with own_write_reads():
-        async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
+        async with (
+            source_claims.holding_source(input.org, input.namespace, input.source_uri),
+            _removal("knowledge.delete", input.org, input.namespace, [input.source_uri]),
+        ):
             return await _delete(input, review_route)
+
+
+def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
+    """The governance removal of the sources at `uris`, named by their address hashes (a
+    record per page of them); a Postgres-held head writes its records in the tombstone's
+    commit."""
+    return governance_journal.removal(
+        path,
+        org=org,
+        namespace=namespace,
+        body=governance_journal.paged("addresses", [address_sha256(u) for u in uris]),
+        actor=writer_actor(),
+        in_pg_commit=pg.enabled(),
+    )
 
 
 def _delete_answer(
@@ -2512,39 +2536,40 @@ async def _retire_overtaken(
     that delete's alone, which a restore brings back. A newer live row retires a
     replacing load's when it holds chunks of its own version; one that holds none is a
     metadata edit of the load's document, whose chunks stay."""
-    # not served: a write's prior row; the write serves no text
-    if pg.enabled():
-        return
-    try:
-        with own_write_reads():
-            live = await documents_repo.live_versions(org, namespace, list(own))
-            # The rest have no live row and are read whatever their state. That read
-            # takes each row's text, so it reads them alone: none, unless a delete raced.
-            rest = await documents_repo.get_many_by_uris(
-                org, namespace, [u for u in own if u not in live], include_superseded=True
+    with governance_journal.not_journalled("knowledge.reingest"):
+        # not served: a write's prior row; the write serves no text
+        if pg.enabled():
+            return
+        try:
+            with own_write_reads():
+                live = await documents_repo.live_versions(org, namespace, list(own))
+                # The rest have no live row and are read whatever their state. That read
+                # takes each row's text, so it reads them alone: none, unless a delete raced.
+                rest = await documents_repo.get_many_by_uris(
+                    org, namespace, [u for u in own if u not in live], include_superseded=True
+                )
+                # The version whose live chunks decide: under a tombstone, this write's own.
+                decides = {
+                    d.source_uri: own[d.source_uri]
+                    for d in rest
+                    if d.superseded_at is not None and d.version > own[d.source_uri]
+                }
+                if replacing:
+                    # One written again between the two reads is live by now.
+                    live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
+                    decides |= {u: v for u, v in live.items() if v > own[u]}  # the newer row's
+                chunked = await knowledge_repo.live_versions_by_uri(
+                    org, namespace, list(decides), embedding_model=embedding_model
+                )
+            await knowledge_repo.retire_versions(
+                org,
+                namespace,
+                [(uri, own[uri]) for uri, v in decides.items() if v in chunked.get(uri, ())],
+                embedding_models=[embedding_model],
+                when=now,
             )
-            # The version whose live chunks decide: under a tombstone, this write's own.
-            decides = {
-                d.source_uri: own[d.source_uri]
-                for d in rest
-                if d.superseded_at is not None and d.version > own[d.source_uri]
-            }
-            if replacing:
-                # One written again between the two reads is live by now.
-                live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
-                decides |= {u: v for u, v in live.items() if v > own[u]}  # the newer row's
-            chunked = await knowledge_repo.live_versions_by_uri(
-                org, namespace, list(decides), embedding_model=embedding_model
-            )
-        await knowledge_repo.retire_versions(
-            org,
-            namespace,
-            [(uri, own[uri]) for uri, v in decides.items() if v in chunked.get(uri, ())],
-            embedding_models=[embedding_model],
-            when=now,
-        )
-    except Exception as e:  # any failure: the rows are in, and the caller must know
-        raise documents_repo.OlderNotRetired(e) from e
+        except Exception as e:  # any failure: the rows are in, and the caller must know
+            raise documents_repo.OlderNotRetired(e) from e
 
 
 @dataclass
@@ -3203,7 +3228,10 @@ async def handle_knowledge_bulk_delete(
     uris = list(dict.fromkeys(input.source_uris))
     await legal_holds.assert_not_held(input.org, input.namespace, uris, verb="delete")
     with own_write_reads():
-        async with source_claims.holding_sources(input.org, input.namespace, uris):
+        async with (
+            source_claims.holding_sources(input.org, input.namespace, uris),
+            _removal("knowledge.bulk_delete", input.org, input.namespace, uris),
+        ):
             return await _bulk_delete(input, review_route)
 
 

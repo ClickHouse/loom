@@ -30,6 +30,7 @@ from server.code.app.index.scip_full import (
     WATERMARK,
     full_index,
 )
+from server.core import governance_journal
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -50,17 +51,18 @@ class CodeScipFullResult:
 
 
 async def run_pass() -> CodeScipFullResult:
-    return await run_tier(
-        "code_scip_full",
-        PRODUCER,
-        WATERMARK,
-        CodeScipFullResult(),
-        _run_repo,
-        entry_locked=True,
-        runs_repo_code=True,
-        gc_checkout=True,
-        health_tier="clang_full",
-    )
+    with governance_journal.not_journalled("code.reindex"):
+        return await run_tier(
+            "code_scip_full",
+            PRODUCER,
+            WATERMARK,
+            CodeScipFullResult(),
+            _run_repo,
+            entry_locked=True,
+            runs_repo_code=True,
+            gc_checkout=True,
+            health_tier="clang_full",
+        )
 
 
 async def _due(repo: CodeRepo, cfg: RepoConfig) -> bool:

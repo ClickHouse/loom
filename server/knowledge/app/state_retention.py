@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.core import governance_journal
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc
@@ -126,40 +127,42 @@ async def _finish(ch: Any, swept: list[Swept], batch: int) -> int:
     """Delete the round's rows: the projection's in as few statements as the bound lists
     allow, then the heads, namespace by namespace. Returns the heads deleted."""
 
-    def widths(s: Swept) -> tuple[int, int, int]:
-        cutoff = s.before_ts.replace(tzinfo=None)
-        return (
-            rendered_width((s.org, s.namespace)),
-            rendered_width(cutoff),
-            rendered_width(s.before_version),
-        )
+    with governance_journal.not_journalled("conversation.state_retention"):
 
-    for part in chunks_multi(swept, widths=widths):
-        cutoffs = [s.before_ts.replace(tzinfo=None) for s in part]
-        await ch.execute(
-            _DELETE,
-            params={
-                "pairs": [(s.org, s.namespace) for s in part],
-                "newest": max(cutoffs),
-                "cs": cutoffs,
-                "vs": [s.before_version for s in part],
-            },
-        )
-    deleted = 0
-    for s in swept:
-        while True:
-            pass_context.check_stop()
-            n = await states.delete_older(
-                s.org,
-                s.namespace,
-                before_ts=s.before_ts,
-                before_version=s.before_version,
-                limit=batch,
+        def widths(s: Swept) -> tuple[int, int, int]:
+            cutoff = s.before_ts.replace(tzinfo=None)
+            return (
+                rendered_width((s.org, s.namespace)),
+                rendered_width(cutoff),
+                rendered_width(s.before_version),
             )
-            deleted += n
-            if n < batch:
-                break
-    return deleted
+
+        for part in chunks_multi(swept, widths=widths):
+            cutoffs = [s.before_ts.replace(tzinfo=None) for s in part]
+            await ch.execute(
+                _DELETE,
+                params={
+                    "pairs": [(s.org, s.namespace) for s in part],
+                    "newest": max(cutoffs),
+                    "cs": cutoffs,
+                    "vs": [s.before_version for s in part],
+                },
+            )
+        deleted = 0
+        for s in swept:
+            while True:
+                pass_context.check_stop()
+                n = await states.delete_older(
+                    s.org,
+                    s.namespace,
+                    before_ts=s.before_ts,
+                    before_version=s.before_version,
+                    limit=batch,
+                )
+                deleted += n
+                if n < batch:
+                    break
+        return deleted
 
 
 async def walk(ch: Any, *, batch: int, until: float) -> thread_retention.Expired:

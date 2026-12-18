@@ -25,7 +25,7 @@ from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
 from server.auth.reader_identity import reader_subject, resolve_reader
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
-from server.core import leases, pg, shielded
+from server.core import governance_journal, leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
@@ -45,6 +45,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is
 from server.knowledge.store import connected_accounts as store
 from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 from server.knowledge.store import sources as source_store
+from server.memory.app.provenance import writer_actor
 from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -418,25 +419,37 @@ async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None
         != account.connection_id
     ):
         raise unavailable()
-    if not keep_marker:
-        # Native rows only: the owner's worker rows are erased by `_erase_worker_owners`.
-        for namespace in await source_store.connected_owner_namespaces(
-            account.org, account.subject, account.kind
-        ):
-            async with source_ops.sources_lease(account.org, namespace):
-                await source_store.erase_connected_owner(
-                    account.org, namespace, account.subject, account.kind
-                )
-                await require_sources_erased(account.org, namespace, account.subject, account.kind)
-    await store.erase(account.org, [account.subject], kind=account.kind)
-    if keep_marker:
-        await store.put(account)
-    await require_erased(
-        account.org,
-        account.subject,
-        account.kind,
-        keep_connection=account.connection_id if keep_marker else None,
-    )
+    # The account's secrets and provider identity: a restore past this point takes them
+    # out again.
+    async with governance_journal.removal(
+        "connected_account.remove",
+        org=account.org,
+        namespace="",
+        body={"kind": account.kind, "connection_id": account.connection_id},
+        actor=writer_actor(),
+        filed_on="org",
+    ):
+        if not keep_marker:
+            # Native rows only: the owner's worker rows are erased by `_erase_worker_owners`.
+            for namespace in await source_store.connected_owner_namespaces(
+                account.org, account.subject, account.kind
+            ):
+                async with source_ops.sources_lease(account.org, namespace):
+                    await source_store.erase_connected_owner(
+                        account.org, namespace, account.subject, account.kind
+                    )
+                    await require_sources_erased(
+                        account.org, namespace, account.subject, account.kind
+                    )
+        await store.erase(account.org, [account.subject], kind=account.kind)
+        if keep_marker:
+            await store.put(account)
+        await require_erased(
+            account.org,
+            account.subject,
+            account.kind,
+            keep_connection=account.connection_id if keep_marker else None,
+        )
 
 
 async def _revoke(

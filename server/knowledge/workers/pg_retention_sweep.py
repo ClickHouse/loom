@@ -14,6 +14,7 @@ Postgres authority, whatever LOOM_PG_DELIVERY_ENABLED says.
 
 from __future__ import annotations
 
+from server.core import governance_journal
 from server.core.ch import get_client, query_tag
 from server.knowledge.app import state_retention, thread_retention
 from server.settings import settings
@@ -60,4 +61,5 @@ async def _expire_conversations(result: pg_sweep.SweepRun, until: float) -> bool
 
 
 async def run_pass() -> pg_sweep.SweepRun:
-    return await pg_sweep.run_worker(WORKER, TABLES, sweeps(), then=_expire_conversations)
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        return await pg_sweep.run_worker(WORKER, TABLES, sweeps(), then=_expire_conversations)

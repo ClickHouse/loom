@@ -23,11 +23,12 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases, pg
+from server.core import governance_journal, leases, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
@@ -318,20 +319,33 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
             current = await store.latest_source(item.org, item.namespace, item.name)
         if _blocks_retirement(item, current):
             return
-    if item.assigned:
-        # Pages of the bulk delete's size inside the pass's time, not the per-pass
-        # document count: the copies stay readable until they are tombstoned.
-        if not await retire_copies(item, run.budget.exhausted):
-            return
-    else:
-        src = item.source()
-        for doc in await store.source_documents(item.org, *home(src)):
-            if run.spent():
+    async with _retirement(item):
+        if item.assigned:
+            # Pages of the bulk delete's size inside the pass's time, not the per-pass
+            # document count: the copies stay readable until they are tombstoned.
+            if not await retire_copies(item, run.budget.exhausted):
                 return
-            pass_context.check_stop()
-            run.left -= 1
-            await source_sync.retire(src, str(doc["source_uri"]))
-    await _finish(item)
+        else:
+            src = item.source()
+            for doc in await store.source_documents(item.org, *home(src)):
+                if run.spent():
+                    return
+                pass_context.check_stop()
+                run.left -= 1
+                await source_sync.retire(src, str(doc["source_uri"]))
+        await _finish(item)
+
+
+def _retirement(item: queue.Retirement) -> AbstractAsyncContextManager[list[str]]:
+    """The governance removal of a queued source's copies: one record each time a pass or
+    a request starts retiring them, naming the source and why it goes."""
+    return governance_journal.removal(
+        "knowledge.source_retire",
+        org=item.org,
+        namespace=item.namespace,
+        body={"source_id": item.source_id, "reason": item.reason},
+        actor=SYNC_WORKER_ACTOR,
+    )
 
 
 # The restorable cause and change id of the deferral a legal hold makes of a copy the
@@ -526,7 +540,8 @@ async def retire_removed(src: KnowledgeSource) -> int:
         async with leases.cluster_lease(
             turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
         ):
-            await retire_copies(item, lambda: time.monotonic() >= deadline)
+            async with _retirement(item):
+                await retire_copies(item, lambda: time.monotonic() >= deadline)
     except leases.LeaseBusy:
         pass
     except Exception as e:  # noqa: BLE001 — the removal is committed; the worker retires the rest
