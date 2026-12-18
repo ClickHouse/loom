@@ -4,8 +4,8 @@ A decision is a typed record (schema `decision`, built in and registered on
 first use per namespace) PLUS a searchable memory row under the same key
 (memory_type="decision") PLUS authored edges to what caused or influenced it.
 Nothing here is a new store: precedents are memory.search over the decision
-type, the chain is a walk over loom.operator_edges (`chain.walk`), the outcome is
-a record revision that also credits the memories the deciding run relied on.
+type, the outcome is a record revision that also credits the memories the
+deciding run relied on.
 
 Pure helpers (key, field shaping) are kept free of ClickHouse so they are
 unit-testable; the handlers own the I/O.
@@ -21,11 +21,6 @@ from server.memory.domain.decision_schema import SCHEMA_FIELDS, SCHEMA_NAME, Sta
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.files import detect_value_files
 
-# The relations decision.chain walks (`chain.walk`), and those whose upstream is the edge's
-# to_key: the from_key rests on it. A causal edge points from the cause to what it caused,
-# so its from_key is upstream.
-CHAIN_RELATIONS: tuple[str, ...] = ("caused", "influenced", "derived_from", "depends_on")
-UPSTREAM_IS_TO: frozenset[str] = frozenset({"derived_from", "depends_on"})
 MAX_ALTERNATIVES = 10
 ALTERNATIVE_CHARS = 300
 # What a cut alternative ends in, so a reader and a re-extraction know it was cut.

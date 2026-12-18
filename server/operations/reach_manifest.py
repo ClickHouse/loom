@@ -406,7 +406,6 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "decision.chain": ("sdk_method",),
     "decision.outcome": (
         "sdk_method",
         "sdk_example",

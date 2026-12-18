@@ -377,9 +377,22 @@ async def test_a_caller_without_admin_is_refused(world: World) -> None:
 async def test_several_namespaces_need_an_org_admin(world: World) -> None:
     world.admin_of = {"eng", "ops"}
     with pytest.raises(
-        AuthInsufficientError, match="Erasing across namespaces needs an org admin."
+        AuthInsufficientError, match="Erasing across namespaces needs an org admin of org 'acme'"
     ):
         await _preview(world, namespaces=["eng", "ops"])
+
+
+async def test_an_org_admin_of_every_org_previews_no_speaker_across_namespaces(
+    world: World,
+) -> None:
+    """An org admin administers its own org: a token of `*` that holds org_admin has no
+    org-wide view (`authz.org_wide_admin`), so a preview across its claim's namespaces, or
+    under `["*"]`, is refused, though it administers each of them by its claim."""
+    world.admin_of = {"eng", "ops"}
+    wide = replace(ORG_ADMIN, org="*")
+    for named in (["eng", "ops"], ["*"]):
+        with pytest.raises(AuthInsufficientError, match="needs an org admin of org 'acme'"):
+            await _preview(world, caller=wide, namespaces=named)
 
 
 async def test_every_namespace_for_an_org_admin_leaves_out_the_hidden_ones(world: World) -> None:

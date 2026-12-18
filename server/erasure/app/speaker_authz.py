@@ -16,12 +16,17 @@ from dataclasses import dataclass
 from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
+from server.core.listed_names import quoted_name
 from server.operations.base import Role
 
-# The refusal of a speaker erasure or preview across namespaces without the org-wide view.
-ACROSS_NAMESPACES = (
-    "Erasing across namespaces needs an org admin signed in itself, or a platform admin."
-)
+
+def across_namespaces(org: str) -> str:
+    """The refusal of a speaker erasure or preview across namespaces of `org` without the
+    org-wide view."""
+    return (
+        f"Erasing across namespaces needs an org admin of org {quoted_name(org)} signed in "
+        "itself, or a platform admin."
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +99,7 @@ async def visible_scopes(
 
 
 __all__ = [
-    "ACROSS_NAMESPACES",
+    "across_namespaces",
     "OrgWideView",
     "admits_org_wide",
     "org_wide_view",

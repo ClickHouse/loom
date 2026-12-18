@@ -1115,44 +1115,103 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
     )
 
 
-async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
-    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
-        row = await get_client().query_one(
-            """
-            SELECT namespace, kind, owner_email, description, tags, active,
-                   conversation_logging_enabled, conversation_logging_set_at,
-                   capture_generation_io,
-                   coverage_sweep,
-                   consolidation_enabled,
-                   daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
-                   reminder_inbox,
-                   conflict_threshold,
-                   retention_days, warm_days,
-                   toString(visibility) AS visibility,
-                   requires_approval,
-                   toString(join_policy) AS join_policy,
-                   retrieval_defaults,
-                   ifNull(rerank_endpoint, '') AS rerank_endpoint,
-                   ifNull(classify_endpoint, '') AS classify_endpoint,
-                   ifNull(default_conflict_policy, '') AS default_conflict_policy,
-                   ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
-                   ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
-                   proposal_policy,
-                   code_change_policy,
-                   curator_mode,
-                   review_policy,
-                   user_corrections,
-                   link_suggestions,
-                   toString(classification) AS classification,
-                   created_at, updated_at,
-                   (SELECT any(retention_days) FROM loom.org_retention FINAL
-                    WHERE org = {org:String}) AS org_retention_days
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": input.org, "ns": input.namespace},
+# The registry columns namespace.get answers, as its ClickHouse statement reads them.
+_GET_COLUMNS = (
+    "namespace",
+    "kind",
+    "owner_email",
+    "description",
+    "tags",
+    "active",
+    "conversation_logging_enabled",
+    "conversation_logging_set_at",
+    "capture_generation_io",
+    "coverage_sweep",
+    "consolidation_enabled",
+    "daily_cost_cap_usd",
+    "daily_user_cost_cap_usd",
+    "budget_alert_inbox",
+    "reminder_inbox",
+    "conflict_threshold",
+    "retention_days",
+    "warm_days",
+    "visibility",
+    "requires_approval",
+    "join_policy",
+    "retrieval_defaults",
+    "rerank_endpoint",
+    "classify_endpoint",
+    "default_conflict_policy",
+    "captured_conflict_policy",
+    "captured_conflict_confidence",
+    "proposal_policy",
+    "code_change_policy",
+    "curator_mode",
+    "review_policy",
+    "user_corrections",
+    "link_suggestions",
+    "classification",
+    "created_at",
+    "updated_at",
+)
+
+
+async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
+    """The namespace's registry row with its org's default retention days
+    (`org_retention_days`); under the Postgres authority, the head's row and, side by side,
+    the org's default from ClickHouse."""
+    if pg.enabled():
+        row, org_days = await asyncio.gather(
+            pg_registry.row(org, namespace, _GET_COLUMNS),
+            get_client().query_one(
+                "SELECT any(retention_days) AS days FROM loom.org_retention FINAL "
+                "WHERE org = {org:String}",
+                params={"org": org},
+            ),
         )
+        if row is None:
+            return None
+        return {**row, "org_retention_days": org_days["days"] if org_days else 0}
+    return await get_client().query_one(
+        """
+        SELECT namespace, kind, owner_email, description, tags, active,
+               conversation_logging_enabled, conversation_logging_set_at,
+               capture_generation_io,
+               coverage_sweep,
+               consolidation_enabled,
+               daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
+               reminder_inbox,
+               conflict_threshold,
+               retention_days, warm_days,
+               toString(visibility) AS visibility,
+               requires_approval,
+               toString(join_policy) AS join_policy,
+               retrieval_defaults,
+               ifNull(rerank_endpoint, '') AS rerank_endpoint,
+               ifNull(classify_endpoint, '') AS classify_endpoint,
+               ifNull(default_conflict_policy, '') AS default_conflict_policy,
+               ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
+               ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
+               proposal_policy,
+               code_change_policy,
+               curator_mode,
+               review_policy,
+               user_corrections,
+               link_suggestions,
+               toString(classification) AS classification,
+               created_at, updated_at,
+               (SELECT any(retention_days) FROM loom.org_retention FINAL
+                WHERE org = {org:String}) AS org_retention_days
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+
+
+async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
+    row = await _registry_row(input.org, input.namespace)
     if row is None:
         return NamespaceGetOutput(found=False, namespace=input.namespace)
     # Per-tag registry rows live on a sibling table (loom.namespace_types).
