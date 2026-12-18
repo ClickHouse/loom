@@ -297,34 +297,36 @@ async def nearest_peer_rows(
     write_scope: tuple[str, ...],
     limit: int = PEER_LIMIT,
     from_heads: bool = False,
+    pinned: bool = False,
 ) -> list[dict[str, Any]]:
     """A fact's nearest live peers of its type and of the write's scope key
     (`fact_scope.scope_key`), excluding its own key (a re-write is LWW by version, not a
     conflict), at most `limit` (default `PEER_LIMIT`), nearest first: the conflict gate's
     peers and the value-update links'. `from_heads`: stage B reads the Postgres heads
-    (`_peer_heads`) instead of `loom.memory`.
+    (`_peer_heads`) instead of `loom.memory`. `pinned`: the conflict gate's read, which
+    also weighs the scope's pinned rows past the candidates (`_pinned_past`).
 
     Two statements, each read once. Stage A takes at most
     `memory_conflict_candidates_max` of the namespace's nearest vectors from the scope's
     serving method (`peer_candidates`), in the shape the `Quantized` codec answers
     codes-first (a bare distance ORDER BY + LIMIT and `vector_search_settings()`),
     guarded on `embedding.size0` — `length(embedding)` decodes the full-precision
-    column and turns codes-first off. Stage B reads the
-    candidates inside `max_dist` by sort key under `FINAL` and applies the row-side
-    filters (type, status, tombstone), which is where the two tables can disagree
-    (vectors of non-live rows, live rows whose vector says otherwise). When every
-    candidate is dead, of another type or of another scope key, the write weighs fewer
-    peers than `limit`: the read never widens past its candidates and never scans the
-    scope. Stage A ranks by the quantized codes, so where two candidates' distances tie
-    within the codes' error the last peer can differ from an exact read's. Ties sort by
-    memory_key. Both stages stay inside `scope`, so other users' rows never take the
-    places, and stage B keeps the write's scope key before it counts them."""
+    column and turns codes-first off. Stage B reads the candidates inside `max_dist` by
+    sort key under `FINAL` and applies the row-side filters (type, status, tombstone),
+    which is where the two tables can disagree (vectors of non-live rows, live rows
+    whose vector says otherwise). When every candidate is dead, of another type or of
+    another scope key, the write weighs fewer peers than `limit`: the read never widens
+    past its candidates and never scans the scope. Only a pinned row past them is still
+    read, when every candidate was inside `max_dist` and `pinned` asks for it. Stage A
+    ranks by the quantized codes, so where two candidates' distances tie within the
+    codes' error the last peer can differ from an exact read's. Ties sort by memory_key.
+    Both stages stay inside `scope`, so other users' rows never take the places, and
+    stage B keeps the write's scope key before it counts them."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
     method = await _serving_method(params["org"], params["ns"])
-    cand = await peer_candidates(
-        ch, params, in_scope, settings.memory_conflict_candidates_max, method=method
-    )
+    k = settings.memory_conflict_candidates_max
+    cand = await peer_candidates(ch, params, in_scope, k, method=method)
     inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
     rows: list[dict[str, Any]] = []
     if inside and from_heads:
@@ -336,8 +338,23 @@ async def nearest_peer_rows(
     live = {_ident(r): r for r in rows}
     out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
     out = fact_scope.peers_for(out, write_scope)
+    if pinned and len(out) < limit and len(inside) == k:
+        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside})
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
+
+
+async def _pinned_past(
+    ch: Any, params: dict[str, Any], scope: ReadFilters, seen: set[tuple[str, str, str, str]]
+) -> list[dict[str, Any]]:
+    """The scope's pinned peers inside `max_dist` past the candidates (`seen`), for a read
+    whose candidates were all inside `max_dist` and left places empty: a live peer may sit
+    past them, and a pinned one must still refuse the write (pinned is a write-time
+    invariant). `pinned_peers_sql` bounded to the scope, so its rows are disjoint from the
+    foreign pinned arm's (`_foreign_pinned_rows`)."""
+    bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
+    rows = await ch.query_all(pinned_peers_sql(bound), params=params)
+    return [dict(r) for r in rows if _ident(r) not in seen]
 
 
 def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -433,15 +450,18 @@ async def _scoped_and_pinned_peers(
     write_scope: tuple[str, ...],
     from_heads: bool = False,
 ) -> list[dict[str, Any]]:
-    """The writer's nearest peers in `scope` and the pinned ones outside it, the two
-    statements run together, both of the write's scope key: a write that names its user
-    under a namespace-wide token, the common adapter write, needs both. `from_heads`: as
-    `nearest_peer_rows` takes it; the pinned statement joins the rows to their vectors,
-    so it reads ClickHouse either way."""
+    """The writer's nearest peers in `scope`, its pinned rows past the candidates
+    included, and the pinned ones outside it, the two reads run together, both of the
+    write's scope key: a write that names its user under a namespace-wide token, the
+    common adapter write, needs both. `from_heads`: as `nearest_peer_rows` takes it; the
+    pinned statements join the rows to their vectors, so they read ClickHouse either
+    way."""
     if scope is None:
         return await _foreign_pinned_rows(ch, params, scope, write_scope=write_scope)
     rows, pinned = await asyncio.gather(
-        nearest_peer_rows(ch, params, scope, write_scope=write_scope, from_heads=from_heads),
+        nearest_peer_rows(
+            ch, params, scope, write_scope=write_scope, from_heads=from_heads, pinned=True
+        ),
         _foreign_pinned_rows(ch, params, scope, write_scope=write_scope),
     )
     return rows + pinned
@@ -1410,9 +1430,9 @@ def could_be_peer(row: Mapping[str, Any], user_id: str, write_scope: tuple[str, 
     """Whether a committed row can be a peer of this writer's check, its type, key and
     distance aside: live (`_live_peer`), of the write's scope key (a row whose tags were not
     read may be one), and inside the writer's scope or pinned. The scoped arm of
-    `peer_rows(from_heads=True)` keeps only live heads; its pinned arm and the row reads
-    without `from_heads` can still return a 'high' or redacted row until the retirement
-    of the key's older vector is published."""
+    `peer_rows(from_heads=True)` keeps only live heads; the pinned rows both arms read and
+    the row reads without `from_heads` can still return a 'high' or redacted row until the
+    retirement of the key's older vector is published."""
     if not _live_peer(row):
         return False
     tags = row.get("tags")

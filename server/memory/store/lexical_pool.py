@@ -35,17 +35,18 @@ TOKEN_MATCH = (
     "OR hasAnyTokens(e.content_excerpt_stem, {stem_tokens:Array(String)}) "
     "OR hasAnyTokens(e.content_excerpt_lemma, {lemma_tokens:Array(String)}))"
 )
-# How many of the query's words the lowercase excerpt holds.
+# How many of the query's words the lowercase excerpt holds, stop words included
+# (`words`); the match leaves them out (`tokens`).
 LEX_SCORE = (
     "arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > 0, 1.0, 0.0), "
-    "{tokens:Array(String)}))"
+    "{words:Array(String)}))"
 )
-# A row's key under the pool's `where`, which fixes the org, namespace, scope and model:
-# rows at a key (`KeyInNamespace`), and the order of rows equal on everything else.
+# The rows at the given keys (`KeyInNamespace`); the pool's `where` fixes the org and namespace.
 _KEY_IN = (
     "(e.agent, e.user_id, e.session_id, e.memory_key)"
     " IN {keys:Array(Tuple(String, String, String, String))}"
 )
+# The order of rows equal on score and distance.
 _KEY_ORDER = "e.memory_key ASC, e.agent, e.user_id, e.session_id"
 _ROW_COLUMNS = f"""
             e.memory_key       AS memory_key,

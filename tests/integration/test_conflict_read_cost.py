@@ -1,10 +1,10 @@
-"""A write's conflict check reads one bounded page of the scope's nearest vectors and
-those candidates' rows, and nothing wider when they hold fewer live peers than it
-weighs. A writer narrowed to one user pays, in the conflict check, its own scoped read
-plus a read of the namespace's pinned rows' vectors, so at most about twice a
-namespace-wide writer's cost; and another user's pinned row blocks it whatever its
-vector row says and however many of the writer's rows sit closer. Measured from
-system.query_log on the configured ClickHouse; skips without LOOM_CH_HOST."""
+"""A write's conflict check reads one bounded page of the scope's nearest vectors and those
+candidates' rows, and when they hold fewer live peers than it weighs, nothing wider but
+the scope's pinned rows past them. A writer narrowed to one user pays, in the conflict
+check, its own scoped read plus a read of the namespace's pinned rows' vectors, so at
+most about twice a namespace-wide writer's cost; and another user's pinned row blocks it
+whatever its vector row says and however many of the writer's rows sit closer. Measured
+from system.query_log on the configured ClickHouse; skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -179,15 +179,22 @@ async def test_a_writes_conflict_check_reads_one_candidate_page_and_those_rows(
     check still reads the nearest vectors once, at most `memory_conflict_candidates_max`
     of them, then those candidates' memory rows by key, and answers no peer. Prints
     each read's rows, bytes and CPU: at this size the codes-first read's rescoring
-    touches most granules, so its bytes say little about a large scope's.
+    touches most granules, so its bytes say little about a large scope's. The gate's
+    read then finds a pinned row past the candidates.
 
-    No CPU bound is asserted. At 10,000 rows any bound passes, and a scope large enough
-    to hold one to (250,000 vectors of 3,072 dimensions) writes about 3 GB and takes
-    minutes to seed, more than the integration job's ClickHouse is given. On such a scope
-    the candidate read costs a scan of every vector's codes in scope plus one
-    full-precision granule per row its short list rescores."""
+    No CPU bound is asserted. At 10,000 rows any bound passes, and a scope where a CPU
+    bound would be meaningful (250,000 vectors of 3,072 dimensions) writes about 3 GB
+    and takes minutes to seed, more than the integration job's ClickHouse is given. On
+    such a scope the candidate read costs a scan of every vector's codes in scope plus
+    one full-precision granule per row its short list rescores."""
     from server.core.ch import set_query_tag
     from server.memory.app import conflicts
+
+    async def codes_first(org: str, namespace: str) -> str:
+        return "codes_first"
+
+    # The method's state is not read: the read and its log hold the two statements alone.
+    monkeypatch.setattr(conflicts, "_serving_method", codes_first)
 
     org = unique_org("conflict-bounded")
     await _seed(ch, org, "one_type")
@@ -245,6 +252,30 @@ async def test_a_writes_conflict_check_reads_one_candidate_page_and_those_rows(
         print(
             f"{read}: {q['read_rows']} rows, {q['read_bytes']} B, {int(q['cpu_us']) / 1e6:.3f} CPU-s"
         )
+
+    # A pinned live row of the write's type, farther than every candidate: the gate's
+    # read finds it past the page, which held no live peer.
+    await ch.execute(
+        f"""
+        INSERT INTO loom.memory
+            (org, namespace, agent, user_id, session_id, memory_key, memory_type,
+             value, version, pinned)
+        VALUES ('{org}', '{_NS}', 'bot', 'u1', '-', 'rule', 'semantic', 'the rule', 1, 1)
+        """
+    )
+    await ch.execute(
+        f"""
+        INSERT INTO loom.memory_embeddings
+            (org, namespace, agent, user_id, session_id, memory_key, memory_type, scope,
+             content_excerpt, embedding_model, embedding_dim, embedding, memory_key_embedding)
+        SELECT '{org}', '{_NS}', 'bot', 'u1', '-', 'rule', 'semantic', 'private', 'the rule',
+               'fake', {_DIM}, arrayMap(x -> -x, {_vec("47")}), arrayWithConstant({_DIM}, 0)
+        """
+    )
+    gate = await conflicts.nearest_peer_rows(
+        ch, {**params, "max_dist": 2.01}, write_scope=EVERYWHERE_KEY, pinned=True
+    )
+    assert [(r["memory_key"], r["pinned"]) for r in gate] == [("rule", 1)]
 
 
 def _small(i: int) -> str:

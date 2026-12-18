@@ -2,13 +2,15 @@
 takes at most `memory_conflict_candidates_max` of the namespace's nearest vectors from
 its serving vector method (the shape the Quantized codec answers codes-first), stage B
 reads the candidates' rows by sort key with the row-side filters. It never widens and
-never scans the scope. A Postgres-authority set's stage B reads the candidates' heads
-instead."""
+never scans the scope; the conflict gate reads the scope's pinned rows past a page that
+was all inside the reach and left places empty. A Postgres-authority set's stage B reads
+the candidates' heads instead."""
 
 from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -33,11 +35,18 @@ _BASE = {
 
 class _TwoStageCH:
     """Vectors (stage A) and live rows (stage B) kept apart, as in ClickHouse:
-    a vector whose row is superseded / another type is in `vectors` only."""
+    a vector whose row is superseded / another type is in `vectors` only. `pinned`:
+    the pinned rows of the write's type the pinned statement finds, with distances."""
 
-    def __init__(self, vectors: list[tuple[str, float]], live: set[str]) -> None:
+    def __init__(
+        self,
+        vectors: list[tuple[str, float]],
+        live: set[str],
+        pinned: Sequence[tuple[str, float]] = (),
+    ) -> None:
         self.vectors = sorted(vectors, key=lambda v: v[1])
         self.live = live
+        self.pinned = list(pinned)
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
@@ -45,6 +54,12 @@ class _TwoStageCH:
     ) -> list[dict[str, Any]]:
         params = params or {}
         self.calls.append((sql, params))
+        if "m.pinned = 1" in sql:
+            return [
+                {**_pinned_row(k), "dist": d}
+                for k, d in self.pinned
+                if d <= float(params["max_dist"])
+            ]
         if "loom.memory_embeddings FINAL" in sql and "JOIN" not in sql:
             return [
                 {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": k, "dist": d}
@@ -68,6 +83,21 @@ class _TwoStageCH:
                 if k in self.live
             ]
         raise AssertionError(f"unexpected statement: {sql[:80]}")
+
+
+def _pinned_row(key: str) -> dict[str, Any]:
+    return {
+        "memory_id": f"id-{key}",
+        "memory_key": key,
+        "value": f"v {key}",
+        "pinned": 1,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "valid_at": None,
+        "scope_tags": [],
+    }
 
 
 def _run(ch: _TwoStageCH) -> list[dict[str, Any]]:
@@ -111,6 +141,91 @@ def test_a_candidate_past_max_dist_ends_the_search() -> None:
     assert [r["memory_key"] for r in _run(ch)] == ["x"]
     assert len(_stage_a(ch)) == 1
     assert ch.calls[1][1]["ids"] == [("a", "-", "-", "x")], "stage B reads the ones inside"
+
+
+def _gate(monkeypatch: pytest.MonkeyPatch, ch: _TwoStageCH, user_id: str = "-") -> Any:
+    """`check_on_commit` for a semantic write of `me` on `ch`, at threshold 0.85 with
+    the resolver off, so the reach is a distance of 0.15."""
+
+    async def threshold(*_a: Any, **_k: Any) -> float:
+        return 0.85
+
+    async def no_allowlist(*_a: Any, **_k: Any) -> dict[str, tuple[str, str]]:
+        return {}
+
+    monkeypatch.setattr(cf, "get_client", lambda: ch)
+    monkeypatch.setattr(cf, "_resolve_threshold", threshold)
+    monkeypatch.setattr(cf, "_allowlisted_keys", no_allowlist)
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", False)
+    return asyncio.run(
+        cf.check_on_commit(
+            org="o",
+            namespace="n",
+            agent="a",
+            memory_type="semantic",
+            memory_key="me",
+            new_value="deploys go out on fridays",
+            new_embedding=[0.1, 0.2],
+            new_user_id=user_id,
+            resolved_policy="auto_reinforce",
+            resolved_duplicate_threshold=0.97,
+            write_scope=EVERYWHERE_KEY,
+        )
+    )
+
+
+def test_a_close_pinned_row_past_the_candidates_still_refuses_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sixty nearer vectors of another type fill the candidate page inside the reach, so
+    stage B keeps none of them: the gate reads the scope's pinned rows past the page, and
+    the close pinned row of the write's type refuses the write."""
+    other_type = [(f"other{i:02d}", 0.01 + i * 0.001) for i in range(60)]
+    ch = _TwoStageCH(other_type, set(), pinned=[("rule", 0.1), ("far_rule", 0.5)])
+    res = _gate(monkeypatch, ch)
+    assert res.verdict == "rejected" and res.pinned_blocker_id == "id-rule"
+    pinned = [sql for sql, _ in ch.calls if "m.pinned = 1" in sql]
+    assert len(pinned) == 1 and "user_id = {scope_uid:String}" not in pinned[0]
+    assert _stage_a(ch) == [settings.memory_conflict_candidates_max]
+
+
+def test_a_named_users_pinned_row_past_the_candidates_is_read_in_its_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that names its user reads its own pinned rows past a full page bounded to
+    that user, beside the namespace's pinned rows for the foreign arm."""
+    other_type = [(f"other{i:02d}", 0.01 + i * 0.001) for i in range(60)]
+    ch = _TwoStageCH(other_type, set())
+    _gate(monkeypatch, ch, user_id="alice")
+    pinned = [(sql, p) for sql, p in ch.calls if "m.pinned = 1" in sql]
+    scoped = [p for sql, p in pinned if "m.user_id = {scope_uid:String}" in sql]
+    assert len(pinned) == 2 and len(scoped) == 1 and scoped[0]["scope_uid"] == "alice"
+
+
+@pytest.mark.parametrize(
+    ("vectors", "live"),
+    [
+        # the scope holds fewer vectors than the page: nothing lies past it
+        ([(f"other{i}", 0.01) for i in range(5)], set()),
+        # a candidate past the reach: every row past the page is farther
+        ([(f"other{i:02d}", 0.01) for i in range(49)] + [("far", 0.5)], set()),
+        # the page holds every peer the gate weighs
+        ([(f"live{i:02d}", 0.01) for i in range(50)], {f"live{i:02d}" for i in range(50)}),
+    ],
+)
+def test_the_pinned_rows_past_the_page_are_read_only_when_it_may_hide_one(
+    monkeypatch: pytest.MonkeyPatch, vectors: list[tuple[str, float]], live: set[str]
+) -> None:
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", 50)
+    ch = _TwoStageCH(vectors, live, pinned=[("rule", 0.1)])
+    _gate(monkeypatch, ch)
+    assert not [sql for sql, _ in ch.calls if "m.pinned = 1" in sql]
+
+
+def test_a_read_without_pinned_never_reads_past_the_page() -> None:
+    """Value-update links and key-identified types weigh no pinned row specially."""
+    ch = _TwoStageCH([(f"other{i:02d}", 0.01) for i in range(60)], set(), pinned=[("rule", 0.1)])
+    assert _run(ch) == [] and len(ch.calls) == 2
 
 
 @pytest.mark.parametrize(

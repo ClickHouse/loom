@@ -159,7 +159,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     codes apply, full precision on `exact`), then those candidates' memory rows by key
     under `FINAL`, which decide type, status and scope key. When every candidate is dead,
     of another type or of another scope key, the write weighs fewer peers: the read never
-    widens and never scans the scope. In order:
+    widens and never scans the scope. Pinned rows are the exception: when every candidate
+    was inside the reach and left places empty, a third statement reads the writer's
+    scope's pinned rows of the write's type (`pinned_peers_sql`), so a close pinned row
+    refuses the write however many nearer vectors are dead. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and

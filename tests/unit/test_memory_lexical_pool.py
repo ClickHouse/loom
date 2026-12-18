@@ -86,6 +86,21 @@ async def test_a_query_of_stop_words_sends_no_statement() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stop_words_leave_the_match_but_stay_in_the_score() -> None:
+    """A row that holds only a stop word ("on") is no candidate, but the score still
+    counts every word of the query the generic-word filter keeps, so a row's lexical
+    share keeps the scale fusion weighs it at: two of the four words."""
+    ch = _PoolCH([_ranked_row("k", 2.0)], [_full_row("k", 2.0, 0.5)])
+    (hit,) = await _pool(ch, query="the deploy window on tuesday")
+    _, params = ch.calls[0]
+    assert params["tokens"] == ["deploy", "window", "tuesday"]
+    assert params["words"] == ["deploy", "window", "on", "tuesday"]
+    assert "{words:Array(String)}" in lexical_pool.LEX_SCORE
+    assert "{words:" not in lexical_pool.TOKEN_MATCH and "{tokens:" not in lexical_pool.LEX_SCORE
+    assert hit.score_components["lexical"] == pytest.approx(2 / 4)
+
+
+@pytest.mark.asyncio
 async def test_the_page_is_the_rows_above_the_cut_then_the_cut_nearest_first() -> None:
     ranked = [
         _ranked_row("a", 3.0),

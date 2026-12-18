@@ -1,6 +1,6 @@
 """The statements a conflict check reads its peer candidates with: the two-stage
 nearest-vectors / rows-by-sort-key pair, and the pinned-rows statement a narrowed
-writer adds."""
+writer adds, and any writer whose candidates ran out inside the reach."""
 
 from __future__ import annotations
 
@@ -114,10 +114,11 @@ _PINNED_ROW_FILTER = """m.org = {org:String}
           AND """ + fact_scope.peer_sql("m.")
 
 
-def pinned_peers_sql(not_renamed: str = "") -> str:
-    """The pinned peers within reach, nearest first; `not_renamed` is a move's
-    `not_renamed_key` clause on the memory row (alias `m`)."""
-    row_filter = _PINNED_ROW_FILTER + not_renamed
+def pinned_peers_sql(row_clause: str = "") -> str:
+    """The pinned peers within reach, nearest first; `row_clause` is appended to the
+    memory row's filter (alias `m`): a move's `not_renamed_key`, and the read scope's
+    `scope_and` when only the writer's own pinned rows are read."""
+    row_filter = _PINNED_ROW_FILTER + row_clause
     return f"""
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,

@@ -1806,16 +1806,16 @@ statistics below are.
 `content_excerpt_lemma`, because `memory.search`'s lexical pool
 (`server/memory/store/lexical_pool.py`) ORs a word match over the three: ClickHouse
 combines the three indexes over that disjunction, where an index on one alone would keep
-every granule. The pool ranks the rows that hold one of the query's words (stop words
-dropped) by how many they hold, reading no vector, then reads the page's rows above the
-score at its cut by key and the rows at that score nearest first, codes first where that
-read applies. Each pool statement reads the skip indexes under `FINAL` in exact mode
-(`use_skip_indexes_if_final_exact_mode = 1`), which keeps every granule that holds a newer
-version of a kept row, and keeps the text index's direct read off. The fact statement of
-`search_mode: "lexical"` and of `bm25_hybrid` ORs a `memory_key` or cosine disjunct into
-its word match, which no index serves: its `hasAnyTokens` and `hasAllTokens` run on the
-lowercase columns after the key prefix narrows the read. `content_excerpt_stem` is
-`MATERIALIZED` (`stem(…, 'en')`), and `content_excerpt_lemma` is filled by
+every granule. The pool ranks the rows that hold one of the query's words other than a
+stop word by how many of its words they hold, reading no vector, then reads the page's
+rows above the score at its cut by key and the rows at that score nearest first, codes
+first where that read applies. Each pool statement reads the skip indexes under `FINAL` in
+exact mode (`use_skip_indexes_if_final_exact_mode = 1`), which keeps every granule that
+holds a newer version of a kept row, and keeps the text index's direct read off. The fact
+statement of `search_mode: "lexical"` and of `bm25_hybrid` ORs a `memory_key` or cosine
+disjunct into its word match, which no index serves: its `hasAnyTokens` and `hasAllTokens`
+run on the lowercase columns after the key prefix narrows the read. `content_excerpt_stem`
+is `MATERIALIZED` (`stem(…, 'en')`), and `content_excerpt_lemma` is filled by
 `build_embedding_row` with the query side's lemmatizer, so no server-side dictionary is
 needed. The lexical legs match lowercase, stem and lemma forms; `bm25_hybrid` computes
 Okapi BM25 in SQL from the statistics tables.

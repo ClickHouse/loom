@@ -62,11 +62,13 @@ async def _lexical_recall_fallback(
     outside the vector leg's nearest rows. Wins on terminology-heavy
     workloads (API names, error codes) the embedder under-weights.
 
-    The query's words are `recall.query_tokens` (stop words dropped: a row that holds
-    only one says nothing lexically) and the compounds the corpus knows. The ranking
-    reads the text indexes and no vector (`lexical_pool.ranked`); the page's rows above
-    the cut's score are read at their keys with their distances, and its places at the
-    cut's score go to the nearest rows of that score (`lexical_pool.level_nearest`).
+    The query's words are `recall.query_words` and the compounds the corpus knows. A row
+    is a candidate when it holds one of them other than a stop word (a row that holds
+    only a stop word says nothing lexically), and its score counts every word, so the
+    score keeps the scale fusion weighs it against the other legs at. The ranking reads
+    the text indexes and no vector (`lexical_pool.ranked`); the page's rows above the
+    cut's score are read at their keys with their distances, and its places at the cut's
+    score go to the nearest rows of that score (`lexical_pool.level_nearest`).
 
     `max_distance` is the semantic guard: a lexically-matched row whose cosine
     distance exceeds it is a pure-lexical false friend (shared token, different
@@ -74,10 +76,11 @@ async def _lexical_recall_fallback(
     """
     if not q.query_text or not q.query_text.strip():
         return []
-    tokens = [t for t in recall.query_tokens(q.query_text) if t not in _GENERIC_ENTITY_FILTER]
-    # A compound the corpus knows is a token here too — it
+    words = [t for t in recall.query_words(q.query_text) if t not in _GENERIC_ENTITY_FILTER]
+    # A compound the corpus knows is a word here too — it
     # is the only way the pool meets an identifier the query spells in words.
-    tokens.extend(c for c in q.lexical_compounds if c not in tokens)
+    words.extend(c for c in q.lexical_compounds if c not in words)
+    tokens = [t for t in words if not recall.is_stop_word(t)]
     if not tokens:
         return []
 
@@ -89,6 +92,7 @@ async def _lexical_recall_fallback(
     # leak rows matching a token but not the caller's filter; the lexical
     # token match is the only clause this pool adds on top.
     where, params = _build_where(q)
+    params["words"] = words
     params["tokens"] = tokens
     params["stem_tokens"] = _snowball(tokens) or tokens
     params["lemma_tokens"] = _lemmagen(tokens) or tokens
@@ -100,11 +104,11 @@ async def _lexical_recall_fallback(
         return []
 
     out: list[SearchHit] = []
-    n_tokens = max(1, len(tokens))
+    n_words = len(words)
     for r in rows:
         mk = r["memory_key"]
-        # Normalize lex to [0,1] by token count, same scale as cosine.
-        lex_norm = float(r.get("lex_score", 0) or 0) / n_tokens
+        # Normalize lex to [0,1] by word count, same scale as cosine.
+        lex_norm = float(r.get("lex_score", 0) or 0) / n_words
         distance = float(r["distance"])
         # Drop lexical hits that are also semantically far (false friends).
         if distance > max_distance:

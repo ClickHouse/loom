@@ -215,7 +215,7 @@ async def _peers_codes_first(
     scope = _writer_scope(user_id)
     if scope is None:
         return []
-    # 8: as the join's LIMIT 8.
+    # 8: the most value-update peers one row is linked against.
     rows = await nearest_peer_rows(
         ch, params, scope, write_scope=EVERYWHERE_KEY, limit=8, from_heads=pg.enabled()
     )
