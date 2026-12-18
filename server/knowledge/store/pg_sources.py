@@ -693,12 +693,14 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
     return out
 
 
-async def upsert(row: Mapping[str, Any]) -> None:
-    """Write `row` ({column: value}, `version` aside) over its name's row. It never
-    replaces an active source with another (a new source id): that name is taken, and the
-    write answers SOURCE_EXISTS, whatever the caller's checks read."""
+async def upsert(row: Mapping[str, Any], *, conn: Any = None) -> None:
+    """Write `row` ({column: value}, `version` aside) over its name's row, on `conn`
+    inside its transaction when given. It never replaces an active source with another (a
+    new source id): that name is taken, and the write answers SOURCE_EXISTS, whatever the
+    caller's checks read."""
     _refuse_unstorable(row)
-    written = await pg.fetchval(_UPSERT, *_values(row), org_cursor(str(row["org"])))
+    args = (*_values(row), org_cursor(str(row["org"])))
+    written = await (pg.fetchval(_UPSERT, *args) if conn is None else conn.fetchval(_UPSERT, *args))
     if written is None:
         raise ValidationError(
             f"a source named {row['name']!r} exists in {row['namespace']!r}",

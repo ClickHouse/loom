@@ -137,8 +137,8 @@ writes by service accounts (tokens made for agents, scripts and CI) and by Loom'
 pipelines wait for a person. An agent signed in as a person writes as that person and is
 not covered. While it is off, an admin also accepts their own proposals and publishes
 their own skill drafts, recorded as their own. With `off` or `independent` the command
-prints the `namespace.register` row that sets the rule: the stored owner and tags, which
-a register replaces, and the rule. Every other setting keeps its stored value. `--apply`
+prints the `namespace.register` row that sets the rule: the stored owner and tags, and
+the rule. Every other setting keeps its stored value. `--apply`
 sends that row once. The server takes the change only from a signed-in person who
 administers the namespace, and turns the rule on only where it requires sign-in and
 every replica enforces the rule: its refusal is printed as it answers it. A server that
@@ -1028,8 +1028,8 @@ def _rule_line(stored: Mapping[str, Any]) -> str:
 
 async def _review_policy(args: argparse.Namespace, base_url: str | None) -> int:
     """`review-policy`: the stored rule with who it covers, or with a value the
-    `namespace.register` row that sets it: the stored owner and tags, which a register
-    replaces, and the rule. The row is sent unless the run is a dry run. Exit 1 when the
+    `namespace.register` row that sets it: the stored owner and tags, and the rule. The
+    row is sent unless the run is a dry run. Exit 1 when the
     answer of the write names the rule among the fields the server did not apply."""
     answer: dict[str, Any] | None = None
     async with _session(args, base_url) as agent:

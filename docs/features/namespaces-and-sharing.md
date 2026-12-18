@@ -14,7 +14,8 @@ its row in `loom.namespaces`. The identity model is in
 ## Registering a namespace
 
 `namespace.register` creates the registry row and makes the caller its admin. Any principal may call it (viewer);
-re-registering an existing namespace needs admin. A name with no row that already holds data or a live grant is
+re-registering an existing namespace needs admin, except for the owner a first write named, who completes the
+registration (below) and gains no role by it. A name with no row that already holds data or a live grant is
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
 (default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
@@ -30,11 +31,15 @@ owner, or nobody:
 | Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
 
 A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
-in use. The row's description names the token that wrote first. The owner may complete the registration while nobody
-else holds a live grant on the name; a token with a role map completes it only where it holds writer. An admin of the
-name completes a row with no owner.
+in use. The row's description names the token that wrote first. The owner may complete the registration, and change
+it again, while nobody else holds a live grant on the name; a token with a role map completes it only where it holds
+writer. Completing it grants the owner no role: members, join requests and an admin grant are the business of an admin
+of the namespace or an org admin. An admin of the name completes a row with no owner.
 
-Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
+Re-registering is a partial update: an omitted field keeps its stored value, `tags` included, and a `tags` list sent
+replaces the stored one whole (`[]` clears it). The `auto-registered` marker the owner's right rests on is the row's:
+it stays whatever list is sent, and goes when the call changes the owner, so a corrected owner does not inherit the
+right. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
 `proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
@@ -167,7 +172,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin). Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there; null when it holds none, or when the roles could not be read, and `degraded` then names `token_roles_unread`.                                                                                                                                                                                                                                                                                                                                                                         |
+| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there. A token scoped per namespace (`ns_roles`) or delegated gets `token_role` on every active row too, since its own role can be below the grant `role` names. `token_role` is null when the token holds none there, or when the roles could not be read, and `degraded` then names `token_roles_unread`.                                                                                                                                                                                  |
 | `namespace.list`                                                     | org admin          | Every namespace in the org but the collections and the restricted namespaces the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -221,10 +226,15 @@ document, in front of more agents:
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
 and the value, with the type, tags, entities, confidence, sensitivity and validity of the
-row the drawer shows. It records no source: the row's conversation or document belongs to
-its own namespace, and the review of the other one could not read it. The proposal is the
-namespace's (agent, user and session `-`), is declared `imported`, as a copy is, and names
-no source memory. A key the namespace already holds as an accepted memory refuses it (409
+row the drawer shows. Its source is the memory it was proposed from,
+`memory:<namespace>/<key>`, not that row's own conversation or document, which belongs to
+its own namespace and which the review of the other one could not read. The review shows
+it as "A memory of another namespace: team-a/deploy-window" to a reviewer who reads that
+namespace while the key is live there, and as a source that cannot be read to anyone else.
+A proposal from a restricted namespace, or one whose classification could not be read,
+states no source, so no reader of the other namespace learns its name.
+The proposal is the namespace's (agent, user and session `-`) and is declared `imported`,
+as a copy is. A key the namespace already holds as an accepted memory refuses it (409
 `KEY_HOLDS_FACT`), as does a key whose namespace-wide row there is a proposal, a rejected
 one or a retired one. The message that says it waits has **Open proposals**, which
 switches to that namespace and opens its **Proposals** ([the Review
@@ -250,6 +260,12 @@ Where a [regression suite is required](regression-suites.md#require-passing-resu
 served under (`target_key`, else the source's key). The refusal names that key and the content hash to record results
 under, and writes nothing; the same promotion goes through once the results are recorded. Text the shared row already
 holds is not held, and `memory.demote` never is. When the suites cannot be read, a promotion of new text answers 503.
+
+A copy keeps the namespace and id of the memory it was copied from (`cross_promoted_from_*`),
+and later writes to the key keep them.
+[`memory.provenance`](memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)
+answers them to a reader of that namespace, and the drawer's **Provenance** shows **Key
+copied from** with the namespace and, while the source is live, its key.
 
 `memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
 sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user

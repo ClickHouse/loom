@@ -135,6 +135,25 @@ async def note_restricted_access(
         return False
 
 
+async def reads_named_namespace(org: str, namespace: str, *, op: str, transport: str) -> bool:
+    """Whether the current principal reads `namespace` as a viewer: the one gate for a
+    namespace a reference names. A refusal that could not be verified marks the request,
+    since it decides what the reference answers. A restricted namespace that passes leaves
+    one audit row: the transport's gate wrote the row of the scope it admitted, and this
+    writes the row of any other."""
+    from server.auth import authz
+    from server.auth.context import current_auth
+    from server.core import request_work
+
+    if not await authz.row_in_scope(org, namespace, authz.Role.VIEWER):
+        return False
+    if (org, namespace) != request_work.admitted_scope():
+        await note_restricted_access(
+            current_auth(), op=op, org=org, namespace=namespace, transport=transport
+        )
+    return True
+
+
 async def note_restricted_grants(
     auth: Any, *, op: str, org: str, namespaces: list[str], granted_to: str
 ) -> None:
@@ -173,4 +192,5 @@ __all__ = [
     "note_restricted_access",
     "note_restricted_grants",
     "note_worker_access",
+    "reads_named_namespace",
 ]

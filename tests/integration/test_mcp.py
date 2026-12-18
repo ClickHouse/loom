@@ -85,7 +85,7 @@ async def test_tools_list_returns_all_operations(control_plane_url: str) -> None
     from server.settings import settings
 
     def _tool(op_name: str) -> str:
-        return "loom_" + op_name.replace(".", "_")
+        return OPERATIONS_BY_NAME[op_name].mcp_tool_name
 
     visible_ops = set(OPERATIONS_BY_NAME) - set(_MCP_HIDDEN_OPS)
     if settings.mcp_toolset == "core":

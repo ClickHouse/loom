@@ -228,7 +228,7 @@ def with_resolved_org(
     refusal row, read it; every later refusal's ledger row reads the arguments as
     admitted (over HTTP, after the single-user fill and the `@me` mapping). A null
     or non-string value is left for validation, as is a missing org that nothing
-    fills (a `*` token's) or that a misspelled key names."""
+    fills (a `*` token's) or that another key names (`arg_check.names_an_org`)."""
     update: dict[str, str] = {}
     if isinstance(args.get("org"), str) or (fill_missing and _fills_missing_org(op, args)):
         org = resolve_org(op, args.get("org"), auth)
@@ -247,14 +247,14 @@ def with_resolved_org(
 
 def _fills_missing_org(op: Operation, args: dict[str, Any]) -> bool:
     """Whether a call that left out `org` takes the org it acts in, as a "-" one does: the
-    op requires an org, and no key the op does not read holds "org" in any case (`orgg`,
-    `Org`, `organization`), which means the call named one. An optional org keeps its
-    default for `with_target`."""
-    fields = op.input_model.model_fields
-    field = fields.get("org")
+    op requires an org, and no other key names one (`arg_check.names_an_org`). An optional
+    org keeps its default for `with_target`."""
+    from server.transport.arg_check import names_an_org
+
+    field = op.input_model.model_fields.get("org")
     if "org" in args or field is None or not field.is_required():
         return False
-    return not any(isinstance(k, str) and k not in fields and "org" in k.casefold() for k in args)
+    return not names_an_org(op.input_model, args)
 
 
 async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:
@@ -342,7 +342,7 @@ async def with_single_user_identity(
     from server.auth.context import caller_org
     from server.identity.app.caller_home import default_namespace
     from server.settings import settings
-    from server.transport.arg_check import did_you_mean, unknown_args
+    from server.transport.arg_check import did_you_mean, names_an_org, unknown_args
 
     if auth is not None or settings.effective_identity_provider() != "single-user":
         return args
@@ -360,10 +360,12 @@ async def with_single_user_identity(
         if op.name != "memory.history" or not names_scope:
             fill["agent"] = SINGLE_USER_FILLED_OPS[op.name]
     fields = op.input_model.model_fields
-    # A key that misspells a field this would fill (`namepsace`) means the call
-    # named one: it is not filled, so validation names it instead of the call
-    # running in the install's namespace.
+    # A key that misspells a field this would fill (`namepsace`), or names an org under
+    # another key (`organization`), means the call named one: it is not filled, so
+    # validation names it instead of the call running in the install's identity.
     meant = set(did_you_mean(op.input_model, unknown_args(op.input_model, args)).values())
+    if names_an_org(op.input_model, args):
+        meant.add("org")
     update = {
         name: value
         for name, value in fill.items()

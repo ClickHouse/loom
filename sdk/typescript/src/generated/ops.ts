@@ -14526,6 +14526,9 @@ export interface MemoryProvenanceOutput {
   written_at?: string;
   source_resource_id?: string;
   links?: MemoryProvenanceLink[];
+  copied_from_namespace?: string;
+  copied_from_memory_id?: string;
+  copied_from_key?: string;
 }
 
 export interface MemoryRecallInput {
@@ -16316,7 +16319,7 @@ export interface NamespaceRegisterInput {
   owner_email: string;
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
-  tags?: string[];
+  tags?: string[] | null;
   traffic_class?: "production" | "interactive" | "bench" | null;
   active?: boolean | null;
   conversation_logging_enabled?: boolean | null;

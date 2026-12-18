@@ -143,7 +143,7 @@ export function ErasuresPanel() {
     const gap = roleGap(roleRead, whoami, ns);
     if (gap) return gap;
     if (role === "admin") return writerClaim;
-    if (hasWriterClaim(whoami)) return needsRole("admin", ns);
+    if (hasWriterClaim(whoami)) return needsRole("admin", ns, whoami, role);
     return `Erasing data needs admin on ${ns} and a token with a writer claim or above.`;
   };
   const eraseReason = eraseNeeds();

@@ -514,7 +514,7 @@ describe("the add-source dialog's destination", () => {
     for (const name of ["Shared credential", RECORDING]) {
       const radio = screen.getByRole("radio", { name });
       expect(radio).toBeDisabled();
-      expect(reasonOf(radio)).toBe(needsRole("admin", "Research"));
+      expect(reasonOf(radio)).toBe(needsRole("admin", "Research", null));
     }
     expect(screen.getByLabelText(/^Name/)).toHaveValue("selected");
     // Back where the person is an admin the option returns, with nothing typed in it.
@@ -554,7 +554,7 @@ describe("the add-source dialog's destination", () => {
     open();
     await pick("Research");
     await waitFor(() => expect(workerChoice()).toBeDisabled());
-    expect(reasonOf(workerChoice())).toBe(needsRole("admin", "Research"));
+    expect(reasonOf(workerChoice())).toBe(needsRole("admin", "Research", null));
     expect(screen.queryByLabelText("Worker subject")).toBeNull();
     // Where the person is an admin the choice says what it is.
     await pick("Team library");

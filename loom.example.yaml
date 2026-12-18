@@ -1178,6 +1178,16 @@ settings:
   # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. [live]
   # max_in_flight_requests: 512
 
+  # Share of max_in_flight_requests in flight at which batch requests (bulk writes,
+  # imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process.
+  # [live]
+  # admission_share_batch: 0.5
+
+  # Share of max_in_flight_requests in flight at which background requests (the source
+  # worker protocol, work handed off after a session) get 429; at least the batch share.
+  # [live]
+  # admission_share_background: 0.8
+
   # Held calls in flight: task.watch, assistant answers, knowledge.download and
   # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
   # limit. [live]
@@ -3296,7 +3306,7 @@ settings:
   # content-less and already distilled: loom's own MCP tools (observing one copies a
   # memory outside the key the user can delete) and the harness's meta tools, which say
   # nothing about the task. "" disables the skip. [live]
-  # observe_skip_tools: "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
+  # observe_skip_tools: "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_fetch,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
 
   # --- extraction queue ---
 
@@ -3909,6 +3919,19 @@ settings:
   # documents for decisions, counted over its own calls; the rest stays for requests.
   # [live]
   # knowledge_source_sync_cap_share: 0.25
+
+  # --- links and relations ---
+
+  # The most `derived_from` sources one document write names (knowledge.add, upsert, a
+  # bulk_add entry), 1 to 1,000; a write naming more is refused with 422
+  # `derived_from_limit`. [live]
+  # knowledge_derived_from_max: 50
+
+  # The most documents one `replaces` list names (add, upsert, a bulk_add entry,
+  # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
+  # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
+  # [live]
+  # knowledge_replaces_max: 10
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 

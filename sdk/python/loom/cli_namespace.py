@@ -203,7 +203,7 @@ key of an object. The names are the fields of `namespace.register`:
 
 The command reads the namespace's row with `namespace.get` and prints each setting
 given with its stored value and the new one. With `--apply` it sends one
-`namespace.register`: the stored owner and tags, which a register replaces, and only
+`namespace.register`: the stored owner and tags, and only
 the fields that differ from the stored row, so every other setting keeps its value.
 When nothing differs it sends nothing. It creates no namespace.
 
@@ -429,8 +429,8 @@ async def stored_row(agent: Any, namespace: str) -> dict[str, Any]:
 def register_row(
     org: str, namespace: str, stored: Mapping[str, Any], changes: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The `namespace.register` row that changes `changes` on a stored row. A register
-    replaces the tag list whole and requires the owner, so both ride with every write."""
+    """The `namespace.register` row that changes `changes` on a stored row. The owner is
+    required, and it rides with every write beside the stored tags."""
     return {
         "org": org,
         "namespace": namespace,

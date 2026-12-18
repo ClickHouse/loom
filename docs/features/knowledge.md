@@ -2505,7 +2505,8 @@ hold ends, and still happens if the source was removed. Clearing it brings remov
 back at their channel's next read. The notice names the reaction once set, and `list` and
 `inspect` answer it to every reader as `optout_reaction`; Source details lists it as the
 last row of **Excluded**. MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`; a person sets
-it in the dashboard or with `loom sources optout-reaction` from the clickhouse-loom CLI.
+it in the dashboard or with the Python SDK's `loom sources optout-reaction` (with the SDK
+alone, `python -m loom sources optout-reaction`).
 
 **Documents.** A thread with replies is one document, at
 `slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec

@@ -208,6 +208,23 @@ def test_an_org_admin_token_of_every_org_reads_no_org_whole():
     assert context.reads_every_namespace(session, ORG)
 
 
+def test_a_platform_admin_of_every_org_reads_no_org_whole_on_an_org_host():
+    """On an org host a platform admin's token counts as org admin of the host's org at
+    most (`AuthInfo.wielded_roles`): one of `*` reads the org-wide rollups there as a
+    member does, `*` claim and all, while one of the host's org reads them whole, as
+    either does off any host."""
+    from server.auth import org_host
+
+    root = principal(Role.PLATFORM_ADMIN, org="*", namespaces=("*",), service_account=False)
+    assert context.reads_every_namespace(root, ORG)
+    bound = org_host.bind(ORG)
+    try:
+        assert not context.reads_every_namespace(root, ORG)
+        assert context.reads_every_namespace(replace(root, org=ORG), ORG)
+    finally:
+        org_host.unbind(bound)
+
+
 def test_an_org_admin_with_reach_decides_requests_on_every_namespace_with_no_admin():
     assert _claim_names(_org_admin(), ORG) is None
     assert _claim_names(_org_admin(session_id="family-1"), ORG) == ["personal"]

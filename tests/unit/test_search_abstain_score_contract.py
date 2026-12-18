@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.verdict import _flag_below_threshold
 from server.memory.domain.query_planner import pin_identifier_hits
@@ -273,18 +275,35 @@ def test_grounding_cap_default_and_comment() -> None:
     assert "#" in src[i - 900 : i]
 
 
-def test_an_abstention_under_an_agent_filter_names_the_agent() -> None:
-    """A search narrowed to one writer's rows says so when it abstains: an empty answer
-    otherwise reads as the namespace holding nothing on the query."""
-    from server.memory.app.search.verdict import _finalize_abstain
-    from server.memory.domain.retrieval_calibration import RetrievalCalibration
+@pytest.mark.parametrize(
+    ("agent", "scope", "noted"),
+    [
+        ("*", "private", False),
+        ("-", "private", False),
+        ("cc", "shared", False),
+        ("cc", "private", True),
+    ],
+)
+def test_an_abstention_under_an_agent_filter_names_the_agent(
+    agent: str, scope: str, noted: bool
+) -> None:
+    """A search narrowed to one writer under `scope="private"` says so when it abstains:
+    an empty answer otherwise reads as the namespace holding nothing on the query. A
+    search of every agent, or of the shared rows, applies no agent filter and says none."""
+    from server.memory.app.search.verdict import _calibrate_final_hits
 
-    cal = RetrievalCalibration(0.0, "abstain", 0.0, "")
-    _, code, reason = _finalize_abstain([], calibration=cal, abstain_threshold=0.3, agent="cc")
-    assert code == "no_match"
-    assert reason == (
-        "no memories matched the query above the noise floor; it read only the rows agent "
-        "'cc' wrote: leave out agent, or send \"*\", to read every agent's"
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(agent=agent, scope=scope, query="q"),
+        actual_work={},
+        query_triples=[],
     )
-    _, _, unfiltered = _finalize_abstain([], calibration=cal, abstain_threshold=0.3)
-    assert unfiltered == "no memories matched the query above the noise floor"
+    run = SimpleNamespace(ns_calibration=None, graph_seeds=0, graph_neighbors=0, triples_matched=0)
+    _, (abstain, code, reason) = _calibrate_final_hits(ctx, run, [], 0)  # type: ignore[arg-type]
+    base = "no memories matched the query above the noise floor"
+    assert (abstain, code) == (True, "no_match")
+    assert reason == (base + AGENT_NOTE if noted else base)
+
+
+AGENT_NOTE = (
+    "; it was narrowed to agent 'cc': leave out agent, or send \"*\", to read every agent's rows"
+)
