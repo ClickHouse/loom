@@ -103,7 +103,10 @@ figures. The outputs stay under `bench/out/`, which Git ignores.
   price table lacks shows the cohort's cost as unpriced, with the share of calls on it;
   its tokens still count. A call without usage has no cost: a cohort where no call
   carried usage shows the cost as unavailable, and one where some calls lack it gives
-  the cost of the rest with the share of calls left out.
+  the cost of the rest with the share of calls left out. A prompt region whose
+  attribute the spans lack, such as the tool definitions, reads unavailable when no
+  call has it, else gives the share of calls missing it; that input is priced in the
+  unsplit input.
 - **Calls and turns** and **time to answer** show how many model steps a question takes
   and where the wall time goes: model time, the slowest call of each parallel tool batch,
   and the gap between them.
@@ -134,7 +137,8 @@ cites:
 The first tool result that holds one of them, by end time, is the first evidence. The
 report gives the time from the question's start and the tokens spent until then. A
 question whose results hold none is `not_found`; a question the map lacks is
-`unavailable`.
+`unavailable`. A question with a call without usage before the evidence has no token
+figure, and the cohort's median leaves it out and says how many it left out.
 
 ## Failed or retried reads
 
@@ -161,7 +165,8 @@ A non-empty error is a failure, classed by the first matching pattern: `unknown_
 `wrong_join`, `syntax`, `unknown_relation`, the file's own `error_classes`, else `other`.
 The statement after a failure within `--retry-window-s` (default 120) is a re-issue, with
 a changed or the same shape. Only rows of the named cohort's questions count; the report
-gives the number of rows that match none of them.
+gives the number of rows that match none of them. The report's header gives both counts,
+also when the spans hold no question of the named cohort.
 
 ## Fallback rate after a cutover
 

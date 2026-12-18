@@ -142,14 +142,16 @@ after the previous call ended.
 
 **Time to answer and the batch rule.** Wall time is model time (the union of the
 generation intervals) plus critical-path tool time plus gap. A tool span belongs to the
-batch of the last generation that started before it, wherever it ends, and a batch adds
-only its slowest call to the critical path. Wall time below model plus critical-path time
-reads as overlap, with the gap 0. Tool calls per batch is the parallelism.
+batch of the last generation that started at or before it, wherever it ends, and a batch
+adds only its slowest call to the critical path. Wall time below model plus critical-path
+time reads as overlap, with the gap 0. Tool calls per batch is the parallelism.
 
 **Time to first evidence.** With a citation map, the time from the question's start to
 the end of the first tool result that holds an id or link the answer cites, and the
 tokens of the calls that ended by then. A question whose results hold none is `not_found`;
-without a map, or for a question the map lacks, it is `unavailable`.
+without a map, or for a question the map lacks, it is `unavailable`. When a call before
+the evidence carried no usage, the question's tokens are unknown: the cohort's figures
+leave it out and give how many they left out.
 
 **Failed or retried reads.** With a query log, the failed statements by error class per
 turn. The statement after a failure within `--retry-window-s` is its re-issue, with a

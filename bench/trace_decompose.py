@@ -238,13 +238,12 @@ class IntegrationMap:
 
 @dataclass(frozen=True, slots=True)
 class Cited:
-    """One citation map entry: the ids and links a question's answer cites."""
+    """One citation map entry: the distinct ids and links a question's answer cites."""
 
-    ids: tuple[str, ...]
-    links: tuple[str, ...]
+    needles: tuple[str, ...]
 
     def found_in(self, text: str) -> bool:
-        return any(needle in text for needle in (*self.ids, *self.links))
+        return any(needle in text for needle in self.needles)
 
 
 def _read_json(path: Path, what: str) -> Any:
@@ -487,7 +486,7 @@ def load_citation_map(path: Path) -> dict[str, Cited]:
         ids, links = _strings(row.get("cited", [])), _strings(row.get("links", []))
         if ids is None or links is None:
             raise SetupError(f"citation map {path}: line {n} cited and links must list strings")
-        cited[row["question"]] = Cited(ids, links)
+        cited[row["question"]] = Cited(tuple(dict.fromkeys((*ids, *links))))
     return cited
 
 
@@ -851,6 +850,7 @@ class _SpanReader:
         cited: Mapping[str, Cited],
         counts: DefinitionCounts | None,
         holdback_attribute: str,
+        trace_question: Mapping[str, str],
     ) -> None:
         self.spec = spec
         self.cited = cited
@@ -859,9 +859,8 @@ class _SpanReader:
         self.aliases = {key: spec.aliases(key) for key in ALIASES}
         self.calls: list[Call] = []
         self.tools: list[ToolSpan] = []
-        self._tool_cites: list[frozenset[str]] = []  # the questions whose cites a result holds
         self._seen: dict[tuple[str, str], QuestionInfo] = {}  # (trace, own question or '')
-        self._trace_question: dict[str, str] = {}
+        self._trace_question = dict(trace_question)
         # Interned per trace, so one conversation's call ids never name another's tools.
         self._messages: dict[tuple[str, str, str], Message] = {}  # (trace, digest, name)
 
@@ -995,6 +994,9 @@ class _SpanReader:
             events = (_event_body(a) for n, a in span.events if n == "gen_ai.tool.message")
             result = next((body.get("content") for body in events), None)
         text = _content_text(result)
+        # With a citation map every trace's question is known before the first span:
+        # read_spans settles them in a first pass.
+        entry = self.cited.get(own or self._trace_question.get(span.trace_id, span.trace_id))
         self.tools.append(
             ToolSpan(
                 question=own,
@@ -1005,21 +1007,31 @@ class _SpanReader:
                 call_id=str(self._get(attrs, "tool_call_id") or ""),
                 error=span.error or attrs.get("error.type") is not None,
                 result_tokens=_est(text),
-                cites=False,
+                cites=entry is not None and entry.found_in(text),
             )
         )
-        self._tool_cites.append(
-            self._cited_by(own or self._trace_question.get(span.trace_id, ""), text)
-        )
 
-    def _cited_by(self, question: str, text: str) -> frozenset[str]:
-        """The questions whose cited ids or links `text` holds: its question's alone when
-        known so far, else every question's (its trace settles which applies, as when an
-        export written in end order brings a trace's children before its root)."""
-        if question:
-            entry = self.cited.get(question)
-            return frozenset((question,)) if entry and entry.found_in(text) else frozenset()
-        return frozenset(q for q, entry in self.cited.items() if entry.found_in(text))
+    def _name_tool_messages(self) -> None:
+        """A tool message takes the name of the latest tool span of its question with its
+        call id that started by the first call sending it. A framework may number calls
+        per model response, so an id alone names no one tool, and a later call re-sends
+        the message under the name it first had."""
+        ran: dict[tuple[str, str], list[ToolSpan]] = defaultdict(list)
+        for tool in sorted(self.tools, key=lambda t: t.start_ns):
+            if tool.call_id:
+                ran[(tool.question, tool.call_id)].append(tool)
+        named: dict[tuple[str, str], str] = {}  # (question, message digest) -> tool name
+        for call in sorted(self.calls, key=lambda c: c.start_ns):
+            for message in (m for m in call.messages or () if m.role == "tool"):
+                tools = ran.get((call.question, message.tool_call_id))
+                if not tools:
+                    continue
+                key = (call.question, message.digest)
+                if key not in named:
+                    at = bisect.bisect_right(tools, call.start_ns, key=lambda t: t.start_ns)
+                    # none started by the call (clocks apart): the first with the id
+                    named[key] = tools[max(at - 1, 0)].name
+                message.tool_name = named[key]
 
     def finish(self, files: list[Path]) -> SpanSet:
         def question_of(trace: str, own: str) -> str:
@@ -1027,18 +1039,9 @@ class _SpanReader:
 
         for call in self.calls:
             call.question = question_of(call.trace_id, call.question)
-        for tool, cited_by in zip(self.tools, self._tool_cites, strict=True):
+        for tool in self.tools:
             tool.question = question_of(tool.trace_id, tool.question)
-            tool.cites = tool.question in cited_by
-        # A tool message takes the name of its question's tool span with its call id: a
-        # framework may number calls per conversation, so an id alone names no one tool.
-        names = {(t.question, t.call_id): t.name for t in self.tools if t.call_id}
-        for call in self.calls:
-            for message in call.messages or ():
-                if message.role == "tool" and (
-                    name := names.get((call.question, message.tool_call_id))
-                ):
-                    message.tool_name = name
+        self._name_tool_messages()
         rules = self.spec.cohorts
         questions: dict[str, QuestionInfo] = {}
         for (trace, own), seen in self._seen.items():
@@ -1068,6 +1071,17 @@ class _SpanReader:
         )
 
 
+def _trace_questions(files: Sequence[Path], key: str) -> dict[str, str]:
+    """Trace -> the question its first span carrying `key` names: a first pass over the
+    spans that keeps one attribute of each."""
+    named: dict[str, str] = {}
+    for path in files:
+        for span in _file_spans(path):
+            if own := str(span.attrs.get(key) or ""):
+                named.setdefault(span.trace_id, own)
+    return named
+
+
 def read_spans(
     paths: Sequence[Path],
     spec: CohortFile,
@@ -1080,7 +1094,11 @@ def read_spans(
     the span it came in: a .jsonl file is read a line at a time, a .json export a whole
     file at a time."""
     files = _span_files(paths)
-    reader = _SpanReader(spec, cited, counts, holdback_attribute)
+    key = spec.question_attribute
+    # A tool result is matched against its question's citations as it is read, and an
+    # export written in end order brings a trace's children before the root naming it.
+    traces = _trace_questions(files, key) if key and cited else {}
+    reader = _SpanReader(spec, cited, counts, holdback_attribute, traces)
     for path in files:
         for span in _file_spans(path):
             reader.add(span)
@@ -1299,8 +1317,8 @@ def _union_ns(intervals: Iterable[tuple[int, int]]) -> int:
 
 def assign_batches(calls: Sequence[Call], tools: Sequence[ToolSpan]) -> list[list[ToolSpan]]:
     """The tool batch after each generation: batch i+1 holds the tool spans that started
-    after generation i started and before generation i+1 did, wherever they end; batch 0
-    holds those that started before any generation. `calls` are in start order."""
+    at or after generation i started and before generation i+1 did, wherever they end;
+    batch 0 holds those that started before any generation. `calls` are in start order."""
     starts = [c.start_ns for c in calls]
     batches: list[list[ToolSpan]] = [[] for _ in range(len(calls) + 1)]
     for tool in tools:
@@ -1363,14 +1381,18 @@ def first_evidence(
     input_includes_cache: str = "auto",
 ) -> tuple[Literal["found", "not_found", "unavailable"], int | None, int | None]:
     """(state, ms from the question's start, tokens of the calls that ended by then) of
-    the first tool result, in end order, that holds an id or link the answer cites."""
+    the first tool result, in end order, that holds an id or link the answer cites. The
+    tokens are None when any of those calls carried no usage: never an undercount."""
     if not has_map:
         return "unavailable", None, None
     hit = min((t for t in tools if t.cites), key=lambda t: t.end_ns, default=None)
     if hit is None:
         return "not_found", None, None
-    spent = sum(call_tokens(c, input_includes_cache) for c in calls if c.end_ns <= hit.end_ns)
-    return "found", _ms(hit.end_ns - wall_start), spent
+    spent = [c for c in calls if c.end_ns <= hit.end_ns]
+    tokens = None
+    if all(c.usage_exact for c in spent):
+        tokens = sum(call_tokens(c, input_includes_cache) for c in spent)
+    return "found", _ms(hit.end_ns - wall_start), tokens
 
 
 def live_query_steps(
@@ -1562,6 +1584,8 @@ class QuestionRecord:  # one line of questions.jsonl
     failed_by_class: Mapping[str, int]
     reissued_changed_shape: int
     reissued_same_shape: int
+    # Live-query steps (a generation and its tool batch), not user turns: the names are
+    # the report's. None without live_query_tools.
     live_query_turns: int | None
     dependent_chain_turns: int | None
     tools: Mapping[str, Mapping[str, int]]  # name -> calls, errors, result_tokens, ms
@@ -1788,6 +1812,9 @@ def cohort_section(
         for version, (first, last) in info.prompt_versions.items():
             _widen(versions, version, first, last)
     found = [r for r in records if r.first_evidence == "found"]
+    evidence_tokens = [
+        r.tokens_to_first_evidence for r in found if r.tokens_to_first_evidence is not None
+    ]
     tool_classes = Counter(spec.tool_class(t.name) for t in tools)
     live = spec.live_query_tools
     return {
@@ -1813,7 +1840,9 @@ def cohort_section(
         "first_evidence": {
             **{s: sum(r.first_evidence == s for r in records) for s in EVIDENCE_STATES},
             "ms": _spread([r.first_evidence_ms or 0 for r in found]),
-            "tokens": _spread([r.tokens_to_first_evidence or 0 for r in found]),
+            "tokens": _spread(evidence_tokens),
+            # found questions with a call without usage by then: not in `tokens`
+            "tokens_left_out": len(found) - len(evidence_tokens),
         },
         "statements": None if statements is None else _statements(statements, turns),
         "sum_check": _sum_check(calls, parts, spec.input_includes_cache),
@@ -1824,6 +1853,7 @@ def cohort_section(
         "shares": shares,
         "models": _first_last(models),
         "prompt_versions": _first_last(versions),
+        # live-query steps (a generation and its tool batch), not user turns
         "live_query_turns": sum(r.live_query_turns or 0 for r in records) if live else None,
         "dependent_chain_turns": sum(r.dependent_chain_turns or 0 for r in records)
         if live
@@ -1867,9 +1897,11 @@ def decompose(
     spec = load_cohorts(args.cohorts)
     cited = load_citation_map(args.citation_map) if args.citation_map else {}
     imap = load_integration_map(args.integration_map, spec) if args.integration_map else None
-    rows = None
+    query_log = None  # the cohort file's query_log section, when a query log is given
+    rows: list[dict[str, Any]] = []
     if args.query_log:
-        if spec.query_log is None:
+        query_log = spec.query_log
+        if query_log is None:
             raise SetupError("query log given but the cohort file has no query_log section")
         rows = load_query_log(args.query_log)
     holdback = imap.holdback_attribute if imap else ""
@@ -1878,15 +1910,15 @@ def decompose(
     # The query log's statements count toward the questions of the cohort it names alone;
     # a row of another question, or of one the spans lack, is counted as unmatched.
     tallies: dict[str, StatementTally] = {}
-    unmatched_rows = 0
-    if rows is not None and spec.query_log is not None:
-        logged = statement_failures(rows, spec.query_log, args.retry_window_s)
-        for question, tally in logged.items():
+    logged = StatementTally()
+    if query_log is not None:
+        for question, tally in statement_failures(rows, query_log, args.retry_window_s).items():
             info = infos.get(question)
-            if info is not None and info.cohort == spec.query_log.cohort:
+            if info is not None and info.cohort == query_log.cohort:
                 tallies[question] = tally
+                logged.add(tally)
             else:
-                unmatched_rows += tally.statements
+                logged.unmatched_rows += tally.statements
 
     calls_of: dict[str, list[Call]] = defaultdict(list)
     for call in sorted(spans.calls, key=lambda c: c.start_ns):
@@ -1923,11 +1955,6 @@ def decompose(
     sections: dict[str, dict[str, Any]] = {}
     for cohort in dict.fromkeys(infos[q].cohort for q in questions):
         mine = [q for q in questions if infos[q].cohort == cohort]
-        statements = None
-        if rows is not None and spec.query_log is not None and cohort == spec.query_log.cohort:
-            statements = StatementTally(unmatched_rows=unmatched_rows)
-            for tally in tallies.values():
-                statements.add(tally)
         sections[cohort] = cohort_section(
             [r for r in records if r.cohort == cohort],
             [c for q in mine for c in calls_of[q]],
@@ -1935,7 +1962,7 @@ def decompose(
             [t for q in mine for t in tools_of[q]],
             [infos[q] for q in mine],
             spec,
-            statements=statements,
+            statements=logged if query_log is not None and cohort == query_log.cohort else None,
             integrations=None if counted is None else counted.get(cohort, {}),
         )
     costs = [s["cost_usd"] for s in sections.values()]
@@ -1955,6 +1982,15 @@ def decompose(
         "cache_write_ttl": spec.cache_write_ttl,
         "count_failures": counts.failures,
         "questions_without_generation": spans.dropped_questions,
+        # the query log's counts, also when the spans hold no question of its cohort
+        "query_log": None
+        if query_log is None
+        else {
+            "cohort": query_log.cohort,
+            "cohort_in_spans": query_log.cohort in sections,
+            "statements": logged.statements,
+            "unmatched_rows": logged.unmatched_rows,
+        },
         "cohorts": sections,
     }
     return report, records
@@ -2018,19 +2054,39 @@ def _per_question_cell(name: str, cls: str) -> Cell:
 
 def _cost_cell(component: str | None) -> Cell:
     """A component's cost per question, or the cohort's with `component` None, and the
-    share of calls it leaves out for carrying no usage."""
+    shares of calls it leaves out: those whose spans lack the region's source, whose
+    input then sits in the unsplit input, and those that carried no usage."""
 
     def cell(section: Cohort) -> str:
         cost = section["components"][component]["cost_usd"] if component else section["cost_usd"]
         no_usage = section["no_usage_share"]
         if no_usage == 1:
             return "unavailable (no call carried usage)"
+        missing = section["components"][component]["missing_share"] if component in REGIONS else 0
+        if missing == 1:
+            return f"unavailable (missing in {_pct(missing)} of calls)"
         if cost is None:
             return f"unpriced ({_pct(section['unpriced_share'])} of calls)"
+        notes = [
+            f"{note} {_pct(share)} of calls"
+            for note, share in (("missing in", missing), ("no usage on", no_usage))
+            if share
+        ]
         text = f"{cost / section['questions']:.6f}"
-        return f"{text} (no usage on {_pct(no_usage)} of calls)" if no_usage else text
+        return f"{text} ({'; '.join(notes)})" if notes else text
 
     return cell
+
+
+def _evidence_tokens(section: Cohort) -> str:
+    """The median tokens until the first evidence, and how many found questions it leaves
+    out for a call without usage by then."""
+    evidence = section["first_evidence"]
+    text = _at("tokens", "median", show=_num)(evidence)
+    left_out = evidence["tokens_left_out"]
+    if not left_out:
+        return text
+    return f"{text} ({left_out} of {evidence['found']} left out for a call without usage)"
 
 
 def _chain_share(section: Cohort) -> str:
@@ -2082,8 +2138,14 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"- Cache writes priced at the {report['cache_write_ttl']} rate",
         "- Questions without a generation span, not counted:"
         f" {report['questions_without_generation']}",
-        "",
     ]
+    if logged := report["query_log"]:
+        lines.append(
+            f"- Query log of {logged['cohort']}: {logged['statements']} statements of its"
+            f" questions, {logged['unmatched_rows']} rows matching none"
+            + ("" if logged["cohort_in_spans"] else " (the spans hold no question of it)")
+        )
+    lines.append("")
     lines += _table(
         "Tokens per question",
         "component",
@@ -2143,7 +2205,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         [
             *((state.replace("_", " "), _at("first_evidence", state)) for state in EVIDENCE_STATES),
             ("ms, median", _at("first_evidence", "ms", "median", show=_num)),
-            ("tokens until then, median", _at("first_evidence", "tokens", "median", show=_num)),
+            ("tokens until then, median", _evidence_tokens),
         ],
     )
     tallies = [s["statements"] for s in sections.values() if s["statements"]]

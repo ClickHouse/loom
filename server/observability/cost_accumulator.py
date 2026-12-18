@@ -282,7 +282,8 @@ def token_rates_per_1k(model: str, *, input_tokens: int) -> TokenRates:
     """The rate of each share of one request on `model`. `input_tokens` is the request's
     whole input, cached tokens included: it picks the tier. A caller that prices a part
     of a request (one region of its prompt) reads the rates here, so the parts sum to
-    what `turn_cost_usd` books for the whole request."""
+    what `turn_cost_usd` books for the whole request. Zeros for a model the table lacks,
+    and unlike `turn_cost_usd` nothing logs it: check `is_priced_for` first."""
     model = _price_key(model)
     in_price, out_price = _llm_rates(model, max(0, input_tokens))
     return TokenRates(

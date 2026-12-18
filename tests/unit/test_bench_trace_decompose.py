@@ -66,7 +66,7 @@ def counter(tokens: int, requests: list[httpx.Request], status: int = 200) -> ht
 
 def flat_spans(tmp_path: Path, *spans: tuple[str, str, str, int, int, dict[str, Any]]) -> Path:
     """A JSONL file of flat spans, each (trace, question, service, start ms, end ms,
-    attributes); the question travels in `session.id`."""
+    attributes); the question travels in `session.id`, and an empty one leaves it out."""
     path = tmp_path / "spans.jsonl"
     path.write_text(
         "".join(
@@ -77,7 +77,7 @@ def flat_spans(tmp_path: Path, *spans: tuple[str, str, str, int, int, dict[str, 
                     "name": "span",
                     "start_time_unix_nano": start * 10**6,
                     "end_time_unix_nano": end * 10**6,
-                    "attributes": {"session.id": question, **attrs},
+                    "attributes": {"session.id": question, **attrs} if question else attrs,
                     "resource": {"service.name": service},
                 }
             )
@@ -201,6 +201,24 @@ def test_absent_definitions_read_unavailable_with_the_share_of_calls_missing_the
     assert without["unsplit_input"].tokens == second.input_tokens - regions > 0
 
 
+def test_a_cost_row_whose_source_the_spans_lack_reads_unavailable_or_gives_the_share(
+    tmp_path: Path,
+) -> None:
+    """A call without definitions prices them at nothing and its input sits in the unsplit
+    input: the row reads unavailable when every call lacks them, else gives the share."""
+    _, report, _ = run(tmp_path / "half", "missing_definitions.jsonl")
+    cost = report["cohorts"]["cohort-a"]["components"]["definitions"]["cost_usd"]
+    markdown = (tmp_path / "half" / "out" / "components.md").read_text()
+    assert f"| tool definitions | {cost:.6f} (missing in 50.0% of calls) |" in markdown
+
+    path = flat_spans(tmp_path, ("t1", "q-bare", "agent-a", 0, 100, chat((900, 50))))
+    run(tmp_path / "none", path)
+    markdown = (tmp_path / "none" / "out" / "components.md").read_text()
+    assert "| tool definitions | unavailable (missing in 100.0% of calls) |" in markdown
+    unsplit = turn_cost_usd(MODEL, input_tokens=900, output_tokens=0)
+    assert f"| unsplit input | {unsplit:.6f} |" in markdown
+
+
 def test_an_empty_definitions_array_is_an_exact_zero() -> None:
     spec = td.load_cohorts(COHORTS)
     call = td.Call(
@@ -319,24 +337,64 @@ def test_first_evidence_ends_at_the_first_tool_result_holding_a_cited_id(tmp_pat
     assert {r["first_evidence"] for r in without_map.values()} == {"unavailable"}
 
 
-def test_a_tool_result_is_checked_against_its_known_questions_citations_alone(
-    monkeypatch: pytest.MonkeyPatch,
+def test_tokens_to_first_evidence_after_a_call_without_usage_are_left_out(
+    tmp_path: Path,
 ) -> None:
-    """Once a trace's root named its question, a child tool span's result is checked
-    against that question's entry alone; a child read before its root, as in an export
-    written in end order, is checked against every entry."""
-    checked: list[td.Cited] = []
-    found_in = td.Cited.found_in
+    """A call without usage before the citing result leaves the question's tokens unknown,
+    never an undercount, and out of the cohort's spread, which says how many it left out."""
+    cite = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "search_notes",
+        "gen_ai.tool.call.result": "see note-0042",
+    }
+    path = flat_spans(
+        tmp_path,
+        ("t1", "q-unmeasured", "agent-a", 0, 100, chat()),
+        ("t1", "q-unmeasured", "agent-a", 150, 250, cite),
+        ("t1", "q-unmeasured", "agent-a", 300, 400, chat((900, 50))),
+        ("t2", "q-measured", "agent-a", 0, 100, chat((900, 50))),
+        ("t2", "q-measured", "agent-a", 150, 250, cite),
+        ("t2", "q-measured", "agent-a", 300, 400, chat((1000, 60))),
+    )
+    entries = [{"question": q, "cited": ["note-0042"]} for q in ("q-unmeasured", "q-measured")]
+    citations = _write(tmp_path, "citations.jsonl", "".join(json.dumps(e) + "\n" for e in entries))
+    code, report, records = run(tmp_path, path, extra=("--citation-map", str(citations)))
+    assert code == td.EXIT_OK
+    unmeasured, measured = records["q-unmeasured"], records["q-measured"]
+    assert (unmeasured["first_evidence"], unmeasured["first_evidence_ms"]) == ("found", 250)
+    assert unmeasured["tokens_to_first_evidence"] is None
+    assert measured["tokens_to_first_evidence"] == 900 + 50
+    evidence = report["cohorts"]["cohort-a"]["first_evidence"]
+    assert (evidence["found"], evidence["tokens_left_out"]) == (2, 1)
+    assert evidence["tokens"] == {"total": 950, "mean": 950, "median": 950}
+    markdown = (tmp_path / "out" / "components.md").read_text()
+    assert "| tokens until then, median | 950 (1 of 2 left out for a call without usage) |" in (
+        markdown
+    )
 
-    def counting(entry: td.Cited, text: str) -> bool:
-        checked.append(entry)
-        return found_in(entry, text)
 
-    monkeypatch.setattr(td.Cited, "found_in", counting)
+def test_a_tool_result_cites_only_for_its_own_question_even_before_its_root(
+    tmp_path: Path,
+) -> None:
+    """Children written before the root that names their question, as an export in end
+    order writes them: a result cites when it holds its own question's id, and another
+    question's id in it cites nothing."""
+    result = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "search_notes"}
+    path = flat_spans(
+        tmp_path,
+        ("t1", "", "agent-a", 0, 100, {**result, "gen_ai.tool.call.result": "see note-0042"}),
+        ("t1", "", "agent-a", 200, 300, chat((900, 50))),
+        ("t1", "q-first-evidence", "agent-a", 0, 400, {}),
+        ("t2", "", "agent-a", 0, 100, {**result, "gen_ai.tool.call.result": "see note-0042"}),
+        ("t2", "", "agent-a", 200, 300, chat((900, 50))),
+        ("t2", "q-no-cite", "agent-a", 0, 400, {}),
+    )
     cited = td.load_citation_map(FIXTURES / "citation_map.jsonl")
-    td.read_spans([FIXTURES / "first_evidence.otlp.json"], td.load_cohorts(COHORTS), cited)
-    # three tool spans after their root, one entry each; one before its root, both entries
-    assert len(checked) == 3 * 1 + 1 * len(cited)
+    spans = td.read_spans([path], td.load_cohorts(COHORTS), cited)
+    assert {t.question: t.cites for t in spans.tools} == {
+        "q-first-evidence": True,
+        "q-no-cite": False,
+    }
 
 
 def test_the_harness_runs_with_no_server_no_network_and_no_credential(
@@ -441,6 +499,43 @@ def test_a_tool_result_takes_the_name_of_its_own_questions_tool_call(tmp_path: P
         for c in read.calls
     }
     assert by_class == {"q-search": {"consumer_read": 1}, "q-write": {"consumer_write": 1}}
+
+
+def test_a_call_id_reused_each_response_names_each_result_by_the_tool_that_returned_it(
+    tmp_path: Path,
+) -> None:
+    """A framework numbers tool calls per model response, so `call_0` comes back each
+    step: a re-sent result keeps the name of the tool that ran before it was first sent."""
+
+    def response(text: str) -> dict[str, Any]:
+        return {
+            "role": "tool",
+            "parts": [{"type": "tool_call_response", "id": "call_0", "response": text}],
+        }
+
+    def called(tool: str) -> dict[str, Any]:
+        return {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": tool,
+            "gen_ai.tool.call.id": "call_0",
+        }
+
+    found, saved = response("found one note"), response("saved")
+    path = flat_spans(
+        tmp_path,
+        ("t1", "q-steps", "agent-a", 0, 100, called("search_notes")),
+        ("t1", "q-steps", "agent-a", 200, 300, {**chat(), "gen_ai.input.messages": [found]}),
+        ("t1", "q-steps", "agent-a", 400, 500, called("write_note")),
+        ("t1", "q-steps", "agent-a", 600, 700, {**chat(), "gen_ai.input.messages": [found, saved]}),
+    )
+    spec = td.load_cohorts(COHORTS)
+    read = td.read_spans([path], spec, {})
+    first, second = (
+        td.decompose_call(c, td.DefinitionCounts(), spec)["tool_results"].by_class
+        for c in sorted(read.calls, key=lambda c: c.start_ns)
+    )
+    assert first == {"consumer_read": 4}
+    assert second == {"consumer_read": 4, "consumer_write": 2}
 
 
 def test_input_tokens_that_exclude_the_cache_are_read_as_the_uncached_share(tmp_path: Path) -> None:
@@ -579,8 +674,35 @@ def test_query_log_rows_of_another_cohort_or_an_unknown_question_count_as_unmatc
     )
     assert records["q-live-seq"]["failed_statements"] == 0
     assert report["cohorts"]["cohort-b"]["statements"] is None
+    assert report["query_log"] == {
+        "cohort": "cohort-a",
+        "cohort_in_spans": True,
+        "statements": 8,
+        "unmatched_rows": 2,
+    }
     markdown = (tmp_path / "out" / "components.md").read_text()
     assert "| query-log rows matching no question (count) | 2 | - |" in markdown
+
+
+def test_a_query_log_whose_cohort_the_spans_lack_still_reports_its_rows(tmp_path: Path) -> None:
+    """The log names cohort-a and the spans hold cohort-b alone: no cohort section shows
+    the rows, so the report's header counts them as matching no question."""
+    path = flat_spans(tmp_path, ("t1", "q-other", "agent-b-web", 0, 100, chat((900, 50))))
+    extra = ("--query-log", str(FIXTURES / "query_log.jsonl"))
+    code, report, _ = run(tmp_path, path, extra=extra)
+    assert code == td.EXIT_OK
+    assert list(report["cohorts"]) == ["cohort-b"]
+    assert report["query_log"] == {
+        "cohort": "cohort-a",
+        "cohort_in_spans": False,
+        "statements": 0,
+        "unmatched_rows": 8,
+    }
+    markdown = (tmp_path / "out" / "components.md").read_text()
+    assert (
+        "- Query log of cohort-a: 0 statements of its questions, 8 rows matching none"
+        " (the spans hold no question of it)"
+    ) in markdown
 
 
 def test_a_statement_shape_ignores_its_literals() -> None:
