@@ -1,8 +1,8 @@
 """The governance journal's write side: the outbox, and the rule every removal follows.
 
 A removal takes served rows out of a table that can hold memory content (the erasure
-census's `content_tables`) at a caller's request: a delete, a clear, a redaction, a
-source, collection or namespace removal, an erasure, a background retirement. It writes one
+census's `content_tables`) at a caller's request: a delete, a clear, a demote, a redaction,
+a source, collection or namespace removal, an erasure, a background retirement. It writes one
 restrictive record to the governance outbox before its first write (`removal`), so a
 restore that reaches a point after it can take the rows out again. Inside the removal its
 ClickHouse inserts are quorum inserts and its mutations wait for every active replica
@@ -136,6 +136,17 @@ _CONVERSATIONS = frozenset(
     }
 )
 
+# A namespace's shared copy of a memory, and its search vector.
+_SHARED = frozenset(
+    {
+        "loom.shared",
+        "loom.shared_versions",
+        "loom.memory_embeddings",
+        "loom.memory_vectors",
+        "pg:loom.shared_current",
+        "pg:loom.shared_sources",
+    }
+)
 _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_datasets"})
 # A document's removal takes its published datasets with it.
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
@@ -153,6 +164,7 @@ _PATHS: dict[str, PathRule] = {
     "memory.delete": _removal(_MEMORY),
     "memory.delete_version": _removal(_MEMORY),
     "memory.clear": _removal(_MEMORY),
+    "memory.demote": _removal(_SHARED),
     "memory.redact": _removal(
         frozenset(
             {
@@ -267,9 +279,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "store.superseded": PathRule(
         "replace",
-        frozenset(
-            {"loom.instance_transfers", "loom.legal_holds", "loom.shared", "loom.shared_versions"}
-        ),
+        frozenset({"loom.instance_transfers", "loom.legal_holds"}),
         "worker",
         reason="drops versions below a newer row of the same key, which serves in their place",
     ),
@@ -401,7 +411,6 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.learning_candidates",
                 "pg:loom.knowledge_deliveries",
                 "pg:loom.memory_unconfirmed",
-                "pg:loom.memory_revisions",
                 "pg:loom.memory_vector_stage",
             }
         ),

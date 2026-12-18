@@ -204,8 +204,12 @@ async def sweep_pattern(
         unseen = sum(row not in found for row in landed)
         return SweepResult(pattern_id, len(rows) + unseen, len(landed), truncated, error)
 
+    if not found and matches is None:  # nothing to tombstone, and nothing recorded
+        return result()
     # The record names the pattern, which the journal seals: replayed, it tombstones what
     # the pattern matches. A long one is named by its SHA-256; its row keeps the text.
+    # Under Postgres the parked heads are judged page by page inside it, so a sweep there
+    # that matches nothing is recorded too.
     removal = governance_journal.removal(
         "blacklist.sweep",
         org=org,

@@ -225,31 +225,33 @@ class CodeEmbedRecoveryResult:
 
 
 async def run_pass() -> CodeEmbedRecoveryResult:
-    with governance_journal.not_journalled("code.reindex"):
-        from server.code.domain.index.repos import derived_once
+    from server.code.domain.index.repos import derived_once
 
-        result = CodeEmbedRecoveryResult()
-        with record_pass("code_embed_recovery") as rec:
-            # the entries to scan, then each namespace with a chunk is asked for its entry
-            with derived_once():
-                await _run(result)
-            if result.idle:
-                pass_context.mark_idle()
-            rec.outcome = {
-                "chunks_embedded": result.chunks_embedded,
-                "summaries_embedded": result.summaries_embedded,
-                "failed": result.failed,
-                "poisoned": result.poisoned,
-                "switched_off": result.switched_off,
-                "credentials_refused": result.credentials_refused,
-                "provider_unavailable": result.provider_unavailable,
-                "rows_written": result.rows_written,
-                "scans": result.scans,
-                "keys_seen": result.keys_seen,
-                "full_scan": result.full_scan,
-                "idle": result.idle,
-            }
-        return result
+    result = CodeEmbedRecoveryResult()
+    with (
+        record_pass("code_embed_recovery") as rec,
+        governance_journal.not_journalled("code.reindex"),
+    ):
+        # the entries to scan, then each namespace with a chunk is asked for its entry
+        with derived_once():
+            await _run(result)
+        if result.idle:
+            pass_context.mark_idle()
+        rec.outcome = {
+            "chunks_embedded": result.chunks_embedded,
+            "summaries_embedded": result.summaries_embedded,
+            "failed": result.failed,
+            "poisoned": result.poisoned,
+            "switched_off": result.switched_off,
+            "credentials_refused": result.credentials_refused,
+            "provider_unavailable": result.provider_unavailable,
+            "rows_written": result.rows_written,
+            "scans": result.scans,
+            "keys_seen": result.keys_seen,
+            "full_scan": result.full_scan,
+            "idle": result.idle,
+        }
+    return result
 
 
 async def _run(result: CodeEmbedRecoveryResult) -> None:

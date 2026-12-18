@@ -44,7 +44,6 @@ from server.code.app.index.compiler_tier import (
 )
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.sandbox import tool_mounts
-from server.core import governance_journal
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -68,15 +67,14 @@ class CodeScipPyDeltaResult:
 
 
 async def run_pass() -> CodeScipPyDeltaResult:
-    with governance_journal.not_journalled("code.reindex"):
-        return await run_tier(
-            "code_scip_py_delta",
-            PRODUCER,
-            WATERMARK,
-            CodeScipPyDeltaResult(),
-            _run_repo,
-            gc_checkout=True,
-        )
+    return await run_tier(
+        "code_scip_py_delta",
+        PRODUCER,
+        WATERMARK,
+        CodeScipPyDeltaResult(),
+        _run_repo,
+        gc_checkout=True,
+    )
 
 
 def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:

@@ -266,16 +266,17 @@ async def complete_own(rows: Sequence[Mapping[str, Any]]) -> None:
     """The deliveries a commit's own publication finished (under COMMIT_TOKEN), for each
     of one namespace's committed rows: deleted, in one statement. A delivery another
     holder took over is left to it, which settles it (`complete`)."""
-    await pg.execute(
-        "DELETE FROM loom.knowledge_deliveries d USING unnest($3::text[], $4::bigint[]) "
-        "AS k(source_uri, version) WHERE d.org = $1 AND d.namespace = $2 "
-        "AND (d.source_uri, d.version) = (k.source_uri, k.version) AND d.lease_token = $5",
-        rows[0]["org"],
-        rows[0]["namespace"],
-        [str(r["source_uri"]) for r in rows],
-        [int(r["version"]) for r in rows],
-        COMMIT_TOKEN,
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await pg.execute(
+            "DELETE FROM loom.knowledge_deliveries d USING unnest($3::text[], $4::bigint[]) "
+            "AS k(source_uri, version) WHERE d.org = $1 AND d.namespace = $2 "
+            "AND (d.source_uri, d.version) = (k.source_uri, k.version) AND d.lease_token = $5",
+            rows[0]["org"],
+            rows[0]["namespace"],
+            [str(r["source_uri"]) for r in rows],
+            [int(r["version"]) for r in rows],
+            COMMIT_TOKEN,
+        )
 
 
 class Head(NamedTuple):

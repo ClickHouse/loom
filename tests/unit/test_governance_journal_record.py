@@ -15,6 +15,7 @@ from server.core import ch, governance_journal
 from server.core.errors import GovernanceOutboxUnavailable
 from server.core.governance_journal import Change
 from server.core.logging_config import request_id_var
+from server.core.paths import MIGRATIONS_DIR
 from server.core.store import governance_outbox
 from server.settings import settings
 
@@ -136,6 +137,17 @@ async def test_record_ids(monkeypatch, outbox):
     assert json.loads(row["body"]) == {"ids": ["m1"]}
     assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
     assert "committed_at" not in row
+
+
+def test_the_outbox_migration_constant_names_its_file():
+    """The fleet gate and the default `since` read OUTBOX_MIGRATION: a renumbered file
+    fails here until the constant follows it."""
+    made = [
+        path.name
+        for path in MIGRATIONS_DIR.glob("*.sql")
+        if "CREATE TABLE IF NOT EXISTS loom.governance_outbox" in path.read_text(encoding="utf-8")
+    ]
+    assert made == [f"{governance_journal.OUTBOX_MIGRATION:03d}_governance_outbox.sql"]
 
 
 def test_erasure_record_id_is_pinned():

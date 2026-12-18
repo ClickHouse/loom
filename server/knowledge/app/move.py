@@ -783,8 +783,8 @@ async def _remove_copy(copy: _Copy) -> None:
     """Remove what a move wrote where it goes: its row (and under the Postgres authority
     its commit), its chunks, its turn map and its tables. Its originals stay for the
     sweep."""
+    org, dst, uri, version = copy.doc.org, copy.dst, copy.doc.source_uri, copy.version
     with governance_journal.not_journalled("knowledge.reingest"):
-        org, dst, uri, version = copy.doc.org, copy.dst, copy.doc.source_uri, copy.version
         # The chunks are retired first, in one statement that ends inside the claims' TTL, so
         # a later move reads the copy short (failure-and-recovery.md, "Knowledge move").
         await chunks_repo.retire_versions(

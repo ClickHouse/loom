@@ -1,8 +1,8 @@
 # Governance journal
 
 A removal takes served rows out of a table that can hold memory content, at a caller's
-request: a delete, a clear, a redaction, a source, collection or namespace removal, an
-erasure, a background retirement. Each one writes a restrictive record to the governance
+request: a delete, a clear, a demote, a redaction, a source, collection or namespace
+removal, an erasure, a background retirement. Each one writes a restrictive record to the governance
 outbox before its first write, so a restore to a point after the record can take the
 same rows out again. This page covers the write rule, the outbox, the quorum writes, the
 three classes of delete path, the shape with no journal store, and what an erasure leaves
@@ -19,13 +19,24 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
 3. Under the Postgres memory authority, a removal whose head commits in Postgres
-   (`memory.delete`, `memory.delete_version`, `memory.clear`, `knowledge.delete`,
-   `knowledge.bulk_delete` and the source side of `knowledge.move`) writes its record in
-   the head's own transaction (`commit_pending`, called by `pg_memory.commit_versions`
-   and `pg_documents.commit`), so the removal and its record commit together. When the
-   block ends with no such commit, or raises after it, the record is written on the way
-   out. A row per record id is kept, so a record written twice is stored once. A failed
-   write on the way out never hides the block's own error.
+   (`memory.delete`, `memory.delete_version`, `memory.clear`, `memory.demote`,
+   `knowledge.delete`, `knowledge.bulk_delete` and the source side of `knowledge.move`)
+   writes its record in the head's own transaction (`commit_pending`, called by
+   `pg_memory.commit_versions`, `pg_shared.commit` and `pg_documents.commit`), so the
+   removal and its record commit together. When the block ends with no such commit, or
+   raises after it, the record is written on the way out. A row per record id is kept, so
+   a record written twice is stored once. A failed write on the way out never hides the
+   block's own error.
+
+A handler that reads before it writes enters its removal once the read found something to
+remove and its preconditions held: a `knowledge.delete` of a missing source, a conflict
+on its revision or a refused delete writes no record, nor does a ClickHouse
+`memory.demote` of a key with no live shared row or a ClickHouse blacklist sweep that
+matched nothing. A removal whose read runs inside its own write records even when it finds
+nothing: a working-memory block delete, a `memory.demote` under the Postgres authority
+(which reads the head in the transaction that writes the record) and a blacklist sweep's
+Postgres pages. A `knowledge.bulk_delete` records every source it names, found or not.
+Replaying such a record removes nothing.
 
 A record body holds ids, offsets, filters and org-salted person hashes, never memory or
 document text: `canonical` refuses a `content`, `text`, `title`, `summary`, `query` or
@@ -94,10 +105,12 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 - **housekeeping**: no reader is served the rows, or a recorded removal already reached
   them (purges, settled queues, retention sweeps, a cascade of a recorded removal).
 
-A replace or housekeeping path runs inside `not_journalled(path)`, an erasure saga's steps
-inside `journalled_by("erasure.request")`. `tests/unit/test_governance_removal_paths.py`
-finds each function whose statements delete from a content table and fails until its
-`DELETE_SITES` entry maps it to a path.
+A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
+or the worker pass that makes them, and an erasure saga's steps run inside
+`journalled_by("erasure.request")`. `tests/unit/test_governance_removal_paths.py` finds
+each function whose statements delete from a content table and fails until its
+`DELETE_SITES` entry maps it to a path, and fails for a path that no `removal`,
+`not_journalled` or `journalled_by` call names.
 
 ## No journal store
 
@@ -112,10 +125,12 @@ writes are quorum writes.
 
 The outbox holds no memory content, and is classified as such in the erasure census
 (`NO_MEMORY_CONTENT` and `PG_NO_MEMORY_CONTENT`). An erasure leaves its rows: actor, user
-and subject ids, an erasure's scope, a blacklist pattern stay plain in a row until the
-row is journalled and sealed, and for at most the keep period (the longest backup
-interval plus 7 days) after it, when the row's day leaves the outbox. The erasure saga's
-own record goes to the outbox before the saga's first write.
+and subject ids, an erasure's scope and a blacklist pattern stay plain in a row until the
+row is journalled and sealed. Nothing journals, seals or drops outbox rows yet, and an
+org's deletion keeps them, so an erased person's ids stay in the outbox with no bound.
+Once rows are journalled, a row stays for at most the keep period (the longest backup
+interval plus 7 days) after it, when its day leaves the outbox. The erasure saga's own
+record goes to the outbox before the saga's first write.
 
 ## Rolling upgrades
 

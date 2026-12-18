@@ -370,14 +370,15 @@ async def _tombstone_source(source: MemoryRow, dest_id: str) -> None:
     the chunk tombstones itself. The tombstone names the destination in
     `duplicate_of`, as the redirect does, so the upstream rule follows the row
     to its new key."""
+    version = version_over(source)
     with governance_journal.not_journalled("memory.move"):
-        version = version_over(source)
         await _mem._write_tombstone_row(source, version=version, exact=True, moved_to=dest_id)
-        try:
+    try:
+        with governance_journal.not_journalled("memory.move"):
             await _mem._retire_derived(source, version=version, op="memory.move")
-        finally:
-            if await webhooks.announce([("memory.tombstoned", memory_change(source, version))]):
-                _mem.note_webhook_shape()
+    finally:
+        if await webhooks.announce([("memory.tombstoned", memory_change(source, version))]):
+            _mem.note_webhook_shape()
 
 
 async def _destination_id(set_out: Any, set_input: Any, source: MemoryRow) -> str:

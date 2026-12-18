@@ -1,6 +1,7 @@
 """Under the Postgres authority a removal's governance record commits in its head's
 transaction, against Postgres, on a database of the test's own (LOOM_PG_DSN;
-`commit_pending` in `pg_memory.commit_versions` and `pg_documents.commit`): a head commit
+`commit_pending` in `pg_memory.commit_versions`, `pg_shared.commit` and
+`pg_documents.commit`): a head commit
 that fails after the record leaves neither, one that commits leaves both, and a removal
 whose block fails after a failed commit writes its record on the way out, since replaying
 a restrictive record only restricts. The idempotency sweep, a housekeeping delete, writes
@@ -27,7 +28,7 @@ from server.core import (
 from server.core.election_fence import UNFENCED
 from server.core.logging_config import request_id_var
 from server.knowledge.store import pg_documents
-from server.memory.store import pg_memory, rows
+from server.memory.store import pg_memory, pg_shared, rows
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -169,6 +170,92 @@ async def test_a_removal_that_fails_after_a_failed_commit_records_on_the_way_out
             await _tombstone(head)
     assert await _live_memories() == 1
     assert [r["record_id"] for r in await _outbox()] == [record_id]
+
+
+async def _shared_head() -> None:
+    """A live shared head, as a promotion commits it."""
+    row = dict.fromkeys(rows.SHARED_PERSISTED_COLS, "")
+    row.update(
+        org="o",
+        namespace="ns",
+        memory_key="k",
+        value="the deploy window is friday",
+        memory_type="fact",
+        confidence=0.9,
+        promoted_from=[],
+        promoted_from_candidate_id=None,
+        promoted_at=datetime(2026, 1, 1),
+        reversible_until=None,
+        superseded_by=None,
+        tombstoned_at=None,
+        version=1,
+    )
+    await pg.execute(
+        "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, "
+        "content_sha256, row, actor, source_class, updated_at) "
+        "VALUES ('o', 'ns', 'k', $1, 1, 'sha', $2, 'user:a', 'user', now())",
+        uuid.uuid4(),
+        pg_shared.encode_row(row),
+    )
+
+
+async def _retire_shared_head() -> None:
+    """The demote's transaction: the key's head becomes its tombstone."""
+    async with pg.transaction() as conn:
+        head = await pg_shared.read_head("o", "ns", "k", conn=conn, lock="UPDATE")
+        assert head is not None
+        when = datetime.now(UTC).replace(tzinfo=None)
+        tomb = pg_shared.version_only_row(head.row, version=head.version + 1, when=when)
+        await pg_shared.commit(
+            conn,
+            head,
+            tomb,
+            content_sha256="",
+            actor="user:a",
+            source_class="user",
+            sources={},
+            lease_s=1.0,
+        )
+
+
+async def _live_shared() -> int:
+    return int(
+        await pg.fetchval(
+            "SELECT count(*) FROM loom.shared_current WHERE org = 'o' "
+            "AND row->>'tombstoned_at' IS NULL"
+        )
+    )
+
+
+def _demotion() -> Any:
+    return governance_journal.removal(
+        "memory.demote",
+        org="o",
+        namespace="ns",
+        body={"memory_keys": ["k"]},
+        actor="user:a",
+        in_pg_commit=True,
+    )
+
+
+async def test_a_demote_and_its_record_commit_together(
+    dsn: str, request_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _shared_head()
+
+    with monkeypatch.context() as m:
+        m.setattr(pg_shared.jobs, "enqueue_held", _refuse)
+        async with _demotion():
+            with pytest.raises(_Refused):
+                await _retire_shared_head()
+    assert await _live_shared() == 1 and await _outbox() == []
+
+    async with _demotion() as (record_id,):
+        await _retire_shared_head()
+    assert await _live_shared() == 0
+    assert [(r["record_id"], r["kind"], r["change_id"]) for r in await _outbox()] == [
+        (record_id, "memory.demote", request_id)
+    ]
 
 
 def _document(uri: str, version: int, *, deleted: bool = False) -> dict[str, Any]:

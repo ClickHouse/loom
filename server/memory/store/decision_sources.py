@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import ch_params
+from server.core import ch_params, governance_journal
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
@@ -373,7 +373,8 @@ async def set_edge_state(
     org = _one_org(edges)
     client = ch or _default_client()
     if state == "deleted" and cause == ERASURE_CAUSE:
-        return await _delete_keys(org, edges, client)
+        with governance_journal.not_journalled("store.derived"):
+            return await _delete_keys(org, edges, client)
     if state == "deleted" and any(e.state == "deleted" for e in edges):
         raise ValueError("a deleted edge is already address-less")
     jvs = _judged(edges, judged_version)

@@ -8,8 +8,9 @@ from `governance_journal.outbox_store()`: ClickHouse's `loom.governance_outbox` 
 ClickHouse authority with a journal store (`document_object_store=s3`), Postgres's under
 the Postgres authority (the `integration-postgres` job), and no row anywhere with no
 journal store. A removal another one records names that one's kind: `conversation.delete`
-the session erasure's, `tracker.source.remove` each namespace's. The outbox has no read op,
-so the leakage tests list no new op."""
+the session erasure's, `tracker.source.remove` each namespace's. A delete of a source that
+does not exist writes none. The outbox has no read op, so the leakage tests list no new
+op."""
 
 from __future__ import annotations
 
@@ -151,6 +152,37 @@ async def test_knowledge_bulk_delete_records_the_addresses(api: _Api, ch_client:
         assert _kinds(rows) == ["knowledge.bulk_delete"]
         assert len(json.loads(rows[0]["body"])["addresses"]) == 2
         assert "notes-" not in rows[0]["body"]
+
+
+async def test_knowledge_delete_records_only_a_source_it_finds(api: _Api, ch_client: Any) -> None:
+    missing, answer = await api.ok("knowledge.delete", source_uri="doc://never-added.md")
+    assert answer["deleted"] is False
+    uri = "doc://launch-notes.md"
+    await api.ok("knowledge.add", source_uri=uri, title="Launch", content="Launch notes.")
+    rid, answer = await api.ok("knowledge.delete", source_uri=uri)
+    assert answer["deleted"] is True
+    rows = await _recorded(ch_client, rid)
+    if rows:
+        assert _kinds(rows) == ["knowledge.delete"] and "launch-notes" not in rows[0]["body"]
+        assert _rows(ch_client, missing) == []
+
+
+async def test_memory_demote_records_the_shared_key(api: _Api, ch_client: Any) -> None:
+    await api.ok(
+        "memory.set",
+        agent="planner",
+        memory_key="lesson",
+        value={"pattern": "guard nullable values with an explicit check"},
+        memory_type="semantic",
+    )
+    await api.ok("memory.promote", agent="planner", memory_key="lesson", rationale="seen twice")
+    rid, answer = await api.ok("memory.demote", memory_key="lesson", rationale="retired")
+    assert answer["demoted"] is True
+    rows = await _recorded(ch_client, rid)
+    if rows:
+        assert _kinds(rows) == ["memory.demote"]
+        assert json.loads(rows[0]["body"]) == {"memory_keys": ["lesson"]}
+        assert "nullable" not in rows[0]["body"]
 
 
 async def test_working_memory_delete(api: _Api, ch_client: Any) -> None:

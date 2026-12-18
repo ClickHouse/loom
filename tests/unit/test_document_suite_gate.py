@@ -216,7 +216,7 @@ def test_a_read_that_fails_refuses_new_text(monkeypatch: pytest.MonkeyPatch, fai
 
 # The writers of a row that stores no text: a deletion, a move's delete of the source
 # and a restore's undo.
-_NO_TEXT_WRITERS = {"_delete", "_bulk_delete", "_delete_source", "_undo"}
+_NO_TEXT_WRITERS = {"_delete_found", "_bulk_delete", "_delete_source", "_undo"}
 _STORE = "server.knowledge.store.documents"
 
 

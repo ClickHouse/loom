@@ -199,7 +199,8 @@ async def build_namespace(org: str, namespace: str) -> int | None:
             "knowledge_gaps: %s/%s keeps its last build: an erasure may reach it", org, namespace
         )
         if gaps:  # an empty build wrote nothing yet: no marker, no rows
-            await gaps_store.delete_build(org, namespace, build)
+            with governance_journal.not_journalled("erasure.fence"):
+                await gaps_store.delete_build(org, namespace, build)
         # A refused namespace's builds are already gone: it keeps none.
         return 0 if refused else None
     marker = {

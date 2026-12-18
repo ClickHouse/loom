@@ -72,7 +72,6 @@ from server.code.app.index.entry_lock import EntryLockLost
 from server.code.app.index.sandbox import tool_mounts
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.state import written_at
-from server.core import governance_journal
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -170,18 +169,17 @@ def runs_here() -> bool:
 
 
 async def run_pass() -> CodeScipJvmDeltaResult:
-    with governance_journal.not_journalled("code.reindex"):
-        # No gc_checkout: a current or skipped pass never asked own_checkout about the tree;
-        # _run_repo repacks only a tree it took (_gc_after).
-        return await run_tier(
-            "code_scip_jvm_delta",
-            PRODUCER,
-            WATERMARK,
-            CodeScipJvmDeltaResult(),
-            _run_repo,
-            runs_repo_code=True,
-            extras=_extras,
-        )
+    # No gc_checkout: a current or skipped pass never asked own_checkout about the tree;
+    # _run_repo repacks only a tree it took (_gc_after).
+    return await run_tier(
+        "code_scip_jvm_delta",
+        PRODUCER,
+        WATERMARK,
+        CodeScipJvmDeltaResult(),
+        _run_repo,
+        runs_repo_code=True,
+        extras=_extras,
+    )
 
 
 def _extras(result: CodeScipJvmDeltaResult) -> dict[str, int]:

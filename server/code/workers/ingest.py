@@ -8,10 +8,8 @@ from __future__ import annotations
 
 from server.code.app.index import ingest_pass
 from server.code.app.index.pass_budget import CodeIngestResult
-from server.core import governance_journal
 
 
 async def run_pass() -> CodeIngestResult:
     """One pass over every configured repository."""
-    with governance_journal.not_journalled("code.reindex"):
-        return await ingest_pass.run_pass()
+    return await ingest_pass.run_pass()

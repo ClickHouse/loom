@@ -46,7 +46,6 @@ from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.scip_full import move_checkout, work_dir
-from server.core import governance_journal
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -74,18 +73,17 @@ class CodeScipDeltaResult:
 
 
 async def run_pass() -> CodeScipDeltaResult:
-    with governance_journal.not_journalled("code.reindex"):
-        # The entry lock makes an entry whose checkout a full re-index is moving a skip
-        # until the next pass.
-        return await run_tier(
-            "code_scip_delta",
-            PRODUCER,
-            WATERMARK,
-            CodeScipDeltaResult(),
-            _run_repo,
-            entry_locked=True,
-            runs_repo_code=True,
-        )
+    # The entry lock makes an entry whose checkout a full re-index is moving a skip
+    # until the next pass.
+    return await run_tier(
+        "code_scip_delta",
+        PRODUCER,
+        WATERMARK,
+        CodeScipDeltaResult(),
+        _run_repo,
+        entry_locked=True,
+        runs_repo_code=True,
+    )
 
 
 def _resolve_paths(cfg: RepoConfig) -> tuple[Path, str, Path, str | None]:

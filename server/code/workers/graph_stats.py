@@ -187,29 +187,28 @@ async def first_pass_due() -> bool:
 
 
 async def run_pass() -> CodeGraphStatsResult:
-    with governance_journal.not_journalled("code.reindex"):
-        result = CodeGraphStatsResult()
-        with record_pass("code_graph_stats") as rec:
-            await _run(result)
-            rec.outcome = {
-                # The row's counters first, under their own names
-                "items_planned": result.legs_planned,
-                "items_done": result.legs_done,
-                "rows_written": result.rows_written(),
-                "files_ranked": result.files_ranked,
-                "test_map_rows": result.test_map_rows,
-                "symbol_stats_rows": result.symbol_stats_rows,
-                "unit_risk_rows": result.unit_risk_rows,
-                "unit_risk_partial": result.unit_risk_partial,
-                "unit_risk_resume": result.unit_risk_resume,
-                "namespaces_refreshed": result.namespaces_refreshed,
-                "jit_risk_fits": result.jit_risk_fits,
-                "jit_risk_fit_n": result.jit_risk_fit_n,
-                "jit_risk_holdout_auc": result.jit_risk_holdout_auc,
-                "jit_risk_skipped": result.jit_risk_skipped,
-                "errors": len(result.errors),
-            }
-        return result
+    result = CodeGraphStatsResult()
+    with record_pass("code_graph_stats") as rec, governance_journal.not_journalled("code.reindex"):
+        await _run(result)
+        rec.outcome = {
+            # The row's counters first, under their own names
+            "items_planned": result.legs_planned,
+            "items_done": result.legs_done,
+            "rows_written": result.rows_written(),
+            "files_ranked": result.files_ranked,
+            "test_map_rows": result.test_map_rows,
+            "symbol_stats_rows": result.symbol_stats_rows,
+            "unit_risk_rows": result.unit_risk_rows,
+            "unit_risk_partial": result.unit_risk_partial,
+            "unit_risk_resume": result.unit_risk_resume,
+            "namespaces_refreshed": result.namespaces_refreshed,
+            "jit_risk_fits": result.jit_risk_fits,
+            "jit_risk_fit_n": result.jit_risk_fit_n,
+            "jit_risk_holdout_auc": result.jit_risk_holdout_auc,
+            "jit_risk_skipped": result.jit_risk_skipped,
+            "errors": len(result.errors),
+        }
+    return result
 
 
 def _resolve_includes(

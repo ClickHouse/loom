@@ -264,6 +264,24 @@ def _no_retention_stamp_reads() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_governance_outbox() -> Iterator[None]:
+    """A removal writes its governance record to the outbox
+    (`server/core/store/governance_outbox.py`) when the deployment has a journal store. The
+    unit fakes hold no outbox, so here a record's write lands nowhere; a test that checks
+    records replaces the two writes itself."""
+    from server.core.store import governance_outbox
+
+    async def _nowhere(rows: list[dict[str, Any]], **_: Any) -> None:
+        return None
+
+    before = (governance_outbox.insert_ch, governance_outbox.insert_pg)
+    governance_outbox.insert_ch = _nowhere  # type: ignore[assignment]
+    governance_outbox.insert_pg = _nowhere  # type: ignore[assignment]
+    yield
+    governance_outbox.insert_ch, governance_outbox.insert_pg = before
+
+
+@pytest.fixture(autouse=True)
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace
     (`server/storage/retention_overrides.py`). The unit fakes hold no backfill markers

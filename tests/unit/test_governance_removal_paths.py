@@ -101,7 +101,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.app.extraction_queue:clear_queue": "store.settled",
     "server.memory.app.facts:handle_facts_expire_by_adapter": "facts.expire_by_adapter",
     "server.memory.app.projection_failures:clear_failures": "store.settled",
-    "server.memory.domain.pg_followers:delete_deliveries_sql": "store.settled",
+    "server.memory.domain.pg_followers:delete_deliveries_sql": "decision.purge",
     "server.memory.store.code_links:_drop_unlinkable": "store.derived",
     "server.memory.store.decision_purge:delete_embeddings": "decision.purge",
     "server.memory.store.decision_purge:delete_entity_rows": "decision.purge",
@@ -123,7 +123,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_memory:delete_pg_memory_keys": "decision.purge",
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_quoting": "memory.redact",
-    "server.memory.store.refusals:_delete_old_shared": "store.superseded",
+    "server.memory.store.refusals:_delete_old_shared": "memory.demote",
     "server.memory.store.refusals:_delete_old_vector": "erasure.fence",
     "server.memory.store.webhooks:clear_outbox": "store.settled",
     "server.tasks.store.budget_notifications:remove_event": "erasure.fence",
@@ -256,12 +256,10 @@ def unclassified(found: Mapping[str, list[str]], classified: Mapping[str, str]) 
     return sorted(s for s in found if s not in classified and not ERASURE_STEPS.match(s))
 
 
-def unused_paths(
-    paths: Mapping[str, PathRule], literals: Iterable[str], classified: Mapping[str, str]
-) -> list[str]:
-    """Paths no code names, no delete site maps to and no other path records through."""
-    used = {*literals, *classified.values(), *(r.through for r in paths.values())}
-    return sorted(set(paths) - used)
+def unused_paths(paths: Mapping[str, PathRule], literals: Iterable[str]) -> list[str]:
+    """Paths no code enters: a delete site mapped to a path runs in no scope unless some
+    `removal`, `not_journalled` or `journalled_by` call names that path."""
+    return sorted(set(paths) - set(literals))
 
 
 @functools.cache
@@ -278,8 +276,7 @@ def test_every_path_literal_is_a_rule():
 
 
 def test_every_rule_is_used():
-    paths = governance_journal.REMOVAL_PATHS
-    assert unused_paths(paths, _literals(), DELETE_SITES) == []
+    assert unused_paths(governance_journal.REMOVAL_PATHS, _literals()) == []
 
 
 def test_rules_are_complete():
@@ -354,7 +351,7 @@ def test_the_checks_catch_a_seeded_miss():
         **governance_journal.REMOVAL_PATHS,
         "seeded.unused": PathRule("housekeeping", frozenset({"loom.memory"}), "worker", reason="x"),
     }
-    assert unused_paths(seeded, _literals(), DELETE_SITES) == ["seeded.unused"]
+    assert unused_paths(seeded, _literals()) == ["seeded.unused"]
     assert path_literals("governance_journal.not_journalled('seeded.path')") == {"seeded.path"}
 
 

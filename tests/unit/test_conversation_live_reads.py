@@ -703,6 +703,9 @@ ALLOWED = {
         "conversation_threads' own column, and the request's user_id"
     ),
     "server/erasure/app/handlers.py": "the request's user and scope, no statement",
+    "server/core/governance_journal.py": (
+        "the tables a removal path deletes from, and a record's user, no statement"
+    ),
     "server/erasure/domain/scopes.py": "a scope's user column, which the steps match",
     "server/erasure/store/census.py": "the census counts rows by scope",
     "server/erasure/store/steps_ledgers.py": (

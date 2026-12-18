@@ -321,12 +321,12 @@ async def _retire_unpublished(job: dict[str, Any]) -> None:
     callers know the row was not written: a run that failed before its own
     insert returned, or one `take_and_run` found unsettled. Only this job's own
     chunk version is touched, under its lease; retiring it again is a no-op."""
-    with governance_journal.not_journalled("knowledge.reingest"):
-        from server.knowledge.store import chunks as chunks_repo
+    from server.knowledge.store import chunks as chunks_repo
 
-        version = int((await _current(job))["doc_version"])
-        if not version:
-            return
+    version = int((await _current(job))["doc_version"])
+    if not version:
+        return
+    with governance_journal.not_journalled("knowledge.reingest"):
         await chunks_repo.mark_doc_superseded(
             job["org"], job["namespace"], job["source_uri"], only_version=version
         )
@@ -368,31 +368,29 @@ async def _finish_published(job: dict[str, Any], revision: int, *, counted: bool
     reached, and record the revision. Nothing is published again. `counted`: this run
     already spent its attempt (`run` saves the attempt before any work; a run that only
     finishes an earlier one's publish saves none)."""
-    with governance_journal.not_journalled("knowledge.reingest"):
-        from server.knowledge.store import chunks as chunks_repo
+    from server.knowledge.store import chunks as chunks_repo
 
-        if _transcript_job(job) and (
-            waiting := await _map_published(job, revision, counted=counted)
-        ):
-            return waiting
-        org, ns, uri = job["org"], job["namespace"], job["source_uri"]
-        if int(job["doc_version"]):
+    if _transcript_job(job) and (waiting := await _map_published(job, revision, counted=counted)):
+        return waiting
+    org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    if int(job["doc_version"]):
+        with governance_journal.not_journalled("knowledge.reingest"):
             await chunks_repo.mark_doc_superseded(
                 org, ns, uri, before_version=int(job["doc_version"])
             )
             await datasets_repo.forget(org, ns, [uri], before=int(job["doc_version"]))
-        complete = json.loads(job["coverage"] or "{}").get("complete", True)
-        state = "ready" if complete else "partial"
-        await _save(
-            job,
-            state=state,
-            stage="",
-            revision=revision,
-            chunks=await chunks_repo.count_version(org, ns, uri, int(job["doc_version"])),
-            error_code="",
-            error_message="",
-        )
-        return state
+    complete = json.loads(job["coverage"] or "{}").get("complete", True)
+    state = "ready" if complete else "partial"
+    await _save(
+        job,
+        state=state,
+        stage="",
+        revision=revision,
+        chunks=await chunks_repo.count_version(org, ns, uri, int(job["doc_version"])),
+        error_code="",
+        error_message="",
+    )
+    return state
 
 
 def _transcript_job(job: dict[str, Any]) -> bool:

@@ -2786,20 +2786,22 @@ async def delete_markers(stored: Sequence[unconfirmed.Stored]) -> None:
     journal row the marker names. One whose journal row moved or left keeps them for the
     sweep, which `_STAGE_LEFT` lets take them once no marker stands."""
     if stored:
-        await pg.execute(
-            f"WITH gone AS (DELETE FROM {unconfirmed.TABLE} u USING unnest($1::text[], "
-            "$2::text[], $3::bigint[]) AS k(org, namespace, id) "
-            "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
-            "RETURNING u.org, u.namespace, u.seq, u.committed_at, u.tbl) "
-            "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_journal j "
-            "ON (j.org, j.namespace, j.seq, j.committed_at) = "
-            "(m.org, m.namespace, m.seq, m.committed_at) "
-            "WHERE m.tbl = 'memory_embeddings' AND (v.org, v.namespace, v.memory_id, v.version) "
-            "= (j.org, j.namespace, j.memory_id, j.version)",
-            [s.marker.org for s in stored],
-            [s.marker.namespace for s in stored],
-            [s.id for s in stored],
-        )
+        with governance_journal.not_journalled("store.settled"):
+            await pg.execute(
+                f"WITH gone AS (DELETE FROM {unconfirmed.TABLE} u USING unnest($1::text[], "
+                "$2::text[], $3::bigint[]) AS k(org, namespace, id) "
+                "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
+                "RETURNING u.org, u.namespace, u.seq, u.committed_at, u.tbl) "
+                "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_journal j "
+                "ON (j.org, j.namespace, j.seq, j.committed_at) = "
+                "(m.org, m.namespace, m.seq, m.committed_at) "
+                "WHERE m.tbl = 'memory_embeddings' "
+                "AND (v.org, v.namespace, v.memory_id, v.version) "
+                "= (j.org, j.namespace, j.memory_id, j.version)",
+                [s.marker.org for s in stored],
+                [s.marker.namespace for s in stored],
+                [s.id for s in stored],
+            )
 
 
 async def parked_audits_count() -> int:

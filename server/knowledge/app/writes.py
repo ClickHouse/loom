@@ -224,23 +224,24 @@ async def _drop_own_chunks(
     from, so its text and author do not outlive the erasure. The index rows the write
     put in first are then removed: a namespace whose method is `hnsw` is asked to build
     its index again, and one with no index loses its partitions of the index table."""
-    with governance_journal.not_journalled("knowledge.reingest"):
-        if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
-            try:
-                await knowledge_repo.delete_versions(org, namespace, own)
-            except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this
-                log.warning("knowledge write: its erased chunks stay: %s", error_summary(e))
-            await chunk_writes.reset_after_erasure(org, namespace)
+    if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
         try:
+            with governance_journal.not_journalled("erasure.fence"):
+                await knowledge_repo.delete_versions(org, namespace, own)
+        except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this
+            log.warning("knowledge write: its erased chunks stay: %s", error_summary(e))
+        await chunk_writes.reset_after_erasure(org, namespace)
+    try:
+        with governance_journal.not_journalled("knowledge.reingest"):
             await knowledge_repo.retire_versions(
                 org, namespace, own, embedding_models=[embedding_model], when=now
             )
-        except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this one
-            log.warning(
-                "knowledge write: its unpublished chunks of %d sources stay: %s",
-                len(own),
-                error_summary(e),
-            )
+    except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this one
+        log.warning(
+            "knowledge write: its unpublished chunks of %d sources stay: %s",
+            len(own),
+            error_summary(e),
+        )
 
 
 # Clock skew between hosts allowed for when an orphan's age is judged by its writer's
@@ -1756,10 +1757,7 @@ async def handle_knowledge_delete(
     """
     await legal_holds.assert_not_held(input.org, input.namespace, [input.source_uri], verb="delete")
     with own_write_reads():
-        async with (
-            source_claims.holding_source(input.org, input.namespace, input.source_uri),
-            _removal("knowledge.delete", input.org, input.namespace, [input.source_uri]),
-        ):
+        async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
             return await _delete(input, review_route)
 
 
@@ -1830,9 +1828,30 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
+    if doc is None and active == 0:
+        return _delete_answer(doc, deleted=False, chunks=0)
+    if doc is not None and doc.superseded_at is None:
+        await document_rules.judge(
+            review_route,
+            org=input.org,
+            namespace=input.namespace,
+            uri=input.source_uri,
+            actor=document_rules.review_actor(),
+            prior=doc,
+        )
+    # Recorded once the source holds something to delete and the delete is allowed: a
+    # conflict, a missing source or a refusal writes no record.
+    async with _removal("knowledge.delete", input.org, input.namespace, [input.source_uri]):
+        return await _delete_found(input, doc, active, now)
+
+
+async def _delete_found(
+    input: KnowledgeDeleteInput, doc: DocumentRow | None, active: int, now: datetime
+) -> KnowledgeDeleteOutput:
+    """`_delete` of a source with a document row or `active` chunks, once judged, inside
+    its removal."""
+    # not served: a write's prior row; the write serves no text
     if doc is None:
-        if active == 0:
-            return _delete_answer(doc, deleted=False, chunks=0)
         # No document, chunks left (a failed write's cleanup that failed too, a crash, a
         # TTL that took the row): those old enough to belong to no write still to commit go.
         old = await _retire_orphans(input.org, input.namespace, [input.source_uri], now)
@@ -1851,14 +1870,6 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
 
     cleared: list[MarkRef] = []
     if doc.superseded_at is None:
-        await document_rules.judge(
-            review_route,
-            org=input.org,
-            namespace=input.namespace,
-            uri=input.source_uri,
-            actor=document_rules.review_actor(),
-            prior=doc,
-        )
         # The tombstone retires the chunks once it is the source's head, so a delete
         # that loses the head to another write leaves that write's chunks alone.
         tombstone = documents_repo.version_past(doc.version)

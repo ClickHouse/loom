@@ -104,13 +104,13 @@ async def purge_decisions(
     window, closed no later than `due_by`; `now` asks for the rebuild at the next audit.
     Idempotent. Answers the keys confirmed purged (edges written `deleted`); the caller
     calls again with the rest."""
-    with governance_journal.not_journalled("decision.purge"):
-        if vectors not in ("now", "window"):
-            raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
-        confirmed = 0
-        for namespace, names in _groups(keys).items():
-            for start in range(0, len(names), store.GROUP_KEYS):
-                group = names[start : start + store.GROUP_KEYS]
+    if vectors not in ("now", "window"):
+        raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
+    confirmed = 0
+    for namespace, names in _groups(keys).items():
+        for start in range(0, len(names), store.GROUP_KEYS):
+            group = names[start : start + store.GROUP_KEYS]
+            with governance_journal.not_journalled("decision.purge"):
                 confirmed += await _purge_group(
                     org,
                     namespace,
@@ -120,7 +120,7 @@ async def purge_decisions(
                     vectors=vectors,
                     due_by=due_by,
                 )
-        return confirmed
+    return confirmed
 
 
 async def _purge_group(

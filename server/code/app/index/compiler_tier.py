@@ -43,7 +43,7 @@ from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
-from server.core import org_registry, pg
+from server.core import governance_journal, org_registry, pg
 from server.core.errors import EgressRefused, caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics_gauges
@@ -161,7 +161,7 @@ async def run_tier[R: TierResult](
 
     # Recorded so /v1/admin/workers.status shows last_run_at / outcome and a
     # stalled tier is diagnosable.
-    with record_pass(worker) as rec:
+    with record_pass(worker) as rec, governance_journal.not_journalled("code.reindex"):
         repo = CodeRepo()
         # A repo whose org is not active on this cell waits.
         entries = list(

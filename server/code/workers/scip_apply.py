@@ -132,18 +132,17 @@ def tier_for(producer: str) -> str:
 
 
 async def run_pass() -> CodeScipApplyResult:
-    with governance_journal.not_journalled("code.reindex"):
-        result = CodeScipApplyResult()
-        with record_pass("code_scip_apply") as rec:
-            await _run(result)
-            rec.outcome = {
-                "batches_applied": result.batches_applied,
-                "batches_failed": result.batches_failed,
-                "files": result.files,
-                "symbols_new": result.symbols_new,
-                "edges_new": result.edges_new,
-            }
-        return result
+    result = CodeScipApplyResult()
+    with record_pass("code_scip_apply") as rec, governance_journal.not_journalled("code.reindex"):
+        await _run(result)
+        rec.outcome = {
+            "batches_applied": result.batches_applied,
+            "batches_failed": result.batches_failed,
+            "files": result.files,
+            "symbols_new": result.symbols_new,
+            "edges_new": result.edges_new,
+        }
+    return result
 
 
 async def _run(result: CodeScipApplyResult) -> None:

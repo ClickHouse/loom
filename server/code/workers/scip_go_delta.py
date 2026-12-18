@@ -84,7 +84,6 @@ from server.code.app.index.tier_health import error_text, note_unavailable
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
-from server.core import governance_journal
 from server.core.datetimes import utc_now
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
@@ -116,19 +115,18 @@ class CodeScipGoDeltaResult:
 
 
 async def run_pass() -> CodeScipGoDeltaResult:
-    with governance_journal.not_journalled("code.reindex"):
-        return await run_tier(
-            "code_scip_go_delta",
-            PRODUCER,
-            WATERMARK,
-            CodeScipGoDeltaResult(),
-            _run_repo,
-            gc_checkout=True,
-            extras=lambda r: {
-                "modules_indexed": r.modules_indexed,
-                "modules_skipped": r.modules_skipped[:5],
-            },
-        )
+    return await run_tier(
+        "code_scip_go_delta",
+        PRODUCER,
+        WATERMARK,
+        CodeScipGoDeltaResult(),
+        _run_repo,
+        gc_checkout=True,
+        extras=lambda r: {
+            "modules_indexed": r.modules_indexed,
+            "modules_skipped": r.modules_skipped[:5],
+        },
+    )
 
 
 def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
