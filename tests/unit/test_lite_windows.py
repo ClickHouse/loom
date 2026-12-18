@@ -85,7 +85,8 @@ def test_windows_service_lifecycle(
     starts: list[Path] = []
     locks: list[int] = []
 
-    def spawn(python: Path) -> Mock:
+    def spawn(python: Path, launch: str) -> Mock:
+        assert Path(launch).is_dir()
         assert not locks
         starts.append(python)
         for directory in (manager.path.parent, data):
@@ -112,6 +113,11 @@ def test_windows_service_lifecycle(
     monkeypatch.setattr(lite, "_readiness", lambda url: (True, []))
     install = _args("install", data, port)
     try:
+        for name in ("", "windows.json", "stop", "supervisor.pid", "lite.lock", "sub/store"):
+            reserved = manager.path.parent / name
+            assert service.run(_args("install", reserved, port)) == 1
+            assert not manager.path.exists()
+        assert not shortcuts and not starts
         assert service.run(install) == 0
         binary = Path(sys.executable).with_name("pythonw.exe")
         assert starts == shortcuts == [binary]
@@ -213,6 +219,26 @@ def test_start_holds_the_command_lock_until_a_delayed_child_publishes_its_pid(
     finally:
         for fd in locks:
             os.close(fd)
+
+
+def test_timed_out_launch_cannot_start_after_a_successful_stop(
+    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    process = Mock(poll=lambda: None)
+    start = Mock(return_value=process)
+    monkeypatch.setattr(windows, "_spawn", start)
+    monkeypatch.setattr(windows, "_TIMEOUT", 0)
+    run = Mock()
+    monkeypatch.setattr(lite, "run", run)
+    assert service.run(_args("start", config.data, config.port)) == 1
+    process.kill.assert_called_once()
+    process.wait.assert_called_once()
+    assert service.run(_args("stop", config.data, config.port)) == 0
+    assert manager.serve(start.call_args.args[1]) == 1
+    run.assert_not_called()
+    assert not manager.pid.exists()
 
 
 def test_joining_start_fails_promptly_if_sign_in_exits(
@@ -368,7 +394,7 @@ def test_failed_reinstall_relaunches_the_old_service_after_unlocking(
             raise PermissionError("read only")
         write_private(path, text)
 
-    def spawn(python: Path) -> Mock:
+    def spawn(python: Path, launch: str) -> Mock:
         with manager._idle():
             assert service._installed(manager) == old
         return Mock()
@@ -380,7 +406,8 @@ def test_failed_reinstall_relaunches_the_old_service_after_unlocking(
     monkeypatch.setattr(windows, "_spawn", start)
     try:
         assert service.run(_args("install", tmp_path / "new", lite._free_port())) == 1
-        start.assert_called_once_with(Path(sys.executable).with_name("pythonw.exe"))
+        start.assert_called_once()
+        assert start.call_args.args[0] == Path(sys.executable).with_name("pythonw.exe")
     finally:
         for fd in locks:
             os.close(fd)

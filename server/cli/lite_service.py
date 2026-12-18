@@ -314,6 +314,8 @@ def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | Non
         if any(ord(c) < 32 for arg in config.command() for c in arg):
             raise ServiceError("Use paths without control characters")
     assert config is not None
+    if sys.platform == "win32" and config.data.is_relative_to(manager.path.parent.resolve()):
+        raise ServiceError("Use a data directory outside the service control directory")
     _check_start(config, installed if state.pid else None)
     if isinstance(manager, _LaunchAgent):
         config.log.parent.mkdir(mode=0o700, exist_ok=True)

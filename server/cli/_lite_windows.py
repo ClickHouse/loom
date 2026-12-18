@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from collections import deque
@@ -63,7 +64,7 @@ def _windowless(executable: str) -> Path:
     return python
 
 
-def _spawn(python: Path) -> subprocess.Popen[bytes]:
+def _spawn(python: Path, launch: str) -> subprocess.Popen[bytes]:
     # Match sign-in even on the initial start. Do not inherit the installing shell's keys.
     import win32api
     import win32con
@@ -78,7 +79,7 @@ def _spawn(python: Path) -> subprocess.Popen[bytes]:
     except win32api.error as exc:
         raise ServiceError(f"Cannot load the Windows user environment: {exc}") from exc
     return subprocess.Popen(
-        [str(python), *_LOGIN],
+        [str(python), *_LOGIN, launch],
         cwd=python.parent,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -98,8 +99,6 @@ class WindowsService:
         self.request = root / "stop"
 
     def definition(self, config: _Config) -> str:
-        if config.data == self.path.parent:
-            raise ServiceError("Use a data directory outside the service control directory")
         return json.dumps(config.command())
 
     def arguments(self, text: str) -> list[str]:
@@ -193,14 +192,27 @@ class WindowsService:
         if action == "restart":
             self.stop(state)
         if not state.pid or action == "restart":
-            process = _spawn(python)
-            # Keep the command lock until stop can see the supervisor. Popen can
-            # return before the interpreter has even imported this module.
+            self._launch(python)
+
+    def _launch(self, python: Path) -> None:
+        # A venv launcher and its Python process can have different PIDs. The
+        # latter must see this launch's directory before it can publish a PID.
+        with tempfile.TemporaryDirectory(dir=self.path.parent, prefix="launch-") as launch:
+            process = _spawn(python, launch)
             deadline = time.monotonic() + _TIMEOUT
             while not self.pid.is_file() and process.poll() is None:
                 if time.monotonic() >= deadline:
-                    raise ServiceError("Windows did not report a Loom Lite supervisor PID in time")
+                    break
                 time.sleep(lite._HEALTH_POLL_S)
+            else:
+                return
+        # An interpreter that already took the supervisor lock may be serving.
+        # Only terminate an unpublished launch while excluding that transition.
+        with self._idle():
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        raise ServiceError("Windows did not report a Loom Lite supervisor PID in time")
 
     def stop(self, state: _State) -> None:
         if not state.pid:
@@ -234,7 +246,7 @@ class WindowsService:
                     time.sleep(lite._HEALTH_POLL_S)
         return 0
 
-    def serve(self) -> int:
+    def serve(self, launch: str | None = None) -> int:
         if not self.path.parent.exists():
             return 1
         # A previous environment's queued sign-in may briefly hold the lock
@@ -247,6 +259,8 @@ class WindowsService:
                 return 1
             time.sleep(lite._HEALTH_POLL_S)
         try:
+            if launch is not None and not Path(launch).is_dir():
+                return 1  # The requesting command timed out before we started.
             config = _installed(self, interpreter=Path(sys.executable))
             if config is None:
                 return 1
@@ -274,4 +288,4 @@ class WindowsService:
 
 
 if __name__ == "__main__":
-    raise SystemExit(WindowsService().serve())
+    raise SystemExit(WindowsService().serve(sys.argv[1] if len(sys.argv) > 1 else None))
