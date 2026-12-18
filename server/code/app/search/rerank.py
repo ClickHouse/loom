@@ -47,11 +47,7 @@ async def _rerank_stage(
     if budget is not None and left_ms is not None and left_ms < floor_ms:
         budget.drop("rerank skipped")
         return ranked, frozenset()
-    # A search over several namespaces judges the call by each unit's (`u.namespace`).
-    with (
-        code_span("search.rerank", results=min(len(ranked), top)),
-        endpoint_posture.carrying(u.namespace for u in ranked[:top]),
-    ):
+    with code_span("search.rerank", results=min(len(ranked), top)):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
                 if picker is not None:
@@ -175,13 +171,15 @@ async def _rerank_units(
         for u in head
     ]
     try:
-        ordered = await rerank(
-            endpoint=endpoint,
-            prompt_template="",
-            query=query,
-            candidates=candidates,
-            excerpt_chars=excerpt_chars,
-        )
+        # A search over several namespaces judges the call by each unit's (`u.namespace`).
+        with endpoint_posture.carrying(u.namespace for u in head):
+            ordered = await rerank(
+                endpoint=endpoint,
+                prompt_template="",
+                query=query,
+                candidates=candidates,
+                excerpt_chars=excerpt_chars,
+            )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
@@ -319,7 +317,8 @@ async def _pick_units(
         "Return the JSON object now."
     )
     try:
-        with llm_stage("code_pick"):
+        # Judged by the namespace of each unit the pool sends, as the cross-encoder is.
+        with llm_stage("code_pick"), endpoint_posture.carrying(u.namespace for u in candidates):
             reply = await client.complete(
                 _PICK_SYSTEM,
                 user,

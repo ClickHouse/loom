@@ -506,7 +506,15 @@ async def _stream(
     state = agent.State()
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
-    source = agent.run(ticket.org, ticket.namespace, ticket.token, ticket.asker, messages, state)
+    source = agent.run(
+        ticket.org,
+        ticket.namespace,
+        ticket.token,
+        ticket.asker,
+        messages,
+        state,
+        mirrored=ticket.mirrored,
+    )
     try:
         async with asyncio.timeout(float(settings.assistant_answer_ttl_s)):
             async with contextlib.aclosing(source):

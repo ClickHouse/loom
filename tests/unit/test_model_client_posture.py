@@ -1,14 +1,14 @@
 """The model client's request hook holds a restricted scope's call to a plain-HTTP or
 keyless endpoint before any byte leaves: the transport never sees it, the error names
 the endpoint's setting (its host only to a platform admin) and the allowance, and the
-hold is logged once a minute per host and scope. A rerank, an answer, a synthesis or a
-judge is judged by the namespaces of the text it hands its model."""
+hold is logged once a minute per host and scope. A rerank, an answer, a synthesis, a
+judge or an assistant turn is judged by the namespaces of the text it hands its model."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from types import SimpleNamespace
 
 import httpx
@@ -182,6 +182,14 @@ async def test_a_hold_is_logged_once_a_minute_per_host_and_scope(sent, monkeypat
     assert "restricted text" not in caplog.text
 
 
+async def test_a_hold_logs_the_carried_scope_that_held_it(sent, caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger=ep.__name__):
+        with customer.for_org(ORG, namespace="open"), ep.carrying(["secret"]):
+            with pytest.raises(ModelEndpointInsecure):
+                await _post(sent)
+    assert f"a call for {ORG}/open carrying text of {ORG}/secret " in caplog.text
+
+
 @pytest.fixture
 def reranker(sent, monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     """A keyless operator reranker at a plain-HTTP host, on the model client."""
@@ -317,6 +325,26 @@ async def test_a_code_search_rerank_is_judged_by_the_namespace_of_each_unit(rera
         mine = [_unit("a"), _unit("b")]
         await _rerank_stage(("lab", 50, 300, None), "q", mine, {}, result())
     assert len(reranker) == 1
+
+
+async def test_a_code_search_pick_is_judged_by_the_namespace_of_each_unit_it_sends(sent) -> None:
+    """The pick reads the first `_PICK_POOL` distinct units: a chunk and a symbol unit
+    over the same lines take one place, so the pool reaches a unit past the head."""
+    from server.code.app.search import rerank
+
+    def result() -> SimpleNamespace:
+        return SimpleNamespace(budget=None, pick_confidence="", score_explanation_extra="")
+
+    head = [_unit(f"u{i}") for i in range(rerank._PICK_POOL - 1)]
+    same_lines = head[0].model_copy(update={"unit_id": "u0-symbol"})
+    plan = ("builtin:pick", rerank._PICK_POOL, 0, _WireLLM(sent, '{"confidence": "low"}'))
+    with customer.for_org(ORG, namespace="open"):
+        units = [*head, same_lines, _unit("last", "secret")]
+        ranked, ordered = await rerank._rerank_stage(plan, "a crash report", units, {}, result())
+        assert (ranked, ordered, sent) == (units, frozenset(), [])  # held unsent: order kept
+        units = [*head, same_lines, _unit("last")]
+        await rerank._rerank_stage(plan, "a crash report", units, {}, result())
+    assert len(sent) == 1
 
 
 async def test_a_code_search_cause_is_judged_by_the_namespace_of_each_pick(sent) -> None:
@@ -631,3 +659,105 @@ async def test_a_held_tracker_rerank_leaves_the_answer_as_it_was(sent) -> None:
         assert (out.ran, out.picks, out.error != "", sent) == (False, [], True, [])
         await dup_rerank.rerank(llm, "draft", "body", candidates("open"), body_chars=100)
     assert len(sent) == 1
+
+
+async def test_a_held_tracker_judge_leaves_the_fit_verdict(sent, monkeypatch) -> None:
+    """The duplicate judge reads the target tracker's candidates, which a code namespace's
+    binding makes another namespace than the request's: an open caller whose tracker is
+    restricted sends nothing, and the fit's verdict stands."""
+    import server.llm.client as llm_client
+    from server.tracker.api.models import TrackerDuplicateCheckOutput
+    from server.tracker.app import dupcheck_answer
+
+    monkeypatch.setattr(settings, "tracker_dupcheck_judge_enabled", True)
+    monkeypatch.setattr(dupcheck_answer, "reads_llm_free", lambda: False)
+    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: _WireLLM(sent, "{}"))
+
+    class _Tracker:
+        async def embed_items_by_number(
+            self, org: str, namespace: str, **kwargs: object
+        ) -> list[dict[str, object]]:
+            return [{"number": 3, "title": "t", "body": f"text of {namespace}"}]
+
+    async def judged(tracker: str) -> dict[str, object]:
+        out = TrackerDuplicateCheckOutput(verdict="related", items=[{"number": 3}])
+        target = SimpleNamespace(org=ORG, namespace=tracker, title="draft", body="b", top_k=5)
+        run = {"unserved": [], "q": SimpleNamespace(text="")}
+        return (await dupcheck_answer.judge_uncertain(_Tracker(), target, run, out, {})).judge
+
+    with customer.for_org(ORG, namespace="open"):
+        held = await judged("secret")
+        assert (held["ran"], "error" in held, sent) == (False, True, [])
+        await judged("open")
+    assert len(sent) == 1
+
+
+@pytest.fixture
+def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[None]]:
+    """A native answer on `open` whose model is reached keyless over plain HTTP and whose
+    tools answer with no rows."""
+    from server.assistant.app import agent, runtime, tools
+    from server.llm import agent as model
+
+    for name, value in (
+        ("assistant_enabled", True),
+        ("assistant_provider", "fake"),
+        ("assistant_model", ""),
+        ("assistant_price_model", ""),
+        ("assistant_max_context_bytes", 200000),
+        ("assistant_max_tokens", 1000000),
+    ):
+        monkeypatch.setattr(settings, name, value)
+
+    async def affordable(*args: object) -> None:
+        return None
+
+    async def no_rows(self: object, name: str, args: object) -> dict[str, object]:
+        return {"results": []}
+
+    class _WireModel:
+        async def stream(
+            self, messages: list[object], descriptors: object, maximum: int, turn: model.Turn
+        ) -> AsyncIterator[str]:
+            async with _client(sent) as client:
+                await client.post(LLM_URL, json={"messages": messages})
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop, turn.text = model.Usage(10, 1), "stop", "An answer."
+            yield turn.text
+
+    monkeypatch.setattr(runtime, "_afford", affordable)
+    monkeypatch.setattr(tools.Tools, "_request", no_rows)
+    monkeypatch.setattr(model, "model_for", lambda *_: _WireModel())
+
+    async def answer(question: str, *, mirrored: bool = False) -> None:
+        asked = [{"role": "user", "content": question}]
+        frames = agent.run(ORG, "open", "t", "viewer", asked, agent.State(), mirrored=mirrored)
+        with customer.for_org(ORG, namespace="open"):
+            async for _ in frames:
+                pass
+
+    return answer
+
+
+async def test_an_assistant_turn_is_judged_by_the_code_and_the_mirrors_it_carries(
+    assistant, sent, monkeypatch
+) -> None:
+    """A code read's result is the code namespace's text; a namespace with mirrored
+    sources serves a mirror's documents under it, whichever mirror holds them."""
+    from server.code.domain.index import repos
+
+    symbol = "Who calls `authorize_request`?"  # the host reads it with code.symbol
+    monkeypatch.setattr(settings, "code_namespace", "secret")
+    with pytest.raises(ModelEndpointInsecure):
+        await assistant(symbol)
+    with pytest.raises(ModelEndpointInsecure):
+        await assistant("our deployment policy", mirrored=True)
+    monkeypatch.setattr(settings, "code_namespace", "open")
+    monkeypatch.setattr(repos, "_registry_loaded", False)  # the default not known yet
+    with pytest.raises(ModelEndpointInsecure):
+        await assistant(symbol)
+    assert sent == []
+    monkeypatch.setattr(repos, "_registry_loaded", True)
+    await assistant(symbol)
+    await assistant("our deployment policy")
+    assert len(sent) == 2

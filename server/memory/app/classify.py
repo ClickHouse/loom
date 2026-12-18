@@ -114,7 +114,7 @@ async def classify(
     except _NotCalled:
         return ""  # noted and logged where it was refused
     except ModelEndpointInsecure as e:
-        _degradations.partial("classify", "caller_type_kept", type(e).__name__)  # held unsent
+        _degradations.partial("classify", "caller_type_kept", e)  # held unsent, logged where held
         return ""
     except customer.HOLDS:
         raise  # the gateway refused or held the call's identity: never "kept the caller's type"

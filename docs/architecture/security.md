@@ -3235,15 +3235,20 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
 - **Restricted scope.** A call is judged by the namespace it is for
   (`customer.attribution`) and by the namespaces of the text it carries that was read
   elsewhere (`endpoint_posture.carrying`). The reranks of memory, code and knowledge
-  search, memory search's relevance judge, the tracker's duplicate check and the code
-  search's cause sentence name each candidate's namespace. `memory.ask`'s answer,
+  search, code search's pick, memory search's relevance judge, the code search's cause
+  sentence and the tracker's duplicate check, its rerank and its judge, name each
+  candidate's namespace: for the tracker, the tracker read, which a code namespace's
+  binding or a fan-out makes another than the request's. `memory.ask`'s answer,
   premise and consistency calls name the namespace of each window row and of each
   knowledge passage, the bound code index for a code grounding row, and, under a deep
   pass, each row of the ranked pool it selects from. A knowledge synthesis names the
   namespace storing each chunk it reads, and a code answer each unit's namespace and the
   bound memory namespace its excerpts come from. The retrieval judge names the namespace
-  storing each excerpt it grades. A mirrored hit or chunk is named by the mirror that
-  stores it. The scope is restricted when one of those is a mirror, a namespace
+  storing each excerpt it grades. An assistant answer's turns name the code namespace
+  once a code read's result is among their messages, and an answer whose namespace has
+  mirrored sources counts as carrying a mirror's text from its first turn: its tools
+  serve those documents under the namespace. A mirrored hit or chunk is named by the
+  mirror that stores it. The scope is restricted when one of those is a mirror, a namespace
   classified [restricted](#restricted-namespaces), or no single namespace: a call for
   the whole org may carry any of its namespaces' text, a mirror's included. A directory
   that cannot be read counts as restricted. A search's query embedding is the caller's
@@ -3256,7 +3261,9 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   last hour, neither loopback nor allowed), each namespace's rows go in calls of their
   own, so a restricted namespace holds its own rows and the org's other namespaces' go
   on. With none, an org's rows share calls. A keyless https endpoint shows only once
-  called: the batches a job formed before that first call are held whole.
+  called, and stops showing after an hour with no keyless call and on a restart: the
+  batches a job forms until its next call lists it again are held whole, for five
+  minutes.
 - **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
   host is loopback (`localhost`, a `.localhost` name or a loopback address literal, never
   resolved) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.

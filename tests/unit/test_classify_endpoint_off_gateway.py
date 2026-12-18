@@ -936,7 +936,9 @@ def test_a_restricted_namespaces_text_goes_to_its_keyless_classifier_only_when_a
     try:
         degradations.begin()
         assert _classify("https://classifier.example/c") == "" and client.seen == []
-        assert degradations.current() == ["classify: caller_type_kept (ModelEndpointInsecure)"]
+        (note,) = degradations.current()  # the refusal's code and cause
+        assert note.startswith("classify: caller_type_kept (MODEL_ENDPOINT_INSECURE: A model")
+        assert "was called with no key" in note
         monkeypatch.setattr(
             settings, "model_endpoint_insecure_allowed", '{"classifier.example": "lab classifier"}'
         )

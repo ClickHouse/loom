@@ -10,16 +10,17 @@ the model client asks the same through `check`.
 
 The scope is the call's attribution (`customer.attribution`), and the namespaces of the
 text it carries that was read elsewhere (`carrying`: a rerank's candidates, the rows and
-hits an answer, a synthesis or a judge hands its model). It is restricted when one of
-them is a mirror, a namespace the directory may restrict (True when the directory cannot
-say), or no single namespace: a call for the whole org may carry any of its namespaces'
-text, a mirror's included. A job's batch therefore keeps each namespace's rows apart
-while some endpoint may hold a call (`keeps_namespaces_apart`), so one restricted
-namespace holds only its own rows. A search embeds its query under the request's own
-namespace: the caller's text, not content of the namespaces it reads. A call naming no
-org (the deployment's own: the startup probe, the recalibration pairs) carries no tenant
-content; one made under `customer.system` inside a request for an org (a corpus
-calibration) is judged by that org, as `customer.require` judges the switch.
+hits an answer, a synthesis or a judge hands its model, the tool results an assistant
+answer's turns carry). It is restricted when one of them is a mirror, a namespace the
+directory may restrict (True when the directory cannot say), or no single namespace
+(`UNNAMED`): a call for the whole org may carry any of its namespaces' text, a mirror's
+included. A job's batch therefore keeps each namespace's rows apart while some endpoint
+may hold a call (`keeps_namespaces_apart`), so one restricted namespace holds only its
+own rows. A search embeds its query under the request's own namespace: the caller's
+text, not content of the namespaces it reads. A call naming no org (the deployment's
+own: the startup probe, the recalibration pairs) carries no tenant content; one made
+under `customer.system` inside a request for an org (a corpus calibration) is judged by
+that org, as `customer.require` judges the switch.
 
 A refused call raises `ModelEndpointInsecure`, a `ModelCallRefused`: a request answers
 503 MODEL_ENDPOINT_INSECURE, a background job leaves the scope's work for `HOLD_S` with
@@ -53,15 +54,18 @@ log = logging.getLogger(__name__)
 Posture = Literal["ok", "plain_http", "keyless"]
 # not a setting: how long a job leaves a scope's calls; a setting change ends no hold sooner
 HOLD_S = 300.0
-# How long a host stays listed after its last plain-HTTP or keyless call.
-# not a setting: it paces what Health lists and how batches split, never whether a call goes
+# How long a host stays listed after its last plain-HTTP or keyless call, so Health
+# clears once a key is set. A keyless https host is unlisted after this long with no such
+# call and on a restart; until its next call lists it again, a job's batch groups a whole
+# org's rows and is held whole for `HOLD_S` (`keeps_namespaces_apart`).
+# not a setting: it paces what Health lists and how a job's batch splits
 _SEEN_FOR_S = 3600.0
 # not a setting: how often one host and scope's refusal is logged again
 _LOG_EVERY_S = 60.0
 
-# The host and scope of each refusal logged in the last `_LOG_EVERY_S`; a key the bound
-# drops is only logged again.
-_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
+# The host, scope and restricted scope of each refusal logged in the last `_LOG_EVERY_S`;
+# a key the bound drops is only logged again.
+_logged: TtlCache[tuple[str, str, str, tuple[str, str]], bool] = TtlCache(
     _LOG_EVERY_S, name="llm.posture_logged", maxsize=1024
 )
 # Each (host, posture) this process called over plain HTTP or with no key, kept
@@ -77,6 +81,10 @@ _carried: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
 
 # An Authorization header that names its scheme and no credential carries no key.
 _BARE_SCHEMES = frozenset({"basic", "bearer"})
+
+# What `carrying` takes for text whose namespace the caller cannot name: judged as text of
+# no single namespace, so restricted.
+UNNAMED = "*"
 
 
 def posture(url: str | httpx.URL, *, keyed: bool) -> Posture:
@@ -118,29 +126,30 @@ def carrying(scopes: Iterable[str | tuple[str, str]]) -> Iterator[None]:
         _carried.reset(token)
 
 
-async def _restricted_scope(scopes: Iterable[tuple[str, str]]) -> bool:
-    """Whether a call carrying text of the (org, namespace) `scopes` may carry restricted
-    content; True when the directory cannot say."""
-    scopes = set(scopes)
-    if any(ns in NAMES_NONE or naming.is_mirror_name(ns) for _, ns in scopes):
-        return True
+async def _restricted_scope(scopes: Iterable[tuple[str, str]]) -> tuple[str, str] | None:
+    """The first of the (org, namespace) `scopes` a call carries text of that may hold
+    restricted content (also where the directory cannot say), None for none."""
+    scopes = list(dict.fromkeys(scopes))
+    for org, ns in scopes:  # no directory read for these
+        if ns in NAMES_NONE or naming.is_mirror_name(ns):
+            return org, ns
     from server.auth import authz  # it imports the op modules
 
     for org, ns in scopes:
         if await authz.may_be_restricted(org, ns):
-            return True
-    return False
+            return org, ns
+    return None
 
 
-async def _held(host: str, org: str, namespace: str) -> bool:
-    """Whether a plain-HTTP or keyless call to `host` for (org, namespace), with the text
-    `carrying` names, is held."""
+async def _held(host: str, org: str, namespace: str) -> tuple[str, str] | None:
+    """The restricted scope that holds a plain-HTTP or keyless call to `host` for (org,
+    namespace), with the text `carrying` names; None when the call goes."""
     if is_loopback_host(host) or host in allowed():
-        return False
+        return None
     if org in NAMES_NONE:  # the deployment's own call carries no tenant content
-        return False
-    carried = ((o or org, ns) for o, ns in _carried.get())
-    return await _restricted_scope({(org, namespace), *carried})
+        return None
+    carried = sorted((o or org, ns) for o, ns in _carried.get())
+    return await _restricted_scope([(org, namespace), *carried])
 
 
 async def check(url: str, *, keyed: bool, org: str, namespace: str) -> None:
@@ -169,8 +178,8 @@ async def check_request(request: httpx.Request) -> None:
 
 
 async def _refuse_if_held(url: str, host: str, seen: Posture, org: str, namespace: str) -> None:
-    if await _held(host, org, namespace):
-        _log_held(host, org, namespace)
+    if (restricted := await _held(host, org, namespace)) is not None:
+        _log_held(host, (org, namespace), restricted)
         raise ModelEndpointInsecure(refusal_text(url, seen), hold_s=HOLD_S)
 
 
@@ -241,6 +250,7 @@ def observed() -> dict[str, Posture]:
     A host that also takes keyed calls stays listed: a keyed call does not say the
     keyless ones stopped."""
     out: dict[str, Posture] = {}
+    # Every live key: `_observe` keeps only plain-HTTP and keyless calls.
     for host, how in _seen.keys_where(lambda key: True):
         if out.get(host) != "plain_http":
             out[host] = how
@@ -253,19 +263,22 @@ def _observe(host: str, seen: Posture) -> None:
         _seen.put((host, seen), True)
 
 
-def _log_held(host: str, org: str, namespace: str) -> None:
-    """One WARNING per host and scope a minute: the host, org and namespace, never the
-    URL's path or what the call carried."""
-    key = (host, org, namespace)
+def _log_held(host: str, scope: tuple[str, str], restricted: tuple[str, str]) -> None:
+    """One WARNING per host, scope and restricted scope a minute: the host, the call's org
+    and namespace and, when another, the one whose text held it, never the URL's path or
+    what the call carried."""
+    key = (host, *scope, restricted)
     if key in _logged:
         return
     _logged.put(key, True)
+    what = "/".join(name or UNNAMED for name in scope)
+    if restricted != scope:
+        what += " carrying text of " + "/".join(name or UNNAMED for name in restricted)
     log.warning(
-        "model endpoint %s is plain HTTP or keyless: a call for %s/%s that may carry "
-        "restricted content was held (model_endpoint_insecure_allowed lists no such host)",
+        "model endpoint %s is plain HTTP or keyless: a call for %s that may carry restricted "
+        "content was held (model_endpoint_insecure_allowed lists no such host)",
         host,
-        org,
-        namespace or "*",
+        what,
     )
 
 
