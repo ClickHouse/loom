@@ -29,7 +29,7 @@
 // hook's bound, a healthy namespace, a stop this hook caused — the agent
 // stops as normal and nothing is printed. LOOM_NAMESPACE_HEALTH=off disables
 // the audit; the count and the capture-review line run wherever the memory
-// plane does.
+// plane does, and the count only where the offer can go out (`interactive`).
 
 import {
   checkoutAt,
@@ -44,7 +44,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { markQuestionAsked, questionAsked } from "../lib/attention.mjs";
-import { entryKey, stopReviewLine } from "../lib/capture-review.mjs";
+import { entryKey, interactive, stopReviewLine } from "../lib/capture-review.mjs";
 import { countAtStop, countIfDue } from "../lib/link-suggestions.mjs";
 import { auditBody, decideAsk, decideAudit, healthPayload, renderHealth } from "../lib/namespace-health.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -52,6 +52,9 @@ import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.
 
 const REVIEW = planeEnabled("memory");
 const HEALTH = REVIEW && envSwitch("LOOM_NAMESPACE_HEALTH", true);
+// The count serves only the Stop offer, which `claude -p`, CI and agent mode never get.
+const COUNT = interactive();
+const NO_COUNT = { waiting: 0, read_at: 0 };
 
 /** The line for the session's namespace: "" when there is nothing to say. */
 async function verdict(scopeOf, token) {
@@ -83,7 +86,7 @@ async function main() {
   const counting = { sessionId: payload.session_id, scopeOf, token, serverUrl: resolveServerUrl() };
 
   if (process.argv[2] === "UserPromptSubmit") {
-    await Promise.all([countIfDue(counting), HEALTH && askAudit(cp, scopeOf, token)]);
+    await Promise.all([COUNT && countIfDue(counting), HEALTH && askAudit(cp, scopeOf, token)]);
     scheduleExit(0);
     return;
   }
@@ -96,7 +99,7 @@ async function main() {
   // At once: on a Stop-only wiring's first Stop both ask, and the agent waits for this Stop.
   const [healthLine, count] = await Promise.all([
     HEALTH ? healthVerdict(scopeOf, token, cp) : "",
-    countAtStop(counting),
+    COUNT ? countAtStop(counting) : NO_COUNT,
   ]);
   const reviewLine = captureReviewLine(payload, scopeOf, healthLine, count);
   scheduleExit(0);

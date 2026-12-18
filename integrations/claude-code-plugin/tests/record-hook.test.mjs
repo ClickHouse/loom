@@ -1627,7 +1627,7 @@ test("where no copy asked, the first Stop asks and later ones pass", async () =>
     assert.match(JSON.parse((await stop()).stdout).reason, /exact_key_store/);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
     // The suggestion count, which no prompt read either, is asked once too.
-    assert.deepEqual(loom.ops, ["namespace.audit", "memory.suggestions"]);
+    assert.deepEqual([...loom.ops].sort(), ["memory.suggestions", "namespace.audit"]);
   } finally {
     await loom.close();
     await removeSandbox(box);

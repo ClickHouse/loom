@@ -768,7 +768,7 @@ function decisionPart(kept) {
 
 /** How a held row the round rejected went, as the relay names it; its
  *  undecided suggestions went with it. */
-const WENT = ["dropped", "edited", "kept over an older memory"];
+const WENT = { dropped: "dropped", edited: "edited", keptOver: "kept over an older memory" };
 
 /** T15: the line the agent relays after a round. `droppedWith`: one `WENT`
  *  word for each suggestion that went with its held row. */
@@ -799,7 +799,7 @@ export function relayLine(round, { replacing, leftServedKept, leftServedEdited, 
     ? `${accepted.length || rejected.length ? notDone.length : count(notDone.length, "suggestion")} not applied ` +
       `(${[...new Set(notDone.map(({ why }) => why))].join("; ")})`
     : "";
-  const went = WENT.filter((word) => droppedWith.includes(word)).join(" or ");
+  const went = Object.values(WENT).filter((word) => droppedWith.includes(word)).join(" or ");
   const withHeld = droppedWith.length
     ? `${count(droppedWith.length, "suggestion")} dropped with the memories you ${went}`
     : "";
@@ -865,8 +865,8 @@ async function apply(ctx, stdinText) {
   // Rejecting a held row drops its suggestions, apart from the ones this round
   // decided: a drop, an edit, or a keep saved over the memory it replaces.
   const went = new Map([
-    ...round.dropped.map((row) => [row.ref, WENT[0]]),
-    ...rejectedEdits.map((row) => [row.ref, round.revised.includes(row) ? WENT[2] : WENT[1]]),
+    ...round.dropped.map((row) => [row.ref, WENT.dropped]),
+    ...rejectedEdits.map((row) => [row.ref, round.revised.includes(row) ? WENT.keptOver : WENT.edited]),
   ]);
   const decidedRefs = new Set([...decisions.accept, ...decisions.reject]);
   const droppedWith = [...suggestions.values()]
