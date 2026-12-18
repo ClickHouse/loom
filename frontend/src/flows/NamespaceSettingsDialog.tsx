@@ -132,7 +132,13 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // A repository's admins are its maintainers, and it is named by its label.
   const name = isRepo ? (label ?? namespace) : namespace;
   const adminWord = isRepo ? "maintainer" : "admin";
-  const needsAdmin = manageLine(whoami, holdsDirectRow(rows, namespace), isRepo, name);
+  const needsAdmin = manageLine(
+    whoami,
+    holdsDirectRow(rows, namespace),
+    isRepo,
+    name,
+    rows?.find((r) => r.namespace === namespace)?.token_role,
+  );
 
   // Why the fields are locked. While the grants or whoami are unread (or the read failed),
   // say so, never a role the caller may well hold. On a restricted row, from what its gate

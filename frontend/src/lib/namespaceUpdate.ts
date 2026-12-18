@@ -11,9 +11,9 @@ import { andList } from "./format";
  *  missing for the caller at `role` (admin unless said): a token of the namespace's own org
  *  (`*` is no org), a token that names the namespace (`*` does not), a flat claim reaching
  *  `role`, and a direct, active grant reaching it (not one inherited through a creator).
- *  Empty when the gate admits; auth off admits all. whoami does not carry a token's
- *  `ns_roles`, `ns_write` or its creator's grant: a token with no flat roles (one scoped
- *  per namespace) has a role here the client cannot see, so it is `unseen`, never `claim`,
+ *  Empty when the gate admits; auth off admits all. whoami lists a token's `ns_roles` but
+ *  not its `ns_write` or its creator's grant: a token with no flat roles (one scoped per
+ *  namespace) has a role here the client cannot fully see, so it is `unseen`, never `claim`,
  *  and the gate stays shut on the client. */
 export type RestrictedMiss = "org" | "name" | "claim" | "unseen" | "grant";
 

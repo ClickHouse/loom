@@ -9455,9 +9455,9 @@ before.
      the command line prints whatever whoami answers.
      The dashboard's gating only chooses what it offers: the server checks every call on
      both builds. A rollback leaves nothing behind. `tests/unit/test_auth_routes.py`,
-     `tests/unit/test_list_mine_inherited.py`, `frontend/src/lib/namespaceRole.test.ts`
-     and `frontend/src/lib/role.test.ts` check N's side; the mixed-version gate does not
-     check this rule.
+     `tests/unit/test_list_mine_inherited.py`, `frontend/src/lib/namespaceRole.test.ts`,
+     `frontend/src/lib/role.test.ts` and `frontend/src/lib/callReason.test.ts` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

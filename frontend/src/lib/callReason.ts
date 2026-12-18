@@ -1,6 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
-import { adminEverywhere, wieldedRoles } from "./role";
+import { adminEverywhere, rolePerRow, wieldedRoles } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
@@ -290,19 +290,29 @@ export function unreadLine(loading: boolean, namespace: string): string {
 export const serverDecides = (namespace: string) =>
   `The server decides this token's access to ${namespace}; it does not show here.`;
 
-/** A signed-in token with no flat roles: one scoped per namespace (`ns_roles`). Its role on a
- *  namespace is list_mine's `token_role` there; where that is not answered, the server decides. */
+/** A signed-in token with no flat roles: one scoped per namespace. Its role on a namespace is
+ *  list_mine's `token_role` there; where that is not answered, the server decides
+ *  (`rolePerRow`, `tokenHolds`). */
 export function rolesUnseen(whoami: WhoAmI | null): boolean {
   return !!whoami?.authenticated && (whoami.roles ?? []).length === 0;
 }
 
-/** Whether a scoped token's role on `namespace` is the server's to read: the subject holds no
- *  direct grant row there (none, a claim-only `jwt` row, or one inherited through a creator).
- *  Where it holds one, the server caps the token's own role at it (`claim_cap`,
- *  `_scoped_role`), so that row's role is the most the token has. `direct` says whether the
- *  caller holds one, for a list other than list_mine's. */
+/** Whether the role on `namespace` of a token with no flat roles whose whoami lists no
+ *  `ns_roles` (an older replica's) is the server's to read: the subject holds no direct grant
+ *  row there (none, a claim-only `jwt` row, or one inherited through a creator). Where it holds
+ *  one, the server caps the token's own role at it (`claim_cap`, `_scoped_role`), so that row's
+ *  role is the most the token has. `direct` says whether the caller holds one, for a list other
+ *  than list_mine's. A token whose whoami lists `ns_roles` or `delegated` goes by `rolePerRow`. */
 export function scopedUnseen(whoami: WhoAmI | null, direct: boolean): boolean {
   return rolesUnseen(whoami) && !direct;
+}
+
+/** Why a token whose role is its own on each namespace (`rolePerRow`) may not do what needs
+ *  `min` on `name`: the role list_mine's `token_role` names there (`held`), or, with none, the
+ *  server decides. Never a grant: a grant does not set the token's own role. */
+function tokenHolds(min: MinRole, held: NamespaceRole | null | undefined, name: string, isCode: boolean): string {
+  if (!held) return serverDecides(name);
+  return `Needs ${isCode ? "maintainer" : min} on ${name}. This token holds ${held} there.`;
 }
 
 /** The caller holds a direct grant row on `namespace` in list_mine's rows. */
@@ -347,16 +357,28 @@ export function roleGap(
   if (read.rows?.some((m) => m.namespace === namespace && m.status === "pending"))
     return `Your request to join ${name} is waiting for ${approver}.`;
   if (read.rows === null) return unreadLine(false, name);
-  if (starOnly(whoami, namespace) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace)))
+  if (
+    starOnly(whoami, namespace) ||
+    rolePerRow(whoami) ||
+    scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))
+  )
     return serverDecides(name);
   return null;
 }
 
-/** Why the caller may not manage `name` once its grants are read and show it no admin: the
- *  server decides for a scoped token with no direct grant row there (`direct`), else the role
- *  managing takes. The members dialog, the namespace picker's Invite, the settings dialog and a
- *  repository's Access tab say it. */
-export function manageLine(whoami: WhoAmI | null, direct: boolean, isCode: boolean, name: string): string {
+/** Why the caller may not manage `name` once its grants are read and show it no admin: for a
+ *  token whose role is its own on each namespace, the role list_mine's `token_role` names there
+ *  (`held`) or the server decides (`tokenHolds`); the server decides for a scoped token with no
+ *  direct grant row there (`direct`); else the role managing takes. The members dialog, the
+ *  namespace picker's Invite, the settings dialog and a repository's Access tab say it. */
+export function manageLine(
+  whoami: WhoAmI | null,
+  direct: boolean,
+  isCode: boolean,
+  name: string,
+  held?: NamespaceRole | null,
+): string {
+  if (whoami && rolePerRow(whoami)) return tokenHolds("admin", held, name, isCode);
   if (scopedUnseen(whoami, direct)) return serverDecides(name);
   return isCode ? needsMaintainer(name) : needsRole("admin", name);
 }
@@ -373,9 +395,10 @@ export function needsMaintainer(repository: string): string {
  * disappearing. A role not known yet says why (`roleGap`); a known role, or none at all once
  * list_mine is read, says the role the op needs (`needsRole`), except where the server
  * decides: a `*` claim whose flat role reaches it over a lower grant row (a grant row never
- * caps a `*` claim), or a token scoped per namespace with no direct grant row there. A direct
- * row caps a scoped token, so its role keeps "Needs". `repository`, a repository's label,
- * names it in the lines, whose "Needs" and join approver are then its maintainer.
+ * caps a `*` claim), or a token scoped per namespace with no direct grant row there. A token
+ * whose role is its own on each namespace (`rolePerRow`) is told the role it holds there
+ * (`tokenHolds`), never sent to a grant. `repository`, a repository's label, names it in the
+ * lines, whose "Needs" and join approver are then its maintainer.
  */
 export function callReason(
   op: GatedNamespaceOp,
@@ -403,9 +426,7 @@ export function roleReason(
   const name = repository ?? namespace;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
-  const needs = needsRoleLine(min, read, whoami, namespace);
-  if (needs) return repository ? needsMaintainer(repository) : needs;
-  return serverDecides(name);
+  return needsRoleLine(min, read, whoami, namespace, repository) ?? serverDecides(name);
 }
 
 /**
@@ -422,11 +443,18 @@ export function needsLine(
   return needsRoleLine(minOf(op), read, whoami, namespace);
 }
 
-function needsRoleLine(min: MinRole, read: NamespaceRoleRead, whoami: WhoAmI | null, namespace: string): string | null {
+function needsRoleLine(
+  min: MinRole,
+  read: NamespaceRoleRead,
+  whoami: WhoAmI | null,
+  namespace: string,
+  repository?: string,
+): string | null {
   if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
+  if (whoami && rolePerRow(whoami)) return tokenHolds(min, read.role, repository ?? namespace, !!repository);
   if (whoami && (starReaches(whoami, namespace, min) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))))
     return null;
-  return needsRole(min, namespace);
+  return repository ? needsMaintainer(repository) : needsRole(min, namespace);
 }
 
 /** A member of a repository's namespace (a live grant on a `code` row): the server admits its

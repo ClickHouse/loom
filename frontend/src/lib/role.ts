@@ -22,8 +22,9 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * - `canChangeOrgAdmins`: who makes and removes an org's org admins: a platform admin, or an
  *   org admin of that org (`server/identity/app/org_admin_changes.py`).
  * - `adminRoleLabel`: the role the account menu names, "Platform admin" or "Org admin".
- * - `adminEverywhere`: an admin claim that reaches every namespace — `hasAdminClaim`, but
- *   not on a delegated token, whose claim the gate caps at its creator's live grants.
+ * - `adminEverywhere`: an admin claim read as admin on every namespace the dashboard shows —
+ *   `hasAdminClaim`, but not on a delegated token, whose claim the gate caps at its creator's
+ *   live grants.
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
  *   admin claim that reaches every namespace, or an active row from `namespace.list_mine`
  *   whose role there is `admin` (`rowRole`).
@@ -80,17 +81,19 @@ export function hasAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, ADMIN_CLAIMS);
 }
 
-/** An admin claim that reaches every namespace: `hasAdminClaim`, except on a delegated token,
- *  whose claim the gate caps at its creator's live grants (`authz._check_delegated`): its role
- *  is read per namespace, from list_mine's `token_role` (`rowRole`), as `canCallOn` reads a
- *  repository row's `my_role`. */
+/** An admin claim the dashboard reads as admin on every namespace it shows (the token names
+ *  the namespaces it reaches): `hasAdminClaim`, except on a delegated token, whose claim the
+ *  gate caps at its creator's live grants (`authz._check_delegated`): its role is read per
+ *  namespace, from list_mine's `token_role` (`rowRole`), as `canCallOn` reads a repository
+ *  row's `my_role`. */
 export function adminEverywhere(whoami: WhoAmI | null): boolean {
   return hasAdminClaim(whoami) && !(whoami?.authenticated && whoami.delegated);
 }
 
 /** A token whose role on each namespace is its own, which list_mine answers as `token_role` on
- *  every active row: one scoped per namespace (`ns_roles`) or delegated. */
-function rolePerRow(whoami: WhoAmI): boolean {
+ *  every active row: one scoped per namespace (`ns_roles`) or delegated. A grant row names the
+ *  person's role, not the token's, so a line for such a token never asks for a grant. */
+export function rolePerRow(whoami: WhoAmI): boolean {
   return !!whoami.authenticated && (!!whoami.ns_roles || !!whoami.delegated);
 }
 
