@@ -1511,8 +1511,9 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
 ) -> None:
     """A user saga a build with no rewrite for them completed left the documents of other
     writers naming the user as their publisher or protector: with `resume` the versions
-    published or protected before the census are rewritten under the saga's documents
-    step, in the Postgres authority's heads and owed rows first, then counted again;
+    published or protected before the census are rewritten under the saga's
+    `document_people.scrub`, in the Postgres authority's heads and owed rows first, then
+    counted again;
     without it they are only counted. A namespace's go whole."""
     from datetime import datetime
 
@@ -1534,7 +1535,7 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
 
     async def pg_scrubbed(org, folded, *, before=None):
         steps.append(("pg", org, list(folded), before, erasure_mutations.current_saga()))
-        return 1
+        return steps_pg.ScrubbedHeads(1, [("docs", "doc://a.md")])
 
     monkeypatch.setattr(living_steps, "count_document_people_before", counted)
     monkeypatch.setattr(living_steps, "scrub_document_people", scrubbed)
@@ -1546,9 +1547,11 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
     if resume:
         assert left == 0
         assert steps == [
-            (store, "o", spellings, since, ("c1", "documents.tombstone")) for store in ("pg", "ch")
+            (store, "o", spellings, since, ("c1", "document_people.scrub"))
+            for store in ("pg", "ch")
         ]
-        assert "documents naming the user before the census: rewrote 2; left 0" in (
+        # ClickHouse's two versions and the one value rewritten in Postgres.
+        assert "documents naming the user before the census: rewrote 3; left 0" in (
             capsys.readouterr().out
         )
     else:
@@ -1558,6 +1561,148 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
         await hygiene._document_people_left(object(), row, "namespace", "n", [], since, resume=True)
         == 0
     )
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("resume", [True, False])
+async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the_user(
+    monkeypatch, capsys, resume
+) -> None:
+    """Fails when the re-verify of a user saga under the Postgres authority counts
+    ClickHouse's versions alone, so a head or an owed row that names the user is neither
+    reported nor, with `resume`, rewritten; when it counts or rewrites them through the
+    pages of a held namespace and not under the held documents' addresses; when it reads
+    those addresses more than once, under other spellings than the command's or through
+    another client; when ClickHouse's rewrite leaves `beside_holds`; or when the line's
+    `rewrote` leaves the values rewritten in Postgres out. Without `resume` nothing is
+    rewritten."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.erasure.domain.held_scope import DocFilter, HeldScope
+    from server.erasure.store import steps_held, steps_pg
+
+    since = datetime(2026, 10, 17, 8, 0)
+    spellings = ["alice", "alice@example.com"]
+    held = HeldScope(
+        namespaces=("legal",), docs=(("legal", "doc://held", "plans"),), doc_keys=(11,)
+    )
+    by_address = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
+    owed = iter([2, 1])  # the heads and owed rows naming the user, before and after
+    steps: list[Any] = []
+    hold_reads: list[Any] = []
+    client = object()
+
+    def seen(store: str, org: str, folded: Any, before: Any) -> None:
+        where = (erasure_mutations.current_saga(), erasure_mutations.current_doc_filter())
+        steps.append((store, org, list(folded), before, *where))
+
+    async def no_versions(org, folded, *, verified_at, ch=None):
+        return 0
+
+    async def pg_counted(org, folded, *, before):
+        seen("pg count", org, folded, before)
+        return next(owed)
+
+    async def pg_scrubbed(org, folded, *, before=None):
+        seen("pg", org, folded, before)
+        return steps_pg.ScrubbedHeads(2, [("docs", "doc://a.md")])
+
+    async def scrubbed(org, folded, *, before=None, ch=None):
+        seen("ch", org, folded, before)
+        return 0
+
+    async def holders(*_a, ch=None):
+        hold_reads.append(("holders", ch))
+        return ["legal"], {}
+
+    async def held_scope(*_a, spellings, ch=None, **_k):
+        hold_reads.append(("scope", list(spellings), ch))
+        return held
+
+    async def no_pages(*_a, **_k):
+        raise AssertionError("a Postgres statement needs no page of a held namespace")
+        yield  # pragma: no cover
+
+    async def of_the_directory(_org, _user):
+        # `beside_holds` reads these for the hold filter of ClickHouse's rewrite.
+        return ["from the directory"]
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    monkeypatch.setattr(living_steps, "count_document_people_before", no_versions)
+    monkeypatch.setattr(living_steps, "scrub_document_people", scrubbed)
+    monkeypatch.setattr(steps_pg, "count_pg_document_people", pg_counted)
+    monkeypatch.setattr(steps_pg, "scrub_pg_document_people", pg_scrubbed)
+    monkeypatch.setattr(steps_held, "scope_holders", holders)
+    monkeypatch.setattr(steps_held, "held_scope", held_scope)
+    monkeypatch.setattr(steps_held, "erasable_pages", no_pages)
+    monkeypatch.setattr(saga_steps, "folded_spellings", of_the_directory)
+    left = await hygiene._document_people_left(
+        client, {"org": "o", "id": "c1"}, "user_id", "alice", spellings, since, resume=resume
+    )
+    out = capsys.readouterr().out
+    counted = ("pg count", "o", spellings, since, ("", ""), by_address)
+    # The held addresses of the Postgres rows: read once, under the command's spellings
+    # and through its client, for the count, the rewrite and the recount.
+    for_postgres = [("holders", client), ("scope", spellings, client)]
+    if not resume:
+        assert (left, steps) == (2, [counted])
+        assert hold_reads == for_postgres
+        assert "documents naming the user before the census: 2" in out
+        return
+    assert left == 1
+    step = ("c1", "document_people.scrub")
+    exclusion = steps_held.exclusion(held)
+    assert exclusion is not None and exclusion.doc_keys == ((11,),)
+    assert steps == [
+        counted,
+        ("pg", "o", spellings, since, step, by_address),
+        ("ch", "o", spellings, since, step, exclusion),
+        counted,
+    ]
+    # `beside_holds` reads the holds once more, for ClickHouse's rewrite.
+    for_clickhouse = [("holders", client), ("scope", ["from the directory"], client)]
+    assert hold_reads == for_postgres + for_clickhouse
+    # The two values rewritten in Postgres, and none of ClickHouse's versions.
+    assert "documents naming the user before the census: rewrote 2; left 1" in out
+    assert erasure_mutations.current_saga() == ("", "")
+
+
+@pytest.mark.legal_holds
+async def test_completed_since_reads_no_document_naming_the_user_while_the_holds_are_unread(
+    monkeypatch,
+) -> None:
+    """Fails when holds that cannot be read let the re-verify of a user saga count or
+    rewrite a document that names the user, in either store: a held document's rows
+    would be counted as left, or lose the name."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.erasure.store import steps_held, steps_pg
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    async def unread(*_a, **_k):
+        raise HoldsUnreadable("ValueError")
+
+    async def no_statement(*_a, **_k):
+        raise AssertionError("a statement ran while the holds could not be read")
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    monkeypatch.setattr(steps_held, "scope_holders", unread)
+    for name in ("count_document_people_before", "scrub_document_people"):
+        monkeypatch.setattr(living_steps, name, no_statement)
+    for name in ("count_pg_document_people", "scrub_pg_document_people"):
+        monkeypatch.setattr(steps_pg, name, no_statement)
+    with pytest.raises(HoldsUnreadable):
+        await hygiene._document_people_left(
+            object(),
+            {"org": "o", "id": "c1"},
+            "user_id",
+            "alice",
+            ["alice"],
+            datetime(2026, 10, 17, 8, 0),
+            resume=True,
+        )
 
 
 async def test_completed_since_only_counts_parse_records_and_anchors_without_resume(

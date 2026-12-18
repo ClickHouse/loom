@@ -367,6 +367,54 @@ def test_a_users_runner_asks_for_a_rebuild_by_the_users_vectors_only(
     assert asked == ["ana"]
 
 
+def test_a_users_runner_rewrites_the_users_name_after_the_documents_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a user's release leg leaves out `document_people.scrub`, runs it before
+    `documents.tombstone`, or runs it outside the released documents' include filter: a
+    released document of another writer would keep the user's name."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, mutations, steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    ran: list[str] = []
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def spellings(_org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    def step(name: str) -> Any:
+        async def run(_org: str, user_id: str) -> int:
+            saga, at = mutations.current_saga()
+            assert mutations.current_doc_filter() == f and (saga, user_id) == (E1, "ana")
+            ran.append(at)
+            return 0
+
+        return run
+
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
+    monkeypatch.setattr(saga_steps, "USER_STEPS", tuple((n, step(n)) for n in names))
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(census, "document_residue", residue)
+    asyncio.run(
+        hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
+    )
+    assert ran[-1] == "release:document_people.scrub"
+    released = saga_steps.DOCUMENT_STEPS.intersection(names) - {"chunk_vectors.drop"}
+    assert sorted(ran) == sorted(f"release:{name}" for name in released)
+
+
 def test_a_runner_reads_its_keys_before_any_step_and_runs_under_their_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

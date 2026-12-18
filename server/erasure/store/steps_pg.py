@@ -111,13 +111,12 @@ from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import personal_name
 from server.erasure.domain.held_scope import DocFilter
-from server.erasure.domain.scopes import ERASED, parse_session_scope
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import (
     ERASED_RELEASED,
     ERASED_SAVED,
     ERASED_SAVED_EMBEDDINGS,
-    PERSON_COLUMNS,
     PRINCIPAL_KINDS,
     label_actors,
 )
@@ -917,7 +916,7 @@ async def held_unpublished_heads(
     document set): (namespace, source_uri, tags, blob_path, artifact_sha256). A held
     document committed here whose loom.documents row is not published yet is among them.
     With `spellings`, only the heads those users wrote or that name one of them in
-    `PERSON_COLUMNS`, as a user's documents step reaches them."""
+    `PERSON_COLUMNS`, as a user's document steps reach them."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
@@ -1693,6 +1692,13 @@ def _pg_names_user(key: str, param: str) -> str:
     return f"lower(regexp_replace(row->>'{key}', '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
 
 
+def _pg_named_before(key: str, set_at: str, param: str, bound: str) -> str:
+    """A document row whose `key` names the user (`_pg_names_user`) with a name set, at
+    the row's `set_at`, before the time `bound` binds."""
+    # The row keeps its times as ClickHouse's ISO text.
+    return f"{_pg_names_user(key, param)} AND (row->>'{set_at}')::timestamp < {bound}"
+
+
 # The tables whose document rows those keys are on.
 _PG_DOCUMENT_TABLES = frozenset({"loom.knowledge_heads", "loom.knowledge_deliveries"})
 
@@ -1702,19 +1708,27 @@ def _pg_document_person(param: str) -> str:
     return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
 
 
+class ScrubbedHeads(NamedTuple):
+    """What `scrub_pg_document_people` did: the values it rewrote, and the addresses
+    (namespace, source_uri) of the heads that named the user, whatever their time."""
+
+    rewritten: int
+    addresses: list[tuple[str, str]]
+
+
 async def scrub_pg_document_people(
     org: str, spellings: Sequence[str], *, before: datetime | None = None
-) -> int:
+) -> ScrubbedHeads:
     """Stand ERASED in for the user in the document heads and owed rows of any writer that
     name them (`spellings`, lower-cased) in one of `PERSON_COLUMNS`, with `before` only
     for a name set before that time (as `steps_living_documents.scrub_document_people`),
     then wait out the publishers that may still send an owed row as it was, so the
     ClickHouse rewrite after this finds every copy. Under a legal-hold filter, a held
-    document's rows keep the name (`_pg_doc_filter`). The values rewritten; 0 without the
-    Postgres authority."""
+    document's rows keep the name (`_pg_doc_filter`). Nothing without the Postgres
+    authority."""
     names = [s for s in spellings if not pg.unstorable(s)]
     if not pg.enabled() or pg.unstorable(org) or not names:
-        return 0
+        return ScrubbedHeads(0, [])
     bound = [] if before is None else [to_naive_utc(before)]
     f = current_doc_filter()
     locked, held_args = _pg_doc_filter(f)
@@ -1723,8 +1737,8 @@ async def scrub_pg_document_people(
     # A user's documents span the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         # Locked in a commit's order: heads by key, then the deliveries.
-        await conn.execute(
-            "SELECT 1 FROM loom.knowledge_heads "
+        heads = await conn.fetch(
+            "SELECT namespace, source_uri FROM loom.knowledge_heads "
             f"WHERE org = $1 AND {_pg_document_person('$2')}{locked} "
             f"{_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
             org,
@@ -1733,10 +1747,10 @@ async def scrub_pg_document_people(
         )
         for key, set_at in PERSON_COLUMNS.items():
             erased = f"row = jsonb_set(row, '{{{key}}}', to_jsonb($3::text))"
-            named = f"org = $1 AND {_pg_names_user(key, '$2')}"
-            if bound:  # the row keeps its times as ClickHouse's ISO text
-                named += f" AND (row->>'{set_at}')::timestamp < $4"
-            named += kept
+            person = (
+                _pg_named_before(key, set_at, "$2", "$4") if bound else _pg_names_user(key, "$2")
+            )
+            named = f"org = $1 AND {person}{kept}"
             rewritten += int(
                 await conn.fetchval(
                     f"WITH s AS (UPDATE loom.knowledge_heads SET {erased} WHERE {named}"
@@ -1760,7 +1774,33 @@ async def scrub_pg_document_people(
             rewritten += len(owed)
             leases += [float(r["left_s"]) for r in owed if r["left_s"] is not None]
     await pg.wait_out(leases)
-    return rewritten
+    return ScrubbedHeads(rewritten, [(str(r["namespace"]), str(r["source_uri"])) for r in heads])
+
+
+async def count_pg_document_people(org: str, spellings: Sequence[str], *, before: datetime) -> int:
+    """The document heads and owed rows of any writer that name the user (`spellings`,
+    lower-cased) in one of `PERSON_COLUMNS` with a name set before `before`: the rows
+    `scrub_pg_document_people` rewrites under that bound, left out under a legal-hold
+    filter as it leaves them (`_pg_doc_filter`). 0 without the Postgres authority."""
+    names = [s for s in spellings if not pg.unstorable(s)]
+    if not pg.enabled() or pg.unstorable(org) or not names:
+        return 0
+    kept, held_args = _pg_doc_filter(current_doc_filter(), 4)
+    named = " OR ".join(
+        f"({_pg_named_before(key, set_at, '$2', '$3')})" for key, set_at in PERSON_COLUMNS.items()
+    )
+    where = f"WHERE org = $1 AND ({named}){kept}"
+    # A user's documents span the org: its own connection, with no statement timeout.
+    async with pg.dedicated(session_class="long") as conn:
+        found = await conn.fetchval(
+            f"SELECT (SELECT count(*) FROM loom.knowledge_heads {where})"
+            f" + (SELECT count(*) FROM loom.knowledge_deliveries {where})",
+            org,
+            names,
+            to_naive_utc(before),
+            *held_args,
+        )
+    return int(found or 0)
 
 
 # The learnings queue (`pg_learnings.delete`): the most rows a transaction deletes or

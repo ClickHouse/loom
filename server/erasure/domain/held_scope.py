@@ -5,7 +5,8 @@ A mutation binds no subquery, so the held documents reach a statement as bound l
 hashes: a document by `cityHash64(namespace, source_uri)`, a chunk version by its
 `version_id`, an original by `(namespace, sha)`. A filter is one of three modes:
 `exclude` skips the held documents (a saga step whose held lists fit `HELD_PARAMS`
-parameters), `outside` skips every held namespace (the first run of a step whose held
+parameters, or a Postgres statement by address whatever their number, `by_address`),
+`outside` skips every held namespace (the first run of a step whose held
 lists do not fit), and `include` keeps to the documents it names (a page of a held
 namespace's erasable documents after the `outside` run, or the release runner's
 documents once their holds are released). docs/architecture/legal-holds.md,
@@ -151,6 +152,17 @@ class HeldScope:
             doc_keys=keys,
             version_ids=versions,
             blobs=blobs,
+            docs=tuple((ns, uri) for ns, uri, _ in self.docs),
+            namespaces=self.namespaces,
+        )
+
+    def by_address(self) -> DocFilter:
+        """The `exclude` filter of the held documents by address alone, however many
+        they are, for a Postgres statement: it binds the addresses as two arrays of any
+        length. The filter holds no key, chunk version or original, so a ClickHouse
+        statement under it would skip no held document."""
+        return DocFilter(
+            mode="exclude",
             docs=tuple((ns, uri) for ns, uri, _ in self.docs),
             namespaces=self.namespaces,
         )

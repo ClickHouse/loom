@@ -6,8 +6,10 @@ import argparse
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -19,7 +21,7 @@ from server.core.principals import personal_name
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
-from server.erasure.app import replay
+from server.erasure.app import replay, speaker_saga
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
     NAMESPACE_STEPS,
@@ -27,6 +29,8 @@ from server.erasure.app.saga_steps import (
     PG_ONLY_STEPS,
     USER_STEPS,
 )
+from server.erasure.domain.held_scope import DocFilter
+from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import (
     latch_boot,
@@ -182,6 +186,9 @@ def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
+    # A user saga's rewrite of the name on other writers' documents is among the steps a
+    # replay may run, before the restored checkpoint is applied to them.
+    assert ("document_people.scrub" in ran) == (scope_type == "user_id")
 
 
 @pytest.mark.parametrize(
@@ -210,6 +217,10 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran
+    # The list holds the steps run whole. The rewrite of a user's name on other writers'
+    # documents is not one of the Postgres authority's own steps: `replay.replay` adds
+    # its Postgres side alone for a user erasure.
+    assert "document_people.scrub" not in ran
 
 
 @pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
@@ -2039,7 +2050,8 @@ def _steps(monkeypatch: pytest.MonkeyPatch, order: list[str], fail: bool = False
     from server.erasure.app import saga_steps
 
     def step(name: str) -> Any:
-        async def run(org: str, scope: Any) -> int:
+        # A replay bounds a user's name rewrite by a keyword.
+        async def run(org: str, scope: Any, **bound: Any) -> int:
             order.append(name)
             if fail:
                 raise RuntimeError("a mutation timed out")
@@ -2060,12 +2072,36 @@ def _completed(**kw: Any) -> dict[str, Any]:
     return {**_open([]), "completed_at": datetime(2026, 1, 2), **kw}
 
 
-def test_a_postgres_replay_runs_only_the_postgres_steps_then_completes_its_row(
+# The filter a Postgres replay's read of the user's held documents answers.
+_HELD = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
+
+
+def _postgres_replay(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.erasure.store import pg_ledger
+    *,
+    marked: set[str] | None = None,
+    fail: str = "",
+    **entry: Any,
+) -> tuple[list[str], list[tuple[Any, ...]], Any]:
+    """A completed erasure replayed after a Postgres restore, over fake saga steps and a
+    restored ledger row that marks `marked`: the order of what ran, each rewrite of the
+    Postgres heads and owed rows it made (org, spellings, bound, saga and step,
+    legal-hold filter), and the replay's status or the error it raised. `fail` names
+    what fails: the `rewrite`, or the read of the `holds`. A name rewrite sent to
+    ClickHouse fails the replay."""
+    from server.erasure.app import saga_steps
+    from server.erasure.app.saga_steps import ErasureStepError
+    from server.erasure.store import mutations, pg_ledger, steps_living_documents, steps_pg
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
 
     order: list[str] = []
+    rewrites: list[tuple[Any, ...]] = []
+
+    async def session_step(org: str, namespace: str, session_id: str) -> int:
+        return 0
+
+    async def speaker_steps(org: str, erasure_id: str, scope: str, row: Any, steps: Any) -> None:
+        order.extend(name for name, _ in steps)
 
     async def record(row: Any) -> None:
         order.append("record")
@@ -2079,20 +2115,129 @@ def test_a_postgres_replay_runs_only_the_postgres_steps_then_completes_its_row(
     async def no_audit(**kw: Any) -> None:
         raise AssertionError("ClickHouse's audit trail already holds the erasure")
 
-    async def none_marked(org: str, erasure_id: str) -> set[str]:
-        return set()
+    async def restored_marks(org: str, erasure_id: str) -> set[str]:
+        return set(marked or ())
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return [user_id, "u@x"]
+
+    async def held(org: str, user_id: str, spellings: Any, **_k: Any) -> DocFilter:
+        order.append("holds")
+        if fail == "holds":
+            raise HoldsUnreadable("ValueError")
+        return _HELD
+
+    async def rewrite(org: str, spellings: Any, *, before: datetime | None = None) -> Any:
+        order.append("names")
+        where = (mutations.current_saga(), mutations.current_doc_filter())
+        rewrites.append((org, list(spellings), before, *where))
+        if fail == "rewrite":
+            raise RuntimeError("the heads could not be locked")
+        return steps_pg.ScrubbedHeads(0, [])
+
+    async def no_versions(*_a: Any, **_k: Any) -> int:
+        raise AssertionError("a Postgres replay sent ClickHouse a name rewrite")
 
     _steps(monkeypatch, order)
+    session = tuple((n, session_step) for n, _ in saga_steps.SESSION_STEPS)
+    monkeypatch.setattr(saga_steps, "SESSION_STEPS", session)
+    monkeypatch.setattr(replay.speaker_saga, "replay_steps", speaker_steps)
     monkeypatch.setattr(pg_ledger, "record", record)
-    monkeypatch.setattr(pg_ledger, "pg_steps", none_marked)
+    monkeypatch.setattr(pg_ledger, "pg_steps", restored_marks)
     monkeypatch.setattr(pg_ledger, "complete", complete)
     monkeypatch.setattr(replay, "checkpoint", no_checkpoint)
     monkeypatch.setattr(replay.audit, "emit", no_audit)
-    status = asyncio.run(replay.replay(_completed(), "postgres", _now()))
+    monkeypatch.setattr(replay, "folded_spellings", spellings)
+    monkeypatch.setattr(replay, "held_by_address", held)
+    monkeypatch.setattr(steps_pg, "scrub_pg_document_people", rewrite)
+    monkeypatch.setattr(steps_living_documents, "scrub_document_people", no_versions)
+    try:
+        outcome: Any = asyncio.run(replay.replay(_completed(**entry), "postgres", _now()))
+    except ErasureStepError as e:
+        outcome = e
+    return order, rewrites, outcome
+
+
+def test_a_postgres_replay_runs_the_postgres_steps_then_the_name_rewrite_then_completes_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a user erasure's replay after a Postgres restore completes its row
+    without the Postgres side of the name rewrite, runs it before a Postgres step or
+    outside the erasure's saga and the step's name, bounds it by another time than the
+    second after the one the erasure completed in (a ledger row copied from ClickHouse
+    keeps whole seconds), reads the user's held documents more than once, or rewrites
+    under another filter than the one that read answered."""
+    completed_at = datetime(2026, 1, 2, 0, 0, 0, 700_000)
+    order, rewrites, status = _postgres_replay(monkeypatch, completed_at=completed_at)
     assert status == "completed"
     # Recorded open, the steps, then completed at the time ClickHouse records.
-    assert order[:2] == ["record", "bump"] and order[-1] == "complete:2026-01-02T00:00:00"
-    assert set(order[2:-1]) == replay.PG_STEPS & _names(USER_STEPS)
+    assert order[:2] == ["record", "bump"] and order[-1] == f"complete:{completed_at.isoformat()}"
+    assert set(order[2:-3]) == replay.PG_STEPS & _names(USER_STEPS)
+    assert order[-3:-1] == ["holds", "names"]
+    saga = (_open([])["id"], "document_people.scrub")
+    assert rewrites == [("o", ["u", "u@x"], datetime(2026, 1, 2, 0, 0, 1), saga, _HELD)]
+
+
+def _speaker_scope() -> str:
+    from tests.unit import speaker_world
+
+    return speaker_world.stored(speaker_world.request(), org="o")
+
+
+@pytest.mark.parametrize(
+    "scope_type, scope_value, steps",
+    [
+        ("namespace", lambda: "n", NAMESPACE_STEPS),
+        ("session", lambda: '{"namespace":"n","session_id":"s"}', None),
+        ("speaker", _speaker_scope, None),
+    ],
+)
+def test_a_postgres_replay_of_no_user_runs_no_name_rewrite(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: Any, steps: Any
+) -> None:
+    """A namespace's documents are erased whole, a session holds none and a speaker
+    erasure rewrites a person's words, not a user's name: only a user erasure rewrites a
+    name on other writers' documents, and only it reads the user's held documents."""
+    order, rewrites, status = _postgres_replay(
+        monkeypatch, scope_type=scope_type, scope_value=scope_value()
+    )
+    assert status == "completed" and rewrites == []
+    assert not {"holds", "names", "document_people.scrub"} & set(order)
+    if steps is not None:
+        assert set(order[1:-1]) == replay.PG_STEPS & _names(steps)
+    if scope_type == "speaker":
+        # The speaker saga's runner got the Postgres steps of that saga alone.
+        assert order[1:-1] and set(order[1:-1]) <= speaker_saga.SPEAKER_PG_STEPS
+
+
+def test_a_postgres_replay_runs_the_name_rewrite_whatever_the_restored_row_marks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a restored ledger row that marks every Postgres step keeps the name
+    rewrite from running: the rewrite deletes nothing a later write made, and no mark
+    records it."""
+    order, rewrites, status = _postgres_replay(monkeypatch, marked=set(PG_ONLY_STEPS))
+    assert status == "completed"
+    ran = [n for n in order if n not in ("record", "bump")]
+    # The replay answers' step is a mixed one no mark records either.
+    assert ran == ["idempotency.delete", "holds", "names", "complete:2026-01-02T00:00:00"]
+    assert len(rewrites) == 1
+
+
+@pytest.mark.parametrize("fail", ["rewrite", "holds"])
+def test_a_postgres_replay_whose_name_rewrite_fails_leaves_its_row_open_and_names_the_step(
+    monkeypatch: pytest.MonkeyPatch, fail: str
+) -> None:
+    """Fails when a name rewrite that failed (holds that cannot be read, a statement
+    that did not run) lets the replay complete the Postgres ledger row: the reconcile
+    would report an erasure completed whose restored rows still name the user. Holds
+    that cannot be read fail it before any statement."""
+    order, rewrites, raised = _postgres_replay(monkeypatch, fail=fail)
+    from server.erasure.app.saga_steps import ErasureStepError
+
+    assert isinstance(raised, ErasureStepError) and raised.step == "document_people.scrub"
+    assert len(rewrites) == (1 if fail == "rewrite" else 0)
+    assert not any(n.startswith("complete") for n in order)
 
 
 def _clickhouse_replay(
@@ -2139,6 +2284,193 @@ def test_a_clickhouse_replay_is_pending_until_every_step_ran(
     assert audit["event_type"] == "erasure.completed" and audit["actor"] == "loom-reconcile"
 
 
+def test_a_clickhouse_replay_runs_the_name_rewrite_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replay leaves out a user's name rewrite because the restored
+    checkpoint names it: no count of that checkpoint reopens the step, so a replay runs
+    it whatever the checkpoint names, as a saga does, and its pending row does not list
+    it. Another step the checkpoint names is left out."""
+    done = ["documents.tombstone", "document_people.scrub"]
+    order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == ["documents.tombstone"]
+    assert pending["current_step"] == 1
+    assert "document_people.scrub" in order and "documents.tombstone" not in order
+    assert "document_people.scrub" in checkpoints[-1]["steps_completed"]
+
+
+def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_the_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replay runs the name rewrite with no bound, with another bound than
+    the second after the one the erasure it runs again completed in (a ledger row copied
+    from ClickHouse keeps whole seconds), or bounds another step."""
+    from server.core import namespace_write_marks
+    from server.erasure.app import saga_steps
+
+    bounds: dict[str, dict[str, Any]] = {}
+
+    def step(name: str) -> Any:
+        async def run(org: str, scope: Any, **kw: Any) -> int:
+            bounds[name] = kw
+            return 0
+
+        return run
+
+    async def none(*a: Any, **kw: Any) -> None:
+        return None
+
+    fakes = tuple((n, step(n)) for n, _ in saga_steps.USER_STEPS)
+    monkeypatch.setattr(saga_steps, "USER_STEPS", fakes)
+    monkeypatch.setattr(replay, "checkpoint", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    monkeypatch.setattr(namespace_write_marks, "bump", none)
+    completed = _completed(completed_at=datetime(2026, 1, 2, 0, 0, 0, 700_000))
+    asyncio.run(replay.replay(completed, "clickhouse", _now()))
+    assert bounds.pop("document_people.scrub") == {"before": datetime(2026, 1, 2, 0, 0, 1)}
+    assert bounds and not any(bounds.values())
+
+
+class _DocumentHeads:
+    """The Postgres authority's document heads and owed rows, as the connection
+    `scrub_pg_document_people` writes through: the locking read answers the heads that
+    name the user, and each `UPDATE` stands its third argument in for the name its
+    statement names, in the rows whose name was set before its fourth argument when
+    the statement carries that bound."""
+
+    def __init__(self, rows: dict[str, list[dict[str, Any]]]) -> None:
+        self.rows = rows
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+    @staticmethod
+    def _named(row: dict[str, Any], key: str, spellings: list[str]) -> bool:
+        from server.erasure.store.predicates import PRINCIPAL_KINDS
+
+        return re.sub(PRINCIPAL_KINDS, "", str(row.get(key) or "")).lower() in spellings
+
+    async def fetch(self, sql: str, org: str, spellings: list[str], *args: Any) -> list[Any]:
+        if sql.startswith("SELECT namespace, source_uri FROM loom.knowledge_heads"):
+            heads = self.rows["loom.knowledge_heads"]
+            return [h for h in heads if any(self._named(h, k, spellings) for k in PERSON_COLUMNS)]
+        self._update(sql, spellings, *args)
+        return []
+
+    async def fetchval(self, sql: str, org: str, spellings: list[str], *args: Any) -> int:
+        return self._update(sql, spellings, *args)
+
+    def _update(self, sql: str, spellings: list[str], erased: str, *bound: datetime) -> int:
+        table = next(t for t in self.rows if f"UPDATE {t} " in sql)
+        (key,) = re.findall(r"jsonb_set\(row, '\{(\w+)\}'", sql)
+        set_at = re.findall(r"\(row->>'(\w+)'\)::timestamp < \$4", sql)
+        assert len(set_at) == len(bound)  # the bound and its argument go together
+        rewritten = 0
+        for row in self.rows[table]:
+            if not self._named(row, key, spellings):
+                continue
+            if bound and datetime.fromisoformat(row[set_at[0]]) >= bound[0]:
+                continue
+            row[key] = erased
+            rewritten += 1
+        return rewritten
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("column, set_at", PERSON_COLUMNS.items())
+def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_completed_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, column: str, set_at: str
+) -> None:
+    """Fails when a replay after a ClickHouse restore stands `<erased>` in for a name set
+    after the second the erasure it runs again completed in, in a head or an owed row
+    Postgres holds or on a ClickHouse version: that name is a write the erasure did not
+    cover. A name set earlier is rewritten in both stores, and so is one set in that
+    second, which the ledger's whole seconds cannot tell from one set before the
+    completion. The step is the saga's own, over a kept local ClickHouse and the heads
+    above; the restored checkpoint names every other step, so the replay runs the name
+    rewrite alone."""
+    from server.auth import aliases
+    from server.erasure.app import saga_steps
+    from server.erasure.store import ledger, steps_pg
+    from server.knowledge.store import documents as documents_repo
+
+    ana = "human:Ana@Example.com"
+    completed_at = datetime(2026, 1, 2)
+    stored = {
+        "kb://earlier.md": datetime(2026, 1, 1, 12),
+        "kb://same-second.md": completed_at + timedelta(milliseconds=300),
+        "kb://later.md": completed_at + timedelta(seconds=1),
+    }
+    if set_at == "ingested_at":  # a version keeps the second of its text write
+        stored = {uri: at.replace(microsecond=0) for uri, at in stored.items()}
+
+    def version(uri: str, at: datetime) -> dict[str, Any]:
+        row = documents_repo.DocumentRow(
+            org="o",
+            namespace="docs",
+            source_uri=uri,
+            doc_id=uri,
+            content="text",
+            version=1,
+            user_id="bo",
+            # `set_at` is `ingested_at` for `published_by`: the later key wins.
+            **{"ingested_at": datetime(2026, 1, 1), column: ana, set_at: at},
+        )
+        return documents_repo.build_document_row(row)
+
+    def head(uri: str, at: datetime) -> dict[str, Any]:
+        text = at.replace(microsecond=0).isoformat()  # whole seconds, as `encode_row` keeps a head
+        return {"namespace": "docs", "source_uri": uri, column: ana, set_at: text}
+
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+    asyncio.run(ch.insert("loom.documents", [version(uri, at) for uri, at in stored.items()]))
+    heads = _DocumentHeads(
+        {
+            "loom.knowledge_heads": [head(uri, at) for uri, at in stored.items()],
+            "loom.knowledge_deliveries": [head(uri, at) for uri, at in stored.items()],
+        }
+    )
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**kw: Any) -> AsyncIterator[_DocumentHeads]:
+        yield heads
+
+    async def nothing(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def no_alias(*a: Any, **kw: Any) -> list[Any]:
+        return []
+
+    async def restored(org: str, erasure_id: str, **kw: Any) -> dict[str, Any]:
+        done = _names(USER_STEPS) - {"document_people.scrub"}
+        return {"status": "in_progress", "completed_at": None, "done": done}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    monkeypatch.setattr(steps_pg.pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg.pg, "wait_out", nothing)
+    monkeypatch.setattr(aliases, "_rows", no_alias)  # the directory ties no other spelling
+    # No document write holds a claim: a replay that runs the saga's loop reads them.
+    monkeypatch.setattr(saga_steps.leases, "any_live", nothing)
+    monkeypatch.setattr(ledger, "trusted_row", restored)
+    for name in ("checkpoint", "_retain_mark"):
+        monkeypatch.setattr(replay, name, nothing)
+    monkeypatch.setattr(replay.audit, "emit", nothing)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", nothing)
+
+    entry = _completed(scope_value="Ana@Example.com", completed_at=completed_at)
+    assert asyncio.run(replay.replay(entry, "clickhouse", _now())) == "completed"
+
+    versions = asyncio.run(ch.query_all(f"SELECT source_uri, {column} FROM loom.documents"))
+    names = {"loom.documents": versions, **heads.rows}
+    found = {t: {str(r["source_uri"]): str(r[column]) for r in names[t]} for t in names}
+    erased = dict.fromkeys(("kb://earlier.md", "kb://same-second.md"), "<erased>")
+    assert found == dict.fromkeys(names, erased | {"kb://later.md": ana})
+
+
 def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2170,7 +2502,7 @@ def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
     recorded: set[datetime] = set()
 
     def step(name: str) -> Any:
-        async def run(org: str, s: Any) -> int:
+        async def run(org: str, s: Any, **bound: Any) -> int:
             seen.append((s, name))
             recorded.add(mutations.recorded())
             return 0
@@ -2305,7 +2637,6 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
     """The saga was still running at the point: a step done before it has its effect in
     the restored copy, and run again it would delete what the user wrote after it."""
     from server.erasure.app.saga_steps import USER_STEPS
-    from server.erasure.store import pg_ledger
 
     ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS]
     done = ran[:3]
@@ -2313,23 +2644,12 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
     assert checkpoints[0]["steps_completed"] == sorted(done)  # kept for a run again
     assert [n for n in order if n in ran] == ran[3:]
 
-    order = []
-
-    async def record(row: Any) -> None:
-        return None
-
-    async def marked(org: str, erasure_id: str) -> set[str]:
-        return {"pg_memory.delete"}
-
-    async def complete(*a: Any) -> None:
-        return None
-
-    _steps(monkeypatch, order)
-    monkeypatch.setattr(pg_ledger, "record", record)
-    monkeypatch.setattr(pg_ledger, "pg_steps", marked)
-    monkeypatch.setattr(pg_ledger, "complete", complete)
-    asyncio.run(replay.replay(_completed(), "postgres", _now()))
-    assert set(order) - {"bump"} == (replay.PG_STEPS & _names(USER_STEPS)) - {"pg_memory.delete"}
+    order, _, status = _postgres_replay(monkeypatch, marked={"pg_memory.delete"})
+    assert status == "completed"
+    # Between the open row and the name rewrite, which reads the holds first: every
+    # Postgres step but the marked one.
+    assert order[-3:-1] == ["holds", "names"]
+    assert set(order[2:-3]) == (replay.PG_STEPS & _names(USER_STEPS)) - {"pg_memory.delete"}
 
 
 def test_a_postgres_step_is_marked_in_the_transaction_it_commits() -> None:

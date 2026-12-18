@@ -324,7 +324,8 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 An erasure never deletes a document a hold covers. Every step of an erasure that deletes
 a document's rows (`DOCUMENT_STEPS`: Postgres knowledge rows, chunks, chunk terms, the
 document index, documents and their originals, living documents with their marks and
-links, document drafts, discussion turns) runs beside the holds of its scope
+links, document drafts, discussion turns), and the step that rewrites a user's name on
+other writers' documents, runs beside the holds of its scope
 (`beside_holds`), for a namespace, a list of namespaces and a user alike, and the census
 leaves what the holds keep out of its counts. The erasure completes; the documents it
 skipped wait for their holds, and the release leg erases them once no hold keeps them.
@@ -367,6 +368,11 @@ filter of its block (`doc_filter_sql`). A filter has three modes:
 Under `include` a table that holds no document of its own (rules, decision lineage,
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
+
+A Postgres statement of the replay after a Postgres restore and of
+`loom erasure-re-verify --completed-since` leaves the held documents out by address
+(`HeldScope.by_address`), however many they are: such an `exclude` filter carries no
+hashes and is for no ClickHouse statement.
 
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another

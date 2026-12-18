@@ -29,6 +29,17 @@ from server.knowledge.domain.session_refs import MAX_SESSION_ID, NO_SESSION
 # of `run.retract_credit` answers that run as not found.
 ERASED = "<erased>"
 
+# The columns of a document version that name a person other than its writer, each with
+# the column of when it was set: who published the revision from a draft (at its text
+# write), who protected the document, and who chose the hidden passages every reader is
+# served. The names a user erasure blanks on documents others wrote, in place: a
+# document write reads them again under its source's claim.
+PERSON_COLUMNS = {
+    "published_by": "ingested_at",
+    "protected_by": "protected_at",
+    "hidden_visible_by": "hidden_visible_at",
+}
+
 # The migration that adds the session erasure's index and ledger TTL. A `session` scope is
 # written only once every live replica runs it: a build before it refuses the scope type
 # (rolling-upgrade rule 3). tests/unit/test_session_migrations.py ties it to the file.
