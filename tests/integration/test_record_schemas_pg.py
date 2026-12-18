@@ -297,7 +297,9 @@ async def test_a_record_write_reads_its_schema_from_postgres(ch: Any) -> None:
     assert await _ch_rows(ch, org) == 0
 
 
-async def test_an_export_counts_the_live_schemas_in_postgres(ch: Any) -> None:
+async def test_an_export_counts_the_live_schemas_in_postgres(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """ClickHouse holds a frozen row of another name, which the count no longer reads."""
     org = unique_org("schemas-pg")
     await h.handle_memory_schema_register(_schema(org))
@@ -307,10 +309,9 @@ async def test_an_export_counts_the_live_schemas_in_postgres(ch: Any) -> None:
         [_ch_row(org, "frozen", str(uuid.uuid4()), 1)],
         settings={"async_insert": 0},
     )
-    # The export reads the code repositories' head, which its boot step fills.
-    await mode_steps.run_once(
-        pg_code_repos.STEP, pg_code_repos.copy_step(ch, org_deletions.past_batches)
-    )
+    # The export reads the code repositories' head, whose boot step counts as passed: a run
+    # of it would rebuild the ClickHouse mirror the rest of the run shares.
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
 
     left = await instance_export._left_behind(ch, [org], {org: [NS]})
 

@@ -47,7 +47,6 @@ from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import pg
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
@@ -240,7 +239,7 @@ async def checked_text(
     try:
         # Under Postgres the policy generations, not the timed watermark read, say whether
         # the patterns moved, as for memory.set's own check.
-        policy = await capture_policy(org) if pg.enabled() else None
+        policy = await capture_policy(org)
         await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text, policy=policy)
     except HTTPException:
         count_write("blacklisted")
