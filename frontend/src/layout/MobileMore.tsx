@@ -12,7 +12,6 @@ import {
   DOCS_LINK,
   groupAdminItems,
   NavBadge,
-  NavDot,
   railGroups,
   reviewEntry,
   SETTINGS_ITEM,
@@ -151,7 +150,6 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                   {!!m.badge && (
                     <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} label={m.badgeLabel} />
                   )}
-                  {m.dot && <NavDot label={m.dot} collapsed={false} />}
                 </a>
               );
             })}

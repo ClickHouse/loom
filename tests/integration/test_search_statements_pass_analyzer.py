@@ -551,9 +551,14 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     """The registry census, the bench-gc
     candidate read and the first-write existence read, each with its real
     parameter types."""
+    from server.auth.jwt import AuthInfo
     from server.identity.app import namespace_autoregister
     from server.identity.store import namespace_census
+    from server.operations.base import Role
 
+    writer = AuthInfo(
+        subject="s", org="o", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
     ch = _StubCHWithOne()
     await namespace_census.unregistered_live(org="o", ch=ch)
     await namespace_census.bench_gc_candidates(
@@ -561,7 +566,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     )
     namespace_autoregister.forget_all()
     await namespace_autoregister.ensure_registered(
-        "o", "lme-z", subject="s", op_name="memory.set", ch=ch
+        "o", "lme-z", auth=writer, op_name="memory.set", ch=ch
     )
     statements = [
         (sql, params)

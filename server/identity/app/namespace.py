@@ -574,10 +574,11 @@ async def require_admin_of_existing(
             raise AuthInsufficientError(
                 f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
-    # A first write's row names its writer owner (none on a name in use), who may complete
-    # the form while nobody else holds a live grant there (the form sets who may join);
-    # anyone else needs admin. A token with a role map completes it only where it writes,
-    # as the first write that registered the name did.
+    # A first write's row names the person who used the token as owner (none on a name in
+    # use, or for a service account's token: `namespace_autoregister.row_owner`), who may
+    # complete the form while nobody else holds a live grant there (the form sets who may
+    # join); anyone else needs admin. A token with a role map completes it only where it
+    # writes, as the first write that registered the name did.
     owner_completes = (
         owner_may_complete
         and _is_auto_registered_owner(existing, caller)
@@ -898,8 +899,8 @@ async def handle_namespace_register(
     from server.identity.app.traffic_class_registry import note_registered
 
     note_registered(input.org, input.namespace, row)
-    # The next search in this process runs the defaults just written — no re-read, no wait
-    # for the cache to expire.
+    # Under ClickHouse-only the next search in this process runs the defaults just written;
+    # under Postgres the commit dropped the entry and the next search reads the head.
     _rd.note_registered(input.org, input.namespace, row)
 
     if existing is None:

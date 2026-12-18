@@ -2332,6 +2332,8 @@ they had already run; none had the flag on its first <program> run.` The
 - **loom-namespace-health.** Once per session, one namespace.audit over the
   last day (sample_limit=0); a critical finding gives the agent one line
   naming the codes and /loom-optimize, as a block-once reason at a Stop.
+  A token narrowed to one user or session is refused namespace.audit, so
+  its session is told no line.
   Under Claude Code the detached process of the session's first prompt asks
   and keeps the verdict in the session's state file, and the first Stop that
   finds it tells it with no call of its own; a Stop that comes while the

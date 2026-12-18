@@ -190,9 +190,7 @@ describe("Guardrails in the admin drawer", () => {
 // the count of the clients new in the last 24 hours when no cap is reached.
 describe("Agents folded into Usage", () => {
   const usage = (b: Partial<AdminBadges>) =>
-    adminItems(admin, [row("admin")], NS, { conflicts: null, overCap: false, newAgents: 0, ...b }).find(
-      (i) => i.id === "admin:usage",
-    );
+    adminItems(admin, [row("admin")], NS, { overCap: false, newAgents: 0, ...b }).find((i) => i.id === "admin:usage");
 
   it("has no view or entry of its own", () => {
     expect(ALL_VIEWS as string[]).not.toContain("admin:agents");
@@ -234,7 +232,6 @@ describe("Review queue in the rail", () => {
     rows,
   });
   const badges = (over: Partial<AdminBadges>): AdminBadges => ({
-    conflicts: null,
     overCap: false,
     newAgents: 0,
     ...over,
@@ -256,7 +253,7 @@ describe("Review queue in the rail", () => {
   it("a role still loading shows no entry", () => {
     expect(reviewEntry(null, read(null, null), NS, null)).toBe("hidden");
     expect(reviewEntry(viewer, read(null, null, true), NS, null)).toBe("hidden");
-    const groups = railGroups("hidden", badges({ conflicts: 2 }));
+    const groups = railGroups("hidden", badges({ review: 2 }));
     expect(entryOf(groups)).toBeUndefined();
     expect(groups[0].items.map((i) => i.id)).toEqual(["memories", "knowledge", "skills", "profile"]);
   });
@@ -265,7 +262,7 @@ describe("Review queue in the rail", () => {
     // A failed membership read, and a read that holds no grant on the namespace.
     expect(reviewEntry(viewer, read(null, null), NS, null)).toBe("listed");
     expect(reviewEntry(viewer, read(null, []), NS, [])).toBe("listed");
-    const entry = entryOf(railGroups("listed", badges({ conflicts: 2, proposals: 1, skillDrafts: 4 })));
+    const entry = entryOf(railGroups("listed", badges({ review: 7, conflicts: true })));
     expect(entry).toMatchObject({ label: "Review queue", icon: "flash" });
     expect(entry?.badge).toBeUndefined();
   });
@@ -279,7 +276,7 @@ describe("Review queue in the rail", () => {
   });
 
   it("the Admin drawer lists no Review queue", () => {
-    const items = adminItems(admin, [row("admin")], NS, badges({ conflicts: 2, proposals: 1 }));
+    const items = adminItems(admin, [row("admin")], NS, badges({ review: 3 }));
     expect(items.map((i) => i.id)).not.toContain("admin:review_queue");
     expect(groupAdminItems(items).flatMap((g) => g.items.map((i) => i.id))).not.toContain("admin:review_queue");
     expect(ADMIN_BASE.map((i) => i.id)).not.toContain("admin:review_queue");
@@ -293,23 +290,17 @@ describe("Review queue in the rail", () => {
   });
 
   it("the entry opens the page with no tab", () => {
-    const entry = must(entryOf(railGroups("counted", badges({ conflicts: 2 }))), "the Review queue entry");
+    const entry = must(entryOf(railGroups("counted", badges({ review: 2 }))), "the Review queue entry");
     expect(viewHref(entry.id)).toBe("/admin/review_queue");
     expect(entry).not.toHaveProperty("query");
   });
 
-  it("the badge is the sum of what the role can read", () => {
+  it("the badge is the count the role decides, and warns while conflicts it decides wait", () => {
     const counted = (b: AdminBadges | null) => must(entryOf(railGroups("counted", b)), "the Review queue entry");
-    // A viewer and a writer read conflicts and proposals; an administrator the skill drafts too.
-    expect(counted(badges({ conflicts: 2, proposals: 3 }))).toMatchObject({ badge: 5, icon: "warning" });
-    expect(counted(badges({ conflicts: 2, proposals: 3, skillDrafts: 4 }))).toMatchObject({ badge: 9 });
-    // A writer's document drafts join it.
-    expect(counted(badges({ conflicts: 0, proposals: 0, documentDrafts: 2 }))).toMatchObject({ badge: 2 });
-    // A count that is not known adds nothing, and with no open conflict the icon does not warn.
-    expect(counted(badges({ conflicts: null, proposals: 1, skillDrafts: null }))).toMatchObject({
-      badge: 1,
-      icon: "flash",
-    });
+    expect(counted(badges({ review: 5, conflicts: true }))).toMatchObject({ badge: 5, icon: "warning" });
+    expect(counted(badges({ review: 2, conflicts: false }))).toMatchObject({ badge: 2, icon: "flash" });
+    // A count that is not known shows none.
+    expect(counted(badges({ review: null }))).toMatchObject({ badge: 0, icon: "flash" });
     expect(counted(null)).toMatchObject({ badge: 0, icon: "flash" });
   });
 });

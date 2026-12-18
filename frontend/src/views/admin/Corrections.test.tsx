@@ -25,14 +25,6 @@ vi.mock("../../api", async (importOriginal) => ({
   listDocumentDuplicates: vi.fn(async () => ({ doc_clusters: [] })),
   listMine: vi.fn(async () => []),
 }));
-vi.mock("../../api/audit", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/audit")>()),
-  hasAutoResolved: vi.fn(async () => false),
-}));
-vi.mock("../../api/skillDrafts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/skillDrafts")>()),
-  countSkillDrafts: vi.fn(async () => 0),
-}));
 
 const QUEUE = "/admin/review_queue";
 const ID = "cor-0123456789abcdef0123-01";
@@ -538,8 +530,6 @@ describe("The Review queue's Corrections tab", () => {
     expect(address()).toBe(`${QUEUE}?correction=${ID}&tab=corrections`);
     await userEvent.click(screen.getByRole("button", { name: "Back to corrections" }));
     expect(address()).toBe(`${QUEUE}?tab=corrections`);
-    // The tab stands last.
-    expect(screen.getAllByRole("tab").at(-1)).toHaveTextContent("Corrections");
   });
 
   // Fails if a correction stays in the address of a tab that opens none.

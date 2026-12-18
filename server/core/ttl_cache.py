@@ -298,7 +298,11 @@ class TtlCache[K, V]:
     `fresh_s`: how long after its last put or read a dropped entry counts as an
     eviction: the entry's TTL by default, or `RECENT_USE_S` for an entry that never expires.
     `maxsize` as a callable: the cap is a setting of its own, read at each `put`, and
-    `process_cache_entries` does not apply."""
+    `process_cache_entries` does not apply.
+    `is_voided`: set by a wrapper that voids entries in bulk without visiting them
+    (`registry_snapshots.NamedEntries`). An entry it calls voided is treated as expired: a
+    read misses and drops it, it leaves first from the least recently used end, and the
+    bound does not count it."""
 
     def __init__(
         self,
@@ -319,6 +323,7 @@ class TtlCache[K, V]:
         self.maxweight = int(maxweight)
         self.weight = 0  # the sum of `weigh` over the entries held
         self.evicted = 0  # live entries the bound dropped
+        self.is_voided: Callable[[K, V], bool] | None = None
         _CACHES.append(self)
 
     def _drop(self, key: K) -> _Entry[V]:
@@ -327,11 +332,17 @@ class TtlCache[K, V]:
             self.weight -= self._weigh(entry.value)
         return entry
 
+    def _gone(self, key: K, entry: _Entry[V], now: float) -> bool:
+        """Whether the entry can no longer answer: expired, or voided by its wrapper."""
+        return entry.expires <= now or (
+            self.is_voided is not None and self.is_voided(key, entry.value)
+        )
+
     def _evict(self, key: K, now: float) -> None:
         """Drop `key` for a bound, counted when a request could still have been served
         from it."""
         dropped = self._drop(key)
-        if dropped.expires > now and dropped.used_at + dropped.fresh_s > now:
+        if not self._gone(key, dropped, now) and dropped.used_at + dropped.fresh_s > now:
             self.evicted += 1
 
     @property
@@ -355,7 +366,7 @@ class TtlCache[K, V]:
         if entry is None:
             return default
         now = time.monotonic()
-        if entry.expires <= now:
+        if self._gone(key, entry, now):
             self._drop(key)
             return default
         entry.used_at = now
@@ -374,8 +385,8 @@ class TtlCache[K, V]:
         """Store `value` for `ttl_s` seconds (the cache's TTL by default), counted from
         `started` when given: the `time.monotonic()` taken before the read the value comes
         from, so a slow read is not kept past its TTL, and one slower than it not at all.
-        Expired entries at the least recently used end leave first, then the bound drops
-        from there."""
+        Expired or voided entries at the least recently used end leave first, then the bound
+        drops from there."""
         now = time.monotonic()
         life = self.ttl_s if ttl_s is None else float(ttl_s)
         if started is not None:
@@ -390,8 +401,11 @@ class TtlCache[K, V]:
         self._items[key] = _Entry(now + life, fresh, now, value)
         if self._weigh is not None:
             self.weight += self._weigh(value)
-        while self._items and next(iter(self._items.values())).expires <= now:
-            self._drop(next(iter(self._items)))
+        while self._items:
+            head = next(iter(self._items))
+            if not self._gone(head, self._items[head], now):
+                break
+            self._drop(head)
         cap = self.maxsize
         while len(self._items) > cap or (
             self.maxweight and self.weight > self.maxweight and len(self._items) > 1
@@ -407,7 +421,7 @@ class TtlCache[K, V]:
         if key not in self._items:
             return default
         entry = self._drop(key)
-        return entry.value if entry.expires > time.monotonic() else default
+        return default if self._gone(key, entry, time.monotonic()) else entry.value
 
     def evict(self, key: K) -> None:
         """Drop `key` for a bound the cache's owner keeps under the cap, counted in
@@ -424,7 +438,7 @@ class TtlCache[K, V]:
         """The live keys for which `keep(key)` is true, least recently used first: the
         order the bound drops them in. It reads nothing as used. O(size): the cap bounds it."""
         now = time.monotonic()
-        return [k for k, e in self._items.items() if e.expires > now and keep(k)]
+        return [k for k, e in self._items.items() if not self._gone(k, e, now) and keep(k)]
 
     def clear(self) -> None:
         self._items.clear()

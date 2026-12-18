@@ -17,10 +17,21 @@ its row in `loom.namespaces`. The identity model is in
 re-registering an existing namespace needs admin. A name with no row that already holds data or a live grant is
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
-(default), a first write into a namespace with no row registers it, with the token subject as owner (no owner when
-the name is already in use or the token is of another org, as a platform administrator's is) and `retention_days = 0`.
-That owner may complete the registration while nobody else holds a live grant on the name; a token with a role map
-completes it only where it holds writer.
+(default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
+owner, or nobody:
+
+| The token that writes first                                                                                                  | The owner                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| A person's own: a sign-in, `loom mint-token --user-token`                                                                    | its subject                                                                                             |
+| A `LOOM_TRUSTED_CALLERS` subject's, acting for someone (`X-Loom-On-Behalf-Of`)                                               | the subject it acts for, unless that is a bot or one of its agents (`sa:`)                              |
+| [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint` | nobody: it writes only where the person it was delegated from holds a grant, which puts the name in use |
+| Any other service account: `loom mint-token` without `--user-token`, a bot's                                                 | nobody                                                                                                  |
+| Pinned to one end user's rows (`--read-user-id`)                                                                             | nobody                                                                                                  |
+
+A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
+in use. The row's description names the token that wrote first. The owner may complete the registration while nobody
+else holds a live grant on the name; a token with a role map completes it only where it holds writer. An admin of the
+name completes a row with no owner.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
@@ -1042,8 +1053,11 @@ none; otherwise the kinds it names (at most 20 names). Without `count_only`, eve
 is counted either way, so `kinds: []` answers the totals alone. A name the server does
 not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
 kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
-kind, and no item, entry or served read is read (`served_total` 0). The Review queue
-badge counts document drafts this way.
+kind, and no item, entry or served read is read (`served_total` 0). The dashboard's
+Review queue badge and tab counts are one such read. `fresh: true` reads with sequential
+consistency, so a count asked right after a decision includes that decision whichever
+replica answers; the dashboard sends it on the first count it reads after a decision
+taken in the Review queue, a draft review or a skill's page.
 
 Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
 entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id

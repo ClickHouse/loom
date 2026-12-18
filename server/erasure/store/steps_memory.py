@@ -22,7 +22,7 @@ from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
-from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
+from server.core.ch_params import chunks, chunks_multi, fits, pair_widths, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -317,9 +317,55 @@ _PROMOTED_FROM = f"({PROMOTED_FROM_USER} OR {_PROMOTED_FROM_SUMMARY})"
 
 
 async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dict[str, Any]]:
-    """The bound values of `_PROMOTED_FROM`, a slice of the summaries at a time."""
+    """The bound values of `_PROMOTED_FROM`, a slice of the summaries at a time: those
+    ClickHouse holds and, under Postgres, those the saga's Postgres pages deleted, which
+    ClickHouse may never have received (`_shared_erased`)."""
     summaries = (await user_summary_rows(org, user_id, ch=ch)).sources
+    if listed := (await _shared_erased(org))[1]:
+        summaries = sorted({*summaries, *listed})
     return [{"uid": user_id, "sources": part} for part in slices_or_one_empty(summaries)]
+
+
+async def _shared_erased(org: str) -> tuple[list[tuple[str, str, int]], list[str]]:
+    """Under Postgres, the shared heads the running saga's Postgres pages removed, as
+    (namespace, memory_key, version), and the entries of the summaries they deleted
+    (`erasure_ledger.shared_erased`); nothing under ClickHouse or outside a saga."""
+    from server.core import pg
+    from server.erasure.store import mutations, pg_ledger
+
+    saga, _ = mutations.current_saga()
+    if not pg.enabled() or not saga:
+        return [], []
+    return await pg_ledger.shared_erased(org, saga)
+
+
+# The listed keys of one namespace at or below their removed head's version.
+_LISTED_KEYS = (
+    "namespace = {ns:String} AND memory_key IN {keys:Array(String)} AND version <= "
+    "transform(memory_key, {keys:Array(String)}, {versions:Array(UInt64)}, toUInt64(0))"
+)
+
+
+async def _delete_listed(table: str, org: str, *, scope_where: str = "", ch: _CHClient) -> int:
+    """Under Postgres, the rows of `table` of each shared head the saga's pages removed at
+    or below the head's version: one statement for each namespace's keys that fit one bound
+    field. The projection then matches the gone head instead of serving an older version of
+    another source."""
+    by_ns: dict[str, dict[str, int]] = {}
+    for ns, key, version in (await _shared_erased(org))[0]:
+        by_ns.setdefault(ns, {})[key] = max(version, by_ns.get(ns, {}).get(key, 0))
+    total = 0
+    for ns, pins in sorted(by_ns.items()):
+        pairs = sorted(pins.items())
+        for part in chunks_multi(pairs, widths=pair_widths):
+            total += await delete_scoped(
+                table,
+                org=org,
+                scope_where=scope_where + _LISTED_KEYS,
+                params={"ns": ns, "keys": [k for k, _ in part], "versions": [v for _, v in part]},
+                ch=ch,
+            )
+    return total
 
 
 async def delete_shared_by_user(
@@ -352,6 +398,8 @@ async def delete_shared_by_user(
             tombstoned_by=tombstoned_by,
             ch=ch,
         )
+    if tombstoned_by is None:
+        total += await _delete_listed("loom.shared", org, ch=ch)
     return total
 
 
@@ -422,6 +470,10 @@ async def delete_shared_embeddings_by_user(
             params={"keys": part},
             tombstoned_by=tombstoned_by,
             ch=ch,
+        )
+    if tombstoned_by is None:
+        total += await _delete_listed(
+            "loom.memory_embeddings", org, scope_where="scope = 'shared' AND ", ch=ch
         )
     return total
 

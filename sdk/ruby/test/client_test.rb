@@ -429,4 +429,57 @@ class ClientTest < LoomTest
     assert_nil error.cause
     assert_empty @server.requests
   end
+
+  # Made-up idempotency keys no header carries. A key is sent as its text, unstripped.
+  UNSENDABLE_KEYS = { "a line feed inside" => "job-7\nof-9", "a tab inside" => "job-7\tof-9",
+                      "U+00E9 inside" => "job-7éof-9", "a NUL inside" => "job-7\0of-9",
+                      "a byte that is no text inside" => "job-7\xFFof-9",
+                      "a space first" => " job-7-of-9", "a space last" => "job-7-of-9 " }.freeze
+
+  # An application's store that reads clean and counts its reads.
+  class CountingStore
+    attr_reader :reads
+
+    def initialize
+      @reads = 0
+    end
+
+    def read
+      @reads += 1
+      :clean
+    end
+
+    def mark; end
+  end
+
+  def test_an_idempotency_key_no_header_carries_is_an_argument_error_and_nothing_is_sent
+    store = CountingStore.new
+    loom = client(session_protection: store)
+    UNSENDABLE_KEYS.each do |name, key|
+      # A call the application sends on its own reads the store before each attempt.
+      options = { idempotency_key: key, automatic_capture: true }
+      calls = { "call" => -> { loom.call("memory.set", { memory_key: "k", value: "v" }, **options) },
+                "a generated method" => -> { loom.memory.set(memory_key: "k", value: "v", request_options: options) } }
+      calls.each do |through, send_it|
+        error = assert_raises(ArgumentError, "#{name} through #{through}", &send_it)
+
+        # The whole text, so it holds no part of the key.
+        assert_equal "memory.set: not sent: idempotency_key must be printable ASCII text with no space at either end",
+                     error.message, name
+        assert_nil error.cause, name
+      end
+    end
+    assert_empty @server.requests
+    assert_equal 0, store.reads
+  end
+
+  def test_an_idempotency_key_of_printable_ascii_is_sent_as_its_text
+    { "job 7 of 9" => "job 7 of 9", 42 => "42", "" => "" }.each do |key, header|
+      respond_json(200, { memory_id: "m1" })
+
+      client.call("memory.set", { memory_key: "k", value: "v" }, idempotency_key: key)
+
+      assert_equal header, sent.headers["idempotency-key"], key.inspect
+    end
+  end
 end

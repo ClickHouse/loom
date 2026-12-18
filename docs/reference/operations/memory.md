@@ -1393,7 +1393,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
-| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue badge's `open_conflicts`, cached per read scope for… |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue's `open_conflicts`, cached per read scope for… |
 | `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 | `user_corrections` | `UserCorrectionRate \| None` | The weekly user-correction rate over `correction_weeks`. |
 | `identity` | `MemoryHealthIdentity \| None` | The one-time identity pass in this namespace. |
@@ -2835,6 +2835,26 @@ The current status of some memories, by id: which automatic retirements still st
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
+
+## `memory.suggestion_decide`
+
+Accept or reject link and kind suggestions by id.
+
+`POST /v1/memory.suggestion_decide` · MCP `loom_memory_suggestion_decide` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `ids` | `list[str]` | required | The suggestion ids `memory.suggestions` listed, each decided once. |
+| `decision` | `Literal['accept', 'reject']` | required | `accept` writes each suggestion's kind or link; `reject` refuses its pair for good, at its keys for every user of the namespace. |
+| `user_id` | `str` | `'-'` | The user you act as when the token is not narrowed to one: an accepted kind is set on team rows and on this user's rows; `'-'` (the default) for team rows only. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | For each id, the `content_sha256` the reviewer read; required to accept, optional to reject, and an id whose suggestion changed since is left as it is. |
+| `note` | `str` | `''` | Why, kept with each decided suggestion when the call names a person (a token, or the local user on a server without sign-in); "" (the default) for no note. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[SuggestionDecided]` | One answer per distinct id, in the order first sent. |
 
 ## `memory.suggestions`
 

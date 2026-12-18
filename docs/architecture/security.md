@@ -245,8 +245,8 @@ credential is spent exactly once" below. A read that fails answers a retryable 5
 leaves the credential usable.
 
 Every token an OAuth exchange mints takes its issue time before it reads the subject's
-revocations from ClickHouse, so a `revoke-token --subject` that landed while it ran still
-postdates the token.
+revocations from their store (ClickHouse, or Postgres under the Postgres authority), so a
+`revoke-token --subject` that landed while it ran still postdates the token.
 
 ## Authorization
 
@@ -472,20 +472,20 @@ An org admin administers its own org: every standard namespace of it, at each ro
 conditions platform reach takes: the namespace's org is the token's own (a `*` org reaches
 none), the token holds `org_admin`, and its principal uses it itself
 (`AuthorizationClaims.principal_own`: no `ns_roles`, no subject acted for, no `creator` or
-`parents`, and no third-party client's session). On any other token an `org_admin` admits
-on no namespace past the token's claim and grants, and changes neither who is or becomes
-an org admin nor how the org's people sign in (below), so an org admin cannot hand its
-reach to a client or an agent, nor reach it again through one. Such a token erases a
-namespace or a session only where its claim or a grant makes it the namespace's admin. It
-holds no org-wide view either (`authz.org_wide_admin`): it neither erases nor exports a
-user or a namespace list (`erasure.request`, `erasure.export`), previews or erases a
-speaker across namespaces or under `["*"]` (`erasure.speaker_preview`, `erasure.request`),
-lists the org's legal holds, adopts an orphaned namespace (`/v1/admin/namespace.adopt`),
-nor pushes the org's SCIM groups (`/scim/v2/Groups`, where the deployment's SCIM token
-still does), and `erasure.status` and `erasure.list` show it the sagas of the namespaces
-its claim and grants reach, not the org's. Such a token keeps the role for the org's other
-org-level ops, such as its accounts, settings and policies, and the org-wide rollups show
-it what its claim and grants reach. The reach never covers:
+`parents`, and no third-party client's session). On any other token, one whose org is `*`
+included, an `org_admin` admits on no namespace past the token's claim and grants, and
+changes neither who is or becomes an org admin nor how the org's people sign in (below), so
+an org admin cannot hand its reach to a client or an agent, nor reach it again through one.
+Such a token erases a namespace or a session only where its claim or a grant makes it the
+namespace's admin. It holds no org-wide view either (`authz.org_wide_admin`): it neither
+erases nor exports a user or a namespace list (`erasure.request`, `erasure.export`),
+previews or erases a speaker across namespaces or under `["*"]` (`erasure.speaker_preview`,
+`erasure.request`), lists the org's legal holds, adopts an orphaned namespace
+(`/v1/admin/namespace.adopt`), nor pushes the org's SCIM groups (`/scim/v2/Groups`, where
+the deployment's SCIM token still does), and `erasure.status` and `erasure.list` show it the
+sagas of the namespaces its claim and grants reach, not the org's. Such a token keeps the
+role for the org's other org-level ops, such as its accounts, settings and policies, and the
+org-wide rollups show it what its claim and grants reach. The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
   restricted gate runs first and asks for a token that names the namespace and a direct
@@ -511,48 +511,74 @@ The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `knowledge.legal_hold.list` across the org, and the hold waits of `erasure.status` and
 `erasure.list`. Each leaves out what the reach does not cover: the restricted namespaces
 the org admin holds no grant and claim for, the collections it cannot read, and every
-repository that its claim, a grant or the repository's org-wide readability does not
-admit (`context.repositories_hidden`). A rollup whose repository registry cannot be read
-answers nothing. `ops.incidents`, and `ops.health` with no namespace, read only the whole
-org, since a caller that reads part of it could subtract the namespaces it reads from the
-org's counts: they answer `not_permitted` where a restricted namespace or a repository is
-left out and `unread` where the registry cannot be read. A request
-reads the org's repositories once (`directory.repositories_read_once`), then makes one gate
-check per repository.
+repository that its claim, a grant or the repository's org-wide readability does not admit
+(`context.repositories_hidden`). An erasure that spans namespaces files its audit rows
+under `-`, which the reach admits, so `audit.list` across the org or of `-`, and the audit
+rows of `erasure.export`, decide each `erasure.*` row there apart
+(`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
+its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
+`erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
+subject names none (an export's record keeps the one name the export read, or a list sent
+as an array or an object); a speaker saga's, request's or preview's row also needs every
+collection it names to be one the caller reads, as `erasure.list` decides a speaker saga.
+A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
+to a platform admin alone, while its audit rows, which name none of them, show to an org
+admin too. A user's request, export and export record, and the record of an export of `-`,
+name no namespace and show. Any other `erasure.*` row under `-`, such as a namespace or
+namespace-list request whose subject keeps the scope as a hash that a short list of names
+would reverse, shows only to a caller from whom no namespace or repository is hidden. None
+shows when what the reach leaves out cannot be told. A rollup whose repository registry
+cannot be read answers nothing. `ops.incidents`, and `ops.health` with no namespace, read
+only the whole org, since a caller that reads part of it could subtract the namespaces it
+reads from the org's counts: they answer `not_permitted` where a restricted namespace or a
+repository is left out and `unread` where the registry cannot be read. A request reads the
+org's repositories once (`directory.repositories_read_once`), then makes one gate check per
+repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,
 `erasure.speaker_preview` across namespaces or under `["*"]`, and the namespace, session,
-namespace-list and speaker sagas `erasure.status` and `erasure.list` show; any flat token
-of the org reads a namespace-list saga only where it names none of the namespaces this read
-hides from that token. An export that cannot tell what to leave out is refused with a
-retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does not leave them out:
-`erasure.request` of a user reaches every namespace that holds the user's rows,
+namespace-list and speaker sagas `erasure.list` shows and `erasure.status` serves, where a
+namespace-list saga's status reads only the names it holds (`context.org_wide_read_shows`);
+any flat token of the org reads a namespace-list saga only where it names none of the
+namespaces this read hides from that token. A delegated token reads a repository only
+through its creator's live grant or the repository's org-wide readability, whatever its
+claim: a `*` claim does not spare it the gate there, and `erasure.list` shows it the sagas
+of the namespaces its creator holds a live grant on, as for a delegated token that names
+them. An export of a user or a namespace list that cannot tell what to leave out is refused
+with a retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does not leave
+them out: `erasure.request` of a user reaches every namespace that holds the user's rows,
 repositories included, and a speaker erasure's own check admits a repository it names
-(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
-of them and an erasure must be complete. The request's answer says what it found, and a
-speaker saga that names such a repository then stays hidden from the org admin in
-`erasure.status` and `erasure.list`, as every read of the repository does.
+(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none of
+them and an erasure must be complete. The request's answer says what it found, and a speaker
+saga that names such a repository then stays hidden from the org admin in `erasure.status`
+and `erasure.list`, as every read of the repository does.
 
 A namespace, session or namespace-list erasure by an org admin's org-wide view needs every
 namespace it names to be one an org-wide read shows the caller
 (`handlers._refuse_hidden_namespace`). One that names a restricted namespace the caller
 holds no grant and claim for, or a repository its reach does not cover, is refused whole at
 the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
-`/v1/admin/namespace.adopt` gives an unknown name. The 404 names no reason, but an unknown
-name's erasure is admitted, so it does tell a hidden name from a missing one. Only the
-names sent are read, and a name refused for sure is refused whatever else could not be
-read. Otherwise an unread grant or restricted set answers a retryable 403
-`AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does, and an
-unread repository registry a 503, which a namespace or session erasure outside the caller's
-claim already meets in its admin check. A grant map that could not be read answers a 503
-too. No namespace saga is left that its requester cannot read; a session saga's status
-still asks admin of the namespace of anyone but the session's owner. A platform admin and
-the namespace's own admins erase it. A collection the org admin's grants do not open is
-erased, and its saga's status is the org admin's to read. In `erasure.list` and
-`erasure.status`, a platform admin that the restricted gate does not admit to a restricted
-namespace other than a repository does not see a namespace-list saga naming it, its own
-included, as for a namespace saga.
+`/v1/admin/namespace.adopt` gives an unknown name. A `*` claim covers every repository
+except one it names where its subject's grant row is not live (`authz.claim_cap`): such a
+repository is refused, unless it is readable org-wide or the token is a service account
+whose inheriting creator holds a grant there (`authz._grant_role`), and `erasure.list` and
+`erasure.status` leave out the sagas naming one it refuses. The 404 names no reason, but an
+unknown name's erasure is admitted, so it does tell a hidden name from a missing one. Only
+the names sent are read, and a name refused for sure is refused whatever else could not be
+read. Otherwise a restricted namespace's direct grant that could not be read
+(`authz.grant_role_for` answers no grant and notes the failure) or an unread restricted set
+answers a retryable 403 `AUTH_INSUFFICIENT` that names no classification, as the gate's own
+refusal does. An unread repository registry answers a 503, which a namespace or session
+erasure outside the caller's claim already meets in its admin check, and so does a
+repository's cached grant map that could not be read (`grant_cache` raises once no copy
+within the stale bound is left). Where both apply, the 403 comes first. No namespace saga is
+left that its requester cannot read; a session saga's status still asks admin of the
+namespace of anyone but the session's owner. A platform admin and the namespace's own admins
+erase it. A collection the org admin's grants do not open is erased, and its saga's status
+is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that
+the restricted gate does not admit to a restricted namespace other than a repository does
+not see a namespace-list saga naming it, its own included, as for a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
@@ -655,8 +681,10 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 `admin` on the token itself, so the agent gets `resolved: false` there and records
 nothing.
 
-The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
-exceed the gate.
+The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
+the gate. An org admin's token whose claim is `*` reads the rollups whole, but a delegated
+one reads them as a member does, through the namespaces its creator holds a live grant on,
+as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
@@ -1487,8 +1515,9 @@ HTTP to act as another principal. The header's subject becomes the effective sub
 `impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
 or deprovisioned, in any case and under any spelling it holds in the org the request acts
 in (itself, and the handle and email of each active account of it whose email is
-verified), is not acted for (403), nor is a bot that is revoked outright or disabled, nor
-any of its agents (a disable leaves their grants). Of the `sa:` subjects, only an active bot
+verified, less an address that spells another subject), is not acted for (403), nor is a
+bot that is revoked outright or disabled, nor any of its agents (a disable leaves their
+grants). Of the `sa:` subjects, only an active bot
 and its agents are acted for: any other is a token's own subject, whose direct grants belong
 to the token and must end with it, and a token ends in ways its directory row does not record
 (an expiry, a revoke by `jti`, a cutoff on its maker or on itself). A trusted caller acting
@@ -1539,7 +1568,17 @@ address is revoked: offboarding stands, and a squatter's account is released
 Grants follow the same rule: an account's email is another spelling of its owner, and a
 grant written under it admits the account, only when the account is an SSO account or a
 linked one (`VERIFIED_EMAIL_SQL` in `server/core/grant_sql.py`, read by
-`server/auth/aliases.py`, the grant map and `grants.list`). An unverified pair still caps
+`server/auth/aliases.py`, the grant map and `grants.list`). A stored address that spells
+another subject (a grant principal's spelling, an end user's revocation key
+`<org>/user:<id>`, a service account's subject, which starts with `sa:`, or one with a
+NUL; `server.core.principals.account_address_refusal`) names another principal: the alias
+reads tie nothing to it or by it and the acted-for check does not hold it, so revoking that
+name leaves the owner in standing and revoking the owner writes no such key. The grant map
+still counts a grant written under it for the account until the account is linked or
+released. `sso.link` refuses such an address and a sign-in counts a provider's as not
+verified. A link of an account that stores one leaves the grants and requests under the
+address in place, as that principal's, and carries each to the account's subject revoked
+([SSO](../operations/sso.md#accounts)). An unverified pair still caps
 the account's claims and is still reached by a subject revocation
 (`/v1/admin/revoke_subject`), where reaching further fails closed. So revoking the subject
 of an account that registered someone else's address also revokes that address; release
@@ -1735,19 +1774,20 @@ the next token, so none was handed out) is taken over by the next presenter of t
 one of them by compare-and-set. The guarantee is the store's, Keeper's or Postgres's, not a
 lease's: no timing or replica lag can let two requests through. Codes and device grants are
 the key's value itself; a refresh token's grant is a `loom.oauth_state` row written before
-the token is handed out and read with sequential consistency. Each key carries its
-credential's expiry and is swept once it passes. Starting a sign-in writes nothing on the
-server, so every key is created by a credential (an authenticated callback, a device sign-in
-start, a code) or by a sign-out, and expires with it. Sign-in starts are limited per address
-(an IPv6 /64 counts as one), and the table's key limit is the backstop: past it new sign-ins
-answer 503 and `/v1/health` reports `oauth_signin_state_full` ([the
-limit](../operations/sso.md#in-clickhouse-keeper)). Under the Postgres authority the table
-has no key limit: the device sign-in start, the one key written before anyone has vouched
-for the person, is bounded across the deployment instead, and past the bound answers 429
-([the bound](../operations/sso.md#under-the-postgres-authority)). When Keeper fails
-mid-change, the change is undone before the client is told to retry, so its retry is not
-taken for a replay; a session's end is kept, since another request may already have acted on
-it. A refresh token without a family is refused, so its owner signs in again.
+the token is handed out and read with sequential consistency (from Postgres under the
+Postgres authority). Each key carries its credential's expiry and is swept once it passes.
+Starting a sign-in writes nothing on the server, so every key is created by a credential (an
+authenticated callback, a device sign-in start, a code) or by a sign-out, and expires with
+it. Sign-in starts are limited per address (an IPv6 /64 counts as one), and the table's key
+limit is the backstop: past it new sign-ins answer 503 and `/v1/health` reports
+`oauth_signin_state_full` ([the limit](../operations/sso.md#in-clickhouse-keeper)). Under
+the Postgres authority the table has no key limit: the device sign-in start, the one key
+written before anyone has vouched for the person, is bounded across the deployment instead,
+and past the bound answers 429 ([the
+bound](../operations/sso.md#under-the-postgres-authority)). When Keeper fails mid-change,
+the change is undone before the client is told to retry, so its retry is not taken for a
+replay; a session's end is kept, since another request may already have acted on it. A
+refresh token without a family is refused, so its owner signs in again.
 
 The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
 device approval and refresh grants. `verified_email` is optional session metadata in the
@@ -2167,11 +2207,11 @@ in use, and a first write's auto-registration names no owner on a name in use (r
 or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
 `namespace.register` still counts), so only an admin of the name completes the registration,
 a writer that is one included. It names none either for a token of another org (a platform
-administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
-that org's to own. The exchange sets aside the rows a request writes about itself under the
-name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
-trace), so a lookup of an agent's name before its first exchange does not take the name
-from the agent; a run's ledger row counts there. Every other path that registers a name
+administrator's): a name in a tenant org is that org's to own. A workload trust's exchange
+sets aside the rows a request writes about itself under the name it names
+(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
+lookup of an agent's name before its first exchange does not take the name from the agent; a
+run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
 fresh target, `collection.create`, a self-service code repository or tracker source,
 which checks again under the account's claim after its remote probe) refuses a name in
@@ -2185,6 +2225,17 @@ rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registe
 included. An auto-registered row written before first writes checked for use may name an
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+
+On a free name, the first write's row names a person as owner, or nobody
+(`namespace_autoregister.row_owner`). A person's own token names its subject, and so does a
+trusted caller acting for a subject, unless that subject is a bot or one of its agents
+(`sa:`, which `authz.check_acted_for` admits). A service-account token (`loom mint-token`
+without `--user-token`, a bot's token) names nobody, and so does a token pinned to one end
+user's rows. A delegated token names nobody either: the gate admits its write only through
+its creator's live grant on the name (`authz._check_delegated`), and that grant puts the
+name in use. An auto-registered row written before first writes checked the token may name
+a service account's subject; an admin of the namespace re-registers it with the
+`owner_email` it should name (`''` for none).
 
 JIT sign-in and an IdP owner redeem pass over a name in use to the next name through one
 walk (`jit.free_name`, which asks `jit.holds_state` of a name with no account), so both give
@@ -3008,9 +3059,11 @@ its isolation lives in ClickHouse:
   closed.
 - A namespace classified restricted in `loom.namespaces` or `loom.code_repos` is in no
   view, whatever the grant: every admitted read of one writes an audit row, which a view
-  cannot. The code repo configuration is outside ClickHouse, so `loom sql-access` checks
-  it instead: it refuses a grant naming one or a wildcard reaching one, and `list` names a
-  grant that a later configuration makes reach one.
+  cannot. Under the Postgres authority both are the Postgres heads' mirrors, and the
+  `code_repos` mirror holds no sealed fetch token. The code repo configuration is outside
+  ClickHouse, so `loom sql-access` checks it instead: it refuses a grant naming one or a
+  wildcard reaching one, and `list` names a grant that a later configuration makes reach
+  one.
 - The views apply the listing rules of [Sensitivity](#sensitivity) in SQL: a `high`
   row's value and hash, a redacted value and every value of a key that was ever `high` are
   NULL, rejected and deleted rows are absent. A conversation turn has no label and is

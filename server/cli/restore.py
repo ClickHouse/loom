@@ -42,9 +42,13 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
-# Under the Postgres authority, the step `--allow-live` leaves out, and so fails.
+# Under the Postgres authority, the steps `--allow-live` leaves out, each failing the run.
 THREADS_NOT_REBUILT_LIVE = (
     "loom reconcile: the conversation thread projection was not rebuilt under "
+    "--allow-live; run again with every server and worker stopped"
+)
+SHARED_NOT_FOLLOWED_LIVE = (
+    "loom reconcile: the shared copies' projection was not made to follow their heads under "
     "--allow-live; run again with every server and worker stopped"
 )
 # The conversation state step runs only once every step before it completed.
@@ -448,6 +452,7 @@ async def _reconcile(
         return failed
     from server.code.app.index import repo_registry
 
+    await _code_repos_mirror(ch, steps)
     # A redaction checks the code registry (`require_registry_read`), which only a
     # server's boot reads otherwise.
     if not await repo_registry.read_registry(ch):
@@ -507,7 +512,10 @@ async def _reconcile(
             "not complete; run again",
             file=sys.stderr,
         )
-    return await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
+    # A head queued after a failed erasure or redaction would publish what it left.
+    shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
+    conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
+    return max(shared, conversations)
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -537,6 +545,46 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
         await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
         step.rows = await pg_registry.rebuild_mirror(ch)
     print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The repository registry's head is the authority whichever store went back, and the
+    registry read that follows reads it. A Postgres restored to before the head's copy runs
+    the copy again, which rebuilds the mirror before it records its pass; otherwise the
+    mirror is rebuilt from the head. Either way the mirror ends without the sealed tokens
+    (a ClickHouse restored from before the upgrade holds them), and the deliveries it owed
+    are met."""
+    from server.core import mode_steps, pg_code_repos
+    from server.erasure.store import org_deletions
+
+    with _timed(steps, "code_repos_mirror") as step:
+        if await mode_steps.open_steps([pg_code_repos.STEP]):
+            copy = pg_code_repos.copy_step(ch, org_deletions.past_batches)
+            step.rows = await mode_steps.run_once(pg_code_repos.STEP, copy)
+            print(f"  code_repos head: {step.rows} rows copied from ClickHouse, mirror rebuilt")
+        else:
+            step.rows = await pg_code_repos.rebuild_mirror(ch)
+            print(f"  code_repos mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
+    """The shared copies' projection made to follow their heads, once the first boot under
+    the Postgres authority has copied them there: 0, or 1 when `--allow-live` skips it."""
+    from server.memory.app import restore_reconcile
+
+    if not await restore_reconcile.shared_heads_follow():
+        return 0
+    if live:
+        # A serving deployment changes the heads and loom.shared under the comparison.
+        print(SHARED_NOT_FOLLOWED_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "shared_heads") as step:
+        enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
+        step.rows = enqueued + deleted
+        print(
+            f"  shared copies: {enqueued} heads to publish again, {deleted} projection rows deleted"
+        )
+    return 0
 
 
 async def _erasures(

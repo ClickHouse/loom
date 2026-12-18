@@ -290,21 +290,20 @@ No worker acts on a restored row before its removal is issued again. Start the d
 as usual once the apply exits 0, or exits 3 with nothing failed and each erasure it names
 is sent again ([below](#a-backup-from-before-a-delete)).
 
-Token revocations live in ClickHouse under either authority, and bots and signing keys under
-ClickHouse-only (in Postgres under the Postgres authority), so a restore of the store that
-holds one loses those written after the backup: a revoked token, a disabled or replaced bot
-and a retired key work again, and so do the tokens a subject cutoff (an SSO adopt, an admin
-revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on, once every
-process has stopped and before the restore, record them with the deployment's configuration
-as [step 1 of restoring Lite](#restoring-lite) does: `loom revoke-token --list --json`
-before a ClickHouse restore, and `loom bot list` and `loom signing-key list` before a
-restore of the store that holds the bots and signing keys (under the Postgres authority a
-Postgres restore, a point-in-time restore included). After the restore, before the
-deployment serves, issue each again by its `kind`, as steps 3 and 4 there do:
-`loom revoke-token`, `loom bot disable` or the bot's last `loom bot create`, and
-`loom signing-key retire` from the command line, then each other cutoff, SCIM deactivation
-and org admin removal through the server started with its workers off on an address no
-client is configured for, as above.
+Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
+Postgres under the Postgres authority, beside the sessions' refresh grants and owed
+revocations. A restore of the store that holds them (under the Postgres authority a Postgres
+restore, a point-in-time restore included) loses those written after the backup: a revoked
+token, an ended session, a disabled or replaced bot and a retired key work again, and so do
+the tokens a subject cutoff (an SSO adopt, an admin revoke, an org admin removal) or a SCIM
+deactivation ended. With sign-in on, once every process has stopped and before the restore,
+record them with the deployment's configuration as [step 1 of restoring
+Lite](#restoring-lite) does: `loom revoke-token --list --json`, `loom bot list` and
+`loom signing-key list`. After the restore, before the deployment serves, issue each again
+by its `kind`, as steps 3 and 4 there do: `loom revoke-token`, `loom bot disable` or the
+bot's last `loom bot create`, and `loom signing-key retire` from the command line, then each
+other cutoff, SCIM deactivation and org admin removal through the server started with its
+workers off on an address no client is configured for, as above.
 
 ## Verifying the audit log after a restore
 
@@ -502,9 +501,8 @@ says; then:
 
 1. Stop every server and worker of the deployment. With sign-in on, record the revocations,
    bots and signing keys the restored store loses
-   ([after a restore](#connected-account-authority-after-a-restore)): under the Postgres
-   authority a ClickHouse restore loses the revocations, and a Postgres restore the bots'
-   changes and the signing keys' retirements.
+   ([after a restore](#connected-account-authority-after-a-restore)): a ClickHouse restore
+   loses them under ClickHouse-only, a Postgres restore under the Postgres authority.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
    A native ClickHouse backup taken without the steps in
@@ -713,6 +711,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   drops every partition of the namespace before it copies the chunks again, as that drop
   would. An open erasure's resumed drop still finds the user's namespaces by the user's
   rows in `loom.chunk_vectors`;
+- under the Postgres authority, after a restore of either store, once every erasure,
+  redaction and the index reset ran again, before the thread projection's rebuild (step
+  `shared_heads`, once the first boot has copied the shared copies into Postgres): makes
+  ClickHouse's `loom.shared` and its shared-scope vectors follow the Postgres shared heads,
+  one namespace and at most 1,000 keys a page, with one delete a table for the page's keys
+  that fit one query parameter. A key ClickHouse lacks or holds at another version has its
+  rows above the head's version deleted (after a Postgres restore, those of the commits the
+  restore lost; their history rows stay) and the head queued for publication again, which
+  the delivery worker sends once the deployment starts; a key with no head (a copy an
+  erasure or a demote removed after a ClickHouse restore's point) has every row and vector
+  deleted. After a ClickHouse restore a `loom.shared` restored from a backup taken before
+  the upgrade is first rebuilt without its partition key. A head queued after a failed
+  erasure or redaction would publish what it left. Under `--allow-live` it does not run and
+  exits 1, naming the step: run it again with every server and worker stopped;
 - under the Postgres authority, after a restore of either store, once every other step
   completed: rebuilds ClickHouse's conversation thread projection from the thread
   heads that show the titler's work, in a twin table it then exchanges in (the
@@ -1323,10 +1335,10 @@ another time is a [one-store restore](#restoring-one-store). Carry these:
   name leaves every download and erasure pointed at the old one.
 
 Everything else comes back from the stores: from ClickHouse, document originals stored in
-it, runtime overrides and revocations; the supervisor lease, signing keys, sign-in
-attempt counts and graph-walk invalidation marks from ClickHouse, or from Postgres under
-the Postgres authority. Git mirrors re-clone from their recorded remotes on the next ingest
-pass, or on the first history read on the new host.
+it and runtime overrides; revocations, sessions' refresh grants, bots, the supervisor lease,
+signing keys, sign-in attempt counts and graph-walk invalidation marks from ClickHouse, or
+from Postgres under the Postgres authority. Git mirrors re-clone from their recorded
+remotes on the next ingest pass, or on the first history read on the new host.
 
 Bounded exceptions:
 

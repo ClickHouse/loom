@@ -100,19 +100,21 @@ def is_platform_admin(auth: AuthInfo | None) -> bool:
 
 
 def org_wide_admin(auth: AuthInfo, org: str) -> bool:
-    """The org-wide view: a PLATFORM_ADMIN, or an ORG_ADMIN of `org` (or of every org) on a
-    token its principal uses itself (`AuthorizationClaims.principal_own`): org-wide erasure,
-    its exports and legal holds, and namespace adoption. Never a scoped token, whose
-    authority is its namespaces, nor a delegated or impersonated token or a third-party
-    client's session. It admits to the org, not to what an org-wide read hides from the
-    caller (`context.org_wide_read_hidden`: a restricted namespace without its grant, a
-    repository an org admin's reach does not cover), where an org admin's namespace,
-    session or namespace-list erasure is refused as unknown (a platform admin's is not),
-    nor to reading the collections the caller may not read
-    (`context.every_namespace_scope`). A user or speaker erasure by it stays complete."""
-    return is_platform_admin(auth) or (
-        auth.principal_own and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org)
-    )
+    """The org-wide view: a PLATFORM_ADMIN, or an org admin's own authority in `org`
+    (`org_reach`): org-wide erasure, its exports and legal holds, and namespace adoption.
+    Never a token of `*` or of another org, whose org admin role reaches no further than
+    its claim and grants at the gate, nor a scoped token, whose authority is its
+    namespaces, nor a delegated or impersonated token or a third-party client's session.
+    It admits to the org, not to what an org-wide read hides from the caller (a
+    restricted namespace without its grant, a repository an org admin's reach does not
+    cover): a request and a namespace-list saga's status decide each name they hold
+    (`context.org_wide_read_shows`), where an org admin's namespace, session or
+    namespace-list erasure is refused as unknown (a platform admin's is not), and an
+    export, `erasure.list` and the speaker view read the whole set
+    (`context.org_wide_read_hidden`). Nor does it admit to reading the collections the
+    caller may not read (`context.every_namespace_scope`). A user or speaker erasure by it
+    stays complete."""
+    return is_platform_admin(auth) or org_reach(auth, org)
 
 
 def unwielded_note(message: str, noted: bool, auth: AuthorizationClaims | None) -> str:

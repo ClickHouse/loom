@@ -308,6 +308,35 @@ WITH job AS (
 )
 SELECT count(*) FROM job
 """
+# `_INSERT` of many jobs, each row with its own org, in one statement: a row the dedup index
+# takes in place of its own gets no index rows, as `_INSERT` gives it none.
+_INSERT_ALL = """
+WITH job AS (
+    INSERT INTO loom.jobs AS j (org, id, kind, namespace, fair_key, dedup_key, payload,
+        lease_until)
+    SELECT s.org, s.id, s.kind, s.namespace, s.fair_key, s.dedup_key, s.payload,
+        now() + make_interval(secs => s.delay_s)
+    FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[],
+        $7::jsonb[], $8::float8[])
+        AS s(org, id, kind, namespace, fair_key, dedup_key, payload, delay_s)
+    ON CONFLICT (org, kind, dedup_key)
+        WHERE state = 'ready' AND attempts = 0 AND dedup_key IS NOT NULL
+    DO UPDATE SET updated_at = clock_timestamp()
+    RETURNING j.id
+), users AS (
+    INSERT INTO loom.job_users (org, user_id, job_id)
+    SELECT u.org, u.user_id, u.job_id
+    FROM unnest($9::text[], $10::text[], $11::uuid[]) AS u(org, user_id, job_id)
+    WHERE u.job_id IN (SELECT id FROM job)
+), memories AS (
+    INSERT INTO loom.job_memories (org, namespace, memory_id, job_id, user_id)
+    SELECT m.org, m.ns, m.id, m.job_id, m.user_id
+    FROM unnest($12::text[], $13::text[], $14::text[], $15::uuid[], $16::uuid[])
+        AS m(org, ns, user_id, id, job_id)
+    WHERE m.job_id IN (SELECT id FROM job)
+)
+SELECT count(*) FROM job
+"""
 _HELD = "j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'"
 _RENEW = (
     "UPDATE loom.jobs j SET lease_until = clock_timestamp() + make_interval(secs => $4), "
@@ -984,18 +1013,45 @@ class Spec:
 
 
 async def enqueue_all(specs: Sequence[Spec], *, conn: Any) -> None:
-    """Each job of `specs`, in `conn`'s transaction: the commit that causes them."""
+    """Each job of `specs`, in `conn`'s transaction (the commit that causes them), in one
+    statement. Of specs that share a dedup key the first is enqueued, as `enqueue` one at a
+    time would leave it. A spec whose identity Postgres cannot store is a ValidationError,
+    as in `enqueue`, and nothing is inserted."""
+    seen: set[tuple[str, str, str]] = set()
+    rows: list[tuple[Any, ...]] = []
+    users: list[tuple[Any, ...]] = []
+    memories: list[tuple[Any, ...]] = []
     for s in specs:
-        await enqueue(
-            s.org,
-            s.kind,
-            s.payload,
-            namespace=s.namespace,
-            dedup_key=s.dedup_key,
-            fair_key=s.fair_key,
-            delay_s=s.delay_s,
-            conn=conn,
+        if s.dedup_key is not None:
+            if (s.org, s.kind, s.dedup_key) in seen:
+                continue
+            seen.add((s.org, s.kind, s.dedup_key))
+        job = NewJob(s.org, uuid4(), s.kind, s.payload, namespace=s.namespace, fair_key=s.fair_key)
+        index = _checked(job)
+        rows.append(
+            (
+                s.org,
+                job.id,
+                s.kind,
+                s.namespace,
+                s.fair_key,
+                s.dedup_key,
+                index.payload,
+                float(s.delay_s),
+            )
         )
+        users += [(s.org, user, job.id) for user in index.users]
+        named = zip(index.memory_namespaces, index.memory_users, index.memory_ids, strict=True)
+        memories += [(s.org, ns, user, mid, job.id) for ns, user, mid in named]
+    if rows:
+        await conn.execute(
+            _INSERT_ALL, *_columns(rows, 8), *_columns(users, 3), *_columns(memories, 5)
+        )
+
+
+def _columns(rows: Sequence[tuple[Any, ...]], width: int) -> list[list[Any]]:
+    """`rows` as `width` column lists, for `unnest`."""
+    return [list(column) for column in zip(*rows, strict=True)] if rows else [[]] * width
 
 
 _BATCH = 1000  # not a setting: jobs bound into one statement, not a knob

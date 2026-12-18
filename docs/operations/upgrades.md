@@ -941,17 +941,34 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    Above about 5 million, raise `probes.startup.failureThreshold` and the `--timeout` below
    so the startup budget covers the copy at the rate of one process.
 
-   Until the one-time step that copies the service-account tokens and bots has passed, a
-   command that reads or writes them refuses and names `loom migrate`, rather than miss a
-   row not yet copied.
+   Until the one-time steps that copy the service-account tokens, bots and token
+   revocations have passed, a command that reads or writes them refuses and names
+   `loom migrate`, rather than miss a row not yet copied.
+
+   The largest copy is usually the live session refresh grants of `loom.oauth_state`. Count
+   them on ClickHouse before the stop to size the startup budget:
+
+   ```sql
+   SELECT count() FROM loom.oauth_state FINAL
+   WHERE record_type = 'session_refresh' AND expires_at > toUnixTimestamp(now())
+   ```
+
+   The copy reads them 5,000 a page and checks each page landed in Postgres: 400,000 took 24
+   seconds, about a minute a million, on one RAM-backed Postgres and ClickHouse, so allow
+   several times that on disks under load. Once Postgres holds them the boot drops their
+   ClickHouse partition, so they are not left there.
+
+   The one-time step that copies the repository registry into Postgres
+   (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
+   fetch tokens, which only step 5's ClickHouse backup holds afterwards.
 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
-   the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and
-   `loom signing-key record-root` refuse until the first boot, or `loom migrate`, has copied
-   the signing keys, so a publish run before that fails. Publish a root change with a later
-   upgrade, once the new build serves
-   ([the root secret](./deployment.md#identity-and-authentication)).
+   the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) refuses
+   until the first boot, or `loom migrate`, has copied the signing keys and the sessions'
+   refresh grants, and `loom signing-key record-root` until it has copied the signing keys,
+   so a publish run before that fails. Publish a root change with a later upgrade, once the
+   new build serves ([the root secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's

@@ -4,12 +4,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
+
+var errResponseTooLarge = errors.New("response exceeds the size limit")
+
+func readResponseWithLimit(body io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if int64(len(raw)) > limit {
+		return nil, errResponseTooLarge
+	}
+	return raw, err
+}
 
 // Category says whose move an error is.
 type Category string
@@ -72,10 +85,14 @@ const serverURLPlaceholder = "<server-url>"
 var errBaseURL = errors.New("loom: Config.BaseURL (or LOOM_BASE_URL) must be an http(s) URL with a host")
 
 // shownAddress returns raw as scheme, host, port and path: without user information,
-// query or fragment, and with the path escaped as given. It returns
-// serverURLPlaceholder for an address that does not parse, that has no host, or that
-// holds an "@" once its user information is cut, where what stands before the "@"
-// cannot be told from a path.
+// query or fragment, and with the path escaped as given. A host name that holds a byte
+// outside ASCII is written in its ASCII form, the name the client connects to and
+// credentialOrigin compares sessions by: percent-escaped, as a URL writes such a name,
+// another client reads it as another host. A bracketed host is an address, which has
+// no such form, and is written as a URL writes it. It returns serverURLPlaceholder for
+// an address that does not parse, that has no host, whose host name outside ASCII has
+// no ASCII form, or that holds an "@" once its user information is cut, where what
+// stands before the "@" cannot be told from a path.
 func shownAddress(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -84,6 +101,17 @@ func shownAddress(raw string) string {
 	u.User = nil
 	if strings.Contains(u.String(), "@") {
 		return serverURLPlaceholder
+	}
+	outsideASCII := func(r rune) bool { return r >= utf8.RuneSelf }
+	if host := u.Hostname(); !strings.Contains(host, ":") && strings.IndexFunc(host, outsideASCII) >= 0 {
+		host, err = idna.Lookup.ToASCII(host)
+		if err != nil {
+			return serverURLPlaceholder
+		}
+		if port := u.Port(); port != "" {
+			host += ":" + port
+		}
+		u.Host = host
 	}
 	u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
 	return u.String()

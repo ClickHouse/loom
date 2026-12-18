@@ -238,16 +238,23 @@ async def test_a_key_postgres_cannot_store_reads_as_no_pair(store: Store) -> Non
     assert store.statements == []
 
 
-async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(store: Store) -> None:
+async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from server.cli import instance_export
+    from server.core import pg_code_repos
 
+    async def no_repos(*_: Any) -> list[dict[str, Any]]:
+        return []  # the repository registry's head, read apart from these counts
+
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_repos)
     store.rows = [{"org": "o", "namespace": "n", "n": 3}]
 
     class Counts:
         def __init__(self) -> None:
             self.sql: list[str] = []
 
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             self.sql.append(sql)
             if "UNION ALL" not in sql:
                 return []

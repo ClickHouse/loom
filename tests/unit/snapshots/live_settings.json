@@ -413,6 +413,8 @@
  "namespace_tune_document_sample",
  "namespace_tune_types_timeout_s",
  "oauth_device_starts_per_window",
+ "oauth_registrations_per_window",
+ "oauth_unused_client_seconds",
  "observe_extract_backoff_base_seconds",
  "observe_extract_backoff_cap_seconds",
  "observe_extract_buffer_chars",

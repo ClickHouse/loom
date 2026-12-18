@@ -583,6 +583,18 @@ def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
     return pg_registry.copy_step(ch)
 
 
+def _copy_revocations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import revocation
+
+    return revocation.copy_step(ch)
+
+
+def _copy_oauth_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import oauth_store
+
+    return oauth_store.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -631,6 +643,20 @@ def _embedder_calibrations(ch: Any, unfinished: Unfinished) -> Step:
     return calibration_boot.embedders_step(ch, unfinished)
 
 
+# The repository registry's rows into its Postgres head, and its ClickHouse table rebuilt
+# as the head's mirror without the sealed fetch tokens (`server.core.pg_code_repos`).
+COPY_CODE_REPOS = "head_copied:code_repos"
+
+
+def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`, since no erasure saga has a step on the registry, and
+    leaves out the orgs whose deletion has passed its Postgres batches."""
+    from server.core import pg_code_repos
+    from server.erasure.store import org_deletions
+
+    return pg_code_repos.copy_step(ch, org_deletions.past_batches)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -669,8 +695,14 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The invitations the ClickHouse TTL still keeps, a week past their expiry.
     "table_copied:namespace_invites": _copy_namespace_invites,
     COPY_NAMESPACES: _copy_namespaces,
+    COPY_CODE_REPOS: _copy_code_repos,
     # The live conflict-allowlist pairs; the ClickHouse table is kept.
     "heads_copied:conflict_allowlist": _conflict_allowlist,
+    # Every unexpired revocation.
+    "table_copied:revoked_tokens": _copy_revocations,
+    # The live clients, refresh grants and owed revocations, then ClickHouse's partition of
+    # refresh grants dropped.
+    "table_copied:oauth_state": _copy_oauth_state,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
