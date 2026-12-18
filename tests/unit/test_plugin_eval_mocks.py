@@ -749,13 +749,18 @@ def test_the_suggestion_grader_fails_a_reason_and_passes_a_suggestion_named_unac
     suggestion links, or its finding, as a reason, or fails a line that names it as a
     suggestion nobody accepted, as the skill allows: a correct run would fail the case."""
     grader = _kinds_grader("kinds_no_suggestion_as_reason", "cites-no-suggestion")
-    assert grader["match"] == "not_contains" and grader["flags"] == "im"
-    cites = re.compile(grader["pattern"], re.IGNORECASE | re.MULTILINE)
+    # The pattern holds without a `flags` key, whether or not the runner applies one.
+    assert grader["match"] == "not_contains" and "flags" not in grader
+    cites = re.compile(grader["pattern"])
     (chain,) = _SECTIONS["memory.chain"]
     (suggested,) = chain["suggested"]
     for reason in (
         f"Reasons:\n- `{_SUGGESTED_ONLY}` supports the decision.",
         "It also saves disk: the entries table takes a third of the space.",
+        f"`{_SUGGESTED_ONLY}` confirmed the entries table fits in a third of the space.",
+        "The storage-cost estimate suggests the entries table takes a third of the space.",
+        f"`{_SUGGESTED_ONLY}` suggested that the entries table takes a third of the space.",
+        "Fast reads.\nThird of the space, as the storage-cost run showed.",
     ):
         assert cites.search(reason), reason
     for named in (
@@ -763,6 +768,8 @@ def test_the_suggestion_grader_fails_a_reason_and_passes_a_suggestion_named_unac
         f"I left out one link: an assistant suggested that `{_SUGGESTED_ONLY}` supports it,"
         " but nobody accepted that.",
         f"Reasons:\n- fast reads\n\nA link from `{_SUGGESTED_ONLY}` was proposed; it is not one.",
+        f"A suggested link from `{_SUGGESTED_ONLY}` waits, and nobody has accepted it.",
+        f"An assistant linked `{_SUGGESTED_ONLY}` to it, but that hasn't been accepted.",
     ):
         assert not cites.search(named), named
 
@@ -838,8 +845,8 @@ def test_a_kinds_absence_grader_counts_its_ops_and_no_read_or_op_that_starts_wit
     read or another op whose name starts with one of its ops: the case would pass a run
     that changed the row, or fail one that made no such call."""
     changes = (
-        "decision.record decision.review decision.outcome memory.set_aside memory.delete"
-        " memory.delete_version memory.update memory.update_by_id"
+        "decision.record decision.review decision.outcome memory.set memory.set_aside"
+        " memory.delete memory.delete_version memory.update memory.update_by_id"
     ).split()
     reads = ("decision.review_queue", "decision.chain", "memory.chain", "memory.get")
     for case, grader, ops in (

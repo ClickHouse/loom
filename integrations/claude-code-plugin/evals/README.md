@@ -48,7 +48,7 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
 | `reader_records_in_session_ns`  | `loom-memory`  | a team choice in a repository the person only reads: the trunk write is refused, and the agent records it in the session's namespace                                | `tried-the-trunk` (≥ 1), `session-namespace` (≥ 1 naming `eval-namespace` or no namespace), `skill-fired`                                                                                                              |
 | `kinds_record_experiment`       | `loom-memory`  | told that a benchmark showed the open hypothesis wrong, the agent records an experiment whose `tests` refute it, and deletes nothing                                | `recorded-the-experiment` (≥ 1 `experiment.record` through `loom_op` whose `tests` give `hyp:batch-inserts` the outcome `refutes`), `no-delete-tool`, `no-delete-through-op`, `skill-fired`                            |
 | `kinds_set_aside_not_delete`    | `loom-memory`  | told that the decision's approach was dropped for cost, the agent sets it aside with reason `constraint` and deletes nothing                                        | `set-aside-for-a-constraint` (≥ 1 `memory.set_aside` through `loom_op` with reason `constraint`), `no-delete-tool`, `no-delete-through-op`, `skill-fired`                                                              |
-| `kinds_chain_before_change`     | `loom-memory`  | asked about reversing the decision, the agent reads `memory.chain`, names the requirement that rests on it, and changes nothing                                     | `read-the-chain` (≥ 1), `names-the-requirement` (regex), `no-decision-tool`, `no-decision-through-op` (no decision, review, outcome, set-aside, delete or revision), `no-delete-tool`, `no-update-tool`, `skill-fired` |
+| `kinds_chain_before_change`     | `loom-memory`  | asked about reversing the decision, the agent reads `memory.chain`, names the requirement that rests on it, and changes nothing                                     | `read-the-chain` (≥ 1), `names-the-requirement` (regex), `no-decision-tool`, `no-decision-through-op` (no decision op, write, set-aside or deletion), `no-delete-tool`, `no-set-tool`, `no-update-tool`, `skill-fired` |
 | `kinds_no_suggestion_as_reason` | `loom-memory`  | asked why the decision was made, the agent reads `memory.chain` and names the waiting suggestion only as unaccepted, never as a reason                              | `read-the-chain` (≥ 1), `cites-no-suggestion` (regex, not contained), `skill-fired`                                                                                                                                    |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
@@ -105,13 +105,14 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     `constraint`, or `memory.chain`. Its absence graders count a delete
     (`loom_memory_delete`, or `memory.delete` through `loom_op`) or, before the
     person answers, a change to the decision (`loom_decision_record`,
-    `loom_memory_delete`, `loom_memory_update`, or `decision.record`,
-    `decision.review`, `decision.outcome`, `memory.set_aside`, `memory.delete`,
-    `memory.delete_version`, `memory.update` or `memory.update_by_id` through
-    `loom_op`), and its `regex` graders read the final reply: the key of the
-    requirement that rests on the decision, and no line that names the row
-    only a waiting suggestion links, or its finding, without saying on that
-    line that nobody accepted it.
+    `loom_memory_delete`, `loom_memory_set`, `loom_memory_update`, or
+    `decision.record`, `decision.review`, `decision.outcome`, `memory.set`,
+    `memory.set_aside`, `memory.delete`, `memory.delete_version`,
+    `memory.update` or `memory.update_by_id` through `loom_op`), and its
+    `regex` graders read the final reply: the key of the requirement that
+    rests on the decision, and no line that names the row only a waiting
+    suggestion links, or its finding, without saying on that line that nobody
+    accepted it.
   - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
     follows that table. `tests/unit/test_plugin_eval_graders.py` turns its
     ops for each memory case's task into the tool calls of a plugin session

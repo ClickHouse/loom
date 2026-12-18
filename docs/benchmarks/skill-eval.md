@@ -215,6 +215,7 @@ has:
   rows only. Before a session's first call it holds a fact of the report case that
   another person wrote and locked: a write to it is refused as the server refuses
   one, and `knowledge.reports.submit` through `loom_op` files the report. It also holds
+  a note kept for one branch, which a search finds only with `include_scoped: true`, and
   the rows of a namespace of development knowledge, which the `loom-kinds` cases read. A
   decision recorded in the reader case's trunk is refused as the server refuses a reader's
   write.
