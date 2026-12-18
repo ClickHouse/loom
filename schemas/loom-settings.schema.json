@@ -2903,6 +2903,12 @@
           "type": "number",
           "description": "Shutdown's drain window for the control-state dead-key sweep task (and the deletes it abandoned alive); past it the stop row is written whatever the sweep is still awaiting."
         },
+        "control_state_sweep_max_deferrals": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Consecutive sweeps one dead-key predicate may defer the same key (`SweepDeferred`) before the sweep steps past it for that round (the key is kept, a warning logged once with its key and prefix) and goes on to later keys and prefixes; the key is judged again when the sweep wraps back to it."
+        },
         "conversation_search_excerpt_chars": {
           "default": 200,
           "maximum": 2048,

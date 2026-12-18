@@ -398,6 +398,84 @@ async def test_a_deferral_on_the_last_key_of_a_page_resumes_at_it(
     assert cs._sweep_cursor == (0, keys[2])
 
 
+async def test_a_forever_deferring_key_yields_to_later_keys_and_prefixes(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.core import control_state as cs
+
+    base = f"sweep-starve:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    p, q = base + "p:", base + "q:"
+    p_keys = [p + f"k{i}" for i in range(6)]
+    q_key = q + "k0"
+    for key in [*p_keys, q_key]:
+        assert await store.create(key, {"dead": True}) == 1
+    p_judged: list[str] = []
+
+    async def p_dead(doc: Versioned) -> bool:
+        p_judged.append(doc.key)
+        if doc.key == p_keys[0]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    async def q_dead(doc: Versioned) -> bool:
+        return True
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 3)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(p, p_dead)
+    cs.register_dead(q, q_dead)
+    with caplog.at_level("WARNING"):
+        assert await cs.sweep_dead(max_docs=100, budget_s=30.0, term=election_fence.UNFENCED) == 1
+        assert await store.read(q_key) is None, "the later prefix was starved"
+        assert p_judged == [p_keys[0]]
+        assert all([await store.read(key) is not None for key in p_keys])
+        assert await cs.sweep_dead(max_docs=100, budget_s=30.0, term=election_fence.UNFENCED) == 0
+        assert p_judged == [p_keys[0]] * 2
+        assert await cs.sweep_dead(max_docs=100, budget_s=30.0, term=election_fence.UNFENCED) == 5
+        assert p_judged == [p_keys[0]] * 3 + p_keys[1:]
+        assert await store.read(p_keys[0]) is not None, "the deferring key was deleted"
+        assert all([await store.read(key) is None for key in p_keys[1:]])
+        assert await cs.sweep_dead(max_docs=100, budget_s=30.0, term=election_fence.UNFENCED) == 0
+        assert p_judged == [p_keys[0]] * 3 + p_keys[1:] + [p_keys[0]], (
+            "the key was not retried on wrap"
+        )
+        assert await store.read(p_keys[0]) is not None
+    warnings = [r.getMessage() for r in caplog.records if "stepping past" in r.getMessage()]
+    assert len(warnings) == 1 and p_keys[0] in warnings[0] and p in warnings[0]
+
+
+async def test_a_deferral_on_a_different_key_resets_the_consecutive_count(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.core import control_state as cs
+
+    base = f"sweep-reset:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    p, q = base + "p:", base + "q:"
+    p_key, q_key = p + "k0", q + "k0"
+    assert await store.create(p_key, {"dead": True}) == 1
+    assert await store.create(q_key, {"dead": True}) == 1
+    judged: list[str] = []
+
+    async def always_defers(doc: Versioned) -> bool:
+        judged.append(doc.key)
+        raise cs.SweepDeferred("budget spent")
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 3)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(p, always_defers)
+    cs.register_dead(q, always_defers)
+    with caplog.at_level("WARNING"):
+        await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED)
+        assert cs._sweep_defer == (q_key, 1)
+        await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED)
+    assert judged == [p_key, q_key, q_key, p_key]
+    assert cs._sweep_defer == (p_key, 1), "a deferral on another key did not reset the count"
+    assert not [r for r in caplog.records if "stepping past" in r.getMessage()]
+    assert await store.read(p_key) is not None and await store.read(q_key) is not None
+
+
 async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: ControlStore) -> None:
     prefix = f"live-prefix:{unique_org('cs')}:{os.urandom(4).hex()}:"
     a, b, c = prefix + "a", prefix + "b", prefix + "c"

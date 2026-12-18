@@ -67,6 +67,7 @@ from typing import Any, Literal, Protocol
 
 from server.core import background, election_fence, pg, write_deadline
 from server.core.errors import OverloadedError
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -632,7 +633,10 @@ async def mutate[T](
 
 class SweepDeferred(Exception):
     """A dead-document predicate could not judge this document now (its read budget is
-    spent): the sweep stops at the key before it so the next pass resumes there."""
+    spent): the sweep stops this prefix's pass at the key before it so the next visit
+    resumes there. A key that defers `control_state_sweep_max_deferrals` sweeps in a row
+    is stepped past for that round (kept, logged once) and judged again when the cursor
+    wraps."""
 
 
 # Keys their feature lets die: per key prefix, whether a document is dead. Registered by the
@@ -642,13 +646,20 @@ _DEAD: dict[str, Callable[[Versioned], Awaitable[bool]]] = {}
 _sweep_cursor: tuple[int, str | None] = (0, None)
 # The registry `_sweep_cursor` belongs to: a replacement starts the sweep from the beginning.
 _sweep_registry: dict[str, Callable[[Versioned], Awaitable[bool]]] | None = None
-# A page fetch that timed out keeps its prefix's position here (prefix index -> last key
-# examined, None for the first page): the cursor rotates past the slow prefix so later
-# prefixes are visited, and the slow one resumes at this position when the sweep returns.
-# A pass pops a prefix's entry only when it visits that prefix, so an intervening pass
-# that stops before reaching it cannot clear the saved position; one entry per prefix
-# the sweep registered, so the map is bounded by the registry.
+# A prefix the pass left mid-page keeps its own cursor here (prefix index -> last key
+# examined, None for the first page): a page fetch that timed out rotates past the slow
+# prefix and a deferred predicate stops only its own prefix's pass, so later prefixes are
+# visited and the prefix resumes at this position when the sweep returns to it. A pass
+# pops a prefix's entry only when it visits that prefix, so an intervening pass that
+# stops before reaching it cannot clear the saved position; one entry per prefix the
+# sweep registered, so the map is bounded by the registry.
 _sweep_retry: dict[int, str | None] = {}
+# The last key whose predicate raised `SweepDeferred` and how many consecutive sweeps it
+# has done so (in-memory like the cursor: a process restart resets it). A deferral on a
+# different key resets the count; at `control_state_sweep_max_deferrals` the sweep steps
+# past the key for that round (the key is kept and a warning logged once) and judges it
+# again when the cursor wraps.
+_sweep_defer: tuple[str, int] | None = None
 # Page fetches abandoned alive at a page bound, by prefix: a fetch that swallows the
 # cancel stays live after the pass abandons it, so a pass that wraps back onto the same
 # prefix finds its read outstanding and starts no second copy of it. One fetch per
@@ -668,9 +679,10 @@ _sweep_predicates: dict[str, asyncio.Task[bool]] = {}
 
 def register_dead(prefix: str, is_dead: Callable[[Versioned], Awaitable[bool]]) -> None:
     """The keys under `prefix` that `is_dead` names are deleted by `sweep_dead`."""
-    global _sweep_cursor
+    global _sweep_cursor, _sweep_defer
     _DEAD[prefix] = is_dead
     _sweep_cursor = (0, None)
+    _sweep_defer = None
 
 
 def dead_prefixes() -> bool:
@@ -817,9 +829,10 @@ async def drain_dead_deletes() -> None:
 def _adopt_registry() -> None:
     """The sweep starts over on a replaced registry: the cursor, the saved page positions
     and the abandoned work all belonged to the old registry's prefixes."""
-    global _sweep_registry, _sweep_cursor
+    global _sweep_registry, _sweep_cursor, _sweep_defer
     _sweep_registry = _DEAD
     _sweep_cursor = (0, None)
+    _sweep_defer = None
     _sweep_retry.clear()
     # the abandoned deletes, page reads and predicates belonged to the replaced registry:
     # no later pass will examine their keys or prefixes, so they are this sweep's to cancel.
@@ -909,6 +922,32 @@ async def _fetch_page(
         return "rotated"
 
 
+def _note_deferral(key: str, prefix: str) -> bool:
+    """Count a consecutive `SweepDeferred` at `key`; True when this sweep steps past it.
+
+    A deferral on a different key starts the count at 1, and a key judged normally
+    clears its count (`_process_page`). At `control_state_sweep_max_deferrals` the sweep
+    logs one warning (with the key and prefix) and steps past the key for this round;
+    later deferrals of the same key step past without logging until the key is judged or
+    another key defers.
+    """
+    global _sweep_defer
+    limit = int(settings.control_state_sweep_max_deferrals)
+    count = _sweep_defer[1] + 1 if _sweep_defer is not None and _sweep_defer[0] == key else 1
+    _sweep_defer = (key, count)
+    if count < limit:
+        return False
+    if count == limit:
+        log.warning(
+            "control state sweep: key %s under prefix %s deferred %d sweeps in a row; "
+            "stepping past it for this round",
+            key,
+            prefix,
+            count,
+        )
+    return True
+
+
 async def _process_page(
     state: Any,
     docs: list[Versioned],
@@ -921,26 +960,31 @@ async def _process_page(
     i: int,
     prefixes: list[Any],
     remaining: int,
-) -> tuple[int, int, bool]:
+) -> tuple[int, int, Literal["stop", "defer", "continue"]]:
     """Examine one page's documents (the sweep's predicate and delete awaits, each
-    bounded by the page time remaining) and return (deleted here, documents seen,
-    whether the pass stops here). The page-end cursor is this helper's: a page shorter
-    than the page asked for exhausted the prefix, so the cursor moves to the next one
-    and the sweep goes on; a full page leaves the cursor after the last key examined
-    and stops the pass. A
+    bounded by the page time remaining) and return (deleted here, documents seen, how the
+    prefix ended: "stop" ends the pass, "defer" keeps this prefix's position and yields
+    to the next prefix, "continue" means the prefix is exhausted). The page-end cursor is
+    this helper's: a page shorter than the page asked for exhausted the prefix, so the
+    cursor moves to the next one and the sweep goes on; a full page leaves the cursor
+    after the last key examined and stops the pass. A
     document whose predicate or delete
     raises is skipped and the cursor moves past it; a document `is_dead` confirmed dead
     that the page budget left undeleted keeps the cursor at the previous key, so the
-    next pass examines it again instead of paging past a known-dead key; the pass stops
-    with the cursor set when the document bound is spent or `max_docs` is reached."""
-    global _sweep_cursor
+    next pass examines it again instead of paging past a known-dead key; a predicate that
+    defers keeps the key and yields at the key before it unless it has deferred
+    `control_state_sweep_max_deferrals` times in a row, when it is stepped past (kept,
+    logged once); the pass stops with the cursor set when the document bound is spent or
+    `max_docs` is reached.
+    """
+    global _sweep_cursor, _sweep_defer
     deleted = 0
     last = page_after
     for doc in docs:
         left = deadline - time.monotonic()
         if seen >= max_docs or left <= 0:
             _sweep_cursor = (i, last)
-            return deleted, seen, True
+            return deleted, seen, "stop"
         seen += 1
         prev = last
         last = doc.key
@@ -972,13 +1016,15 @@ async def _process_page(
                 on_task=_track_predicate,
             ):
                 continue
+            if _sweep_defer is not None and _sweep_defer[0] == doc.key:
+                _sweep_defer = None
             left = deadline - time.monotonic()
             if left <= 0:
                 # The page ran out while this document was confirmed dead and not yet
                 # deleted: the cursor stays at the previous key, so the next pass's page
                 # starts before it and examines it again.
                 _sweep_cursor = (i, prev)
-                return deleted, seen, True
+                return deleted, seen, "stop"
             ident = (doc.key, doc.rev, doc.gen)
             if ident in _sweep_deletes or len(_sweep_deletes) >= SWEEP_DEAD_MAX_DELETES:
                 # a delete for this exact document is already outstanding (the page
@@ -1004,17 +1050,22 @@ async def _process_page(
             if gone:
                 deleted += 1
         except SweepDeferred:
-            # The predicate spent its budget before judging this key: leave the cursor
-            # at the key before it so the next sweep resumes at this first unchecked key.
+            # The predicate spent its budget before judging this key: leave this
+            # prefix's cursor at the key before it so its next visit resumes here, and
+            # yield the pass to the next prefix; a key that keeps deferring is stepped
+            # past for this round.
+            if _note_deferral(doc.key, prefixes[i][0]):
+                continue
+            _sweep_retry[i] = prev
             _sweep_cursor = (i, prev)
-            return deleted, seen, True
+            return deleted, seen, "defer"
         except Exception:  # noqa: BLE001 — one bad document must not starve later keys
             continue
     if len(docs) < remaining:
         _sweep_cursor = ((i + 1) % len(prefixes), None)
-        return deleted, seen, False
+        return deleted, seen, "continue"
     _sweep_cursor = (i, last)
-    return deleted, seen, True
+    return deleted, seen, "stop"
 
 
 async def sweep_dead(
@@ -1049,8 +1100,13 @@ async def sweep_dead(
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
     predicate or delete raises is skipped and the cursor moves past it; a predicate that
-    defers (`SweepDeferred`) stops the page at the key before it so the next sweep resumes
-    at the first key the budget prevented checking; a document `is_dead`
+    defers (`SweepDeferred`) stops only its own prefix's pass at the key before it (that
+    prefix's saved cursor in `_sweep_retry`) so its next visit resumes there and later
+    registered prefixes are visited in this pass; a key whose predicate defers
+    `control_state_sweep_max_deferrals` times in a row is stepped past for that round —
+    kept, not deleted, one warning logged with the key and prefix — and judged again when
+    the cursor wraps; a deferral on a different key resets the count, and the cursor and
+    counts are in-memory, so a process restart resets them; a document `is_dead`
     confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
     so the next pass examines it again instead of paging past a known-dead key. A timed-out
     prefix's saved position is popped only by the pass that visits that prefix, so an
@@ -1116,7 +1172,7 @@ async def sweep_dead(
             remaining,
         )
         deleted += page_deleted
-        if stop:
+        if stop == "stop":
             return deleted
     return deleted
 
