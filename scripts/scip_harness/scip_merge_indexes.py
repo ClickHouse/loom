@@ -354,9 +354,10 @@ def main(argv: list[str] | None = None) -> int:
     projects = args.project or None
     known = args.known_project or None
     emitters = args.emitter or None
-    tree = _ts_projects.read_tree_file(args.tree) if args.tree is not None else None
-    if tree is None and args.checkout is not None:
-        tree = _ts_projects.load_tree(args.checkout)
+    if args.checkout is not None:
+        tree = _ts_projects.load_or_build_tree(args.checkout, args.tree)
+    else:
+        tree = _ts_projects.read_tree_file(args.tree) if args.tree is not None else None
     kept = merge_indexes(
         args.indexes,
         args.output,

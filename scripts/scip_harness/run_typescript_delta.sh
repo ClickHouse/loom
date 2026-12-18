@@ -412,6 +412,7 @@ if [[ "$BASE" != "--full" ]]; then
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
       --base-rev "$BASE" --base-tree "$WORK/tree.base.json" --tree "$WORK/tree.json" \
       --dropped-file-list "$WORK/dropped.txt" \
+      --extra-changed-list "$WORK/changed-aliases.txt" \
       --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
@@ -439,6 +440,12 @@ if [[ "$BASE" != "--full" ]]; then
     else
       DELETED_LIST="$WORK/deleted.txt"
     fi
+    if [[ -s "$WORK/changed-aliases.txt" ]]; then
+      cat "$WORK/changed.txt" "$WORK/changed-aliases.txt" >"$WORK/changed-all.txt"
+      CHANGED_LIST="$WORK/changed-all.txt"
+    else
+      CHANGED_LIST="$WORK/changed.txt"
+    fi
   fi
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
     echo ">> no TypeScript changes in $BASE..$HEAD_SHA"
@@ -463,7 +470,7 @@ if [[ "$BASE" != "--full" ]]; then
       CONVERT_ARGS+=(--deleted-files "${DELETED_LIST:-$WORK/deleted.txt}")
     fi
   else
-    CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "${DELETED_LIST:-$WORK/deleted.txt}")
+    CONVERT_ARGS+=(--base "$BASE" --changed-files "${CHANGED_LIST:-$WORK/changed.txt}" --deleted-files "${DELETED_LIST:-$WORK/deleted.txt}")
   fi
 else
   echo ">> no scip_commit_ts watermark — full TypeScript backfill"

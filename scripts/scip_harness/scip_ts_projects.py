@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -301,13 +302,17 @@ class _Tree:
         typescript: str | None = None,
         members: list[str] | None = None,
         expanded: set[str] | None = None,
+        fingerprint: list[list[Any]] | None = None,
     ) -> None:
         self.configs = configs
         self.fallback = fallback
         self.typescript = typescript
         self.members = members
         self.expanded = expanded
+        self.fingerprint = fingerprint
         self._ownership_cache: dict[tuple[str, tuple[str, ...]], dict[str, str]] = {}
+        self._extended_cache: set[str] | None = None
+        self._referenced_cache: set[str] | None = None
 
     def entry(self, rel: str) -> dict[str, Any] | None:
         return self.configs.get(posix_path(rel))
@@ -353,6 +358,21 @@ def load_tree(checkout: Path, typescript: str | None = None) -> _Tree:
     return _Tree(configs=configs, typescript=payload.get("typescript"))
 
 
+def _tree_fingerprint(checkout: Path, tree: _Tree) -> list[list[Any]]:
+    """Config paths and file contents the tree was read from; a persisted tree
+    is rebuilt when the checkout's configs changed between steps of the pass."""
+    base = Path(os.path.realpath(checkout))
+    paths = set(_tsconfig_paths(base)) | set(tree.configs)
+    out: list[list[Any]] = []
+    for rel in sorted(paths):
+        try:
+            digest = hashlib.sha256((base / rel).read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+        out.append([rel, digest])
+    return out
+
+
 def _tree_document(tree: _Tree) -> dict[str, Any]:
     return {
         "typescript": tree.typescript,
@@ -360,6 +380,7 @@ def _tree_document(tree: _Tree) -> dict[str, Any]:
         "configs": list(tree.configs.values()),
         "members": tree.members,
         "expanded": sorted(tree.expanded) if tree.expanded is not None else None,
+        "fingerprint": tree.fingerprint,
     }
 
 
@@ -386,24 +407,33 @@ def read_tree_file(path: Path) -> _Tree | None:
             configs[posix_path(entry["path"])] = _normalize_entry(entry)
     members = payload.get("members")
     expanded = payload.get("expanded")
+    fingerprint = payload.get("fingerprint")
     return _Tree(
         configs=configs,
         fallback=payload.get("fallback") if isinstance(payload.get("fallback"), str) else None,
         typescript=payload.get("typescript"),
         members=[posix_path(str(m)) for m in members] if isinstance(members, list) else None,
         expanded={posix_path(str(p)) for p in expanded} if isinstance(expanded, list) else None,
+        fingerprint=fingerprint if isinstance(fingerprint, list) else None,
     )
 
 
 def load_or_build_tree(
     checkout: Path, tree_path: Path | None = None, typescript: str | None = None
 ) -> _Tree:
-    """Read the pass's persisted tree, or run the oracle once and persist it."""
+    """Read the pass's persisted tree, or run the oracle once and persist it.
+    A tree whose config fingerprint no longer matches the checkout (a config
+    changed between steps) is rebuilt rather than reused stale."""
     if tree_path is not None:
         saved = read_tree_file(tree_path)
-        if saved is not None:
+        if (
+            saved is not None
+            and saved.fingerprint is not None
+            and saved.fingerprint == _tree_fingerprint(checkout, saved)
+        ):
             return saved
     tree = load_tree(checkout, typescript)
+    tree.fingerprint = _tree_fingerprint(checkout, tree)
     if tree_path is not None:
         save_tree(tree, tree_path)
     return tree
@@ -673,18 +703,37 @@ def project_identity(project: str, checkout: Path | None = None) -> str:
 
 
 def _extended_config_paths(tree: _Tree) -> set[str]:
-    out: set[str] = set()
-    for entry in tree.configs.values():
-        if entry["parsed"]:
-            out.update(posix_path(path) for path in entry["extendedSourceFiles"])
-    return out
+    if tree._extended_cache is None:
+        out: set[str] = set()
+        for entry in tree.configs.values():
+            if entry["parsed"]:
+                out.update(posix_path(path) for path in entry["extendedSourceFiles"])
+        tree._extended_cache = out
+    return tree._extended_cache
+
+
+def _referenced_config_paths(tree: _Tree) -> set[str]:
+    """Configs named as projectReferences by another config: a config that is
+    both extended and referenced is a project, not a shared base."""
+    if tree._referenced_cache is None:
+        out: set[str] = set()
+        for entry in tree.configs.values():
+            if not entry["parsed"]:
+                continue
+            for ref in entry["projectReferences"]:
+                out.add(_member_config(ref))
+        tree._referenced_cache = out
+    return tree._referenced_cache
 
 
 def _is_base_config(tree: _Tree, rel: str, extended: set[str] | None = None) -> bool:
     """A shared base config another config extends: not a project of its own.
-    The checkout root tsconfig stays a project (the root residual member)."""
+    The checkout root tsconfig stays a project (the root residual member), and
+    a config another config references as a project stays a project too."""
     ext = extended if extended is not None else _extended_config_paths(tree)
     path = posix_path(rel)
+    if path in _referenced_config_paths(tree):
+        return False
     return path in ext and path != "tsconfig.json"
 
 
@@ -698,12 +747,56 @@ def _project_name_to_config(tree: _Tree, checkout: Path | None = None) -> dict[s
     return out
 
 
+def _canonical_in(base: str, rel: str) -> str | None:
+    target = os.path.realpath(os.path.join(base, rel))
+    if target == base:
+        return "."
+    if target.startswith(base + os.sep):
+        return posix_path(os.path.relpath(target, base))
+    return None
+
+
+def _canonical_rel(checkout: Path | None, rel: str) -> str | None:
+    """The checkout-relative path a symlink or a different spelling resolves
+    to, used only as an alias key for ownership; None when it leaves the
+    checkout or the checkout is unknown."""
+    if checkout is None:
+        return None
+    return _canonical_in(os.path.realpath(str(checkout)), rel)
+
+
+def path_aliases(
+    tree: _Tree, checkout: Path | None, relpath: str, owners: dict[str, str] | None = None
+) -> list[str]:
+    """Other parsed spellings of the same physical file (symlinks, directory
+    aliases) so a git window path selects and converts the emitted document."""
+    if checkout is None:
+        return []
+    target = _canonical_rel(checkout, relpath)
+    if target is None:
+        return []
+    base = os.path.realpath(str(checkout))
+    names: set[str] = set()
+    if owners is not None:
+        names.update(owners)
+    for entry in tree.configs.values():
+        if entry["parsed"]:
+            names.update(entry["fileNames"])
+    out: set[str] = set()
+    for name in names:
+        if name != posix_path(relpath) and _canonical_in(base, name) == target:
+            out.add(name)
+    return sorted(out)
+
+
 def ownership_of(
     tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
 ) -> dict[str, str] | None:
     """`owner(file)`: the emitting project chosen deterministically among the
     projects whose parsed fileNames hold the file, preferring the most specific
-    in-scope member. None when the oracle did not read the tree."""
+    in-scope member. Files that resolve to one physical path through symlinks
+    form one ownership group; the chosen owner is recorded under every spelling
+    and the canonical path. None when the oracle did not read the tree."""
     if tree.fallback:
         return None
     names = _project_name_to_config(tree, checkout)
@@ -726,11 +819,28 @@ def ownership_of(
                 continue
             seen.add(rel)
             holders.setdefault(rel, []).append(name)
-    owners: dict[str, str] = {}
+    canonical: dict[str, str] = {}
+    groups: dict[str, list[tuple[str, str]]] = {}
+    base = os.path.realpath(str(checkout)) if checkout is not None else None
     for rel, candidates in holders.items():
-        in_scope = [name for name in candidates if project_owns(name, rel)]
-        pool = in_scope or candidates
-        owners[rel] = min(pool, key=lambda name: (-scope_specificity(name), posix_path(name)))
+        key = canonical.get(rel)
+        if key is None:
+            key = (_canonical_in(base, rel) if base is not None else None) or rel
+            canonical[rel] = key
+        for name in candidates:
+            groups.setdefault(key, []).append((rel, name))
+    owners: dict[str, str] = {}
+    for key, entries in groups.items():
+        order: list[str] = []
+        for _rel, name in entries:
+            if name not in order:
+                order.append(name)
+        in_scope = [name for name in order if project_owns(name, key)]
+        pool = in_scope or order
+        chosen = min(pool, key=lambda name: (-scope_specificity(name), posix_path(name)))
+        for rel, _name in entries:
+            owners[rel] = chosen
+        owners.setdefault(key, chosen)
     tree._ownership_cache[cache_key] = owners
     return owners
 
@@ -1309,12 +1419,38 @@ def _read_lines(path: Path | None) -> list[str]:
     return list(utf8_names(name for name in path.read_bytes().split(b"\0") if name))
 
 
-def _dropped_project_files(base_tree: _Tree, head_tree: _Tree, checkout: Path | None) -> list[str]:
-    """Files a project parsed at BASE that no project config parses at HEAD."""
+def _reachable_files(
+    tree: _Tree, checkout: Path | None, members: list[str] | None
+) -> set[str] | None:
+    if tree.fallback or members is None:
+        return None
+    configs: set[str] = set()
+    for member in members:
+        configs |= _closure_configs(tree, member, checkout)
+    files: set[str] = set()
+    for config in configs:
+        entry = tree.entry(config)
+        if entry is not None and entry["parsed"]:
+            files.update(entry["fileNames"])
+    return files
+
+
+def _dropped_project_files(
+    base_tree: _Tree,
+    head_tree: _Tree,
+    checkout: Path | None,
+    head_members: list[str] | None = None,
+) -> list[str]:
+    """Files a project's closure parsed at BASE that no HEAD member's closure
+    parses: a removed config, a removed projectReference, or a shrink."""
     if base_tree.fallback:
         return []
-    base_extended = _extended_config_paths(base_tree)
+    base_reachable = _reachable_files(base_tree, checkout, base_tree.members)
+    head_reachable = _reachable_files(head_tree, checkout, head_members)
     dropped: set[str] = set()
+    if base_reachable is not None and head_reachable is not None:
+        dropped.update(base_reachable - head_reachable)
+    base_extended = _extended_config_paths(base_tree)
     for path, base_entry in base_tree.configs.items():
         if not base_entry["parsed"] or _is_base_config(base_tree, path, base_extended):
             continue
@@ -1338,6 +1474,7 @@ def select_projects_for_delta(
     checkout: Path | None = None,
     base_tree: _Tree | None = None,
     dropped_files: list[str] | None = None,
+    aliased_changed: list[str] | None = None,
 ) -> list[str]:
     if not projects:
         return []
@@ -1397,7 +1534,7 @@ def select_projects_for_delta(
                 if entry is None or not entry["parsed"]:
                     return list(projects)
             if base_tree is not None and not base_tree.fallback:
-                for dropped in _dropped_project_files(base_tree, tree, checkout):
+                for dropped in _dropped_project_files(base_tree, tree, checkout, projects):
                     owner = head_owners.get(dropped)
                     covered = (
                         _select_owner_members(tree, owner, projects, checkout) if owner else []
@@ -1414,6 +1551,10 @@ def select_projects_for_delta(
         if not is_index_trigger(path):
             continue
         if is_typescript_path(path):
+            if aliased_changed is not None:
+                for alias in path_aliases(tree, checkout, path, head_owners):
+                    if alias not in aliased_changed:
+                        aliased_changed.append(alias)
             head_owner = head_owners.get(path)
             if head_owner is not None:
                 for project in _select_owner_members(tree, head_owner, projects, checkout):
@@ -1437,7 +1578,7 @@ def select_projects_for_delta(
     if unowned_ts and (selected or saw_config):
         return list(projects)
     if dropped_files is not None:
-        for path in sorted({p for p in dropped_deleted if p not in head_owners}):
+        for path in sorted(set(dropped_deleted)):
             if path not in dropped_files:
                 dropped_files.append(path)
     return [project for project in projects if project in selected]
@@ -1482,29 +1623,30 @@ def _raw_field_set(data: dict[str, Any], key: str) -> tuple[bool, set[str] | Non
 
 def _raw_only_grows(base: dict[str, Any], head: dict[str, Any]) -> bool:
     """Conservative fallback for a changed config with no oracle: True only
-    when every raw membership field can only add files over BASE."""
+    when every raw membership field can only add files over BASE. A field the
+    base leaves unset while HEAD makes it explicit can shrink the compiler's
+    default include, so it is never treated as growth."""
     if base.get("extends") != head.get("extends"):
         return False
     if base.get("compilerOptions") != head.get("compilerOptions"):
         return False
-    for key, subset in (("files", True), ("include", True), ("exclude", False)):
+    for key in ("files", "include", "exclude"):
         ok_base, base_set = _raw_field_set(base, key)
         ok_head, head_set = _raw_field_set(head, key)
         if not ok_base or not ok_head:
             return False
-        if key == "include" and base_set is None:
-            if head_set is not None:
+        if key in ("files", "include"):
+            if base_set is None:
+                if head_set is not None:
+                    return False
+            elif head_set is None or not base_set <= head_set:
                 return False
-            continue
-        if key == "exclude" and base_set is None:
-            if head_set is not None:
+        else:
+            if base_set is None:
+                if head_set is not None:
+                    return False
+            elif head_set is not None and not head_set <= base_set:
                 return False
-            continue
-        if subset:
-            if base_set is not None and (head_set is None or not base_set <= head_set):
-                return False
-        elif head_set is not None and (base_set is None or not head_set <= base_set):
-            return False
     return True
 
 
@@ -1543,7 +1685,7 @@ def _select_fallback(
                         head_data = load_tsconfig(checkout / path)
                     except (OSError, ValueError):
                         head_data = None
-                    if head_data is not None and not _raw_only_grows(base, head_data):
+                    if head_data is None or not _raw_only_grows(base, head_data):
                         return list(projects)
                 if "/" in path:
                     directory = _config_dir(path)
@@ -1753,6 +1895,12 @@ def _merge_can_keep(
     tree: _Tree, checkout: Path, config: Path, member: str, known: list[str]
 ) -> bool:
     if not config.is_relative_to(checkout):
+        return True
+    config_identity = _config_project_name(_checkout_rel(checkout, config))
+    if config_identity not in {project_identity(other, checkout) for other in known}:
+        # A referenced project no member names is indexed only through this
+        # member's closure: its documents are the closure's own and must run,
+        # even when they all lie under the referenced project's directory.
         return True
     if not _files_stay_in(tree, checkout, config):
         return True
@@ -1981,6 +2129,11 @@ def main(argv: list[str] | None = None) -> int:
     filt.add_argument("--base-tree", type=Path, help="persisted BASE oracle tree")
     filt.add_argument("--tree", type=Path, help="persisted HEAD oracle tree")
     filt.add_argument("--dropped-file-list", type=Path, help="deleted paths the shrink dropped")
+    filt.add_argument(
+        "--extra-changed-list",
+        type=Path,
+        help="emitted spellings of changed files through symlinks or aliases",
+    )
     filt.add_argument("--checkout", type=Path, help="checkout to parse and read BASE configs from")
     filt.add_argument("projects", nargs="*")
 
@@ -2091,6 +2244,7 @@ def main(argv: list[str] | None = None) -> int:
                         parsed = _fallback_base_config(args.checkout, args.base_rev, path)
                         if parsed is not None:
                             base_configs[path] = parsed
+        aliases: list[str] = []
         dropped: list[str] = []
         projects = select_projects_for_delta(
             projects,
@@ -2102,10 +2256,15 @@ def main(argv: list[str] | None = None) -> int:
             args.checkout,
             base_tree,
             dropped,
+            aliases,
         )
         if args.dropped_file_list is not None:
             args.dropped_file_list.write_bytes(
                 b"".join(os.fsencode(path) + b"\0" for path in dropped)
+            )
+        if args.extra_changed_list is not None:
+            args.extra_changed_list.write_bytes(
+                b"".join(os.fsencode(path) + b"\0" for path in sorted(set(aliases)))
             )
     _write_projects(projects)
     return 0
