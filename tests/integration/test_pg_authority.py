@@ -1898,10 +1898,10 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
 ) -> None:
     """A worker run paused between its retirement and its announce, while an erasure of its
     key's namespace or user runs: resumed while `pg_cell_jobs.delete` waits out its job's
-    lease, its event job lands under the lease, the residue census counts it and the saga
-    runs the step again; resumed after the erasure, it is past its lease and enqueues
-    nothing. Either way no job
-    of the kind and no memory.tombstoned event of the erased key is left."""
+    lease, its event job lands under the lease, the residue census counts it, the saga fails
+    closed and its resume runs the step again; resumed after the erasure, it is past its
+    lease and enqueues nothing. Either way no job of the kind and no memory.tombstoned event
+    of the erased key is left."""
     from server.core import rmt_carry
     from server.memory.app import webhooks
     from server.memory.workers import delete_version_check
@@ -1950,9 +1950,40 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
         resume.set()
     assert await asyncio.wait_for(run, 120) == 0
     erased = await asyncio.wait_for(erasure, 600)
-    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
+    assert erased.status_code == 200, erased.text
+    body = erased.json()
+    if resumed == "during_the_fence":
+        # The event job entered the scope during the step's wait, after its fence: the
+        # census finds it, and the resume the recovery worker runs deletes it.
+        assert (body["status"], body["residue"]) == ("failed", {"pg:loom.jobs": 1}), body
+        assert await _resume_erasure(org, body["erasure_id"]) == 0
+    else:
+        assert body["status"] == "completed", body
     assert await pg_conn.fetchval("SELECT count(*) FROM loom.jobs WHERE org = $1", org) == 0
     assert await _tombstoned_events(pg_conn, org, ns) == 0
+
+
+async def _resume_erasure(org: str, erasure_id: str) -> int:
+    """`loom erasure-re-verify --org <org> --id <erasure_id> --resume`: its exit code."""
+    import argparse
+
+    from server.cli import hygiene
+    from server.core.ch import get_client
+
+    args = argparse.Namespace(
+        org=org,
+        id=[erasure_id],
+        resume=True,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="itest",
+        purge=False,
+        completed_since=None,
+    )
+    return await hygiene._re_verify_run(get_client(), args)
 
 
 async def _carry(ch_client: Any, org: str, check: dict[str, Any]) -> None:
