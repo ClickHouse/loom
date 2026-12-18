@@ -3470,8 +3470,8 @@ settings:
   # build without the indexes. [live]
   # vector_index_memory_budget_bytes: null
 
-  # Share, 0.01 to 1.0, of that budget one org's graphs may take; past it the org's own
-  # builds are held. 1.0 = no per-org share. [live]
+  # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
+  # past it the org's own builds are held. 1.0 = no per-org share. [live]
   # vector_index_memory_org_share_max: 1.0
 
   # Builds of a vector index that has never been ready running at once in the

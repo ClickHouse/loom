@@ -9031,7 +9031,7 @@
           "maximum": 1.0,
           "minimum": 0.01,
           "type": "number",
-          "description": "Share, 0.01 to 1.0, of that budget one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share."
+          "description": "Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share."
         },
         "vector_index_part_budget": {
           "default": 2500,

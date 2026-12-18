@@ -2907,8 +2907,8 @@ class KnowledgeSettings(BaseModel):
     # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
     # rollback to a build without the indexes.
     vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
-    # Share, 0.01 to 1.0, of that budget one org's graphs may take; past it the org's own
-    # builds are held. 1.0 = no per-org share.
+    # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
+    # past it the org's own builds are held. 1.0 = no per-org share.
     vector_index_memory_org_share_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
     # Builds of a vector index that has never been ready running at once in the
     # deployment, 1 to 32, as each index's pass counts them when it begins; the others
