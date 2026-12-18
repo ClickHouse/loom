@@ -7,7 +7,7 @@ from typing import Any
 
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
-from server.core import org_admins, pg_mirrors
+from server.core import org_admins, pg, pg_mirrors
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -53,11 +53,14 @@ def _memberships(where: str, where_owner: str) -> str:
     """
 
 
-async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]] | None:
+async def _narrow_and_note(
+    input: AdminUsersInput,
+) -> tuple[str, dict[str, Any], list[str]] | None:
     """Narrows the listing and writes the op's one row. It answers the WHERE fragment
-    both halves of `_memberships` take, with its parameters: the fragment leaves out the
-    restricted namespaces the caller may not read and, with a namespace named, every
-    other one. A call that names a restricted namespace the caller may read writes its
+    both halves of `_memberships` take, with its parameters, and the namespaces it hides,
+    which `_pg_page` binds as one array: the fragment leaves out the restricted namespaces
+    the caller may not read and, with a namespace named, every other one. A call that
+    names a restricted namespace the caller may read writes its
     `namespace.restricted_access` audit row here, before the read. None when the
     restricted set cannot be read, noted as `identity: restricted_unread`.
 
@@ -86,7 +89,95 @@ async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]]
                 namespace=input.namespace,
                 transport="op",
             )
-    return where, params
+    return where, params, hidden
+
+
+def _pg_memberships(where: str) -> str:
+    """`_memberships` on the Postgres heads, both legs narrowed by `where`."""
+    return f"""
+        SELECT subject, namespace, role, granted_at, pending_role, 0 AS is_owner
+        FROM loom.namespace_grants
+        WHERE org = $1 AND revoked_at IS NULL{where}
+        UNION ALL
+        SELECT owner_email COLLATE "C" AS subject, namespace, 'admin' AS role,
+               created_at AS granted_at, '' AS pending_role, 1 AS is_owner
+        FROM loom.namespaces
+        WHERE org = $1 AND active AND owner_email <> ''{where.replace("subject", "owner_email")}
+    """
+
+
+_PG_HUMANS = (
+    ' AND subject IN (SELECT owner_email COLLATE "C" FROM loom.namespaces'
+    " WHERE org = $1 AND (contact_email <> '' OR password_hash <> ''))"
+)
+
+
+async def _pg_page(
+    input: AdminUsersInput, after: str, hidden: list[str]
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+    """The page's subjects (one more than the limit), the total, and the page's rows, with
+    the `hidden` namespaces left out as `_narrow_and_note`'s fragment leaves them out."""
+    where = " AND namespace <> ALL($2::text[]) AND ($3 = '' OR namespace = $3)"
+    everyone = _pg_memberships(where)
+    humans = "" if input.include_service_accounts else _PG_HUMANS
+    narrowed = (input.org, hidden, input.namespace or "")
+    picked = await pg.fetch_rows(
+        f"SELECT DISTINCT subject FROM ({everyone}) AS m WHERE subject > $4{humans}"
+        " ORDER BY subject LIMIT $5",
+        *narrowed,
+        after,
+        input.limit + 1,
+    )
+    counted = await pg.fetch_rows(
+        f"SELECT count(DISTINCT subject) AS n FROM ({everyone}) AS m WHERE true{humans}",
+        *narrowed,
+    )
+    page = [str(r["subject"]) for r in picked[: input.limit]]
+    rows: list[dict[str, Any]] = []
+    if page:
+        rows = await pg.fetch_rows(
+            _pg_memberships(where + " AND subject = ANY($4::text[])"), *narrowed, page
+        )
+    return picked, int(counted[0]["n"]) if counted else 0, rows
+
+
+async def _clickhouse_page(
+    ch: CHClient, input: AdminUsersInput, after: str, ns_filter: str, ns_params: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+    """`_pg_page` on ClickHouse, narrowed by `_narrow_and_note`'s fragment."""
+    params: dict[str, Any] = {
+        "org": input.org,
+        "after": after,
+        "lim": input.limit + 1,
+        **ns_params,
+    }
+    everyone = _memberships(ns_filter, ns_filter)
+    humans = "" if input.include_service_accounts else _HUMANS
+
+    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+        picked = await ch.query_all(
+            f"""
+            SELECT DISTINCT subject FROM ({everyone})
+            WHERE subject > {{after:String}} {humans}
+            ORDER BY subject
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+        counted = await ch.query_all(
+            f"SELECT uniqExact(subject) AS n FROM ({everyone}) WHERE 1 {humans}", params=params
+        )
+        page = [str(r["subject"]) for r in picked[: input.limit]]
+        rows: list[dict[str, Any]] = []
+        if page:
+            rows = await ch.query_all(
+                _memberships(
+                    ns_filter + " AND subject IN {page:Array(String)}",
+                    ns_filter + " AND owner_email IN {page:Array(String)}",
+                ),
+                params={**params, "page": page},
+            )
+    return picked, int(counted[0]["n"]) if counted else 0, rows
 
 
 async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
@@ -160,39 +251,12 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     if narrowed is None:
         # not a setting: `total` counts the users listed, none with the restricted set unread
         return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
-    ns_filter, ns_params = narrowed
-    params: dict[str, Any] = {
-        "org": input.org,
-        "after": after,
-        "lim": input.limit + 1,
-        **ns_params,
-    }
-    everyone = _memberships(ns_filter, ns_filter)
-    humans = "" if input.include_service_accounts else _HUMANS
-
-    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
-        picked = await ch.query_all(
-            f"""
-            SELECT DISTINCT subject FROM ({everyone})
-            WHERE subject > {{after:String}} {humans}
-            ORDER BY subject
-            LIMIT {{lim:UInt32}}
-            """,
-            params=params,
-        )
-        counted = await ch.query_all(
-            f"SELECT uniqExact(subject) AS n FROM ({everyone}) WHERE 1 {humans}", params=params
-        )
-        page = [str(r["subject"]) for r in picked[: input.limit]]
-        rows: list[dict[str, Any]] = []
-        if page:
-            rows = await ch.query_all(
-                _memberships(
-                    ns_filter + " AND subject IN {page:Array(String)}",
-                    ns_filter + " AND owner_email IN {page:Array(String)}",
-                ),
-                params={**params, "page": page},
-            )
+    ns_filter, ns_params, hidden = narrowed
+    if pg.enabled():
+        picked, total, rows = await _pg_page(input, after, hidden)
+    else:
+        picked, total, rows = await _clickhouse_page(ch, input, after, ns_filter, ns_params)
+    page = [str(r["subject"]) for r in picked[: input.limit]]
 
     # Group by subject, dedup (subject, namespace) — owner row beats
     # grant row when both exist.
@@ -266,7 +330,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         next_cursor = encode_bound_key(scope, page[-1])
     return AdminUsersOutput(
         users=users,
-        total=int(counted[0]["n"]) if counted else 0,
+        total=total,
         next_cursor=next_cursor,
         truncated=next_cursor is not None,
         total_pending_elevations=pending_count,

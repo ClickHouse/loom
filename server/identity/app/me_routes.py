@@ -280,6 +280,13 @@ def _with_served(rows: list[dict[str, Any]], served: dict[str, int] | None) -> l
     ]
 
 
+_PG_MY_GRANTS = f"""
+    SELECT namespace, role, granted_at FROM loom.namespace_grants
+    WHERE org = $1 AND lower(subject) = ANY($2) AND {LIVE_GRANT}
+    ORDER BY granted_at DESC
+"""
+
+
 @me_router.get("/v1/me/sharing-summary")
 async def me_sharing_summary(request: Request) -> dict[str, object]:
     """Aggregate multi-namespace memory sharing into one dashboard payload.
@@ -301,7 +308,14 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     subs = await me_callers.lowered_aliases(org, subject)
 
     ch = get_client()
-    grant_subq = """
+    params: dict[str, Any] = {"org": org, "subs": subs}
+    if pg.enabled():
+        # The grants live in Postgres: the activity reads below take their namespaces bound.
+        my_grants = await pg.fetch_rows(_PG_MY_GRANTS, org, subs)
+        params["mine"] = sorted({str(r["namespace"]) for r in my_grants})
+        grant_subq = "SELECT arrayJoin({mine:Array(String)})"
+    else:
+        grant_subq = """
         SELECT namespace FROM loom.namespace_grants FINAL
         WHERE org = {org:String}
           AND lower(subject) IN {subs:Array(String)}
@@ -315,8 +329,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     agent_rows = await ch.query_all(
         _sharing_agent_statement(grant_subq),
         params={
-            "org": org,
-            "subs": subs,
+            **params,
             "wops": write_ops,
             "rops": recall_ops,
             "cross": list(_CROSS_NAMESPACE_SCOPES),
@@ -326,7 +339,8 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
 
     # 2. Namespace membership + member counts. Combined in Python rather
     #    than a cross-FINAL SQL JOIN; the dataset is tens of rows per user.
-    my_grants_sql = """
+    if not pg.enabled():
+        my_grants_sql = """
         SELECT namespace, role, granted_at
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String}
@@ -334,17 +348,25 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
           AND {live}
         ORDER BY granted_at DESC
         """.replace("{live}", LIVE_GRANT)
-    my_grants = await ch.query_all(
-        my_grants_sql,
-        params={"org": org, "subs": subs},
-    )
+        my_grants = await ch.query_all(
+            my_grants_sql,
+            params={"org": org, "subs": subs},
+        )
     my_ns_set = [r["namespace"] for r in my_grants]
 
     member_counts: dict[str, int] = {}
     visibilities: dict[str, str] = {}
     if my_ns_set:
-        member_rows = await ch.query_all(
-            """
+        if pg.enabled():
+            member_rows = await pg.fetch_rows(
+                "SELECT namespace, count(DISTINCT subject) AS members FROM loom.namespace_grants"
+                f" WHERE org = $1 AND namespace = ANY($2) AND {LIVE_GRANT} GROUP BY namespace",
+                org,
+                my_ns_set,
+            )
+        else:
+            member_rows = await ch.query_all(
+                """
             SELECT namespace, uniqExact(subject) AS members
             FROM loom.namespace_grants FINAL
             WHERE org = {org:String}
@@ -352,8 +374,8 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
               AND {live}
             GROUP BY namespace
             """.replace("{live}", LIVE_GRANT),
-            params={"org": org, "ns": my_ns_set},
-        )
+                params={"org": org, "ns": my_ns_set},
+            )
         member_counts = {r["namespace"]: int(r["members"]) for r in member_rows}
 
         if pg.enabled():

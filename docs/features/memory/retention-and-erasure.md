@@ -1462,6 +1462,7 @@ admin preserves the document, and nothing more.
 
 ```bash
 loom holds list --namespace legal
+loom holds list --all-namespaces
 loom holds show H-7 --namespace legal --documents
 loom holds show H-7 --namespace legal --waiting
 loom holds release H-7 --namespace legal --dry-run

@@ -589,33 +589,32 @@ async def autoregister(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return written
 
 
-async def rewrite(org: str, where: str, sets: str, *args: Any) -> list[str]:
+async def rewrite(w: grant_cache.Writing, org: str, where: str, sets: str, *args: Any) -> list[str]:
     """Update the head rows of `org` matching `where` (`$1` is the org, `args` from `$2`)
     with `sets` (SQL on the row's own columns, with no parameter), each to a new version
-    owing its delivery, in one `writing` transaction that bumps the org's generation: an
-    erasure step's rewrite. The namespaces rewritten; their deliveries are left to the
+    owing its delivery, in the `writing` transaction `w`, which bumps the org's generation:
+    an erasure step's rewrite. The namespaces rewritten; their deliveries are left to the
     sender."""
-    async with grant_cache.writing() as w:
-        names = [
-            str(r["namespace"])
-            for r in await w.conn.fetch(
-                f"SELECT namespace FROM loom.namespaces WHERE org = $1 AND ({where}) "
-                "ORDER BY namespace FOR UPDATE",
-                org,
-                *args,
-            )
-        ]
-        if not names:
-            return []
-        await w.conn.execute(
-            f"UPDATE loom.namespaces AS n SET {sets}, {_VERSION} = {_NEXT_VERSION} "
-            "WHERE org = $1 AND namespace = ANY($2::text[])",
+    names = [
+        str(r["namespace"])
+        for r in await w.conn.fetch(
+            f"SELECT namespace FROM loom.namespaces WHERE org = $1 AND ({where}) "
+            "ORDER BY namespace FOR UPDATE",
             org,
-            names,
+            *args,
         )
-        for namespace in names:
-            await pg_mirrors.owe(w.conn, org, TABLE, [namespace])
-            w.changing(org, kind=grant_cache.NAMESPACES, namespace=namespace)
+    ]
+    if not names:
+        return []
+    await w.conn.execute(
+        f"UPDATE loom.namespaces AS n SET {sets}, {_VERSION} = {_NEXT_VERSION} "
+        "WHERE org = $1 AND namespace = ANY($2::text[])",
+        org,
+        names,
+    )
+    for namespace in names:
+        await pg_mirrors.owe(w.conn, org, TABLE, [namespace])
+        w.changing(org, kind=grant_cache.NAMESPACES, namespace=namespace)
     return names
 
 

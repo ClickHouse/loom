@@ -103,3 +103,67 @@ def test_the_creators_id_goes_under_each_directory_claim_then_the_trees(
     # The tree's claim even with none listed: a create racing the erasure is
     # rewritten under it. No watermark: the cached tree holds no owner.
     assert held == claims
+
+
+def _records(monkeypatch: pytest.MonkeyPatch, module: Any, name: str, calls: list[str]) -> None:
+    async def _fake(*_a: Any, **_k: Any) -> int:
+        calls.append(name)
+        return 1
+
+    monkeypatch.setattr(module, name, _fake)
+
+
+def test_under_postgres_each_access_step_changes_only_its_own_store(
+    monkeypatch: pytest.MonkeyPatch, held: list[str]
+) -> None:
+    """The grant and registry heads are erased by the `pg_` steps, under the claims the
+    ClickHouse-only steps hold; the ClickHouse steps change only the invitations, the grant
+    rows the head's copy left frozen and the tree, so a restore of either store replays only
+    its own half."""
+    from server.core import pg
+    from server.identity.app import grants, invites
+
+    calls: list[str] = []
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    for module, name in (
+        (grants, "revoke_subject"),
+        (grants, "forget_granter"),
+        (invites, "forget_maker"),
+        (saga_steps.principal_steps, "delete_grant_rows_of_user"),
+        (saga_steps.principal_steps, "retire_personal_collection_by_user"),
+        (saga_steps.principal_steps, "forget_collection_owner_by_user"),
+        (saga_steps.pg_steps, "delete_pg_grants_by_user"),
+        (saga_steps.pg_steps, "retire_pg_personal_collection_by_user"),
+        (saga_steps.pg_steps, "forget_pg_collection_owner_by_user"),
+    ):
+        _records(monkeypatch, module, name, calls)
+    _returns(monkeypatch, "collections_created_by", ["col-tree"])
+    monkeypatch.setattr(saga_steps.pg_steps, "pg_collections_created_by", _listing(["col-head"]))
+
+    def run(step: Any) -> tuple[list[str], list[str]]:
+        calls.clear()
+        held.clear()
+        asyncio.run(step(ORG, "bob"))
+        return list(calls), list(held)
+
+    revoke = ["revoke_subject", "forget_granter", "delete_pg_grants_by_user"]
+    assert run(saga_steps._step_revoke_pg_grants_by_user) == (revoke, [])
+    frozen = ["forget_maker", "delete_grant_rows_of_user"]
+    assert run(saga_steps._step_revoke_grants_by_user) == (frozen, [])
+    personal = [f"account {personal_name(ORG, 'user:bob')}"]
+    retire = ["retire_pg_personal_collection_by_user"]
+    assert run(saga_steps._step_retire_pg_personal_collection_by_user) == (retire, personal)
+    assert run(saga_steps._step_retire_personal_collection_by_user) == ([], [])
+    forget = ["forget_pg_collection_owner_by_user"]
+    claims = ["account col-head", f"tree {ORG}"]
+    assert run(saga_steps._step_forget_pg_collection_owner_by_user) == (forget, claims)
+    tree = ["forget_collection_owner_by_user"]
+    claims = ["account col-tree", f"tree {ORG}"]
+    assert run(saga_steps._step_forget_collection_owner_by_user) == (tree, claims)
+
+
+def _listing(names: list[str]) -> Any:
+    async def _fake(*_a: Any, **_k: Any) -> list[str]:
+        return names
+
+    return _fake

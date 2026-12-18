@@ -24,7 +24,7 @@ from server.auth import jwt as jwt_mod
 from server.auth.bearer import refused_token
 from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import REVOKED_PRINCIPAL_NEXT, AuthInfo, AuthorizationClaims, TokenError
-from server.core import pg_mirrors
+from server.core import pg, pg_grants, pg_mirrors
 from server.core.errors import LOC_SEGMENT_CHARS, cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name
@@ -476,7 +476,6 @@ async def creator_best_grant(org: str, creator: str) -> Role | None:
 async def _creator_account(org: str, creator: str) -> _Account:
     """Cached for the revocation refresh interval; a failed read is not cached."""
     from server.auth.aliases import lowered, subject_aliases
-    from server.core.ch import get_client
 
     key = (org, creator)
     hit = _account_active.get(key)
@@ -485,9 +484,31 @@ async def _creator_account(org: str, creator: str) -> _Account:
     started = time.monotonic()
     try:
         subjects = await subject_aliases(org, creator)
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            row = await get_client().query_one(
-                f"""
+        if pg.enabled():
+            found = await pg.fetch_rows(_PG_ACCOUNT, org, lowered(subjects))
+            row = found[0] if found else None
+        else:
+            row = await _clickhouse_account(org, lowered(subjects))
+    except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
+        log.warning(
+            "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)
+        )
+        note_unreadable()
+        return _Account(active=False, best_grant=None)
+    account = _account_from_row(row or {})
+    if unreadable():  # read with only some of the creator's spellings: not kept
+        return account
+    _account_active.put(key, account, started=started)
+    return account
+
+
+async def _clickhouse_account(org: str, subjects: list[str]) -> dict[str, Any] | None:
+    """The creator's registry rows and grants, counted in ClickHouse."""
+    from server.core.ch import get_client
+
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row: dict[str, Any] | None = await get_client().query_one(
+            f"""
                 SELECT o.owned AS owned, o.owned_live AS owned_live,
                        g.granted AS granted, g.best_rank AS best_rank
                 FROM (
@@ -502,19 +523,26 @@ async def _creator_account(org: str, creator: str) -> _Account:
                     WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
                 ) AS g
                 """,
-                params={"org": org, "subs": lowered(subjects)},
-            )
-    except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
-        log.warning(
-            "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)
+            params={"org": org, "subs": subjects},
         )
-        note_unreadable()
-        return _Account(active=False, best_grant=None)
-    account = _account_from_row(row or {})
-    if unreadable():  # read with only some of the creator's spellings: not kept
-        return account
-    _account_active.put(key, account, started=started)
-    return account
+    return row
+
+
+# `_clickhouse_account` on the Postgres heads.
+_PG_ACCOUNT = f"""
+SELECT o.owned, o.owned_live, g.granted, g.best_rank
+FROM (
+    SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
+    FROM loom.namespaces
+    WHERE org = $1 AND lower(owner_email COLLATE "C") = ANY($2::text[])
+) AS o
+CROSS JOIN (
+    SELECT count(*) FILTER (WHERE status = 'active') AS granted,
+           coalesce(max({pg_grants.RANK}) FILTER (WHERE {LIVE_GRANT}), 0) AS best_rank
+    FROM loom.namespace_grants
+    WHERE org = $1 AND lower(subject) = ANY($2::text[])
+) AS g
+"""
 
 
 def _account_from_row(row: dict[str, Any]) -> _Account:

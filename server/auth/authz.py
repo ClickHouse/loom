@@ -1615,9 +1615,20 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
     elevate."""
     from server.auth.aliases import lowered
+    from server.core import pg, pg_grants
     from server.core.ch import get_client
 
     subjects = lowered(spellings)
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants WHERE org = $1 AND namespace = $2"
+            f" AND lower(subject) = ANY($3::text[]) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subjects,
+        )
+        return grant_role(found[0]["role"]) if found else None
     row = await get_client().query_one(
         """
         SELECT role FROM loom.namespace_grants FINAL

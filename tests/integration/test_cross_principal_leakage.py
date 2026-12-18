@@ -50,6 +50,7 @@ from tests.integration._eventually import (
 )
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
+    grant_rows,
     past_rate_limit,
     past_rate_limit_sync,
     register_rows,
@@ -7476,7 +7477,7 @@ def test_the_file_lookups_wider_read_serves_only_the_callers_own_rows(
 
 
 def test_a_viewer_of_another_namespace_sees_no_assigned_source(
-    control_plane_url, seed, tokens, mint_test_token, ch_client, worker_source_org
+    control_plane_url, seed, tokens, mint_test_token, worker_source_org
 ) -> None:
     """A source assigned to a worker subject is shown to every reader of its namespace
     and to nobody else: tenant B's viewer, writer and admin and a principal of another
@@ -7492,11 +7493,7 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     _register(
         {"org": seed.org, "namespace": home, "owner_email": worker, "tags": [f"machine:{trust}"]}
     )
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[seed.org, home, worker, "admin", worker, 1]],
-        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-    )
+    _grant(seed.org, home, worker, "admin", by=worker)
     host = mint_test_token(
         org=seed.org, namespaces=[home], roles=["admin"], subject=f"host-{nonce}"
     )
@@ -12219,7 +12216,7 @@ def test_an_admin_minted_token_reads_none_of_the_admins_sessions(control_plane_u
 
 
 def test_a_session_erasure_in_a_restricted_namespace_shows_only_to_its_readers(
-    control_plane_url: str, ch_client, mint_test_token
+    control_plane_url: str, mint_test_token
 ) -> None:
     """A session erasure names a namespace, a session and who asked for it: an org admin
     without the restricted namespace's grant neither lists it nor reads its status, while
@@ -12228,23 +12225,8 @@ def test_a_session_erasure_in_a_restricted_namespace_shows_only_to_its_readers(
     nonce = _canary()
     org, ns = unique_org("leak-session-erasure"), f"vault-{nonce}"
     admin_subject = f"admin-{nonce}@example.com"
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     _register(_restricted_row(org, ns, admin_subject, "restricted canary"))
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[org, ns, admin_subject, "admin", now, admin_subject, None, 1, "active"]],
-        column_names=[
-            "org",
-            "namespace",
-            "subject",
-            "role",
-            "granted_at",
-            "granted_by",
-            "revoked_at",
-            "version",
-            "status",
-        ],
-    )
+    _grant(org, ns, admin_subject, "admin", by=admin_subject)
     admin = mint_test_token(
         org=org,
         namespaces=[ns],
@@ -13328,17 +13310,17 @@ def _seed_hold(ch_client: Any, org: str, ns: str, reason: str, uri: str) -> None
     )
 
 
-def _restricted(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
+def _restricted(org: str, ns: str, admin_subject: str) -> None:
     """`ns` restricted, its one grant an admin's."""
     _register(_restricted_row(org, ns, admin_subject, "restricted"))
-    _grant(ch_client, org, ns, admin_subject, "admin", by=admin_subject)
+    _grant(org, ns, admin_subject, "admin", by=admin_subject)
 
 
-async def _restricted_async(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
-    """`_restricted` from an async test, its registry row written on the test's loop."""
+async def _restricted_async(org: str, ns: str, admin_subject: str) -> None:
+    """`_restricted` from an async test, its rows written on the test's loop."""
     async with _in_process.stores() as ch:
         await register_rows(ch, [_restricted_row(org, ns, admin_subject, "restricted")])
-    _grant(ch_client, org, ns, admin_subject, "admin", by=admin_subject)
+        await grant_rows(ch, [_grant_row(org, ns, admin_subject, "admin", by=admin_subject)])
 
 
 def _restricted_row(org: str, ns: str, owner: str, description: str) -> dict[str, Any]:
@@ -13365,24 +13347,28 @@ def _register(row: dict[str, Any]) -> None:
     _in_process.run(lambda: register_rows(get_client(), [row]))
 
 
-def _grant(ch_client: Any, org: str, ns: str, subject: str, role: str, *, by: str) -> None:
-    """An active grant of `role` on `ns` to `subject`."""
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    ch_client.insert(
-        "loom.namespace_grants",
-        [[org, ns, subject, role, now, by, None, 1, "active"]],
-        column_names=[
-            "org",
-            "namespace",
-            "subject",
-            "role",
-            "granted_at",
-            "granted_by",
-            "revoked_at",
-            "version",
-            "status",
-        ],
-    )
+def _grant(org: str, ns: str, subject: str, role: str, *, by: str) -> None:
+    """An active grant of `role` on `ns` to `subject`, where the server keeps it: under
+    Postgres the grants are a Postgres head, and a row in ClickHouse alone is never read."""
+    from server.core.ch import get_client
+
+    row = _grant_row(org, ns, subject, role, by=by)
+    _in_process.run(lambda: grant_rows(get_client(), [row]))
+
+
+def _grant_row(org: str, ns: str, subject: str, role: str, *, by: str) -> dict[str, Any]:
+    """The row of an active grant of `role` on `ns` to `subject`."""
+    return {
+        "org": org,
+        "namespace": ns,
+        "subject": subject,
+        "role": role,
+        "granted_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
+        "granted_by": by,
+        "revoked_at": None,
+        "version": 1,
+        "status": "active",
+    }
 
 
 def test_legal_holds_are_admin_only_and_namespace_bound(
@@ -13416,7 +13402,7 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
 
     # Before the org's first call: the server reads its directory once and keeps it.
     vault_admin = f"vera-{tag}@example.com"
-    _restricted(ch_client, org, vault, vault_admin)
+    _restricted(org, vault, vault_admin)
     admin_a = person("alice", [a], ["admin", "writer"])
     owner = person("owen", ["*"], ["admin", "writer"])
     r = call(admin_a, a, "knowledge.add", source_uri=uri, content="Held text.", title="Held")
@@ -13486,7 +13472,7 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
-    control_plane_url: str, ch_client: Any, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) count
     the documents a legal hold kept from it. An org admin reads them (the positive
@@ -13498,7 +13484,7 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     tag = uuid.uuid4().hex[:6]
     a, b, c = f"a-{tag}", f"b-{tag}", f"c-{tag}"
     # Ada's admin claim on c is capped at a viewer grant, written before any read of c.
-    _grant(ch_client, org, c, f"ada-{tag}@example.com", "viewer", by=f"boss-{tag}@example.com")
+    _grant(org, c, f"ada-{tag}@example.com", "viewer", by=f"boss-{tag}@example.com")
     held, free = f"doc://held-{tag}.md", f"doc://free-{tag}.md"
     fields = ('"held_skipped"', '"waiting_on_holds"', '"holds_partial"')
 
@@ -13600,7 +13586,7 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
 
 
 def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
-    control_plane_url: str, ch_client: Any, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A user's erasure that waits on holds in restricted namespace R and in ordinary
     namespace N, read by an org admin who holds no grant and claim for R: on
@@ -13619,8 +13605,8 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
         (ugo, n): f"doc://ugo-n-{tag}.md",
     }
     # Before the org's first call: the server reads its directory once and keeps it.
-    _restricted(ch_client, org, r, vault_admin)
-    _grant(ch_client, org, r, f"{ulla}@example.com", "writer", by=vault_admin)
+    _restricted(org, r, vault_admin)
+    _grant(org, r, f"{ulla}@example.com", "writer", by=vault_admin)
 
     def token(subject: str, namespaces: list[str], roles: list[str], **kw: Any) -> str:
         return mint_test_token(
@@ -13698,7 +13684,7 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
 
 
 async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
-    control_plane_url: str, ch_client: Any, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A person's words sit in a transcript of namespace A, a decision of namespace B
     quotes that transcript, and restricted namespace R holds an interview titled with
@@ -13720,7 +13706,7 @@ async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
     words = f"We ship the export on Friday {tag}."
     # Before the org's first call: the server reads its directory once and keeps it.
-    await _restricted_async(ch_client, org, r, vault_admin)
+    await _restricted_async(org, r, vault_admin)
 
     async def seed() -> tuple[str, str, str, str]:
         weekly = _speakers.source(org, a, "Weekly planning", "recording")
@@ -13806,7 +13792,7 @@ async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
 
 
 async def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_readers(
-    control_plane_url: str, ch_client: Any, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A speaker erasure over namespace A and restricted namespace R, requested by an
     org admin who holds R's grant: its status and its list row name both namespaces and
@@ -13826,7 +13812,7 @@ async def test_a_speaker_saga_over_a_restricted_namespace_shows_only_to_its_read
     ana = Participant("Ana Ruiz", email, "zoom-ana")
     ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
     # Before the org's first call: the server reads its directory once and keeps it.
-    await _restricted_async(ch_client, org, r, vault_admin)
+    await _restricted_async(org, r, vault_admin)
 
     async def seed() -> None:
         weekly = _speakers.source(org, a, "Weekly planning", "recording")
@@ -13983,7 +13969,7 @@ async def test_words_kept_out_answer_only_the_admins_of_their_namespace(
 
 
 def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
-    control_plane_url: str, ch_client: Any, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """An org admin signed in as itself, its claim naming only its own namespace, reads a
     standard namespace of its org it holds no grant on and lists its grants (the positive
@@ -13996,7 +13982,7 @@ def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
     team, vault = f"team-{tag}", f"vault-{tag}"
     vera = f"vera-{tag}@example.com"
     # Before the org's first call: the server reads its directory once and keeps it.
-    _restricted(ch_client, org, vault, vera)
+    _restricted(org, vault, vera)
 
     def person(org_: str, namespaces: list[str], roles: list[str], name: str, **kw: Any) -> str:
         return mint_test_token(

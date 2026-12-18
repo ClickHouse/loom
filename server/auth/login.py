@@ -40,6 +40,7 @@ from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
 from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
+from server.core.grant_sql import LIVE_GRANT
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -317,28 +318,30 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
     ch = get_client()
     try:
         from server.auth.aliases import subject_aliases
-        from server.core.grant_sql import LIVE_GRANT
 
         subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
-        # LIVE_GRANT's columns are the grant row's: the namespaces side
-        # selects none of them.
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            rows = await ch.query_all(
-                """
-                SELECT g.namespace AS namespace
-                FROM (SELECT * FROM loom.namespace_grants FINAL) AS g
-                INNER JOIN (SELECT org, namespace, classification, active
-                            FROM loom.namespaces FINAL) AS n
-                    ON n.org = g.org AND n.namespace = g.namespace
-                WHERE g.org = {org:String}
-                  AND lower(g.subject) IN {subs:Array(String)}
-                  AND {live}
-                  AND toString(n.classification) = 'restricted'
-                  AND (ifNull(n.active, true) = true OR g.role = 'admin')
-                ORDER BY g.namespace
-                """.replace("{live}", LIVE_GRANT),
-                params={"org": org, "subs": subjects},
-            )
+        if pg.enabled():
+            rows = await pg.fetch_rows(_PG_RESTRICTED_GRANTS, org, subjects)
+        else:
+            # LIVE_GRANT's columns are the grant row's: the namespaces side selects none of
+            # them.
+            with pg_mirrors.reading(pg_mirrors.orgs([org])):
+                rows = await ch.query_all(
+                    """
+                    SELECT g.namespace AS namespace
+                    FROM (SELECT * FROM loom.namespace_grants FINAL) AS g
+                    INNER JOIN (SELECT org, namespace, classification, active
+                                FROM loom.namespaces FINAL) AS n
+                        ON n.org = g.org AND n.namespace = g.namespace
+                    WHERE g.org = {org:String}
+                      AND lower(g.subject) IN {subs:Array(String)}
+                      AND {live}
+                      AND toString(n.classification) = 'restricted'
+                      AND (ifNull(n.active, true) = true OR g.role = 'admin')
+                    ORDER BY g.namespace
+                    """.replace("{live}", LIVE_GRANT),
+                    params={"org": org, "subs": subjects},
+                )
     except Exception:
         log.warning(
             "login: restricted-grant lookup failed for %r in %r; token names owned namespaces only",
@@ -351,6 +354,18 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
     seen = set(own)
     extra = sorted({str(r.get("namespace") or "") for r in rows if r.get("namespace")} - seen)
     return own + extra
+
+
+# The restricted namespaces a subject holds a live grant on, on the Postgres heads: a live
+# namespace at any role, a soft-deleted one at admin.
+_PG_RESTRICTED_GRANTS = f"""
+SELECT g.namespace
+FROM loom.namespace_grants AS g
+JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
+WHERE g.org = $1 AND lower(g.subject) = ANY($2::text[]) AND {LIVE_GRANT}
+  AND n.classification = 'restricted' AND (n.active OR g.role = 'admin')
+ORDER BY g.namespace
+"""
 
 
 def _identity_from_rows(rows: list[dict[str, Any]], *, verified_email: str = "") -> Identity:

@@ -33,6 +33,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "namespaces": "empty by design",
     "code_repos": "empty by design",
     "code_repos_changes": "empty by design",
+    "namespace_grants": "empty by design",
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",

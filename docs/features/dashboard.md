@@ -3026,8 +3026,9 @@ and at once after a decision in the Review queue, on a skill's page or in a draf
 The entry and the Review queue's tabs draw the namespace's latest answer, whichever of the
 two read it. A count that cannot
 be read shows none, and the entry stays. A token narrowed below the namespace is refused
-the worklist, so its entry shows no count. On the collapsed rail the count is part of the
-link's name. While the role is being read the rail shows no entry. When the role cannot
+the worklist, so its entry shows no count. The count is named for what it counts, "1 item
+you can decide", since the page's tabs count every kind: the badge's name and its tooltip
+say it, and on the collapsed rail it is part of the link's name. While the role is being read the rail shows no entry. When the role cannot
 be read, because the membership read failed or the caller holds no grant on the
 namespace, the entry is listed with no count and no count is read.
 
