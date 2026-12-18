@@ -727,15 +727,17 @@ async def test_a_clickhouse_restore_writes_each_later_heads_saved_state_onto_its
 ) -> None:
     """A head written from the point writes its saver, flag and saved_at onto its turn's
     embedding rows again, one statement a head, and a release runs the removing unsave
-    again; a head from before the point and an unclaimed one write nothing."""
+    again; a head from before the point, an unclaimed one and one whose release names no
+    user write nothing."""
     since = 100
     saved_at = AT - timedelta(minutes=1)
     heads = [
         _head("saved", user_id="u", is_saved=True, saved_at=saved_at, version=since),
         _head("kept", user_id="u", version=since + 1),
-        _head("released", released_by="u", released_ts=AT, version=since + 2),
+        _head("released", released=True, released_by="u", released_ts=AT, version=since + 2),
         _head("older", user_id="u", is_saved=True, saved_at=saved_at, version=since - 1),
         _head("unclaimed", tombstoned_at=AT, version=since + 3),
+        _head("nobody's", released=True, version=since + 4),
     ]
     pages = [heads, []]
     written: list[tuple[str, str, str, Any]] = []
@@ -788,5 +790,5 @@ async def test_a_clickhouse_restore_writes_each_later_heads_saved_state_onto_its
         ("delete", "released", "u", None),
         ("remove", "released", "u", None),
     ]
-    assert (out.sent, out.resaved, out.released) == (5, 2, 1)
+    assert (out.sent, out.resaved, out.released) == (6, 2, 1)
     assert out.rows == out.sent + out.deleted + out.resaved + out.released

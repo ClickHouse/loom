@@ -263,7 +263,7 @@ async def _send(ch: Any, out: Reconciled, *, missing_only: bool, since: int | No
                 if head.version < since:
                     continue
                 if head.released_by is not None:
-                    await _remove_released(ch, head)
+                    await _remove_released(ch, head, head.released_by)
                     out.released += 1
                 elif head.user_id not in ("-", ""):
                     await _resave_embeddings(ch, head)
@@ -271,9 +271,9 @@ async def _send(ch: Any, out: Reconciled, *, missing_only: bool, since: int | No
         after = _full(heads[-1])
 
 
-async def _remove_released(ch: Any, head: states.Head) -> None:
-    """Run a head's removing unsave again: the turn's rows nobody else owns, up to the
-    release's `ts`, and its vector, retired and unsaved."""
+async def _remove_released(ch: Any, head: states.Head, releaser: str) -> None:
+    """Run `releaser`'s removing unsave of a head again: the turn's rows nobody else owns,
+    up to the release's `ts`, and its vector, retired and unsaved."""
     await ch.execute(
         _REMOVE_RELEASED,
         params={
@@ -282,14 +282,14 @@ async def _remove_released(ch: Any, head: states.Head) -> None:
             "agent": head.agent,
             "tid": head.thread_id,
             "mid": head.msg_id,
-            "uid": head.released_by,
+            "uid": releaser,
             "ts": to_naive_utc(head.released_ts),
         },
     )
     await conversation_store.unsave_message(
         _EMBEDDINGS,
         *_turn(head),
-        user_id=head.released_by,
+        user_id=releaser,
         remove=True,
         when=naive_utc_now(),
         ch=ch,
