@@ -20212,6 +20212,16 @@ fn knowledge_vector_search_status() {
         "knowledge.vector_search_status:memory_bytes"
     );
     assert_eq!(
+        encoded["memory_counted_by"],
+        serde_json::from_str::<serde_json::Value>("\"block_capacity\"").unwrap(),
+        "knowledge.vector_search_status:memory_counted_by"
+    );
+    assert_eq!(
+        encoded["budget_limit"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.vector_search_status:budget_limit"
+    );
+    assert_eq!(
         encoded["reference"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:reference"
@@ -20287,6 +20297,16 @@ fn knowledge_vector_search_set() {
         encoded["memory_bytes"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.vector_search_set:memory_bytes"
+    );
+    assert_eq!(
+        encoded["memory_counted_by"],
+        serde_json::from_str::<serde_json::Value>("\"block_capacity\"").unwrap(),
+        "knowledge.vector_search_set:memory_counted_by"
+    );
+    assert_eq!(
+        encoded["budget_limit"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.vector_search_set:budget_limit"
     );
     assert_eq!(
         encoded["reference"],

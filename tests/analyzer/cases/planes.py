@@ -885,7 +885,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
-    await S.other_graph_bytes((DOCS,), DOCS, ORG, NS, ch=ch)
+    await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
 
 
@@ -896,7 +896,7 @@ _INDEX_BUILD_ROWS = rows_by_substring(
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
         "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
         "FROM system.parts": [
-            {"parts": 1, "n": 1, "estimate": 1, "graph_bytes": 0, "disk_bytes": 0}
+            {"parts": 1, "n": 1, "estimate": 1, "part_rows": [1], "disk_bytes": 0}
         ],
         "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
         "is_done = 0": [],
@@ -909,10 +909,9 @@ _INDEX_BUILD_ROWS = rows_by_substring(
 
 async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the index build: its state read and write, the walk and its
-    counts, the checks, the reads of a stored vector's candidates, the fleet read and
-    the delete of a stray `build` row."""
+    counts, the checks, the reads of a stored vector's candidates, the read that loads
+    the graphs, the fleet read and the delete of a stray `build` row."""
     from server.core import instances
-    from server.core.vectors.index import build as B
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
@@ -938,13 +937,13 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await B.index_cache_bytes(ch=ch)
     await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
     await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.load_probe(ORG, NS, **read, ch=ch)
     await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
     await V.held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
@@ -969,7 +968,7 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
                 "parts": 1,
                 "n": 1,
                 "estimate": 1,
-                "graph_bytes": 0,
+                "part_rows": [1],
                 "disk_bytes": 0,
             }
         ],
@@ -978,12 +977,12 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of the memory index: its writes and purge request, the
-    selection's count, the build's walk, counts and checks, and the reads of a stored
-    vector's candidates. The cap axis turns the index on, so the state writes render."""
+    """Every statement of the memory index: its writes and purge request, the build's
+    walk, counts and checks, the reads of a stored vector's candidates and the read
+    that loads the graphs."""
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
-    from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
+    from server.memory.domain.vector_index import MEMORY_INDEX
     from server.memory.store import vector_index as V
 
     await V.insert_index_rows([], ch=ch)
@@ -995,9 +994,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     await S.request_purge_within(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     S.forget(MEMORY_INDEX, ORG)
-    await S.write_size(MEMORY_INDEX, ORG, NS, detail='{"rows": 1}', actor="process:x", ch=ch)
-    await S.other_graph_bytes(INDEX_SPECS, MEMORY_INDEX, ORG, NS, ch=ch)
-    await V.sizes(min_rows=10, ch=ch)
+    await S.graph_bytes_held(MEMORY_INDEX, ORG, NS, ch=ch)
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
@@ -1012,11 +1009,30 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.load_probe(ORG, NS, **read, ch=ch)
     await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
     await V.held_keys(ORG, NS, model="m", keys=[own], ch=ch)
     await V.orphans(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
+
+
+# A part of an index table is found, so its declared index is read.
+_BUDGET_ROWS = rows_by_substring({"SELECT rows FROM system.parts": [{"rows": 1}]})
+
+
+async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of the vector index memory budget: the cache's size, its bytes on the
+    replica or on every replica, a part's rows and its table's declared index, and the
+    active parts of one table and of the service."""
+    from server.core.vectors.index import budget
+
+    await budget.index_cache_bytes(ch=ch)
+    await budget._cache_bytes(ch)
+    await budget.loaded_bytes("chunk_vectors", "all_1_1_0", ch=ch)
+    budget._managed = None
+    await budget.part_room("chunk_vectors", 1, ch=ch)
+    await budget.service_parts(ch=ch)
 
 
 # The candidate statement finds one index row, so the keyed read renders.
@@ -3883,8 +3899,15 @@ def cases() -> list[Case]:
             "memory_vector_index",
             "server.memory.store.vector_index",
             _memory_vector_index,
-            {"memory_vector_index_max_namespaces_per_org": (4,)},
+            {},
             _MEMORY_INDEX_ROWS,
+        ),
+        Case(
+            "vector_index_budget",
+            "server.core.vectors.index.budget",
+            _vector_index_budget,
+            {"ch_cluster": ("", "default")},
+            _BUDGET_ROWS,
         ),
         Case(
             "vector_index_read",
