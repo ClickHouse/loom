@@ -776,7 +776,8 @@ async def _embed_new_chunks(
     if todo:
         from server.code.app.index.embed_text import clip_for_embedding
 
-        clipped = {i: clip_for_embedding(context_texts[i], embedder) for i in todo}
+        texts = await clip_for_embedding([context_texts[i] for i in todo], embedder)
+        clipped = dict(zip(todo, texts, strict=True))
         # The round embedded these exact texts already
         hints = getattr(repo, "embed_hints", None) or {}
         for i in todo:

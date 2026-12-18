@@ -1,13 +1,13 @@
 """Plumbing the embedding providers share: the retry policy, the input-size guard and
-the reading of a provider's length answer, the query cut, answer validation and the
-process-cache split of a batch."""
+the reading of a provider's length answer, the cut of an input to the limit, answer
+validation and the process-cache split of a batch."""
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 from tenacity import AsyncRetrying
@@ -95,41 +95,43 @@ def check_size(
     return n if _encoder() is not None else len(text.encode())
 
 
+# Who sends an input that is cut to the embedder's limit rather than refused past it.
+# "knowledge" is a document window or a search's sentence window of one, sized in
+# characters rather than the embedder's tokens.
+CutPath = Literal["query", "memory", "code", "tracker", "conversation", "knowledge"]
+
+
+def input_token_limit(embedder: object) -> int | None:
+    """The most tokens one input to `embedder` may hold, by its own count; None when the
+    deployment states none (a compatible endpoint with `embedding_max_input_tokens` 0), or
+    for a test double that has no limit."""
+    limit = getattr(embedder, "max_input_tokens", None)
+    return int(limit) if limit else None
+
+
+def cut_inputs(embedder: TokenCounter, texts: Sequence[str], *, path: CutPath) -> list[str]:
+    """Each text cut to the embedder's limit with the truncation mark, one
+    loom.embed.inputs_cut{path} per text cut; unchanged when the embedder states no limit.
+    Only what is embedded is cut, never what is stored. It counts on the calling thread:
+    an async caller with many inputs uses `documents.fit_inputs`."""
+    limit = input_token_limit(embedder)
+    if limit is None:
+        return list(texts)
+    from server.observability.metrics import record_embed_input_cut
+
+    out: list[str] = []
+    for text in texts:
+        fitted, cut = fit_text(text, embedder, limit)
+        if cut:
+            record_embed_input_cut(path)
+        out.append(fitted)
+    return out
+
+
 def fit_query(embedder: TokenCounter, text: str) -> str:
-    """A query as it is embedded: cut to the embedder's limit with the truncation mark,
-    counted as loom.embed.inputs_cut{path="query"}. A query is cut, never refused, so a
-    long one still searches by its head."""
-    fitted, cut = fit_text(text, embedder, embedder.max_input_tokens)
-    if cut:
-        from server.observability.metrics import record_embed_input_cut
-
-        record_embed_input_cut("query")
-    return fitted
-
-
-# httpx's HTTPStatusError carries only "Client error '400 Bad Request' for
-# url ..." — the provider's "maximum context length" body never reaches the
-# message. An embeddings endpoint's 400 is, in practice, a length rejection
-# (the model name and key are fixed per process), so `embed_shrinking` treats it
-# as one: a genuinely different 400 shrinks a few times and then raises unchanged.
-# A refusal costs more than a shorter retry, so `length_refusal` also needs the
-# provider's own words, and excludes a refused key (Gemini answers one with a 400).
-_TOO_LONG_MARKERS = (
-    "context length",
-    "maximum context",
-    "too large",
-    "tokens",
-    "400 bad request",
-)
-
-
-def looks_too_long(exc: BaseException) -> bool:
-    # A rate limit or an overload is retried, never shrunk: OpenAI's tokens-per-minute
-    # 429 names `type=tokens`, and a shorter text would succeed on the next call.
-    if isinstance(exc, ProviderUnavailableError) or _retry.is_retryable(exc):
-        return False
-    msg = str(exc).lower()
-    return any(m in msg for m in _TOO_LONG_MARKERS)
+    """A query as it is embedded: cut to the embedder's limit, counted on path "query". A
+    query is cut, never refused, so a long one still searches by its head."""
+    return cut_inputs(embedder, [text], path="query")[0]
 
 
 # Words a provider's answer uses for an input past the model's limit. A bare 400 names
@@ -142,6 +144,23 @@ _LENGTH_WORDS = (
     "too large",
     "tokens",
 )
+# httpx's HTTPStatusError carries only "Client error '400 Bad Request' for
+# url ..." — the provider's "maximum context length" body never reaches the
+# message. An embeddings endpoint's 400 is, in practice, a length rejection
+# (the model name and key are fixed per process), so `embed_shrinking` treats it
+# as one: a genuinely different 400 shrinks a few times and then raises unchanged.
+# A refusal costs more than a shorter retry, so `length_refusal` also needs the
+# provider's own words, and excludes a refused key (Gemini answers one with a 400).
+_TOO_LONG_MARKERS = (*_LENGTH_WORDS, "400 bad request")
+
+
+def looks_too_long(exc: BaseException) -> bool:
+    # A rate limit or an overload is retried, never shrunk: OpenAI's tokens-per-minute
+    # 429 names `type=tokens`, and a shorter text would succeed on the next call.
+    if isinstance(exc, ProviderUnavailableError) or _retry.is_retryable(exc):
+        return False
+    msg = str(exc).lower()
+    return any(m in msg for m in _TOO_LONG_MARKERS)
 
 
 def length_refusal(exc: BaseException) -> bool:

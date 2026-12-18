@@ -30,11 +30,13 @@ class FakeNGramEmbedder:
     usage_reporter: ClassVar[str] = ""
     # Not a setting: the most tokens one input may hold, a hosted model's.
     max_input_tokens: ClassVar[int] = 8191
-    count_tokens = staticmethod(_provider.count_tokens)
 
     def __init__(self, *, dim: int = 1024) -> None:
         self.dim = dim
         self.model_name = fake_model_name(dim)
+
+    def count_tokens(self, text: str) -> int:
+        return _provider.count_tokens(text)
 
     async def embed(self, text: str) -> list[float]:
         # Queries are whitespace-normalised like the real providers';
@@ -64,5 +66,7 @@ class FakeNGramEmbedder:
         """One vector per raw text, in input order; a text past the limit refuses the call."""
         await customer.require()
         for text in texts:
-            _provider.check_size(text, self.max_input_tokens, self.model_name)
+            _provider.check_size(
+                text, self.max_input_tokens, self.model_name, count=self.count_tokens
+            )
         return [self._embed_raw(t) for t in texts]

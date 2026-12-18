@@ -3,36 +3,32 @@ explicit cut of an input that is not a document window to its embedder's limit."
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
-from server.core.token_counter import TRUNCATION_MARK, fit_text
-from server.embedding._provider import MalformedEmbedding, looks_too_long, vector
-from server.embedding.embedder import input_token_limit
+from server.core.token_counter import TRUNCATION_MARK
+from server.embedding._provider import (
+    CutPath,
+    MalformedEmbedding,
+    cut_inputs,
+    input_token_limit,
+    looks_too_long,
+    vector,
+)
 from server.observability.metrics import record_embed_input_cut
 
 if TYPE_CHECKING:
     from server.embedding.embedder import Embedder
 
-# Who sends an input that is cut to the embedder's limit rather than refused past it.
-# "knowledge" is a document window, sized in characters rather than the embedder's tokens.
-CutPath = Literal["query", "memory", "code", "tracker", "conversation", "knowledge"]
 
-
-def fit_inputs(embedder: Embedder, texts: Sequence[str], *, path: CutPath) -> list[str]:
-    """Each text cut to the embedder's limit with TRUNCATION_MARK, one
-    loom.embed.inputs_cut{path} per text cut. An embedder that states no limit leaves
-    them unchanged. Only what is embedded is cut, never what is stored."""
-    limit = input_token_limit(embedder)
-    if limit is None:
+async def fit_inputs(embedder: Embedder, texts: Sequence[str], *, path: CutPath) -> list[str]:
+    """Each text cut to the embedder's limit (`_provider.cut_inputs`), counted on a worker
+    thread: a cut counts its text many times (`fit_text`), which on the event loop would
+    stall every other request. An embedder that states no limit is never counted."""
+    if not texts or input_token_limit(embedder) is None:
         return list(texts)
-    out: list[str] = []
-    for text in texts:
-        fitted, cut = fit_text(text, embedder, limit)
-        if cut:
-            record_embed_input_cut(path)
-        out.append(fitted)
-    return out
+    return await asyncio.to_thread(cut_inputs, embedder, texts, path=path)
 
 
 async def document_vectors(
@@ -40,7 +36,7 @@ async def document_vectors(
 ) -> list[list[float]]:
     """Embed raw document text, each cut to the embedder's limit, with one validated
     vector per input."""
-    values = await embedder.embed_many(fit_inputs(embedder, texts, path=path))
+    values = await embedder.embed_many(await fit_inputs(embedder, texts, path=path))
     if len(values) != len(texts):
         raise MalformedEmbedding(
             f"provider returned {len(values)} document vectors for {len(texts)} inputs"
@@ -63,7 +59,7 @@ async def embed_shrinking(
     len//4 without tiktoken and undercounts hex-heavy SQL threefold, so only
     the provider knows the true length. The first try is the text cut to the
     embedder's own limit (`fit_inputs`). Non-length errors propagate at once."""
-    text = fit_inputs(embedder, [text], path=path)[0]
+    (text,) = await fit_inputs(embedder, [text], path=path)
     last: BaseException | None = None
     for _ in range(attempts):
         try:

@@ -620,7 +620,7 @@ async def _embed_rows(
         source = _reuse_source(table, org, ns)
         for start in range(0, len(whole), batch):
             group = whole[start : start + batch]
-            texts = [clip_for_embedding(text_of(r), embedder) for r in group]
+            texts = await clip_for_embedding([text_of(r) for r in group], embedder)
             staged = await _group_vectors(
                 repo, org, ns, source, group, texts, embedder, result, calls
             )

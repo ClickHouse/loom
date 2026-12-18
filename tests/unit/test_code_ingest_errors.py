@@ -162,12 +162,11 @@ async def test_success_leaves_index_error_empty() -> None:
     assert file_row["index_error"] == ""
 
 
-def test_clip_for_embedding_bounds_and_marks() -> None:
+async def test_clip_for_embedding_bounds_and_marks() -> None:
     from server.code.app.index.embed_text import EMBED_MAX_CHARS, clip_for_embedding
 
-    assert clip_for_embedding("short", None) == "short"
-    big = "x" * (EMBED_MAX_CHARS * 3)
-    out = clip_for_embedding(big, None)
+    short, out = await clip_for_embedding(["short", "x" * (EMBED_MAX_CHARS * 3)], None)
+    assert short == "short"
     assert len(out) == EMBED_MAX_CHARS and out.endswith("[truncated for embedding]")
 
 
@@ -245,7 +244,7 @@ async def test_embedding_input_is_clipped(monkeypatch: pytest.MonkeyPatch) -> No
     assert seen and max(seen) <= EMBED_MAX_CHARS
 
 
-def test_clip_for_embedding_uses_the_embedders_token_count() -> None:
+async def test_clip_for_embedding_uses_the_embedders_token_count() -> None:
     from server.code.app.index.embed_text import clip_for_embedding
 
     class _Dense:
@@ -257,7 +256,7 @@ def test_clip_for_embedding_uses_the_embedders_token_count() -> None:
             return int(len(text) / 1.5)
 
     dense = "1234567890," * 1_500  # 16.5k chars: past the limit, under the char cap
-    out = clip_for_embedding(dense, _Dense())  # type: ignore[arg-type]
+    (out,) = await clip_for_embedding([dense], _Dense())  # type: ignore[arg-type]
     assert int(len(out) / 1.5) <= 8_000
     assert out.endswith("[truncated for embedding]")
 

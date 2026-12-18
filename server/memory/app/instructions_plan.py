@@ -953,9 +953,10 @@ class _Planner:
             return None
         try:
             with traced("instructions.embed"):
-                e = get_embedder()
+                embedder = get_embedder()
                 return await asyncio.wait_for(
-                    e.embed_many(fit_inputs(e, texts, path="memory")), timeout=EMBED_TIMEOUT_S
+                    embedder.embed_many(await fit_inputs(embedder, texts, path="memory")),
+                    timeout=EMBED_TIMEOUT_S,
                 )
         except Exception as e:  # noqa: BLE001 — the close-match check is additive; lexical tiers stand
             degradations.partial(_PLAN, "close_match_unavailable", e)

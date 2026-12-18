@@ -224,8 +224,8 @@ async def _embed(org: str, namespace: str, texts: list[str]) -> list[list[float]
     cost_accumulator.begin_op()
     try:
         with customer.for_org(org, namespace=namespace):
-            e = get_embedder()
-            return await e.embed_many(fit_inputs(e, texts, path="query"))
+            embedder = get_embedder()
+            return await embedder.embed_many(await fit_inputs(embedder, texts, path="query"))
     finally:
         emit_worker_cost_event_for(
             org=org, namespace=namespace, operation="worker.knowledge_gaps", started=started

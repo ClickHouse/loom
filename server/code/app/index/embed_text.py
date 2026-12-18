@@ -9,23 +9,33 @@ cut; the embedder's own token count then cuts to its limit.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Sequence
+
 from server.core.token_counter import TRUNCATION_MARK, fit_text
-from server.embedding.embedder import Embedder, input_token_limit
+from server.embedding import Embedder, input_token_limit
 from server.observability.metrics import record_embed_input_cut
 
 EMBED_MAX_CHARS = 20_000  # the cheap first cut, and the only one for an embedder with no limit
 
 
-def clip_for_embedding(text: str, embedder: Embedder | None, limit: int = EMBED_MAX_CHARS) -> str:
-    """The text the provider sees: unchanged when it fits, else its head and
-    TRUNCATION_MARK. The char cap applies first, then the embedder's own token
-    limit (`fit_text`); one loom.embed.inputs_cut{path="code"} per text cut by
-    either. Never changes what is stored, only what is embedded."""
-    cut = len(text) > limit
+async def clip_for_embedding(texts: Sequence[str], embedder: Embedder | None) -> list[str]:
+    """The texts the provider sees: each unchanged when it fits, else its head and
+    TRUNCATION_MARK. The char cap applies first, then the embedder's own token limit
+    (`fit_text`), counted on a worker thread; one loom.embed.inputs_cut{path="code"} per
+    text cut by either. Never changes what is stored, only what is embedded."""
+    limit = None if embedder is None else input_token_limit(embedder)
+    if limit is None:
+        return [_clip(text, None, None) for text in texts]
+    return await asyncio.to_thread(lambda: [_clip(text, embedder, limit) for text in texts])
+
+
+def _clip(text: str, embedder: Embedder | None, limit: int | None) -> str:
+    cut = len(text) > EMBED_MAX_CHARS
     if cut:
-        text = text[: limit - len(TRUNCATION_MARK)] + TRUNCATION_MARK
-    if embedder is not None and (tokens := input_token_limit(embedder)) is not None:
-        text, fitted = fit_text(text, embedder, tokens)
+        text = text[: EMBED_MAX_CHARS - len(TRUNCATION_MARK)] + TRUNCATION_MARK
+    if embedder is not None:
+        text, fitted = fit_text(text, embedder, limit)
         cut = cut or fitted
     if cut:
         record_embed_input_cut("code")

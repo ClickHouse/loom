@@ -117,7 +117,7 @@ def test_every_embedder_states_its_limit_and_counts_tokens(
     monkeypatch.setattr(settings, "embedding_max_input_tokens", 0)
     e = _built(monkeypatch, model, provider)
     assert e.max_input_tokens == limit
-    assert emb.input_token_limit(e) == limit
+    assert _provider.input_token_limit(e) == limit
     assert isinstance(e.count_tokens("three short words"), int)
 
 

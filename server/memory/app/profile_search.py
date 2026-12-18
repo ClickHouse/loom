@@ -293,7 +293,7 @@ async def _score_unvectored(
         for i in todo
     ]
     try:
-        vecs = await embedder.embed_many(fit_inputs(embedder, texts, path="memory"))
+        vecs = await embedder.embed_many(await fit_inputs(embedder, texts, path="memory"))
     except Exception as e:  # noqa: BLE001 — the word rule still answers
         degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: on-the-fly embed failed: %s", e)

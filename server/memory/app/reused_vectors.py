@@ -3,14 +3,12 @@ the Postgres authority (`memory.set`, `memory.bulk_set`): no text is embedded tw
 
 from __future__ import annotations
 
-from typing import Any
-
 from server.embedding.documents import document_vectors
-from server.embedding.embedder import input_token_limit
+from server.embedding.embedder import Embedder
 
 
 class ReusedVectors:
-    def __init__(self, embedder: Any) -> None:
+    def __init__(self, embedder: Embedder) -> None:
         self._embedder = embedder
         self._queries: dict[str, list[float]] = {}
         self._documents: dict[str, list[float]] = {}
@@ -19,11 +17,10 @@ class ReusedVectors:
 
     @property
     def max_input_tokens(self) -> int | None:
-        return input_token_limit(self._embedder)
+        return self._embedder.max_input_tokens
 
     def count_tokens(self, text: str) -> int:
-        count: int = self._embedder.count_tokens(text)
-        return count
+        return self._embedder.count_tokens(text)
 
     async def embed(self, text: str) -> list[float]:
         if text not in self._queries:

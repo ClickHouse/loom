@@ -541,7 +541,9 @@ async def _rewrite_page(
             with customer.attributed(who):
                 if vecs is not None:
                     texts = [str(chunk[i].get(cfg["text"]) or "") for i in positions]
-                    vectors = await embedder.embed_many(fit_inputs(embedder, texts, path="memory"))
+                    vectors = await embedder.embed_many(
+                        await fit_inputs(embedder, texts, path="memory")
+                    )
                     for i, v in zip(positions, vectors, strict=True):
                         vecs[i] = v
                 if kvecs is not None:
@@ -551,7 +553,7 @@ async def _rewrite_page(
                     keyed = [i for i in positions if key_texts[i]]
                     if keyed:
                         vectors = await embedder.embed_many(
-                            fit_inputs(embedder, [key_texts[i] for i in keyed], path="memory")
+                            await fit_inputs(embedder, [key_texts[i] for i in keyed], path="memory")
                         )
                         for i, v in zip(keyed, vectors, strict=True):
                             kvecs[i] = v

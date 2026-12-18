@@ -134,12 +134,7 @@ def toy_tokenizer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     return fetched
 
 
-def test_every_pin_states_the_limit_its_tokenizer_files_carry() -> None:
-    assert {alias: m.max_input_tokens for alias, m in PINNED.items()} == {
-        "bge-small": 512,
-        "bge-base": 512,
-        "minilm": 256,
-    }
+def test_every_pin_carries_the_tokenizer_files() -> None:
     assert all(set(local_models.TOKENIZER_FILES) <= set(m.files) for m in PINNED.values())
 
 

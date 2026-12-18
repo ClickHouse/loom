@@ -181,8 +181,7 @@ async def _embed(ns: str, plans: list[_Plan], embedder: Any, reads: Any) -> None
     from server.code.app.index.ingest import _EMBED_BATCH
     from server.code.app.index.ingest_chunks import chunk_context_texts
 
-    texts: list[str] = []
-    seen: set[str] = set()
+    contexts: list[str] = []
     for plan in plans:
         if not plan.to_insert:
             continue
@@ -195,11 +194,8 @@ async def _embed(ns: str, plans: list[_Plan], embedder: Any, reads: Any) -> None
             plan.prefixes,
             plan.descriptions,
         )
-        for t in ctx:
-            clipped = clip_for_embedding(t, embedder)
-            if clipped not in seen:
-                seen.add(clipped)
-                texts.append(clipped)
+        contexts += ctx
+    texts = list(dict.fromkeys(await clip_for_embedding(contexts, embedder)))
     many = getattr(embedder, "embed_many", None)
     if not texts or many is None:
         return

@@ -3193,7 +3193,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Tokens one input to a compatible endpoint may hold, as its model states its context: 0 = unknown, and no input is checked or cut; otherwise at least 64. Loom counts with cl100k, so the embedder keeps 0.8 of it."
+          "description": "Tokens one input to a compatible endpoint may hold, as its model states its context: 0 = unknown, and no input is checked or cut; otherwise at least 64."
         },
         "embedding_model": {
           "default": "fake-ngram-3072",

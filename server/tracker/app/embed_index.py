@@ -113,7 +113,7 @@ async def embed_many(emb: Any, texts: list[str]) -> list[list[float]]:
     cut to the embedder's limit, counted."""
     if not texts:
         return []
-    return list(await emb.embed_many(fit_inputs(emb, texts, path="tracker")))
+    return list(await emb.embed_many(await fit_inputs(emb, texts, path="tracker")))
 
 
 def build_rows(

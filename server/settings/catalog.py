@@ -5778,8 +5778,7 @@ class ProviderSettings(ModelSettings):
     # False uses its native output width; responses must still match embedding_dim.
     embedding_send_dimensions: bool = False
     # Tokens one input to a compatible endpoint may hold, as its model states its context:
-    # 0 = unknown, and no input is checked or cut; otherwise at least 64. Loom counts with
-    # cl100k, so the embedder keeps 0.8 of it.
+    # 0 = unknown, and no input is checked or cut; otherwise at least 64.
     embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = Field(
         default=0, ge=0
     )

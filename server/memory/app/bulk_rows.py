@@ -1103,7 +1103,7 @@ async def _bulk_embed_rows(
         retired_texts = [text for _, text in retired]
         clock.mark("prepare")
         batch_vectors = await embedder.embed_many(
-            fit_inputs(
+            await fit_inputs(
                 embedder, value_texts + key_texts + entity_texts + retired_texts, path="memory"
             )
         )

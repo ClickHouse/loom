@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,7 @@ from server.core.token_counter import TRUNCATION_MARK
 from server.embedding import _provider
 from server.embedding.documents import document_vectors, embed_shrinking, fit_inputs
 from server.embedding.fake import FakeNGramEmbedder
+from server.knowledge.app import knowledge_search
 from tests.unit.embedder_tokens import TokenEmbedder, count_embed_inputs
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -29,19 +31,19 @@ def _words(n: int) -> str:
     return " ".join(f"w{i}" for i in range(n))
 
 
-def test_fit_inputs_cuts_only_the_long_texts_and_counts_each_once(
+async def test_fit_inputs_cuts_only_the_long_texts_and_counts_each_once(
     counted: dict[str, list[dict[str, str]]],
 ) -> None:
     e = TokenEmbedder(limit=64)
     short, long = _words(10), _words(200)
-    out = fit_inputs(e, [short, long, short, long], path="memory")
+    out = await fit_inputs(e, [short, long, short, long], path="memory")
     assert out[0] == out[2] == short
     assert out[1] == out[3] and out[1].endswith(TRUNCATION_MARK)
     assert e.count_tokens(out[1]) <= 64
     assert counted["cut"] == [{"path": "memory"}] * 2
 
 
-def test_an_embedder_with_no_limit_is_never_counted(
+async def test_an_embedder_with_no_limit_is_never_counted(
     counted: dict[str, list[dict[str, str]]],
 ) -> None:
     class _NoLimit:
@@ -50,7 +52,7 @@ def test_an_embedder_with_no_limit_is_never_counted(
         def count_tokens(self, text: str) -> int:
             raise AssertionError("an embedder with no limit is not counted")
 
-    assert fit_inputs(_NoLimit(), ["x" * 100_000], path="query") == ["x" * 100_000]  # type: ignore[arg-type]
+    assert await fit_inputs(_NoLimit(), ["x" * 100_000], path="query") == ["x" * 100_000]  # type: ignore[arg-type]
     assert counted["cut"] == []
 
 
@@ -65,22 +67,22 @@ async def test_document_vectors_send_the_cut_texts(
     assert counted["cut"] == [{"path": "memory"}]
 
 
-def test_clip_for_embedding_cuts_at_the_character_cap_for_an_embedder_with_no_limit(
+async def test_clip_for_embedding_cuts_at_the_character_cap_for_an_embedder_with_no_limit(
     counted: dict[str, list[dict[str, str]]],
 ) -> None:
-    assert clip_for_embedding("short", None) == "short"
-    out = clip_for_embedding("x" * 50_000, None)
+    short, out = await clip_for_embedding(["short", "x" * 50_000], None)
+    assert short == "short"
     assert len(out) == EMBED_MAX_CHARS and out.endswith(TRUNCATION_MARK)
     assert counted["cut"] == [{"path": "code"}]
 
 
-def test_clip_for_embedding_cuts_at_the_embedders_token_limit(
+async def test_clip_for_embedding_cuts_at_the_embedders_token_limit(
     counted: dict[str, list[dict[str, str]]],
 ) -> None:
     e = TokenEmbedder(limit=64)
-    out = clip_for_embedding(_words(5_000), e)
+    out, short = await clip_for_embedding([_words(5_000), _words(5)], e)
     assert out.endswith(TRUNCATION_MARK) and e.count_tokens(out) <= 64
-    assert clip_for_embedding(_words(5), e) == _words(5)
+    assert short == _words(5)
     assert counted["cut"] == [{"path": "code"}]  # one per text, by either cut
 
 
@@ -119,18 +121,32 @@ async def test_the_fake_embedder_cuts_a_query_past_its_limit(
     assert counted["cut"] == [{"path": "query"}]
 
 
+async def test_a_span_window_past_the_limit_is_cut_and_still_narrows(
+    counted: dict[str, list[dict[str, str]]],
+) -> None:
+    """Fails when a sentence window is sent whole: the embedder refuses it, and every hit
+    of the search loses its span."""
+    e = TokenEmbedder(limit=64)
+    long_sentence = "Alpha " + _words(100) + "."
+    hit = SimpleNamespace(content=f"{long_sentence} Beta one. Gamma two.", span="")
+    await knowledge_search._narrow_spans(e, [1.0] * e.dim, [hit])  # type: ignore[arg-type, list-item]
+    assert hit.span
+    ((first, *_),) = e.calls
+    assert first.endswith(TRUNCATION_MARK) and e.count_tokens(first) <= 64
+    assert counted["cut"] == [{"path": "knowledge"}]
+
+
 # Modules that call `embed_many` with inputs no cut reaches, each with the reason.
 _DIRECT_EMBED_MANY = {
     "server/embedding/": "the embedders themselves, and the cut and its callers' helpers",
     "server/insights/app/provider_rebuild_batch.py": (
-        "re-embeds stored inputs into a staging space; one past the target's limit fails its row"
+        "re-embeds stored inputs into a staging space through the target's own fetch: a "
+        "hosted or compatible target refuses one past its limit and the batch fails; the "
+        "local and fake targets fetch through `embed`, which cuts it, counted as a query"
     ),
     "server/code/app/index/ingest.py": "its inputs passed clip_for_embedding",
     "server/code/app/index/round_models.py": "its inputs passed clip_for_embedding",
     "server/code/workers/embed_recovery.py": "its inputs passed clip_for_embedding",
-    "server/knowledge/app/knowledge_search.py": (
-        "span windows of stored chunks, which are shorter than the chunk"
-    ),
     "server/knowledge/app/ingest_run.py": "document windows, cut in _vectors",
     "server/memory/workers/embedding.py": (
         "its inputs pass fit_inputs once in _embed_group, before a failed batch is halved"
@@ -139,8 +155,8 @@ _DIRECT_EMBED_MANY = {
 
 
 def _direct_calls(tree: ast.AST) -> list[int]:
-    """Lines of each `.embed_many(` call whose first argument is not a `fit_inputs(...)`
-    call, and of each `getattr(..., "embed_many", ...)`."""
+    """Lines of each `.embed_many(` call whose first argument is not
+    `await fit_inputs(...)`, and of each `getattr(..., "embed_many", ...)`."""
     found: list[int] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -148,6 +164,8 @@ def _direct_calls(tree: ast.AST) -> list[int]:
         func = node.func
         if isinstance(func, ast.Attribute) and func.attr == "embed_many":
             first = node.args[0] if node.args else None
+            if isinstance(first, ast.Await):
+                first = first.value
             cut = (
                 isinstance(first, ast.Call)
                 and isinstance(first.func, ast.Name)
@@ -167,8 +185,8 @@ def _direct_calls(tree: ast.AST) -> list[int]:
 
 
 def test_only_window_paths_call_embed_many() -> None:
-    """A new caller cuts its inputs (`embedder.embed_many(fit_inputs(...))`), or joins the
-    list above with the reason it needs no cut."""
+    """A new caller cuts its inputs (`embedder.embed_many(await fit_inputs(...))`), or joins
+    the list above with the reason it needs no cut."""
     offenders: list[str] = []
     for path in sorted((_ROOT / "server").rglob("*.py")):
         rel = path.relative_to(_ROOT).as_posix()

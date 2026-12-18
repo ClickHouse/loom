@@ -50,15 +50,20 @@ def _report_billed(model: str, data: dict[str, Any]) -> int:
         return 0
 
 
-def _requests(misses: list[tuple[int, str]], limit: int, model: str) -> list[list[tuple[int, str]]]:
+def _requests(
+    misses: list[tuple[int, str]], embedder: OpenAIEmbedder
+) -> list[list[tuple[int, str]]]:
     """`misses` cut into requests of at most `_OPENAI_BATCH_LIMIT` inputs and
-    `_MAX_REQUEST_TOKENS` tokens. Every input is size-checked against `limit` first, so an
-    oversized one fails the call before any request can leave partial embeddings behind it."""
+    `_MAX_REQUEST_TOKENS` tokens. Every input is size-checked against the embedder's limit
+    first, so an oversized one fails the call before any request can leave partial
+    embeddings behind it."""
     requests: list[list[tuple[int, str]]] = []
     request: list[tuple[int, str]] = []
     tokens = 0
     for miss in misses:
-        n = check_size(miss[1], limit, model)
+        n = check_size(
+            miss[1], embedder.max_input_tokens, embedder.model_name, count=embedder.count_tokens
+        )
         if request and (len(request) == _OPENAI_BATCH_LIMIT or tokens + n > _MAX_REQUEST_TOKENS):
             requests.append(request)
             request, tokens = [], 0
@@ -138,7 +143,7 @@ class OpenAIEmbedder:
         # Outside `recording`: an oversized text, or a call naming no customer,
         # is the caller's to fix, not a provider failure for /v1/health to report.
         who = await customer.require()
-        check_size(text, self.max_input_tokens, self.model_name)
+        check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
         with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):
             return await self._embed_one_raw_inner(text, who)
 
@@ -189,7 +194,7 @@ class OpenAIEmbedder:
         who = await customer.require()  # before the cache: a hit must not hide a missed path
         results, misses, hits = split_cached(self.model_name, texts)
         billed = 0
-        for batch in _requests(misses, self.max_input_tokens, self.model_name):
+        for batch in _requests(misses, self):
             sent = [t for _, t in batch]
             try:
                 with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):

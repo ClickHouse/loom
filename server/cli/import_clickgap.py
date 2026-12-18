@@ -175,7 +175,8 @@ async def _clickgap_embed_texts(embedder: Any, texts: list[str]) -> list[list[fl
     from server.embedding.documents import fit_inputs
 
     return cast(
-        "list[list[float]]", await embedder.embed_many(fit_inputs(embedder, texts, path="memory"))
+        "list[list[float]]",
+        await embedder.embed_many(await fit_inputs(embedder, texts, path="memory")),
     )
 
 

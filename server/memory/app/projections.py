@@ -1984,7 +1984,9 @@ async def write_entity_vectors(
     }
     missing = [ent for ent in unique_entities if ent not in embeddings]
     if missing:
-        embedding_list = await embedder.embed_many(fit_inputs(embedder, missing, path="memory"))
+        embedding_list = await embedder.embed_many(
+            await fit_inputs(embedder, missing, path="memory")
+        )
         embeddings.update(zip(missing, embedding_list, strict=True))
 
     now_utc = naive_utc_now()

@@ -272,7 +272,8 @@ async def _embed_group(
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
     embedded: list[_Embedded] = []
     try:
-        sent = fit_inputs(embedder, texts + key_texts, path="memory")  # once, before any split
+        # Cut once, before a failed batch is halved.
+        sent = await fit_inputs(embedder, texts + key_texts, path="memory")
         await _embed_batch(embedder, sent, embedded, outage)
     except (asyncio.CancelledError, ProviderUnavailableError):
         _settle(rows, fills, key_texts, embedded, got)

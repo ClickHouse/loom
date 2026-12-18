@@ -1864,7 +1864,7 @@ def record_org_delete(*, waiting: int, stuck: int) -> None:
 @public_only
 def record_embed_input_cut(path: str) -> None:
     """One embedding input cut to its embedder's limit with the truncation mark. `path`
-    is one of `documents.CutPath`'s names."""
+    is one of `_provider.CutPath`'s names."""
     if _embed_inputs_cut is None:
         return
     try:

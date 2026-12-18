@@ -103,7 +103,7 @@ class GeminiEmbedder:
         # Outside `recording`: an oversized text, or a call naming no customer,
         # is the caller's to fix, not a provider failure for /v1/health to report.
         who = await customer.require()
-        check_size(text, self.max_input_tokens, self.model_name)
+        check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
         with unavailable_after_retries("gemini", self.model_name), recording(_HEALTH):
             return await self._embed_one_raw_inner(text, who)
 
@@ -157,7 +157,7 @@ class GeminiEmbedder:
             # Reject the whole batch before any request, so one oversized
             # input cannot leave partial embeddings behind a 400.
             for _, text in batch:
-                check_size(text, self.max_input_tokens, self.model_name)
+                check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
             payload: dict[str, object] = {"requests": [self._content_request(t) for _, t in batch]}
             try:
                 with unavailable_after_retries("gemini", self.model_name), recording(_HEALTH):

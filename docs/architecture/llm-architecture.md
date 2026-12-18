@@ -160,8 +160,10 @@ which only a count reads.
 - **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt and a
   knowledge-gap head are cut to the limit before they are sent: the longest head that
   holds the mark `…[truncated for embedding]` within the limit by the embedder's own
-  count (`server/core/token_counter.py`, `fit_text`). A document window, sized in
-  characters rather than in the embedder's tokens, takes the same cut. Only what is
+  count (`server/core/token_counter.py`, `fit_text`). A document window and the sentence
+  window a search narrows a hit to, both sized in characters rather than in the
+  embedder's tokens, take the same cut. A cut counts its text many times, so a batch is
+  cut on a worker thread, off the event loop (`documents.fit_inputs`). Only what is
   embedded is cut; the stored text keeps its whole content. Each cut counts
   `loom.embed.inputs_cut{path}`, `path` naming who sent it (`query`, `memory`, `code`,
   `tracker`, `conversation`, `knowledge`).

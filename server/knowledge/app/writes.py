@@ -423,7 +423,7 @@ async def _embed_inline_batch(embedder: Embedder, contents: list[str]) -> list[l
     (counted): a chunk is sized in characters, not in the embedder's tokens."""
     if not contents:
         return []
-    return await embedder.embed_many(fit_inputs(embedder, contents, path="knowledge"))
+    return await embedder.embed_many(await fit_inputs(embedder, contents, path="knowledge"))
 
 
 def chunk_contexts(chunks: list[Chunk], title: str, description: str) -> list[str]:

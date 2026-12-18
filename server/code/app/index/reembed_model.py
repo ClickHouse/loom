@@ -175,10 +175,9 @@ async def reembed_namespace(
             for r in todo:
                 (keep if unembedded_by_design(r["embed_last_error"]) else embed).append(r)
             t0 = time.perf_counter()
-            texts = [
-                clip_for_embedding(str(r["context_text"]) or str(r["content"]), embedder)
-                for r in embed
-            ]
+            texts = await clip_for_embedding(
+                [str(r["context_text"]) or str(r["content"]) for r in embed], embedder
+            )
             vecs = await document_vectors(embedder, texts, path="code") if texts else []
             stats.embed_seconds += time.perf_counter() - t0
             out = [

@@ -923,7 +923,7 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     try:
         # Document vectors, the space the stored rows are in.
         embedder = get_embedder()
-        vectors = await embedder.embed_many(fit_inputs(embedder, wanted, path="memory"))
+        vectors = await embedder.embed_many(await fit_inputs(embedder, wanted, path="memory"))
         found = dict(zip(wanted, await asyncio.gather(*map(_near, wanted, vectors)), strict=True))
     except Exception as e:  # noqa: BLE001 — a failed read must not fail the extraction
         degradations.partial("memory.set_from_messages", "durable_check_skipped", e)
