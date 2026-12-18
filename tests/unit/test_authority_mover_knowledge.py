@@ -285,6 +285,7 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
         too_long = mover._too_long("w", Exception("e"), "k", [str(i) for i in range(n)], "then")
         return str(too_long).removeprefix("w: e; k is longer than a Postgres index entry holds")
 
+    assert among(0) == "; then"
     assert among(5) == "; it is among 0, 1, 2, 3, 4; then"
     assert among(6) == "; it is among 0, 1, 2, 3, 4 and 1 more; then"
     assert among(7) == "; it is among 0, 1, 2, 3, 4 and 2 more; then"
