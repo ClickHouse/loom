@@ -849,7 +849,7 @@ def test_an_export_of_the_destination_withholds_source_counts_from_a_non_reader(
     assert _run_subjects(exported) == [stored]
 
 
-def test_a_snapshot_of_the_destination_withholds_source_counts(
+def test_a_snapshot_of_the_destination_withholds_source_counts_from_a_non_reader(
     control_plane_url: str, ch_client: Any
 ) -> None:
     pair, stored = _run_recorded(control_plane_url, ch_client)

@@ -44,9 +44,9 @@ def draft_hint(namespace: str) -> dict[str, Any]:
     publish it themselves. A call with a token is judged by its person whatever the
     server's sign-in (`server.identity.app.skill_publishers.publishing_of`), so the draft
     waits for another administrator."""
-    from server.identity.domain.skill_decide import NO_OTHER_ADMIN, draft_next
+    from server.identity.domain.skill_decide import draft_next
 
-    code = NO_OTHER_ADMIN
+    code = "no_other_admin"
     told = draft_next(namespace, code=code, self_publish=False, publishers=[], more=False)
     return {"no_publisher": code, "self_publish": False, "publishers": [], "next": told}
 

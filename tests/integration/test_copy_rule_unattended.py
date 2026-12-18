@@ -296,7 +296,8 @@ def test_a_requested_run_proposes_under_the_postgres_authority(
         "memory_id": written["target_memory_id"],
         # The person who authorized the rule, not the account that asked.
         "actor": "human:alice",
-        "copied_from": rule.source,
+        # `bob` does not read the source: the rule is named, the source is not.
+        "copied_from": "",
         "copy_rule": "runbooks@1",
         "content_sha256": source["content_sha256"],
     }
@@ -376,7 +377,8 @@ def test_a_person_who_is_not_the_owner_is_still_refused(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """A schedule opens a run to a service account, never to another person. The
-    owner's own run of a scheduled rule needs its revision and writes no run row."""
+    owner's own run of a scheduled rule needs its revision and stores the rule's run row
+    with the trigger `manual`, one interval before the next requested run is due."""
     rule = _Scheduled(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
     carol = person(rule.org, [rule.team, rule.source], "carol", "admin")
     for sent in ({}, {"revision": 1}):
@@ -386,17 +388,15 @@ def test_a_person_who_is_not_the_owner_is_still_refused(
     assert (rule.runs(), rule.copies()) == ([], {})
     manual = rule.ran(rule.alice, revision=1)
     assert (manual["applied"], manual["outcome"], manual["source_counts"]) == (1, None, "served")
-    assert rule.runs() == []
+    [owners] = rule.runs()
+    assert (owners["trigger"], owners["outcome"], owners["applied"]) == ("manual", "ran", 1)
     [(actor, subject)] = rule.run_rows()
     assert (actor, subject["trigger"]) == ("alice", "manual")
-    # The state a run stopped after its writes and before its row leaves: proposals
-    # in the destination and no run row. The next run finds them and writes none twice.
-    before = rule.copies()
-    again = rule.ran(rule.reader)
-    assert (again["outcome"], again["applied"], again["reasons"]) == ("ran", 0, {"pending": 1})
-    assert rule.copies() == before
-    [stored] = rule.runs()
-    assert (stored["applied"], stored["pending"]) == (0, 1)
+    # The owner's run is the rule's last: nothing runs before one interval after it.
+    held = rule.copies()
+    detail = _detail(rule.request(rule.reader), 409, "PRECONDITION_FAILED")
+    assert utc(detail["next_due"]) == utc(owners["started_at"]) + timedelta(hours=24)
+    assert (rule.runs(), rule.copies()) == ([owners], held)
 
 
 def test_the_switch_off_refuses_a_request_and_the_list_says_so(
@@ -608,7 +608,7 @@ def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(
     assert served == {
         "rule_id": "runbooks",
         "revision": 1,
-        "from_namespace": rule.source,
+        "from_namespace": "",
         "source_counts": "withheld",
         "dry_run": False,
         "applied": 2,

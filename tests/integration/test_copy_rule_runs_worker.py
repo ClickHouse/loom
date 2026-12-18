@@ -515,7 +515,8 @@ async def test_a_scheduled_pass_proposes_under_the_postgres_authority(
     assert {name: proposal[name] for name in named} == {
         "memory_key": "runbook/deploys",
         "actor": "human:alice",
-        "copied_from": rule.source,
+        # `bob` does not read the source: the rule is named, the source is not.
+        "copied_from": "",
         "copy_rule": "runbooks@1",
         "content_sha256": source["content_sha256"],
     }
