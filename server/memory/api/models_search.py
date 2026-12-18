@@ -468,8 +468,9 @@ class MemorySearchInput(BaseModel):
     # resolved date is appended to the embedded query text. Empty = no expansion.
     observation_date: str = Field(default="", max_length=10)
     # Per-request reranker override. Empty = use the namespace's rerank_endpoint.
-    # "none" = no rerank; "builtin:openai[:<model>]" / "builtin:cohere[:<model>]", or the
-    # name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON, reranks this call. A URL is refused.
+    # "none" = no rerank; "builtin:openai[:<model>]" / "builtin:cohere[:<model>]" /
+    # "builtin:local[:<alias>]" (a cross-encoder on the server's CPU), or the name of an
+    # endpoint in LOOM_RERANK_ENDPOINTS_JSON, reranks this call. A URL is refused.
     rerank: RerankName = ""
     # Cost posture. "standard" stages cheap recall first, spending expensive
     # LLM/graph/rerank legs only when the planner or fallback gates justify them.

@@ -52,6 +52,8 @@ from server.settings.catalog import (
     TaskSettings,
     TrackerSettings,
     is_builtin_cohere,
+    local_rerank_alias,
+    local_rerank_refusal,
 )
 
 
@@ -331,19 +333,22 @@ class Settings(
         return self
 
     @model_validator(mode="after")
-    def _check_rerank_defaults_behind_the_gateway(self) -> Settings:
-        """`builtin:cohere` calls Cohere's own API, and the code and knowledge rerankers
-        fail open: while the gateway is required, neither default may name it."""
+    def _check_rerank_defaults(self) -> Settings:
+        """The code and knowledge rerankers fail open, so a default they could never run is
+        refused at load: `builtin:cohere`, which calls Cohere's own API, while the gateway
+        is required, and a `builtin:local` this install cannot run (an alias that is not
+        pinned, or no fastembed)."""
         why = self.gateway_required_by()
-        if not why:
-            return self
         defaults = {
             "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default,
             "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default,
         }
         for env, value in defaults.items():
-            if is_builtin_cohere(value.strip()):
+            name = value.strip()
+            if why and is_builtin_cohere(name):
                 raise ValueError(f"{why} refuses {env}=builtin:cohere: rerank through the gateway")
+            if refusal := local_rerank_refusal(name):
+                raise ValueError(f"{env}={name}: {refusal}")
         return self
 
     @model_validator(mode="after")
@@ -444,6 +449,8 @@ __all__ = [
     "FULL_SYNC_INTERVAL_SETTING",
     "Settings",
     "is_builtin_cohere",
+    "local_rerank_alias",
+    "local_rerank_refusal",
     "log_unknown_env_keys",
     "settings",
 ]

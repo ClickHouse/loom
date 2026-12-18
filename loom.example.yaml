@@ -340,9 +340,9 @@ settings:
   # `embedding_dim`; a new embedding space needs a full re-embed. [restart]
   # embedding_model: "fake-ngram-3072"
 
-  # Where `local` models live (relative: under the working directory), one directory per
-  # alias and revision; a missing file is fetched there. The image sets it by env.
-  # [restart]
+  # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
+  # (relative: under the working directory), one directory per alias and revision; a
+  # missing file is fetched there. The image sets it by env. [restart]
   # local_embedding_model_dir: "var/models"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
@@ -2641,7 +2641,8 @@ settings:
 
   # Reranker code.search and code.ask use when the request names none (same values as
   # the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
-  # rerank="none" turns it off). Empty = no default rerank. [restart]
+  # rerank="none" turns it off). Empty = no default rerank. A builtin:local this install
+  # cannot run (an alias that is not pinned, or no fastembed) fails the load. [restart]
   # code_search_rerank_default: ""
 
   # Prose question kinds the default rerank applies to (`any` = all); symbol-shaped or
@@ -3433,7 +3434,9 @@ settings:
 
   # Reranker knowledge.search uses when the request names none (same values as the
   # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
-  # rerank="none" turns it off for a call). Empty = no default rerank. [live]
+  # rerank="none" turns it off for a call). Empty = no default rerank. A builtin:local
+  # this install cannot run (an alias that is not pinned, or no fastembed) fails the
+  # load. [live]
   # knowledge_search_rerank_default: ""
 
   # How many fused hits a rerank reads (the legs fetch at least this many). [live]
@@ -5462,8 +5465,8 @@ settings:
   # memory_search_fanout_max_namespaces: 32
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-  # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
-  # search keeps its input order and says so in `degraded`. [live]
+  # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
+  # included; past it the search keeps its input order and says so in `degraded`. [live]
   # memory_search_rerank_timeout_s: 8.0
 
   # Places a memory or knowledge search hit moves down within the served results when

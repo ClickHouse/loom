@@ -922,6 +922,24 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   a pod set this way fetches `bge-small` instead of using the copy the image carries;
   leave it at `/app/models` to embed with `bge-small` and no network. The files come from
   `huggingface.co` directly, with no mirror setting.
+- **Local reranker.** The image carries the default alias of `builtin:local`,
+  `minilm-l6` (92 MB of files), beside `bge-small`: it reranks with no network, under the
+  chart's read-only root filesystem and behind a gateway with no egress.
+  `builtin:local:minilm-l12` (134 MB) is fetched at its pinned revision into
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/minilm-l12/` when a search first names it, which
+  needs network and a directory the server can write. Under the chart, build an image
+  from Loom's that runs `python -m server.embedding.local_models fetch-reranker minilm-l12`
+  with `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set the variable to a directory
+  under `/app/var` as for another local embedding model above (every local model is then
+  fetched there). `fetch-reranker` checks each file's hash and runs the model once. While
+  a model loads, and for a minute after its load failed, each search keeps its fused
+  order at once and names the reason in `degraded`.
+- **Local reranker memory.** Each web process loads its own copy of each alias it serves.
+  Measured on one machine, a process's resident memory grew by about 140 MB when
+  `minilm-l6` loaded (210 MB for `minilm-l12`) and peaked about 250 MB higher while it
+  scored 30 to 50 candidates of 300 to 800 characters: ONNX Runtime keeps that working
+  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
+  inference at a time, on its share of the CPUs, over the first 50 candidates.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
@@ -1319,15 +1337,15 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                            |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                              |
-| `local-models`     | `bge-small`'s pinned files, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`)                                                               |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                             |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                       |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                     |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                  |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
+| Stage              | Produces                                                                                                                                                                               |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                 |
+| `local-models`     | the pinned files of `bge-small` and of the `minilm-l6` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker minilm-l6`) |
+| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                |
+| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                          |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                        |
+| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                     |
+| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`    |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and

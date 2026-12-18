@@ -1,8 +1,9 @@
-"""The local embedding models' files: pinned by revision and sha256, fetched at the
-pin, and refused when what is on disk is not the pinned file."""
+"""The local embedding models' and local rerankers' files: pinned by revision and sha256,
+fetched at the pin, and refused when what is on disk is not the pinned file."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -11,9 +12,15 @@ from pathlib import Path
 import pytest
 
 from server.embedding import local_models
-from server.embedding.local_models import PINNED, ModelFileMismatch, PinnedModel
+from server.embedding.local_models import (
+    PINNED,
+    PINNED_RERANKERS,
+    RERANKERS,
+    ModelFileMismatch,
+    PinnedModel,
+)
 from server.settings import settings
-from server.settings.catalog import LOCAL_EMBEDDING_MODELS
+from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS
 
 _BODY = {"model.onnx": b"weights", "tokenizer.json": b"{}"}
 _TOY = PinnedModel(
@@ -33,7 +40,7 @@ def toy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
         return io.BytesIO(_BODY[url.rsplit("/", 1)[1]])
 
     monkeypatch.setitem(PINNED, "toy", _TOY)
-    monkeypatch.setattr(local_models, "_source", lambda alias: "org/toy")
+    monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
     monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
     monkeypatch.setattr(local_models.urllib.request, "urlopen", urlopen)
     return fetched
@@ -41,7 +48,8 @@ def toy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
 def test_every_local_alias_is_pinned_to_a_commit_and_file_hashes() -> None:
     assert set(PINNED) == set(LOCAL_EMBEDDING_MODELS)
-    for model in PINNED.values():
+    assert set(PINNED_RERANKERS) == set(LOCAL_RERANK_MODELS)
+    for model in [*PINNED.values(), *PINNED_RERANKERS.values()]:
         assert len(model.revision) == 40 and all(len(sha) == 64 for sha in model.files.values())
 
 
@@ -50,15 +58,19 @@ def test_fastembed_knows_each_alias_source_and_files() -> None:
     pytest.importorskip("fastembed")
     local_models.check_listing()
     assert all("/" in local_models._source(alias) for alias in PINNED)
+    assert all("/" in local_models._source(alias, RERANKERS) for alias in PINNED_RERANKERS)
 
 
+@pytest.mark.parametrize("family", local_models.FAMILIES, ids=lambda f: f.label)
 def test_a_file_fastembed_loads_but_the_pins_lack_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, family: local_models.Family
 ) -> None:
     listing = {"model_file": "model.onnx", "additional_files": ["model.onnx_data"]}
-    monkeypatch.setattr(local_models, "PINNED", {"toy": _TOY})
-    monkeypatch.setattr(local_models, "_described", lambda alias: listing)
-    with pytest.raises(ModelFileMismatch, match="model.onnx_data"):
+    monkeypatch.setattr(
+        local_models, "FAMILIES", (dataclasses.replace(family, pins={"toy": _TOY}),)
+    )
+    monkeypatch.setattr(local_models, "_described", lambda alias, family=None: listing)
+    with pytest.raises(ModelFileMismatch, match=f"{family.label}:toy pins no .*model.onnx_data"):
         local_models.check_listing()
 
 
@@ -128,14 +140,16 @@ def toy_tokenizer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
         return io.BytesIO(_TOKENIZER_BODY[name])
 
     monkeypatch.setitem(PINNED, "toy", _pinned(_TOKENIZER_BODY))
-    monkeypatch.setattr(local_models, "_source", lambda alias: "org/toy")
+    monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
     monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
     monkeypatch.setattr(local_models.urllib.request, "urlopen", urlopen)
     return fetched
 
 
 def test_every_pin_carries_the_tokenizer_files() -> None:
-    assert all(set(local_models.TOKENIZER_FILES) <= set(m.files) for m in PINNED.values())
+    """fastembed reads them beside the ONNX file, a reranker's as an embedder's."""
+    pins = [*PINNED.values(), *PINNED_RERANKERS.values()]
+    assert all(set(local_models.TOKENIZER_FILES) <= set(m.files) for m in pins)
 
 
 def test_the_tokenizer_directory_fetches_only_the_tokenizer_files(
@@ -172,3 +186,60 @@ def test_fetch_refuses_a_pin_its_files_do_not_state(
     monkeypatch.setattr(local_models, "_embeds", lambda alias, where: None)
     with pytest.raises(ModelFileMismatch, match="pins max_input_tokens 512; its files state 256"):
         local_models.main(["fetch", "toy"])
+
+
+_RERANKER_BODY = {**_TOKENIZER_BODY, "onnx/model.onnx": b"cross-encoder weights"}
+del _RERANKER_BODY["model.onnx"]
+
+
+@pytest.fixture
+def toy_reranker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """A pinned toy reranker whose ONNX file sits in a directory; returns the paths fetched."""
+    fetched: list[str] = []
+
+    def urlopen(url: str, timeout: float) -> io.BytesIO:
+        name = url.split("/resolve/r2/", 1)[1]
+        fetched.append(name)
+        return io.BytesIO(_RERANKER_BODY[name])
+
+    monkeypatch.setitem(PINNED_RERANKERS, "toy", _pinned(_RERANKER_BODY))
+    monkeypatch.setitem(RERANKERS.names, "toy", "org/toy-reranker")  # type: ignore[index]
+    monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
+    monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
+    monkeypatch.setattr(local_models.urllib.request, "urlopen", urlopen)
+    return fetched
+
+
+def test_a_rerankers_files_land_apart_from_the_embedders_with_their_directories(
+    toy_reranker: list[str], tmp_path: Path
+) -> None:
+    where = local_models.model_dir("toy", RERANKERS)
+    assert where == tmp_path / "rerank" / "toy" / "r2"
+    assert "onnx/model.onnx" in toy_reranker
+    assert (where / "onnx" / "model.onnx").read_bytes() == b"cross-encoder weights"
+    assert not list((where / "onnx").glob(".*partial"))
+    local_models.model_dir("toy", RERANKERS)
+    assert len(toy_reranker) == len(_RERANKER_BODY)  # checked on disk, not fetched again
+
+
+def test_fetch_reranker_checks_and_runs_each_reranker_named(
+    toy_reranker: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(local_models, "check_listing", lambda: None)
+    monkeypatch.setitem(
+        local_models._CHECKS,
+        "fetch-reranker",
+        (RERANKERS, lambda alias, where: ran.append(alias)),
+    )
+    assert local_models.main(["fetch-reranker", "toy"]) == 0
+    assert ran == ["toy"]
+    assert capsys.readouterr().out.strip().endswith("rerank/toy/r2")
+
+
+def test_fetch_reranker_refuses_an_alias_that_is_not_pinned(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(local_models, "check_listing", lambda: None)
+    assert local_models.main(["fetch-reranker", "bge-small"]) == 2
+    assert "minilm-l6" in capsys.readouterr().err

@@ -191,7 +191,7 @@ class NamespaceRegisterInput(BaseModel):
     # A namespace admin sets it (the same gate as every other field here).
     retrieval_defaults: NamespaceRetrievalDefaults | None = None
     # Optional reranker for memory.search: "builtin:openai[:<model>]",
-    # "builtin:cohere[:<model>]" or the name of an endpoint in
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or the name of an endpoint in
     # LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.
     # builtin:cohere is refused while the gateway is required.
     # The prompt template is passed through opaquely, not interpreted.

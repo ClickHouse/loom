@@ -140,10 +140,24 @@ earn those terms at all: leaving out `extracted` keeps an inference from outrank
 statement on its priors.
 
 **Reranker.** `rerank` on the request, or the namespace's `rerank_endpoint`, sends the
-pool to a reranker (`builtin:openai[:model]`, `builtin:cohere[:model]`, or the name of an
-endpoint the operator configured in `LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused). The pool is widened first (`LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK`),
+pool to a reranker (`builtin:openai[:model]`, `builtin:cohere[:model]`,
+`builtin:local[:alias]`, or the name of an endpoint the operator configured in
+`LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused). The pool is widened first (`LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK`),
 because a reranker only reorders what the first stage surfaced. It fails open and never
 drops a candidate.
+
+`builtin:local` scores each candidate against the query with a cross-encoder on the
+server's CPU: it needs no key and sends no candidate text anywhere, so it is allowed
+behind a required inference gateway. Its aliases are `minilm-l6`, the default
+(ms-marco-MiniLM-L-6-v2), and `minilm-l12` (ms-marco-MiniLM-L-12-v2); each reads at
+most 512 tokens of the query and a candidate's excerpt together. It scores the first 50
+candidates of the pool, orders them by score (ties in fused order) and keeps the rest
+after them. It runs where the `local-embedder` extra is installed (the image and Loom
+Lite have it); a name the server cannot run, an unknown alias or no fastembed, is refused
+(422), as is a code or knowledge search default naming one at start. Its files are pinned by sha256: the image carries
+`minilm-l6`, and `minilm-l12` is fetched when first named. While a model loads, a search
+keeps its fused order at once and says so in `degraded`
+([local reranker](../operations/deployment.md#providers)).
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`

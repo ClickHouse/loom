@@ -96,8 +96,8 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons):
     )
     # Reranker over the fused pool: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off
-    # for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise
-    # pick for an issue-shaped query), or the name of an endpoint in
+    # for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick"
+    # (the listwise pick for an issue-shaped query), or the name of an endpoint in
     # LOOM_RERANK_ENDPOINTS_JSON. A URL is refused. The listwise pick is one call of the
     # deployment's pick model (LOOM_CODE_SEARCH_PICK_MODEL; empty = the ranking stays as
     # it is): it reads the report against one line for each of the first 100 ranked units
@@ -385,7 +385,8 @@ class CodeAskInput(_CodeIdentity):
     synthesize: bool = True
     # Reranker for the retrieval: "" = the deployment default
     # (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" /
-    # "builtin:cohere", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not a URL).
+    # "builtin:cohere" / "builtin:local", or the name of an endpoint in
+    # LOOM_RERANK_ENDPOINTS_JSON (not a URL).
     rerank: RerankName = ""
     # Skip answer and pre-synthesis prompt-cache lookups without disabling writes
     # to the answer cache for eligible results.

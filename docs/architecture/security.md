@@ -139,7 +139,8 @@ allow-list, so a cloud's own endpoint, an IP address or a look-alike name is ref
 provider's API is. The settings refuse to load with no hosts, or with an API root, the
 token endpoint or a rerank endpoint elsewhere, or the Gemini embedder (`gateway_refusal`),
 and with a `builtin:cohere` code-search or knowledge-search default
-(`_check_rerank_defaults_behind_the_gateway`).
+(`_check_rerank_defaults`). `builtin:local` scores candidates in the server process and
+sends no content: it is allowed, and only its pinned model files are fetched.
 Model calls go through their own client, `server/clients/_http.py::get_model_client`,
 whose request hook (`_on_request`) checks every request the client sends and refuses
 every other host, and a redirect to another host is never followed; GitHub and an issuer's

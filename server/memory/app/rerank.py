@@ -12,7 +12,10 @@ nothing. Loom owns the data plane, not the model.
 
 Built-in rerankers (no separate service to run): `builtin:openai` (or
 `builtin:openai:gpt-4o-mini`) routes through Loom's LLM client;
-`builtin:cohere` (or `builtin:cohere:rerank-english-v3.0`) calls Cohere.
+`builtin:cohere` (or `builtin:cohere:rerank-english-v3.0`) calls Cohere;
+`builtin:local` (or `builtin:local:minilm-l12`) scores each candidate with a pinned
+cross-encoder in this process (`server.embedding.local_rerank`), with no key and no
+call out once its files are on disk.
 
 Contract — request body:
 {
@@ -40,8 +43,9 @@ entry naming it takes that key's next candidate in input order.
 
 If the endpoint times out / errors / returns malformed JSON, the
 candidate pool is returned in its original order — fail-open. Rerank
-is a quality knob, not a correctness gate. A call held for a plain-HTTP or keyless
-endpoint (`ModelEndpointInsecure`) also keeps the input order: nothing was sent.
+is a quality knob, not a correctness gate. The built-in rerankers fail open the same
+way. A call held for a plain-HTTP or keyless endpoint (`ModelEndpointInsecure`) also keeps
+the input order: nothing was sent.
 """
 
 from __future__ import annotations
@@ -64,7 +68,12 @@ from server.memory.domain.rerank_names import BUILTIN_OPENAI, is_rerank_choice
 from server.observability import degradations as _degradations
 from server.observability import provider_health
 from server.observability.genai import llm_stage
-from server.settings import BUILTIN_COHERE, is_builtin_cohere, settings
+from server.settings import (
+    BUILTIN_COHERE,
+    is_builtin_cohere,
+    local_rerank_alias,
+    settings,
+)
 
 log = logging.getLogger(__name__)
 
@@ -182,6 +191,12 @@ async def rerank(
 
     if endpoint.startswith(BUILTIN_COHERE):
         return await _rerank_with_builtin_cohere(endpoint, query, candidates, timeout_s)
+
+    if (alias := local_rerank_alias(endpoint)) is not None:
+        # A cross-encoder, not an LLM: LLM-free reads keep it.
+        return await _rerank_with_builtin_local(
+            alias, query, candidates, excerpt_chars=excerpt_chars, timeout_s=timeout_s
+        )
 
     url = settings.rerank_endpoint_map().get(endpoint)
     if not url:
@@ -310,6 +325,77 @@ async def _rerank_with_builtin_cohere(
     provider_health.record_success("rerank:cohere")
     picked = [r.get("index") for r in results if isinstance(r, dict)]
     return _in_index_order(candidates, [ix for ix in picked if isinstance(ix, int)])
+
+
+# not a setting: the candidates builtin:local scores, as code.search's request rerank
+# reads; the rest keep their order after them. One CPU inference grows with each one.
+_LOCAL_RERANK_TOP = 50
+# (alias, failure) pairs of a local reranker load already logged
+_LOCAL_LOAD_FAILED_LOGGED = LogOnce()
+
+
+async def _rerank_with_builtin_local(
+    alias: str,
+    query: str,
+    candidates: list[RerankCandidate],
+    *,
+    excerpt_chars: int = 300,
+    timeout_s: float | None = None,
+) -> list[RerankCandidate]:
+    """The pinned cross-encoder `alias` names, run in this process over the first
+    `_LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
+    then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
+    builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
+    HTTP reranker's read does. The wait for the inference slot and the inference count as
+    a provider wait, as every reranker's call does, so op budgets leave them out.
+    Fail-open: a model still loading or that failed to load (no fastembed, no network), a
+    timeout or an inference error keeps the input order."""
+    from server.embedding import local_rerank
+    from server.observability.otel import traced
+
+    # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
+    # here either. Outside the fail-open: a refusal is an error, not a kept order.
+    await customer.require()
+    head, tail = candidates[:_LOCAL_RERANK_TOP], candidates[_LOCAL_RERANK_TOP:]
+    passages = [c.content_excerpt[:excerpt_chars] for c in head]
+    budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
+    try:
+        with traced("rerank.local", model=alias, candidates=len(head)):
+            async with asyncio.timeout(budget):
+                # not provider_health.recording: it would count a loading model as a failure
+                with request_work.provider_wait():
+                    scores = await local_rerank.reranker(alias).scores(query, passages)
+        if len(scores) != len(head):
+            raise ValueError(f"{len(scores)} scores for {len(head)} candidates")
+    except local_rerank.Unready as unready:
+        _note_unready(alias, unready.cause)
+        return candidates
+    except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
+        log.warning("builtin:local rerank failed (%s); falling back to input order", e)
+        _degradations.note("rerank:local", "input_order_kept", e)
+        return candidates
+    provider_health.record_success("rerank:local")
+    order = sorted(range(len(head)), key=lambda i: -scores[i])  # stable: ties keep order
+    return [head[i] for i in order] + tail
+
+
+def _note_unready(alias: str, cause: BaseException | None) -> None:
+    """The kept order of a local reranker that cannot score: no provider failure while it
+    loads; a failed load counts as one, and is logged once per alias and cause."""
+    from server.embedding.local_rerank import LOAD_RETRY_S
+
+    if cause is None:
+        _degradations.partial("rerank:local", "input_order_kept", "model loading")
+        return
+    if _LOCAL_LOAD_FAILED_LOGGED.first((alias, type(cause).__name__, str(cause)[:200])):
+        log.warning(
+            "builtin:local:%s failed to load (%s); searches keep their input order and the "
+            "load is tried again after %.0f s",
+            alias,
+            cause,
+            LOAD_RETRY_S,
+        )
+    _degradations.note("rerank:local", "input_order_kept", cause)
 
 
 async def _rerank_with_builtin_openai(

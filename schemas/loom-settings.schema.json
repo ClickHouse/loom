@@ -2614,7 +2614,7 @@
         "code_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank."
+          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local this install cannot run (an alias that is not pinned, or no fastembed) fails the load."
         },
         "code_search_rerank_excerpt_chars": {
           "default": 300,
@@ -4178,7 +4178,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local this install cannot run (an alias that is not pinned, or no fastembed) fails the load."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,
@@ -4585,7 +4585,7 @@
         "local_embedding_model_dir": {
           "default": "var/models",
           "type": "string",
-          "description": "Where `local` models live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env."
+          "description": "Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env."
         },
         "local_llm_base_url": {
           "default": "http://localhost:11434/v1",
@@ -6257,7 +6257,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`."
+          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`."
         },
         "memory_search_scan_max_threads": {
           "default": 0,

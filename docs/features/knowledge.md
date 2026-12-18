@@ -3251,8 +3251,8 @@ written as; one written before they were recorded reads revision 0 and format `"
 its document is written again.
 
 **Reranking.** `rerank` names a reranker (`builtin:openai[:<model>]`,
-`builtin:cohere[:<model>]` or an endpoint in `LOOM_RERANK_ENDPOINTS_JSON`; a URL is
-refused), or the deployment sets `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`, which the op and
+`builtin:cohere[:<model>]`, `builtin:local[:<alias>]` or an endpoint in
+`LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused), or the deployment sets `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`, which the op and
 `loom_search`'s knowledge section take; `memory.ask`, `context.pack` and `loom_search`'s
 repository-docs leg read knowledge without a rerank call. The legs then fetch at least
 `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` hits (30), and the reranker reads each one's context

@@ -22,7 +22,10 @@ from files the image carries) and selects the `fake-echo-1` LLM, unless the inst
 set a local model server ([a model server on your
 machine](#a-model-server-on-your-machine-no-api-key)). It boots without provider keys or
 network: storage, the dashboard, structural code indexing and semantic search work,
-though a hosted embedder retrieves better on paraphrase-heavy questions. The fake LLM
+though a hosted embedder retrieves better on paraphrase-heavy questions. Searches can
+rerank with `builtin:local`, a cross-encoder on the server's CPU from files the image
+carries; its other alias, `minilm-l12`, needs network when first named
+([reranker](../concepts/retrieval-and-ranking.md#the-rank-expression)). The fake LLM
 does not produce meaningful extracted facts, summaries or generated answers. A
 checkout's `.env` selects `fake-ngram-3072` embeddings, which match on character
 overlap. An upgraded installation keeps the embedder its `~/.loom/.env` names; switching
@@ -546,7 +549,8 @@ matches only if it is listed.
   https at the default port of a listed host (422), and one stored before is
   never called: memory.set keeps the caller's type, with a warning in the log.
   `builtin:cohere` is refused as a rerank choice (422), and a namespace that
-  stored it reranks with nothing, with a warning in the log.
+  stored it reranks with nothing, with a warning in the log. `builtin:local`
+  reranks in the server process and is allowed.
 - **Dashboard**: saving a model configuration with an endpoint at another host
   (or the Gemini embedder) answers 422, and the model check answers
   `gateway_required`. A stored one that the check refuses is not applied, its
@@ -739,9 +743,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/org.set_model_calls" -H "Authorization: Beare
   `tracker.duplicate_check` and `code.bisect_candidates` when they embed, judge
   or rerank, among them. A read by key (`memory.get`) and a delete make no
   model call and answer.
-  The local embedder runs in-process and sends nothing, but it is switched off
-  too. A call that names the org is checked even when Loom makes it for itself;
-  only its own calls that name no org (the startup check, calibration) go on.
+  The local embedder and the local reranker (`builtin:local`) run in-process and
+  send nothing, but they are switched off too. A call that names the org is checked
+  even when Loom makes it for itself; only its own calls that name no org (the
+  startup check, calibration) go on.
 - `"enabled": true` switches it back on, and the waiting work runs.
 - **A platform admin's lock.** A platform admin can add `"locked": true`: the
   org's own admins can then still switch it off, but switching it back on or

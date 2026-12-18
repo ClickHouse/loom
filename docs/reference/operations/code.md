@@ -76,7 +76,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `question` | `str` | required | The question to answer about the indexed code (grounded on a code.search of it). |
 | `synthesize` | `bool` | `True` | True = a grounded server-side answer with citations, reused from the answer cache while its entry is valid; False = no fresh synthesis (add no_cache=True to exclude cached answers). |
-| `rerank` | `str` | `''` | Reranker for the retrieval: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" / "builtin:cohere", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not a URL). |
+| `rerank` | `str` | `''` | Reranker for the retrieval: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not… |
 | `no_cache` | `bool` | `False` | Skip answer and pre-synthesis prompt-cache lookups without disabling writes to the answer cache for eligible results. |
 | `token_budget` | `int \| None` | `None` | Retrieval context handed to synthesis, in tokens. |
 
@@ -2041,7 +2041,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `path_prefix` | `str` | `''` | Keep only units whose path starts with this prefix; "" = the whole namespace. |
 | `cursor` | `str` | `''` | Pass `next_cursor` with the original search arguments and omit it to start a new search. |
 | `exclude_unit_ids` | `list[str]` | *(computed)* | The caller's seen-set: unit ids not to serve again. |
-| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise pick for an… |
+| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick" (the… |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
 | `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |

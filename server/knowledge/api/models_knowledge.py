@@ -626,7 +626,8 @@ class KnowledgeSearchInput(BaseModel):
     )
     # Reranker for the fused head: "" = the deployment default
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
-    # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
+    # LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
     # Rank this request by brute force even where a namespace's index is on: slower,
     # highest recall. Default false.

@@ -1,0 +1,623 @@
+"""The local cross-encoder reranker, `builtin:local[:<alias>]`: which names pass, what a
+missing fastembed or an unknown alias refuses, and how a rerank orders, fails open and
+keeps an identifier pin's slot. fastembed is stubbed: nothing is downloaded or loaded."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from server.code.api.models_search import CodeSearchInput
+from server.embedding import local_models, local_rerank
+from server.identity.api.models import NamespaceRegisterInput
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import rerank as R
+from server.memory.domain.rerank_names import check_rerank_name, is_rerank_choice
+from server.observability import degradations
+from server.settings import Settings, catalog, settings
+from tests.unit.clock_fake import ManualClock
+
+_MEMORY_IDENT = {"org": "o", "namespace": "n", "query": "q"}
+
+
+@pytest.fixture
+def installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
+
+
+@pytest.fixture
+def not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: False)
+
+
+@pytest.fixture
+def gateway_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "inference_gateway_required", True)
+    monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+    monkeypatch.setattr(settings, "inference_token_url", "")
+
+
+_BUILDS = [
+    lambda v: MemorySearchInput(**_MEMORY_IDENT, rerank=v),
+    lambda v: CodeSearchInput(query="q", rerank=v),
+    lambda v: KnowledgeSearchInput(org="o", namespace="n", query="q", rerank=v),
+    lambda v: NamespaceRegisterInput(
+        org="o", namespace="n", owner_email="a@b.c", rerank_endpoint=v
+    ),
+]
+
+
+@pytest.mark.parametrize("build", _BUILDS)
+@pytest.mark.parametrize(
+    "value", ["builtin:local", "builtin:local:minilm-l6", "builtin:local:minilm-l12"]
+)
+def test_builtin_local_and_each_pinned_alias_are_accepted(
+    installed: None, build: Any, value: str
+) -> None:
+    built = build(value)
+    assert getattr(built, "rerank", None) == value or built.rerank_endpoint == value
+
+
+def test_builtin_local_is_accepted_while_the_gateway_is_required(
+    installed: None, gateway_required: None
+) -> None:
+    """Nothing leaves the process, unlike Cohere's own API."""
+    assert check_rerank_name("builtin:local") == "builtin:local"
+    with pytest.raises(ValueError, match="builtin:local"):
+        check_rerank_name("builtin:cohere")  # the refusal names the reranker to use
+
+
+@pytest.mark.parametrize("build", _BUILDS)
+def test_an_unknown_alias_is_refused_listing_the_pinned_ones(installed: None, build: Any) -> None:
+    with pytest.raises(ValidationError) as caught:
+        build("builtin:local:bge-reranker-base")
+    text = str(caught.value)
+    assert "bge-reranker-base" in text and "minilm-l6" in text and "minilm-l12" in text
+
+
+@pytest.mark.parametrize("build", _BUILDS)
+def test_without_fastembed_a_request_naming_it_is_refused(not_installed: None, build: Any) -> None:
+    with pytest.raises(ValidationError, match="local-embedder"):
+        build("builtin:local")
+
+
+def test_a_stored_builtin_local_stays_a_reranker_without_fastembed(not_installed: None) -> None:
+    """A namespace row written on an install with the extra: each search then fails open
+    and names why in `degraded`, instead of reading as an unconfigured endpoint."""
+    assert is_rerank_choice("builtin:local")
+    assert not is_rerank_choice("builtin:local:gone")
+    assert not is_rerank_choice("builtin:localX")
+
+
+@pytest.mark.parametrize(
+    ("name", "alias"),
+    [
+        ("builtin:local", "minilm-l6"),
+        ("builtin:local:", "minilm-l6"),
+        ("builtin:local:minilm-l12", "minilm-l12"),
+        ("builtin:local:gone", None),
+        ("builtin:localX", None),
+        ("", None),
+        ("minilm-l6", None),
+        ("builtin:openai", None),
+    ],
+)
+def test_only_a_builtin_local_name_maps_to_a_pinned_alias(name: str, alias: str | None) -> None:
+    assert catalog.local_rerank_alias(name) == alias
+    if not name.startswith("builtin:local"):
+        assert catalog.local_rerank_refusal(name) == ""  # not a local name: nothing to refuse
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_row_holding_builtin_local_keeps_it_behind_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, gateway_required: None
+) -> None:
+    class _Client:
+        async def query_one(self, *_: Any, **__: Any) -> dict[str, str]:
+            return {"rerank_endpoint": "builtin:local", "rerank_prompt_template": ""}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Client())
+    assert await R.get_namespace_rerank_config("o", "n") == ("builtin:local", "")
+
+
+@pytest.mark.parametrize(
+    "setting", ["LOOM_CODE_SEARCH_RERANK_DEFAULT", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"]
+)
+def test_a_search_default_this_install_cannot_run_fails_the_load(
+    monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    field = setting.removeprefix("LOOM_").lower()
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: False)
+    with pytest.raises(ValidationError, match=f"{setting}=builtin:local: .*local-embedder"):
+        Settings(_env_file=None, **{field: "builtin:local"})  # type: ignore[call-arg]
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
+    with pytest.raises(ValidationError, match="unknown local reranker 'nope'"):
+        Settings(_env_file=None, **{field: "builtin:local:nope"})  # type: ignore[call-arg]
+    loaded = Settings(_env_file=None, **{field: "builtin:local:minilm-l12"})  # type: ignore[call-arg]
+    assert getattr(loaded, field) == "builtin:local:minilm-l12"
+
+
+def test_a_search_default_of_builtin_local_loads_behind_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, installed: None
+) -> None:
+    env = {
+        "LOOM_INFERENCE_GATEWAY_REQUIRED": "true",
+        "LOOM_INFERENCE_GATEWAY_HOSTS": "gateway.example",
+        "LOOM_OPENAI_BASE_URL": "https://gateway.example/v1",
+        "LOOM_ANTHROPIC_BASE_URL": "https://gateway.example",
+        "LOOM_CODE_SEARCH_RERANK_DEFAULT": "builtin:local",
+        "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": "builtin:local",
+    }
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    loaded = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert loaded.gateway_required_by()
+    assert loaded.code_search_rerank_default == "builtin:local"
+    assert loaded.knowledge_search_rerank_default == "builtin:local"
+
+
+# ---- the rerank ----------------------------------------------------------------------
+
+
+def _cands(*texts: str) -> list[R.RerankCandidate]:
+    return [
+        R.RerankCandidate(
+            memory_key=f"k{i}",
+            namespace="n",
+            content_excerpt=t,
+            memory_type="semantic",
+            similarity=0.5,
+        )
+        for i, t in enumerate(texts)
+    ]
+
+
+class _StubCrossEncoder:
+    """Stands in for fastembed's TextCrossEncoder: scores a passage by the number after
+    its last space; records each construction and call. `hold` blocks an inference until
+    it is set; `delay_s` makes each inference take that long."""
+
+    made: list[dict[str, Any]] = []
+    calls: list[tuple[str, list[str]]] = []
+    fail: BaseException | None = None
+    hold: threading.Event | None = None
+    delay_s = 0.0
+
+    def __init__(self, model_name: str, specific_model_path: str, threads: int) -> None:
+        _StubCrossEncoder.made.append(
+            {"model_name": model_name, "path": specific_model_path, "threads": threads}
+        )
+
+    def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
+        _StubCrossEncoder.calls.append((query, list(documents)))
+        if _StubCrossEncoder.hold is not None:
+            _StubCrossEncoder.hold.wait(5)
+        time.sleep(_StubCrossEncoder.delay_s)
+        if _StubCrossEncoder.fail is not None:
+            raise _StubCrossEncoder.fail
+        return [float(d.rsplit(" ", 1)[-1]) for d in documents]
+
+
+@pytest.fixture
+def stub_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_StubCrossEncoder]:
+    """A stub `fastembed.rerank.cross_encoder` module, pinned files that need no fetch, and
+    no reranker cached from another test."""
+    _StubCrossEncoder.made, _StubCrossEncoder.calls = [], []
+    _StubCrossEncoder.fail, _StubCrossEncoder.hold = None, None
+    _StubCrossEncoder.delay_s = 0.0
+    root = types.ModuleType("fastembed")
+    rerank_pkg = types.ModuleType("fastembed.rerank")
+    cross = types.ModuleType("fastembed.rerank.cross_encoder")
+    cross.TextCrossEncoder = _StubCrossEncoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", root)
+    monkeypatch.setitem(sys.modules, "fastembed.rerank", rerank_pkg)
+    monkeypatch.setitem(sys.modules, "fastembed.rerank.cross_encoder", cross)
+    monkeypatch.setattr(
+        local_models, "model_dir", lambda alias, family=None: tmp_path / "rerank" / alias
+    )
+    monkeypatch.setattr(local_rerank, "onnx_threads", lambda: 3)
+    monkeypatch.setattr(local_rerank, "_RERANKERS", {})
+    monkeypatch.setattr(R, "_LOCAL_LOAD_FAILED_LOGGED", R.LogOnce())
+    return _StubCrossEncoder
+
+
+async def _loaded(alias: str = "minilm-l6") -> None:
+    """Start `alias`'s load, as a first rerank does, and wait for it to end."""
+    reranker = local_rerank.reranker(alias)
+    try:
+        reranker.model()
+    except local_rerank.Unready:
+        pass
+    assert reranker._loading is not None
+    await asyncio.wait([reranker._loading])
+
+
+async def _local(cands: list[R.RerankCandidate], **kw: Any) -> list[R.RerankCandidate]:
+    return await R.rerank(
+        endpoint=kw.pop("endpoint", "builtin:local"),
+        prompt_template="",
+        query="q",
+        candidates=cands,
+        **kw,
+    )
+
+
+@pytest.mark.asyncio
+async def test_candidates_come_back_by_score_with_ties_in_input_order(
+    stub_model: type[_StubCrossEncoder], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    successes: list[str] = []
+    monkeypatch.setattr(R.provider_health, "record_success", successes.append)
+    await _loaded()
+    out = await _local(_cands("low 0.1", "tie a 0.5", "high 2.0", "tie b 0.5"))
+    assert [c.content_excerpt for c in out] == ["high 2.0", "tie a 0.5", "tie b 0.5", "low 0.1"]
+    assert successes == ["rerank:local"]
+    # the default alias, from its pinned directory, on the process's share of the CPUs
+    assert stub_model.made == [
+        {
+            "model_name": "Xenova/ms-marco-MiniLM-L-6-v2",
+            "path": str(tmp_path / "rerank" / "minilm-l6"),
+            "threads": 3,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_while_the_model_loads_the_input_order_is_kept_at_once(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No search waits on a load: each keeps its order and says so, and the load goes on."""
+    gate = threading.Event()
+
+    def _slow_dir(alias: str, family: Any = None) -> Path:
+        gate.wait(5)
+        return tmp_path
+
+    failures: list[str] = []
+    monkeypatch.setattr(local_models, "model_dir", _slow_dir)
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    degradations.begin()
+    cands = _cands("a 1", "b 2")
+    for _ in range(2):
+        out = await asyncio.wait_for(_local(cands, timeout_s=30), timeout=1)
+        assert out is cands
+    assert degradations.current() == ["rerank:local: input_order_kept (model loading)"]
+    assert failures == [] and stub_model.made == []
+    gate.set()
+    await _loaded()
+    assert [c.content_excerpt for c in await _local(cands)] == ["b 2", "a 1"]
+    assert len(stub_model.made) == 1  # one load, shared
+
+
+@pytest.mark.asyncio
+async def test_an_inference_counts_as_provider_wait_and_a_loading_model_does_not(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """Op budgets leave a reranker's call out (`budgets.loom_ms`): the slot wait and the
+    inference are a provider wait, and a search that keeps its order while the model
+    loads waits on nothing."""
+    from server.core import request_work
+
+    request_work.begin()  # in this test's own task, so the bag goes with it
+    cands = _cands("a 1", "b 2")
+    assert await _local(cands) is cands  # loading: kept at once
+    assert request_work.provider_wait_ms() == 0
+    await _loaded()
+    stub_model.delay_s = 0.15
+    began = time.perf_counter()
+    out = await _local(cands)
+    took_ms = (time.perf_counter() - began) * 1000
+    assert [c.content_excerpt for c in out] == ["b 2", "a 1"]
+    assert 150 <= request_work.provider_wait_ms() <= took_ms
+
+
+@pytest.mark.asyncio
+async def test_a_failed_load_cools_down_logs_once_and_is_tried_again(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(local_rerank.time, "monotonic", clock.monotonic)
+    attempts: list[int] = []
+
+    def _offline(alias: str, family: Any = None) -> Path:
+        attempts.append(1)
+        if len(attempts) <= 2:
+            raise OSError("no route to huggingface.co")
+        return tmp_path
+
+    failures: list[str] = []
+    monkeypatch.setattr(local_models, "model_dir", _offline)
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    cands = _cands("a 1", "b 2")
+    await _loaded()
+    degradations.begin()
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        for _ in range(3):
+            assert await _local(cands) is cands
+    assert len(attempts) == 1  # not tried again within the cool-down
+    assert [r.getMessage() for r in caplog.records].count(
+        "builtin:local:minilm-l6 failed to load (no route to huggingface.co); searches keep "
+        "their input order and the load is tried again after 60 s"
+    ) == 1
+    assert any("rerank:local: input_order_kept" in n for n in degradations.current())
+    assert failures and set(failures) == {"rerank:local"}  # a failed load counts as one
+    clock.advance(local_rerank.LOAD_RETRY_S)
+    await _loaded()  # tried again, fails again: logged no more
+    assert len(attempts) == 2
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        assert await _local(cands) is cands
+    assert sum("failed to load" in r.getMessage() for r in caplog.records) == 1
+    clock.advance(local_rerank.LOAD_RETRY_S)
+    await _loaded()
+    assert [c.content_excerpt for c in await _local(cands)] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_an_alias_loads_its_own_model_once_and_reads_excerpt_chars(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    await _loaded("minilm-l12")
+    cands = _cands("abcdefgh 1", "ijklmnop 2")
+    for _ in range(2):
+        await _local(cands, endpoint="builtin:local:minilm-l12", excerpt_chars=4)
+    assert [m["model_name"] for m in stub_model.made] == ["Xenova/ms-marco-MiniLM-L-12-v2"]
+    assert stub_model.calls[0] == ("q", ["abcd", "ijkl"])
+
+
+@pytest.mark.asyncio
+async def test_only_the_first_fifty_are_scored_and_the_rest_keep_their_order(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    await _loaded()
+    cands = _cands(*[f"c{i} {i}" for i in range(60)])
+    out = await _local(cands)
+    assert len(stub_model.calls[0][1]) == 50
+    assert [c.content_excerpt for c in out] == [
+        *(f"c{i} {i}" for i in reversed(range(50))),
+        *(f"c{i} {i}" for i in range(50, 60)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_inference_error_keeps_the_input_order_and_says_so(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    await _loaded()
+    stub_model.fail = RuntimeError("onnx went away")
+    degradations.begin()
+    cands = _cands("a 1", "b 2")
+    assert await _local(cands) is cands
+    assert any(n.startswith("rerank:local: input_order_kept") for n in degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_no_timeout_given_takes_the_memory_search_rerank_timeout(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """code.search names no timeout: an inference still ends the wait at the setting."""
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 0.05)
+    stub_model.hold = threading.Event()
+    degradations.begin()
+    cands = _cands("a 1", "b 2")
+    try:
+        out = await asyncio.wait_for(_local(cands), timeout=2)
+    finally:
+        stub_model.hold.set()
+    assert out is cands
+    assert any("rerank:local: input_order_kept" in n for n in degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_one_inference_at_a_time_and_a_cut_one_keeps_the_slot_until_it_ends(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A caller whose deadline passes stops waiting; its inference keeps the slot until
+    its thread ends, and a caller cut while it waits for the slot never starts one."""
+    await _loaded()
+    stub_model.hold = threading.Event()
+    cands = _cands("a 1", "b 2")
+    first = await _local(cands, timeout_s=0.05)  # cut mid-inference; the thread runs on
+    assert first is cands and len(stub_model.calls) == 1
+    second = await _local(cands, timeout_s=0.05)  # cut waiting for the slot
+    assert second is cands and len(stub_model.calls) == 1
+    stub_model.hold.set()
+    stub_model.hold = None
+    third = await _local(cands, timeout_s=5)  # takes the slot once the first thread ends
+    assert [c.content_excerpt for c in third] == ["b 2", "a 1"]
+    assert len(stub_model.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_score_count_that_does_not_match_keeps_the_input_order(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _short(self: Any, query: str, passages: list[str]) -> list[float]:
+        return [1.0]
+
+    monkeypatch.setattr(local_rerank.LocalReranker, "scores", _short)
+    cands = _cands("a 1", "b 2")
+    assert await _local(cands) is cands
+
+
+@pytest.mark.asyncio
+async def test_without_fastembed_a_stored_choice_keeps_the_input_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in ("fastembed", "fastembed.rerank", "fastembed.rerank.cross_encoder"):
+        monkeypatch.setitem(sys.modules, name, None)  # an import of it raises
+    fetched: list[str] = []
+    monkeypatch.setattr(
+        local_models, "model_dir", lambda alias, family=None: fetched.append(alias) or tmp_path
+    )
+    monkeypatch.setattr(local_rerank, "_RERANKERS", {})
+    monkeypatch.setattr(R, "_LOCAL_LOAD_FAILED_LOGGED", R.LogOnce())
+    await _loaded()
+    degradations.begin()
+    cands = _cands("a 1", "b 2")
+    assert await _local(cands) is cands
+    assert any("rerank:local: input_order_kept" in n for n in degradations.current())
+    assert fetched == []  # the import fails before any file is fetched
+
+
+@pytest.mark.asyncio
+async def test_an_llm_free_read_keeps_the_local_reranker(
+    stub_model: type[_StubCrossEncoder], installed: None
+) -> None:
+    from server.core import llm_free
+    from server.knowledge.app import knowledge_search as ks
+
+    await _loaded()
+    token = llm_free._read.set(True)
+    try:
+        out = await _local(_cands("a 1", "b 2"))
+        assert [c.content_excerpt for c in out] == ["b 2", "a 1"]
+        request = KnowledgeSearchInput(org="o", namespace="n", query="q", rerank="builtin:local")
+        assert ks._rerank_endpoint(request) == "builtin:local"
+    finally:
+        llm_free._read.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_org_is_refused_not_kept_in_order(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.llm.customer import ModelCallsDisabled
+
+    async def _off() -> Any:
+        raise ModelCallsDisabled("model calls are switched off for org 'o'")
+
+    monkeypatch.setattr(R.customer, "require", _off)
+    with pytest.raises(ModelCallsDisabled):
+        await _local(_cands("a 1", "b 2"))
+    assert stub_model.calls == [] and stub_model.made == []
+
+
+# ---- the searches ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow", ["load", "inference"])
+async def test_code_search_keeps_its_fused_order_within_the_bound(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    slow: str,
+) -> None:
+    """code.search's rerank names no timeout and runs with no request budget by default."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    gate = threading.Event()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 0.1)
+    if slow == "load":
+        monkeypatch.setattr(
+            local_models, "model_dir", lambda alias, family=None: gate.wait(5) and tmp_path
+        )
+    else:
+        await _loaded()
+        stub_model.hold = gate
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
+    try:
+        ordered, reranked = await asyncio.wait_for(
+            code_rerank._rerank_units("builtin:local", "q", units), timeout=2
+        )
+    finally:
+        gate.set()
+    assert reranked is False and ordered == units
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow", ["load", "inference"])
+async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    slow: str,
+) -> None:
+    from server.knowledge.app import knowledge_search as ks
+    from server.knowledge.app.knowledge_search import _SearchHit
+
+    gate = threading.Event()
+    monkeypatch.setattr(settings, "knowledge_search_rerank_timeout_s", 30.0)
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 0.1)
+    if slow == "load":
+        monkeypatch.setattr(
+            local_models, "model_dir", lambda alias, family=None: gate.wait(5) and tmp_path
+        )
+    else:
+        await _loaded()
+        stub_model.hold = gate
+    hits = [
+        _SearchHit(
+            source_uri=f"d{i}.md",
+            chunk_idx=0,
+            content=f"text {i}",
+            tags=[],
+            distance=0.5,
+            similarity=0.5,
+            namespace="n",
+        )
+        for i in range(3)
+    ]
+    try:
+        out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
+    finally:
+        gate.set()
+    assert reranked is False and out == hits
+
+
+def _hit(key: str, score: float, text: str) -> _MemorySearchHit:
+    return _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=text,
+        distance=1.0 - score,
+        similarity=score,
+        rank_score=score,
+        source="fact",
+        session_id="s1",
+        namespace="n",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_identifier_pin_keeps_its_slot_and_is_not_scored(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """memory.search sends the local reranker only the rows no identifier pin holds."""
+    from server.memory.app.search import ranking
+
+    await _loaded()
+    pinned = _hit("ERR_4012", 0.9, "pinned 0.0")
+    pinned.score_components["identifier_match"] = 1.0
+    hits = [_hit("a", 0.8, "a 0.1"), pinned, _hit("b", 0.6, "b 0.9"), _hit("c", 0.5, "c 0.5")]
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(query="q", namespace="n", search_mode="semantic"),
+        endpoint="builtin:local",
+        prompt_template="",
+        all_hits=hits,
+        chronological_intent=None,
+        actual_work={},
+    )
+    await ranking._run_external_rerank(ctx)
+    assert [h.memory_key for h in ctx.all_hits] == ["b", "ERR_4012", "c", "a"]
+    assert stub_model.calls == [("q", ["a 0.1", "b 0.9", "c 0.5"])]
