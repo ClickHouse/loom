@@ -608,7 +608,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
       `*` and a collection before `*`, which N-1 mints (dropping `saves_to`). A retry once
       the rollout ends works. N also refuses a `roles` entry of `admin/token.mint` that is
       not `viewer`, `writer` or `admin` as written, which N-1 serves; the name as written
-      works on both builds.
+      works on both builds. N also refuses a mint with an entry that names no namespace
+      (empty, blank, padded with white space or `-`), an entry of
+      `service_accounts.create` that is neither a name nor an object, and a mint past
+      its maximum (500 namespaces, and three `roles` entries on `admin/token.mint`). N-1
+      mints past the maximum; on `service_accounts.create` it leaves out an empty entry,
+      trims a padded one and reads any other value as its text, and it mints the rest
+      where its grant read admits it. Both builds serve those tokens. A mint that names
+      each namespace as written, within the maximum, works on both builds.
     - _A mint N-1 accepts._ A named list mint is saved by N-1, which answers without
       `saves_to`, `mcp_url`, `reads_everything`, `roles` and `clients`; N's dashboard
       fills those from the page (its own `/mcp`, the claim) and shows the token. A list

@@ -34,6 +34,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
+from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED, names_no_namespace
 from server.core.principals import subject_refusal
 from server.identity.app import me_callers, namespace_classification, token_grants
 from server.identity.app.caller_home import default_namespace, star_home
@@ -76,6 +77,10 @@ def parse_ttl_days(ttl_raw: object) -> int | None:
     return ttl_days * 86400
 
 
+# What the caller's mint routes answer for an entry of `namespaces` of another shape.
+ENTRY_SHAPE = 'a namespaces entry is a namespace name or {"namespace": name, "role": role}'
+
+
 def _requested_roles(payload: dict[str, object]) -> dict[str, str | None]:
     """The body's namespaces in read-priority order, each with the role asked
     for there (None: the caller's live grant); 422 on a malformed one. A
@@ -85,6 +90,8 @@ def _requested_roles(payload: dict[str, object]) -> dict[str, str | None]:
         raw_namespaces = ["*"]
     if not isinstance(raw_namespaces, list) or not raw_namespaces:
         raise _invalid('namespaces must be "*" or a non-empty array')
+    if len(raw_namespaces) > MINT_NAMESPACES_MAX:
+        raise _invalid(f"namespaces holds at most {MINT_NAMESPACES_MAX} entries")
 
     default_role_raw = payload.get("role")
     if default_role_raw is not None and str(default_role_raw) not in GRANT_ROLES:
@@ -92,24 +99,28 @@ def _requested_roles(payload: dict[str, object]) -> dict[str, str | None]:
     default_role = str(default_role_raw) if default_role_raw is not None else None
 
     # Parse ordered entries (order = read priority). Each is a bare string or
-    # {namespace, role?}. Duplicate namespaces collapse to first occurrence so
-    # priority stays stable; the last-seen role wins for that namespace.
+    # {namespace, role?}, its name read as written. Duplicate namespaces collapse to
+    # first occurrence so priority stays stable; the last-seen role wins for that
+    # namespace.
     requested_role: dict[str, str | None] = {}
     for entry in raw_namespaces:
         if isinstance(entry, dict):
-            ns = str(entry.get("namespace") or "").strip()
+            # An object without a name names no namespace, as one whose name is null.
+            ns = entry.get("namespace")
+            ns = "" if ns is None else ns
             r_raw = entry.get("role")
             r = str(r_raw) if r_raw is not None else default_role
         else:
-            ns = str(entry).strip()
+            ns = entry
             r = default_role
-        if not ns:
-            continue
+        if not isinstance(ns, str):
+            raise _invalid(ENTRY_SHAPE)
+        if names_no_namespace(ns):
+            # Refused, never skipped: the role of every entry is read.
+            raise _invalid(NO_NAMESPACE_NAMED)
         if r is not None and r not in GRANT_ROLES:
             raise _invalid(f"role for {ns} must be viewer | writer | admin")
         requested_role[ns] = r
-    if not requested_role:
-        raise _invalid('namespaces must be "*" or a non-empty array')
     if "*" in requested_role and any(r is not None for r in requested_role.values()):
         # `*` reads through the caller's live grants, at the caller's role in each.
         raise _invalid('a role needs a list without "*": a "*" token has your role everywhere')
@@ -404,6 +415,8 @@ async def _create_token(
                           #   {"namespace": str, "role"?: str}. Role per entry
                           #   defaults to the top-level `role`, else the
                           #   caller's live grant on that namespace.
+                          # At most 500 entries, each name as written: an empty,
+                          #   blank or padded name, or "-", is a 422.
       role: str|null      # default role for bare entries (viewer|writer|admin)
       saves_to: str|null  # a list token: where calls that name no namespace save,
                           #   a memory namespace of the list it may write (422

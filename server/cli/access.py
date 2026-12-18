@@ -18,6 +18,7 @@ from typing import Any
 from server.cli._ch import OrgFree, reads, revokes, run_connected, writes
 from server.cli._client import token_path
 from server.core import principals
+from server.core.naming import NO_NAMESPACE_NAMED, names_no_namespace
 from server.core.pg import AuthorityMismatch
 from server.core.retirement import unfinished
 
@@ -233,6 +234,9 @@ async def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | 
     if bad:
         print(f"  ✗ invalid namespace name(s): {bad!r}", file=sys.stderr)
         return 2
+    if any(map(names_no_namespace, namespaces)):
+        print(f"  ✗ {NO_NAMESPACE_NAMED}", file=sys.stderr)
+        return 2
     if args.namespace_role:
         if namespaces:
             print(
@@ -250,6 +254,9 @@ async def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | 
                     f"  ✗ --namespace-role must be NS=viewer|writer|admin, got {item!r}",
                     file=sys.stderr,
                 )
+                return 2
+            if names_no_namespace(ns):
+                print(f"  ✗ {NO_NAMESPACE_NAMED}", file=sys.stderr)
                 return 2
             if ns not in ns_roles:
                 ordered_ns.append(ns)
