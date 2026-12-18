@@ -415,9 +415,13 @@ async function arrowTo(page: Page, key: string, radio: Locator) {
   await page.keyboard.up(key);
 }
 
-/** A section of a dialog, by its heading. */
+/** A section of a dialog, by its heading: the innermost, since a source's details hold
+ *  their blocks in sections of their own. */
 function sectionOf(page: Page, dialog: Locator, heading: string) {
-  return dialog.locator("section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
+  return dialog
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: heading, exact: true }) })
+    .filter({ hasNot: page.locator("section") });
 }
 
 async function checkLayout(page: Page, dialog: Locator, width: number) {
@@ -534,7 +538,8 @@ for (const width of [1400, 375]) {
       const sources = page.getByRole("button", { name: "Sources", exact: true });
       await sources.focus();
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeFocused();
+      // The toggle keeps the focus, so a second press closes the panel it opened.
+      await expect(sources).toBeFocused();
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");
@@ -770,7 +775,8 @@ for (const width of [1400, 375]) {
       const sources = page.getByRole("button", { name: "Sources", exact: true });
       await sources.focus();
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeFocused();
+      // The toggle keeps the focus, so a second press closes the panel it opened.
+      await expect(sources).toBeFocused();
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");

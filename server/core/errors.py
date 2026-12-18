@@ -545,6 +545,9 @@ class PreconditionFailedError(LoomServerError):
     document changed since the preview: show the person's documents again and preview
     again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
     erased people out of later syncs: remove entries no longer needed, then erase again.
+    `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
+    for a value that waits for every live process to run the release that applies it
+    (`outbound_hosts_mode=enforce`): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1201,7 +1204,11 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
-    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written).
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
+    that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
+    source rule or control, and a legal hold on a mirrored source or a repository's
+    documents.
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1244,6 +1251,17 @@ class GatewayRequiredError(LoomServerError):
     status_code = 503
 
 
+class EgressRefused(LoomServerError):
+    """503 — an outbound call named a host the outbound host allowlist does not list
+    while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing
+    was sent to it. A setting to fix, not an outage: never retried, and no provider is
+    marked failing for it. A webhook or tracker host check answers the same sentence
+    through its own refusal."""
+
+    code = "EGRESS_REFUSED"
+    status_code = 503
+
+
 class ModelCallRefused(LoomServerError):
     """403 — the inference gateway refused the call for the identity it was made
     for: that identity's refusal, not the provider's failure. The answer is one
@@ -1273,6 +1291,18 @@ class ModelCallDeferred(ModelCallRefused):
     the wait in `detail.retry_after_s` and the `Retry-After` header."""
 
     code = "MODEL_CALL_DEFERRED"
+    status_code = 503
+
+
+class ModelEndpointInsecure(ModelCallRefused):
+    """503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint
+    whose host is neither loopback nor listed with a reason in
+    `model_endpoint_insecure_allowed`; nothing was sent. The message names the endpoint's
+    setting, and its host only to a platform admin. A setting to fix: never retried. A
+    background job leaves the scope's calls for `hold_s`, no attempt spent; a reranker or
+    a classifier keeps its input order or the caller's type."""
+
+    code = "MODEL_ENDPOINT_INSECURE"
     status_code = 503
 
 
@@ -1404,7 +1434,8 @@ class EmbedTimeoutError(LoomServerError):
 class ProviderUnavailableError(LoomServerError):
     """503 — a model or embedding provider did not answer after the client's own retries.
     No connection, a timeout, or a status the client retries (`RETRYABLE_STATUS`) on its
-    last try (`LOOM_LLM_RETRY_ATTEMPTS`, `LOOM_EMBEDDING_RETRY_ATTEMPTS`). The op that
+    last try, once the call's retry budget (`LOOM_LLM_RETRY_TOTAL_S`,
+    `LOOM_EMBEDDING_RETRY_TOTAL_S`) leaves no time for another. The op that
     needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
     write, so they have stored nothing, and `memory.ask` has no answer without its
     synthesis. `provider` and `model` name the call; the message names the last failure's
@@ -1426,6 +1457,37 @@ class ProviderRefusedError(LoomServerError):
 
     code = "PROVIDER_REFUSED"
     status_code = 503
+
+
+class RetryBudgetExhaustedError(ProviderUnavailableError):
+    """503 — this server's retries to a model or embedding provider are past their share
+    of its first attempts, so no retry was sent. The share is
+    `LOOM_UPSTREAM_RETRY_BUDGET_RATIO` of the first attempts over the last 60 s, and never
+    fewer than 3 retries a minute; the call ends with its last failure as the cause. The
+    provider is failing many calls at once: back off for `retry_after_s` before resending.
+    `provider` and `model` name the call; the message names the last failure's status and
+    any error code the body adds to it, as PROVIDER_UNAVAILABLE's does."""
+
+    code = "RETRY_BUDGET_EXHAUSTED"
+    status_code = 503
+
+    def __init__(
+        self, provider: str, *, retry_after_s: int, model: str = "", failure: str = ""
+    ) -> None:
+        # The retry loop knows only the provider; `unavailable_after_retries`, around every
+        # provider call, raises the error again with the model and the last failure.
+        retries = (
+            f"the {provider} model {model} failed ({failure}); retries to it"
+            if model
+            else f"retries to {provider}"
+        )
+        super().__init__(
+            f"{retries} are past this server's share of first attempts "
+            f"(upstream_retry_budget_ratio); no retry was sent; try again in {retry_after_s} s",
+            provider=provider,
+            model=model,
+            retry_after_s=retry_after_s,
+        )
 
 
 class CodedWidthMismatchError(LoomServerError):
@@ -1677,6 +1739,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
+    "MODEL_ENDPOINT_INSECURE": ("configuration", False),
+    "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),
@@ -1697,6 +1761,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # read a store; or the first cell's upstream (its main port) cannot be reached yet.
     "PROBE_BUSY": ("capacity", True),
     "PROBE_UNREACHABLE": ("dependency", True),
+    # The provider fails many calls at once: the same request may succeed after the wait.
+    "RETRY_BUDGET_EXHAUSTED": ("dependency", True),
     # Listed, not left to the status: the MCP screen's refusals carry none.
     "RATE_LIMITED": ("capacity", True),
     "AUTH_INVALID": ("auth", False),

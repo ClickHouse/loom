@@ -53,6 +53,7 @@ from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import present
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
+from server.identity.app.namespace_autoregister import NewNameRefused
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -1000,7 +1001,10 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             tenant_slots.hold_long_poll(op, payload)  # once the org's slot is held
             payload = gates.with_target(op, payload, target)
             _rate_limit(op, response, call, target)
-            await gates.admitted(op, auth, target, transport="http")
+            try:
+                await gates.admitted(op, auth, target, transport="http")
+            except NewNameRefused as e:  # a first write into a new name of another alphabet
+                raise _refuse(op, call, 422, error_code=e.code, e=e) from e
             payload = await _bind_context_and_policy(op, request, call, target, payload)
             _stamp_admitted_tenant(op, call)
             replay = await _idempotency_gate(op, request, response, call, target, payload)

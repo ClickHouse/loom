@@ -20,7 +20,8 @@ A repository's own Markdown files need no source. With
 in the same namespace, at `repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and
 `repo:<id>`, with a link to the code host and the date of the commit that last changed
 the file. `knowledge.search` reads them when `namespaces` names that namespace, beside
-any collection the call names. See
+any collection the call names. A [legal hold](memory/retention-and-erasure.md#legal-holds)
+can keep the whole set (a `repository` target). See
 [Markdown files as documents](code-index/repositories.md#markdown-files-as-documents).
 
 This groups the repository's documents for retrieval. The
@@ -383,11 +384,12 @@ A source added from a person's **My files** is always reported with **Open**.
 
 The dashboard words who reads a source's copies from the server's `access_rule`
 ([who reads a source's copies](#who-reads-a-sources-copies)) and states no rule of its
-own. A source's details show the policy, one line per limit, how a token that is no
-person reads where the provider's permissions decide, and whether Loom keeps a copy and
-imports later matches, each only when the answer carries it; the verified owner of a
-connected source that is served also reads there that their own searches get live results from the
-provider. In Add a source, the Account choice says that everyone who can see the place
+own. The **Access** section of a source's details shows the place's administrator the
+policy, one line per limit and how a token that is no person reads where the provider's
+permissions decide; **Overview** shows every reader whether Loom keeps a copy and imports
+later matches, each only when the answer carries it, and the verified owner of a connected
+source that is served also reads there that their own searches get live results from the
+provider. The source list's **Who reads** column gives the policy in a few words. In Add a source, the Account choice says that everyone who can see the place
 reads a shared credential's copies, and that a connected account's rule depends on the
 provider and the account. Check's answer states the rule, shown under the check's
 result, and Add also stays off until that answer carries a policy the dashboard words
@@ -1827,9 +1829,10 @@ A document under a [legal hold](memory/retention-and-erasure.md#legal-holds) is 
 retired: it stays live and readable, and its deletion waits on the hold, counted on the
 hold by cause (`gone from the source`, `source retired`). A held document already waiting
 is not looked up in the store again. A file the listing names again at the same address
-stops waiting. A removed source's delete request is cleared once only held documents are
-left, and `knowledge.source.remove` with `delete_documents` answers `documents_on_hold`,
-the live documents a hold keeps. Within 15 minutes of the release the
+stops waiting. A hold on a source synced into the namespace's mirror keeps its copies in
+the mirror the same way. A removed source's delete request is cleared once only held
+documents are left, and `knowledge.source.remove` with `delete_documents` answers
+`documents_on_hold`, the live documents a hold keeps. Within 15 minutes of the release the
 `knowledge_source_governance` worker starts retiring, up to 1,000 a namespace every 30
 seconds, each waiting document that is still the sync's unchanged copy, restorable for 89
 days; one a person rewrote during the hold, or whose source was added again, stays
@@ -2882,12 +2885,16 @@ such term. The text index takes only the string's whole inner tokens from the te
 ones the `contains` guard already names, so a search with the flag is pruned as one
 without it.
 
-`loom.chunks` builds its two text indexes when rows are inserted, and its merges leave
-them out. A part that still has its index is pruned by the tokens of a term. A merged
-part has none: there a search with `contains` reads the lower-case text column of every
-live chunk in its scope, and one with `match: "all"` both lower-case text columns, so
-the cost grows with the scope. Name a source with `uri_prefix` to bound a literal
-lookup: the prefix is a primary-key range. `bench/documents_scale.py --leg literal`
+`loom.chunks` builds its two text indexes when rows are inserted, and by default its
+merges leave them out. A part that still has its index is pruned by the tokens of a term.
+A merged part has none: there a search with `contains` reads the lower-case text column of
+every live chunk in its scope, and one with `match: "all"` both lower-case text columns,
+so the cost grows with the scope. `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=true` keeps both
+indexes through merges, so every part is pruned, at the cost of building them in each
+merge ([turning it on](../operations/upgrades.md#text-indexes-on-document-chunks-through-merges)).
+A `contains` string with no whole inner token has no index term and reads the text of its
+scope either way. Name a source with `uri_prefix` to bound a literal lookup: the prefix is
+a primary-key range. `bench/documents_scale.py --leg literal`
 measures both part states and holds the lookups on merged parts to a p95 of 1,500 ms
 over a namespace of 1,500,000 chunks and 500 ms inside a source of 500,000, one search
 at a time.
@@ -3343,7 +3350,9 @@ not. A search ordered by date (`order: "recent"`) matches through the text index
 instead, whose tokenizer also splits at `~` and at control bytes: there the query
 `head` finds that chunk and the query `head~1` does not. A query word is at least
 three bytes, and a chunk with no text is no candidate
-whatever its context. The candidates are ordered by BM25, then by distance to the
+whatever its context. A ranking over the chunks' text also lets the text indexes skip the
+parts and granules that hold none of the query's words, split as they split them; the
+word test above still decides. The candidates are ordered by BM25, then by distance to the
 query's vector, then by namespace, source, chunk index and version, so chunks of one
 score and one distance return in the same order on every search. Rows stored at one
 namespace, source, chunk index and version are one hit. Chunks whose counts
@@ -3384,6 +3393,21 @@ last window of ranked postings before the page is full returns the page short an
 lists `knowledge: lexical_page_short` in `degraded`
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The note
 counts against no provider on `/v1/health`: it is a state of the namespace's postings.
+
+A namespace of at least `knowledge_bm25_prune_min_chunks` live chunks is ranked from the
+counts that can reach the page: an exact score of a sample of the chunks bounds the
+page's last score, and a word too common to bring a chunk above it alone selects no
+chunk. Its counts are read only for the chunks the rarer words bring in, which they
+score. The hits are the ones reading every count returns. A word the ranking needs that
+holds more than `knowledge_bm25_capped_blocks_max` blocks of 128 counts in a namespace
+is read up to that many, below one point of the chunks' order, the same for every word
+of the namespace: the page then ranks a sample of the namespace's chunks. That answer
+carries `coverage` with the documents leg `partial` (reason `lexical_capped`,
+`lexical: capped`, `complete: false`) and lists `knowledge: lexical_capped` in
+`degraded`, and so does a `search.query` answer whose knowledge section any such ranking
+served. A query whose rarer words bound the page without the common word does not need
+it, so the common word does not cap the page
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
 
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom

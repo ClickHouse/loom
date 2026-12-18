@@ -1,4 +1,4 @@
-import { Fragment, useId, useRef, useState } from "react";
+import { Fragment, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { vectorSearchSet, vectorSearchStatus, type VectorSearchMethod, type VectorSearchStatus } from "../api";
@@ -117,18 +117,26 @@ function IndexLine({ status }: { status: VectorSearchStatus }) {
   );
 }
 
-/** What the status read answered: null while it is out and from a server that does not
- *  serve the operation, "failed" when it gave no answer. */
-type Read = VectorSearchStatus | "failed" | null;
+/** What the status read answered: null while it is out, "absent" from a server that does
+ *  not serve the operation, "failed" when it gave no answer. */
+type Read = VectorSearchStatus | "absent" | "failed" | null;
 
 /** A namespace's document vector search method, in the settings dialog: brute force or an
  *  HNSW index, each with what it found and took in the benchmark, and what an index of
  *  this namespace costs. Under the state of a ready index, one line says what it is built
  *  of, when it was built and last verified, its parts and its dead rows. A pick sends
  *  nothing; the index is built or removed from its own button, never by the dialog's
- *  saves. A namespace with no documents, and a server that does not serve the operations,
- *  show nothing. */
-export function NamespaceVectorSearchControl({ org, namespace }: { org: string; namespace: string }) {
+ *  saves. A namespace with no documents, a server that does not serve the operations and a
+ *  caller who may not read the status show `empty`. */
+export function NamespaceVectorSearchControl({
+  org,
+  namespace,
+  empty,
+}: {
+  org: string;
+  namespace: string;
+  empty: ReactNode;
+}) {
   const reads = useOpReason("knowledge.vector_search_status", namespace) === null;
   // Why the caller cannot set the method, or null: the control stays in view either way.
   const setReason = useOpReason("knowledge.vector_search_set", namespace);
@@ -147,12 +155,12 @@ export function NamespaceVectorSearchControl({ org, namespace }: { org: string; 
       const call = ++calls.current;
       vectorSearchStatus({ org, namespace }, { signal })
         .then((r) => live() && call === calls.current && setRead(r))
-        .catch((e) => live() && call === calls.current && setRead(isOpAbsent(e) ? null : "failed"));
+        .catch((e) => live() && call === calls.current && setRead(isOpAbsent(e) ? "absent" : "failed"));
     },
     [org, namespace, reads],
   );
 
-  const status = read === "failed" ? null : read;
+  const status = read === "failed" || read === "absent" ? null : read;
   useVisiblePoll(
     () => {
       const call = ++calls.current;
@@ -169,8 +177,10 @@ export function NamespaceVectorSearchControl({ org, namespace }: { org: string; 
   if (read === "failed") {
     return <p className="m-0 text-xs text-text-muted">The document vector search method could not be read.</p>;
   }
-  // Nothing to choose for a namespace that holds no documents and has no index.
-  if (!status || (status.chunks_live === 0 && status.method !== "hnsw")) return null;
+  // Nothing while the read is out; nothing to choose where it cannot be read, from a
+  // server without it, or for a namespace that holds no documents and has no index.
+  if (reads && read === null) return null;
+  if (!status || (status.chunks_live === 0 && status.method !== "hnsw")) return empty;
 
   const pending = picked && picked !== status.method ? picked : null;
   const shown = pending ?? status.method;

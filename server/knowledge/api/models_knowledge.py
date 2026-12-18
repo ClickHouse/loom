@@ -788,8 +788,8 @@ class KnowledgeSearchOutput(BaseModel):
     # when the request named none. It is not paged: a request that sends `cursor` and
     # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
-    # What an answer for a past record time covers and what it may leave out; only on an
-    # answer to a request that sent `known_as_of`.
+    # What an answer covers and may leave out; only on an answer to a request that sent
+    # `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`).
     coverage: Coverage | None = None
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
@@ -818,7 +818,7 @@ class KnowledgeSearchOutput(BaseModel):
         # carries the key.
         if "next_cursor" not in self.model_fields_set:
             data.pop("next_cursor", None)
-        # `coverage` only on an answer to a request that sent `known_as_of`.
+        # `coverage` only on an answer that sets it.
         if self.coverage is None:
             data.pop("coverage", None)
         if self.glossary is None:

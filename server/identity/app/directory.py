@@ -133,9 +133,9 @@ class IdentityDirectory:
         """A configured code-plane entry or tracker namespace is in use before its
         registry row or first row lands; any other name when Postgres holds a row of it (in
         place of the ClickHouse legs `ledger_reads.pg_answered_tables` names) or
-        `namespace_census.in_use` finds a row (in the census tables not in `skip` nor, with
-        `skip_request_traces`, in `namespace_census.REQUEST_TRACES`), read sequentially: one
-        another replica wrote a moment ago counts."""
+        `namespace_census.in_use` finds a row (in the census and state tables not in `skip`
+        nor, with `skip_request_traces`, in `namespace_census.REQUEST_TRACES`), read
+        sequentially: one another replica wrote a moment ago counts."""
         if self.code_entry(org, namespace) is not None:
             return True
         if tracker_namespace(org, namespace) is not None:
@@ -148,7 +148,7 @@ class IdentityDirectory:
         pg_answered = ledger_reads.pg_answered_tables()
         with sequential_reads():
             return await namespace_census.in_use(
-                org, namespace, tables, ch=ch, pg_answered=pg_answered
+                org, namespace, tables, ch=ch, pg_answered=pg_answered, skip_state=skip
             )
 
     async def org_in_use(self, org: str) -> bool:

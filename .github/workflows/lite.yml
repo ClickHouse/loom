@@ -10,8 +10,8 @@ name: lite
 # images; the SBOM is kept) and smoke (a clean binary-only install on each supported
 # platform and Python, started through the SDK, a memory and a document through it)
 # -> publish, in release.yml: it calls this workflow at its tag, `pypi-lite` publishes
-# both wheels of a final once the release is out, and then `pypi` the Python SDK that
-# runs that Lite.
+# both wheels of a final once the release is out. Then `npm-lite` publishes the npx
+# launcher and `pypi` the Python SDK that runs that Lite.
 #
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
 # wheel ships can break it: a pull request that touches Lite's own files runs every
@@ -117,7 +117,7 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build the wheels
+    name: Build the wheels and npx launcher
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -132,6 +132,21 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
+      - name: Test and pack the npx launcher
+        working-directory: lite/npm
+        run: |
+          node --test launcher.test.mjs
+          version=$(node -p "require('./package.json').version")
+          npm pack --pack-destination "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          actual=$(npx --yes --offline --package="./clickhouse-loom-lite-$version.tgz" loom-lite --version)
+          test "$actual" = "$version"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lite-npm
+          path: ${{ runner.temp }}/clickhouse-loom-lite-*.tgz
+          if-no-files-found: error
+          retention-days: ${{ inputs.dry_run && 1 || inputs.release && 30 || 7 }}
       - name: Build the dashboard
         run: |
           npm --prefix frontend ci --no-audit --no-fund
@@ -237,6 +252,30 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.python == '3.13'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.python == '3.13'
+        with:
+          name: lite-npm
+          path: ${{ runner.temp }}/npm-lite
+      - name: Run the packed npx launcher against the built wheels
+        if: matrix.python == '3.13'
+        working-directory: ${{ runner.temp }}/npm-lite
+        env:
+          UV_FIND_LINKS: ${{ github.workspace }}/dist
+        run: |
+          set -- ./clickhouse-loom-lite-*.tgz
+          npx --yes --offline --package="$1" loom-lite service install --help
+          # Keep uv's receipt but lose the command. A retry must repair the link.
+          if [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = X64 ]; then
+            version=${1#./clickhouse-loom-lite-}
+            mv "$HOME/.loom/runtimes/linux-x64/${version%.tgz}/bin/clickhouse-loom-lite" ./saved-link
+            npx --yes --offline --package="$1" loom-lite --help
+          fi
       # Wheels only, as a user's pipx or uvx install would take them: a package
       # that needs a compiler on a platform fails here.
       - name: Install clickhouse-loom-lite into a clean environment

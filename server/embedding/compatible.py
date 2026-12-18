@@ -35,9 +35,11 @@ from server.observability.cost_accumulator import report_embed
 def endpoint_url(base_url: str) -> str:
     """Accept an operator-supplied API root without credentials in its URL.
 
-    Private HTTP endpoints are intentional for self-hosted Docker services.
-    Only deployment operators may set this value; it is not request input.
-    Redirects are refused by the client so credentials stay at this endpoint.
+    Only deployment operators may set this value; it is not request input. A plain-HTTP
+    or keyless root receives a restricted scope's text only at a loopback host or one
+    model_endpoint_insecure_allowed lists (`server.llm.endpoint_posture`, run by the
+    model client). Redirects are refused by the client so credentials stay at this
+    endpoint.
     """
     parsed = urlsplit(base_url.strip())
     if (
@@ -109,7 +111,7 @@ class CompatibleEmbedder:
             )
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             headers |= customer.headers(who)
-            async for attempt in retrying():
+            async for attempt in retrying("compatible"):
                 with attempt:
                     response = await get_model_client().post(
                         self._endpoint, json=payload, headers=headers, follow_redirects=False

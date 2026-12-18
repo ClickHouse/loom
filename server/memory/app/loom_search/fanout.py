@@ -270,10 +270,13 @@ async def _filtered_knowledge(
     know = first.model_dump()
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        wider = await widen(k)
-        # Widening changes the served reranker; other metadata belongs to the first pass.
-        know["reranked_by"] = wider.reranked_by
-        return list(wider.model_dump()["results"])
+        wider = (await widen(k)).model_dump()
+        # Widening changes the served reranker, and a wider ranking that read a sample
+        # leaves the answer incomplete; other metadata belongs to the first pass.
+        know["reranked_by"] = wider["reranked_by"]
+        if "coverage" in wider:
+            know["coverage"] = wider["coverage"]
+        return list(wider["results"])
 
     know["results"] = await served_hits(
         know["results"], expanded, lambda hit: hit["tags"], request_rule_agent(agent), top_k

@@ -115,7 +115,7 @@ def require_safe_bind(
     of RFC 7518, an HMAC secret under 32 bytes or an RSA key under 2048 bits).
     A loopback bind is not checked."""
     from server.auth import keyring
-    from server.auth.public_url import is_loopback_host
+    from server.core.hosts import is_loopback_host
 
     if is_loopback_host(bind_host):
         return
@@ -709,6 +709,15 @@ def _knowledge_source_exclusions(ch: Any, unfinished: Unfinished) -> Step:
     return sources_boot.exclusions_step(ch, org_deletions.past_batches)
 
 
+def _record_schemas(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`, since no erasure saga has a step on the record
+    schemas, and leaves out the orgs whose deletion has passed its Postgres batches."""
+    from server.erasure.store import org_deletions
+    from server.memory.app import record_schemas_boot
+
+    return record_schemas_boot.mode_step(ch, org_deletions.past_batches)
+
+
 def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
     from server.erasure.store import scope_reads
     from server.memory.app import shared_boot
@@ -792,6 +801,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_mirrors": _knowledge_mirrors,
     "heads_copied:knowledge_source_retirements": _knowledge_source_retirements,
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
+    # Each record schema name's newest row with its fields; the ClickHouse rows stay.
+    "heads_copied:record_schemas": _record_schemas,
     # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,

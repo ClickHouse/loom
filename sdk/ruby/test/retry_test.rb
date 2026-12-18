@@ -114,6 +114,16 @@ class RetryTest < LoomTest
     assert_equal "dependency", error.category
   end
 
+  def test_a_provider_past_the_retry_share_is_not_resent
+    respond_json(503, unavailable("RETRY_BUDGET_EXHAUSTED", retry_after_s: 57))
+
+    error = assert_raises(Loom::RetryBudgetExhausted) { retrying.memory.set(memory_key: "k", value: "v") }
+
+    assert_equal 1, @server.requests.size
+    assert_empty @sleeps
+    assert error.retryable?
+  end
+
   def test_a_4xx_is_not_resent
     respond_json(409, { detail: { code: "PINNED_CONFLICT", message: "pinned" } })
 

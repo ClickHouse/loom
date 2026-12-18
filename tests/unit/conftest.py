@@ -194,6 +194,33 @@ def _no_vector_index_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_retry_share() -> Iterator[None]:
+    """A provider call counts its first attempt and its retries in the process's retry
+    share for a minute: each test starts with none, so one test's retries never use up
+    another's."""
+    from server.clients import _retry
+
+    _retry.reset()
+    yield
+    _retry.reset()
+
+
+@pytest.fixture
+def no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A provider call's backoff between retries waits no time; returns the waits it
+    asked for."""
+    from server.clients import _retry
+
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(_retry, "_sleep", wait)
+    return waits
+
+
+@pytest.fixture(autouse=True)
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
 
@@ -315,7 +342,8 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     retention on and an admin's document or source read read the active legal holds
     (`server.knowledge.app.legal_holds`), and so does the funnel's backstop; an admin's
     source read and a source removal also read what waits on them, and a sync turn's
-    retirement reads what of its source already waits. An erasure's document steps and
+    retirement reads what of its source already waits, and the repository document leg the
+    version of the holds. An erasure's document steps and
     its census read the held namespaces of their scope, its status and list the
     documents it skipped, and a hold's reads the erasures waiting on it. The unit fakes
     hold no hold, so each read finds none unless a test is marked `legal_holds` and
@@ -335,11 +363,12 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "waiting_erasure_of",
         "would_run_erasures",
         "still_held_wait_addresses",
+        "holds_versions",
     )
     before = {name: getattr(legal_holds, name) for name in names}
     waiting_before = document_removals.deferred_uris
     erasure_before = (
-        steps_held.held_namespaces,
+        steps_held.scope_holders,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     )
@@ -357,6 +386,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         async def _no_counts(*_args: Any, **_kwargs: Any) -> dict[Any, int]:
             return {}
 
+        async def _no_holders(*_args: Any, **_kwargs: Any) -> tuple[list[str], dict[str, str]]:
+            return [], {}
+
         legal_holds.active_rows = _none  # type: ignore[assignment]
         legal_holds.active_rows_in = _none  # type: ignore[assignment]
         legal_holds.active_count = _zero  # type: ignore[assignment]
@@ -367,8 +399,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.waiting_erasure_of = _no_counts  # type: ignore[assignment]
         legal_holds.would_run_erasures = _none  # type: ignore[assignment]
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
+        legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
-        steps_held.held_namespaces = _none  # type: ignore[assignment]
+        steps_held.scope_holders = _no_holders  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
         hold_waits.waiting_versions = _no_counts  # type: ignore[assignment]
     yield
@@ -376,7 +409,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         setattr(legal_holds, name, read)
     document_removals.deferred_uris = waiting_before
     (
-        steps_held.held_namespaces,
+        steps_held.scope_holders,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     ) = erasure_before
@@ -2256,8 +2289,9 @@ def _clickhouse_preflight_passes() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_revocations_left_behind() -> Iterator[None]:
-    """A test's revocations stay in it: the process snapshot and the recent
-    local writes a later refresh would lay over its read."""
+    """A test's revocations stay in it: the process snapshot, a new Postgres-mode snapshot
+    for each test (a write changes it in place), and the recent local writes a later refresh
+    would lay over its read. `_revocation_snapshot_loaded` puts `_loaded` back."""
     from server.auth import revocation
 
     saved = (
@@ -2265,7 +2299,9 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     )
+    revocation._pg = revocation._Snapshot()
     revocation._recent.clear()
     yield
     (
@@ -2273,6 +2309,7 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     ) = saved
     revocation._recent.clear()
 

@@ -420,6 +420,11 @@ module ClickHouse
       CODE = "DUPLICATE_FIELD"
     end
 
+    # `EGRESS_REFUSED`: HTTP 503. 503 — an outbound call named a host the outbound host allowlist does not list while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing was sent to it.
+    class EgressRefused < Error
+      CODE = "EGRESS_REFUSED"
+    end
+
     # `EMAIL_IN_USE`: Server code
     class EmailInUse < Error
       CODE = "EMAIL_IN_USE"
@@ -663,6 +668,11 @@ module ClickHouse
     # `MODEL_CHANGE_IN_PROGRESS`: Server code
     class ModelChangeInProgress < Error
       CODE = "MODEL_CHANGE_IN_PROGRESS"
+    end
+
+    # `MODEL_ENDPOINT_INSECURE`: HTTP 503. 503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint whose host is neither loopback nor listed with a reason in `model_endpoint_insecure_allowed`; nothing was sent.
+    class ModelEndpointInsecure < Error
+      CODE = "MODEL_ENDPOINT_INSECURE"
     end
 
     # `MODEL_VALIDATION_FAILED`: Server code
@@ -1053,6 +1063,11 @@ module ClickHouse
     # `RESTRICTED_NOT_OPEN`: Server code
     class RestrictedNotOpen < Error
       CODE = "RESTRICTED_NOT_OPEN"
+    end
+
+    # `RETRY_BUDGET_EXHAUSTED`: HTTP 503. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent.
+    class RetryBudgetExhausted < Error
+      CODE = "RETRY_BUDGET_EXHAUSTED"
     end
 
     # `ROLE_CEILING`: Server code
@@ -1450,6 +1465,7 @@ module ClickHouse
       "DRAFT_LIMIT" => DraftLimit,
       "DRAFT_OUTDATED" => DraftOutdated,
       "DUPLICATE_FIELD" => DuplicateField,
+      "EGRESS_REFUSED" => EgressRefused,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
       "EMBED_TIMEOUT" => EmbedTimeout,
@@ -1499,6 +1515,7 @@ module ClickHouse
       "MODEL_CALL_REFUSED" => ModelCallRefused,
       "MODEL_CALL_UNATTRIBUTED" => ModelCallUnattributed,
       "MODEL_CHANGE_IN_PROGRESS" => ModelChangeInProgress,
+      "MODEL_ENDPOINT_INSECURE" => ModelEndpointInsecure,
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
@@ -1577,6 +1594,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
       "RULE_UNCHECKABLE" => RuleUncheckable,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,

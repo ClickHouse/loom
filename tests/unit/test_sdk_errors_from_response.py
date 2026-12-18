@@ -192,10 +192,13 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ASSISTANT_SELF_CALL": AuthInsufficient,
     "EMBED_TIMEOUT": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "PROVIDER_UNAVAILABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
+    "RETRY_BUDGET_EXHAUSTED": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "REQUEST_DEADLINE": BackendUnavailable,  # a 504 with no SDK class: mapped by status
     "GRANT_BUSY": BackendUnavailable,
     "NO_SIGNING_KEY": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GATEWAY_REQUIRED": BackendUnavailable,  # a 503 with no SDK class, never retried
+    "MODEL_ENDPOINT_INSECURE": BackendUnavailable,  # a 503 with no SDK class, never retried
+    "EGRESS_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "PROVIDER_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "OVERRIDE_NOT_STORED": LoomError,  # a 409 refusal by ClickHouse: no precondition, not retried
     "ENTRY_LEASE_NOT_HELD": PreconditionFailed,  # the uploading pass no longer holds its entry
@@ -321,7 +324,7 @@ def test_category_and_retryable_without_a_named_class() -> None:
     assert (misuse.category, misuse.retryable) == ("input", False)
 
 
-@pytest.mark.parametrize("code", ["GATEWAY_REQUIRED", "TENANCY_REFUSED"])
+@pytest.mark.parametrize("code", ["GATEWAY_REQUIRED", "MODEL_ENDPOINT_INSECURE", "TENANCY_REFUSED"])
 def test_a_configuration_code_without_the_fields_is_not_retryable(code: str) -> None:
     e = from_response({"detail": {"code": code, "message": "m"}}, 503)
     assert (e.category, e.retryable) == ("configuration", False)

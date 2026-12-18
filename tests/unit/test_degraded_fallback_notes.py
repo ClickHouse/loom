@@ -99,7 +99,9 @@ async def _rerank(mp: pytest.MonkeyPatch) -> Any:
 
     mp.setattr(rerank, "rerank", _slow)
     mp.setattr(ks.settings, "knowledge_search_rerank_timeout_s", 0.01)
-    hit = SimpleNamespace(_context="", content="text", similarity=0.5)
+    hit = SimpleNamespace(
+        _context="", _stored_at=None, namespace="", source_uri="u", content="text", similarity=0.5
+    )
     return await ks._rerank("http://rerank", "q", [hit, hit], 2)  # type: ignore[list-item]
 
 

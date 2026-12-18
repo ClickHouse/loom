@@ -16,10 +16,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
-from server.core.naming import WILDCARD_REFUSED, sent_name_refusal
+from server.core.naming import WILDCARD_REFUSED, fits_rule, sent_name_refusal
 from server.identity.app import me_callers, me_service_accounts
+from server.identity.app.namespace_autoregister import NewNameRefused, refuse_new_name
 from server.memory.app import served_reads
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.settings import settings
 
 me_router = APIRouter()
 
@@ -33,11 +35,13 @@ async def me_set_default_namespace(
 
     The MCP transport reads `loom.user_state` to resolve the caller's
     default workspace, so the dashboard's selection becomes the default for MCP
-    clients too — single source of truth across surfaces. A name past the bound a
-    call may send (`sent_name_refusal`) and the name `*` are refused; any other is
-    stored as given: the read (`caller_home._gate_view`) counts it only where the
-    token making the call reaches it by its claims and the caller's grants, never by
-    platform reach, which also covers a grant revoked later.
+    clients too — single source of truth across surfaces. Three names are refused, in
+    this order: one past the bound a call may send (`sent_name_refusal`), before
+    anything is read of it; the name `*`; and a new name of another alphabet than the
+    rule's, as a first write into it is (`namespace_autoregister.refuse_new_name`).
+    Any other name is stored as given: the read (`caller_home._gate_view`) counts it
+    only where the token making the call reaches it by its claims and the caller's
+    grants, never by platform reach, which also covers a grant revoked later.
     """
     import time as _time
 
@@ -64,6 +68,10 @@ async def me_set_default_namespace(
         raise HTTPException(
             status_code=422, detail={"code": "VALIDATION_FAILED", "message": WILDCARD_REFUSED}
         )
+    try:
+        await _refuse_new_name(request, org, namespace)
+    except NewNameRefused as e:  # a name no first write could start
+        raise HTTPException(status_code=422, detail={"code": e.code, "message": e.message}) from e
 
     now = naive_utc_now_seconds()
     # The row carries every column anything reads. `extraction_paused` is left to its
@@ -84,6 +92,25 @@ async def me_set_default_namespace(
         ],
     )
     return {"subject": subject, "org": org, "default_namespace": namespace}
+
+
+async def _refuse_new_name(request: Request, org: str, namespace: str) -> None:
+    """Raise NewNameRefused for a name of another alphabet than the rule's that is not in
+    use (`refuse_new_name`), and for one the bearer does not reach by its claims and grants
+    (`caller_home.reaches`) before anything is read of it, so the answer does not tell such
+    a token whether the name is in use."""
+    from server.auth.bearer import verify_bearer_header
+    from server.core.ch import get_client
+    from server.identity.app.caller_home import reaches
+
+    if fits_rule(namespace):
+        return
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), fallback_org=settings.self_signup_org
+    )
+    if auth is not None and not await reaches(auth, org, namespace):
+        raise NewNameRefused()
+    await refuse_new_name(org, namespace, ch=get_client())
 
 
 @me_router.get("/v1/me/default-namespace")

@@ -42,6 +42,12 @@ document ids of every version of the scope's documents as evidence that refuses 
 write built from them (`loom.erased_documents`), and waits out the removed deliveries'
 publishers.
 
+`pg_records.delete` erases the record heads (`loom.records`) of the scope, their field rows
+going with them, a page of heads per transaction locked in key order; it runs before
+`pg_cell_jobs.delete`, whose fence waits out every run that may still send a record's rows
+to ClickHouse, and before `records.tombstone`, which then finds every row such a send
+landed.
+
 `pg_learnings.delete` erases the learnings queue (`loom.learning_candidates`,
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
 rows per transaction under the org's definition lock (docs/architecture/storage-layout.md,
@@ -896,23 +902,25 @@ async def held_unpublished_heads(
     namespaces: Sequence[str],
     tags: Sequence[str],
     uris: Sequence[str],
+    prefixes: Sequence[str],
     *,
     spellings: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
-    `tags` or at one of `uris`: (namespace, source_uri, tags, blob_path, artifact_sha256).
-    A held document committed here whose loom.documents row is not published yet is
-    among them. With `spellings`, only the heads those users wrote or that name one of
-    them in `PERSON_COLUMNS`, as a user's documents step reaches them."""
+    `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
+    document set): (namespace, source_uri, tags, blob_path, artifact_sha256). A held
+    document committed here whose loom.documents row is not published yet is among them.
+    With `spellings`, only the heads those users wrote or that name one of them in
+    `PERSON_COLUMNS`, as a user's documents step reaches them."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
     if not names:
         return []
-    args: list[Any] = [org, names, list(tags), list(uris)]
+    args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
     mine = ""
     if spellings:
-        mine = f" AND (lower(h.user_id) = ANY($5::text[]) OR {_pg_document_person('$5')})"
+        mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {_pg_document_person('$6')})"
         args.append([s for s in spellings if not pg.unstorable(s)])
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
@@ -920,7 +928,8 @@ async def held_unpublished_heads(
         "COALESCE(h.row->>'blob_path', '') AS blob_path, "
         "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256 "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
-        "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]))"
+        "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
+        "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p)))"
         f"{mine} AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
         "AND d.namespace = h.namespace AND d.source_uri = h.source_uri AND NOT d.settled)",
         *args,
@@ -1163,6 +1172,60 @@ async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
     if pg.unstorable((org, user_id)):
         return 0
     return await _erase_cell_jobs(org, None, user_id)
+
+
+_RECORDS = "loom.records"
+_RECORD_FIELDS = "loom.record_fields"
+
+
+def _records_page(scope: str) -> str:
+    """A page of the scope's record heads ($3 of them), locked in key order and deleted,
+    their field rows with them (ON DELETE CASCADE)."""
+    return f"""
+WITH page AS (
+    SELECT org, namespace, schema_name, memory_key FROM loom.records
+    WHERE org = $1 AND {scope}
+    ORDER BY org, namespace, schema_name, memory_key LIMIT $3 FOR UPDATE)
+DELETE FROM loom.records r USING page
+WHERE r.org = page.org AND r.namespace = page.namespace AND r.schema_name = page.schema_name
+  AND r.memory_key = page.memory_key"""
+
+
+async def _erase_records(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
+    """The scope's record heads out of Postgres, `pg_erasure_page_rows` a transaction, the
+    last page marking the step. A write of a record that commits after the last page is a
+    head the residue census counts, and the saga runs the step again."""
+    scope, arg = (
+        ("namespace = ANY($2::text[])", namespaces)
+        if user_id is None
+        else ("user_id = $2", user_id)
+    )
+    limit = settings.pg_erasure_page_rows
+    removed = 0
+    # Its own connection, with no statement timeout: a scope may hold many pages.
+    async with pg.dedicated(session_class="long") as conn:
+        while True:
+            async with conn.transaction():
+                n = int((await conn.execute(_records_page(scope), org, arg, limit)).split()[-1])
+                if n < limit:
+                    await _mark_step(conn, org)
+            removed += n
+            if n < limit:
+                return removed
+
+
+async def delete_pg_records_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_records(org, names, None)
+
+
+async def delete_pg_records_by_user(org: str, user_id: str) -> int:
+    """The heads of the records the user wrote, in any namespace of the org."""
+    if pg.unstorable((org, user_id)):
+        return 0
+    return await _erase_records(org, None, user_id)
 
 
 async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -2758,6 +2821,9 @@ PG_CENSUS: dict[str, str] = {
     f"pg:{_PUSH}": "pg_source_push.delete",
     # A context offload's summary and identity; its bytes are an object or a ClickHouse row.
     "pg:loom.context_offloads": "pg_context_offloads.delete",
+    # A record head, and its field rows, which a user scope counts through their heads.
+    f"pg:{_RECORDS}": "pg_records.delete",
+    f"pg:{_RECORD_FIELDS}": "pg_records.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
@@ -2830,6 +2896,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.revoked_tokens": (
         "token ids and subjects revoked, with who revoked them and why; swept 10 days past "
         "expiry, no memory content."
+    ),
+    "loom.revocation_seq": (
+        "the seq the last token revocation write took, which every revocation row stores; "
+        "no tenant data."
     ),
     "loom.oauth_state": (
         "registered OAuth clients, sessions' refresh grants (who signed in, to which "
@@ -3117,19 +3187,24 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "ids and titles, no memory or document content; deleted by the namespace erasure "
         "(`pg_knowledge_sources.retire`) and with the org."
     ),
+    "loom.record_schemas": (
+        "admin-authored record schemas and the fields of each; no memory content; no "
+        "erasure step reaches them, as none reaches loom.memory_schemas, and they are "
+        "deleted with the org."
+    ),
 }
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
-# document sources, push setup, mirrors, pending source retirements, jobs, learnings queue,
-# thread heads, working-memory blocks, conflict allowlist pairs, shared heads or context
-# offload heads live in, which the in-use check reads, each with the condition that makes
-# its row hold the name ('' for every row). A redaction's row is not among them: it would
-# hold the namespace in use for the journal's horizon after its last memory went. The
-# journal is: a namespace whose memories all left their heads holds its revisions there
-# alone, and a read of it plans and locks every hourly partition (storage-authority.md,
-# "The journal and the vector stage").
+# document sources, push setup, mirrors, pending source retirements, record heads, jobs,
+# learnings queue, thread heads, working-memory blocks, conflict allowlist pairs, shared
+# heads or context offload heads live in, which the in-use check reads, each with the
+# condition that makes its row hold the name ('' for every row). A redaction's row is not
+# among them: it would hold the namespace in use for the journal's horizon after its last
+# memory went. The journal is: a namespace whose memories all left their heads holds its
+# revisions there alone, and a read of it plans and locks every hourly partition
+# (storage-authority.md, "The journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -3154,6 +3229,8 @@ PG_IN_USE_TABLES: dict[str, str] = {
     # A pending retirement holds its home, the row's namespace, where the copies it
     # retires live; a finished one has no row.
     _RETIREMENTS: "",
+    # A head's field rows are held through it.
+    _RECORDS: "",
     "loom.jobs": "",
     "loom.learning_candidates": "",
     "loom.learning_supporters": "",
@@ -3198,11 +3275,12 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog row,
     a source worker enrollment challenge, approval, account or reader row, a schema-check
     definition, an original's catalog row or upload record, an active document source, a
-    push setup, a live mirror, a pending source retirement, a job, a learning candidate or
-    supporter, a task, a conversation thread head, a working-memory block, a conflict
-    allowlist pair, a live repository entry, a shared head or a context offload head of
-    (org, namespace): one committed but not yet delivered to ClickHouse is in no census
-    table there, and a block, a pair or an offload head, never sent there, is in none.
+    push setup, a live mirror, a pending source retirement, a record head, a job, a learning
+    candidate or supporter, a task, a conversation thread head, a working-memory block, a
+    conflict allowlist pair, a live repository entry, a shared head or a context offload
+    head of (org, namespace): one committed but not yet delivered to ClickHouse is in no
+    census table there, and a block, a pair or an offload head, never sent there, is in
+    none.
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""
@@ -3329,6 +3407,18 @@ async def _scope_threads(conn: Any, org: str, scope_type: str, pred: str, arg: A
     return int(n or 0)
 
 
+async def _scope_record_fields(conn: Any, org: str, scope_type: str, pred: str, arg: Any) -> int:
+    """The scope's record field rows. They have no user column: a user scope counts them
+    through their heads."""
+    sql = (
+        f"SELECT count(*) FROM {_RECORD_FIELDS} WHERE org = $1 AND {pred}"
+        if scope_type == "namespace"
+        else f"SELECT count(*) FROM {_RECORD_FIELDS} f JOIN {_RECORDS} r"
+        " USING (org, namespace, record_id) WHERE f.org = $1 AND r.user_id = $2"
+    )
+    return int(await conn.fetchval(sql, org, arg) or 0)
+
+
 async def _session_states(org: str, scope_value: str) -> int:
     """The session's message heads."""
     session = parse_session_scope(scope_value)
@@ -3443,6 +3533,7 @@ async def pg_residue(
                     *pairs,
                 )
             out["pg:" + table] = int(in_scope or 0)
+        out[f"pg:{_RECORD_FIELDS}"] = await _scope_record_fields(conn, org, scope_type, pred, arg)
         # The markers of a revision, and in a namespace scope a direct write's too. In a
         # user's scope a direct write's marker stands for an insert other users' rows
         # share: the sweep deletes it once every replica answers the same for it.
@@ -3536,6 +3627,8 @@ _WRITE_TIMES = {
     _RETIREMENTS: "queued_at",
     _EXCLUSIONS: "updated_at",
     "loom.context_offloads": "created_at",  # every write sets it, a repeat's too
+    # A head is inserted once, with its field rows, and never updated in place.
+    _RECORDS: "updated_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or `loom migrate`
 # copied is stamped with the copy's now(). A revision with a row dated by the cut, in the

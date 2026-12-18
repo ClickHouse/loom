@@ -137,7 +137,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
         AuthInfo(
             subject="alice",
             org="o",
-            namespaces=("A", "B"),
+            namespaces=("A", "b"),
             roles=(Role.ADMIN,),
             is_service_account=False,
         )
@@ -149,7 +149,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
 async def _copy_to() -> None:
     await copy_ops.handle_memory_copy_to(
         MemoryCopyToInput(
-            from_org="o", from_namespace="A", memory_key="deploy/freeze", to_namespace="B"
+            from_org="o", from_namespace="A", memory_key="deploy/freeze", to_namespace="b"
         )
     )
 
@@ -157,7 +157,7 @@ async def _copy_to() -> None:
 async def _cross_promote() -> None:
     await copy_ops.handle_memory_cross_promote(
         MemoryCrossPromoteInput(
-            from_org="o", from_namespace="A", from_memory_id=_MID, to_namespace="B"
+            from_org="o", from_namespace="A", from_memory_id=_MID, to_namespace="b"
         )
     )
 
@@ -184,7 +184,7 @@ async def test_a_copy_is_written_with_its_search_document(writes: _Writes, copy:
     )
     identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
     assert [document[c] for c in identity] == [row[c] for c in identity]
-    assert document["namespace"] == "B"
+    assert document["namespace"] == "b"
     assert document["version"] == row["version"]
     assert document["content_sha256"] == row["content_sha256"] == writes.source.content_sha256
     assert document["memory_type"] == row["memory_type"]
@@ -215,7 +215,7 @@ async def test_a_high_sensitivity_copy_has_no_search_document(writes: _Writes, c
     await copy()
     assert writes.documented == [] and writes.queued == []
     (row,) = writes.plain
-    assert (row["namespace"], row["sensitivity"]) == ("B", "high")
+    assert (row["namespace"], row["sensitivity"]) == ("b", "high")
 
 
 @pytest.mark.parametrize("memory_type", ["episodic", "profile"])
@@ -231,7 +231,7 @@ async def test_an_episodic_or_profile_copy_has_no_search_document(
     await copy()
     assert writes.documented == [] and writes.queued == []
     (row,) = writes.plain
-    assert (row["namespace"], row["memory_type"]) == ("B", memory_type)
+    assert (row["namespace"], row["memory_type"]) == ("b", memory_type)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -249,7 +249,7 @@ async def test_the_profile_leg_finds_a_profile_copy(
     # A floor of 0 turns scoring by meaning off: the word rule alone, with no embedder.
     monkeypatch.setattr(settings, "mcp_loom_search_profile_min_similarity", 0.0)
     hits = await search_profile(
-        "o", ["B"], "freeze", top_k=5, lexical=profile_hit_matches, scope=WHOLE_NAMESPACE, ch=ch
+        "o", ["b"], "freeze", top_k=5, lexical=profile_hit_matches, scope=WHOLE_NAMESPACE, ch=ch
     )
     assert [h["label"] for h in hits] == ["deploy/freeze"]
 

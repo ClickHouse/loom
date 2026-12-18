@@ -99,7 +99,8 @@ async def access_token_maximum_ready(ch: Any) -> bool:
     return await fleet_at(ch, ACCESS_TOKEN_MIGRATION)
 
 
-# What a write refused until `fleet_at` holds answers, with retry_after_s 30.
+# The text of every refusal with reason `rollout_incomplete`: a write that waits for
+# `fleet_at`, retried after 30 seconds.
 ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in a minute"
 
 

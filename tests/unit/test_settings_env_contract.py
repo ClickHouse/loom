@@ -118,6 +118,8 @@ _VALID = {
     # The four other code_git_proxy_* settings load only beside it, and the bundle for
     # the proxy's own certificate only beside an https one.
     "code_git_proxy_url": "https://proxy.example:8443",
+    # Each host needs a reason.
+    "model_endpoint_insecure_allowed": '{"emb.internal": "lab model server"}',
 }
 
 

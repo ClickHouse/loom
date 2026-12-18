@@ -544,7 +544,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.inspect`](operations/knowledge.md#knowledgeinspect) | Report a namespace's documents, read-only. | viewer | read | no |  |
 | [`knowledge.legal_hold.get`](operations/knowledge.md#knowledgelegal_holdget) | One legal hold, released ones too, and with `documents` a page of the documents it covers. | admin | idempotent | no |  |
 | [`knowledge.legal_hold.list`](operations/knowledge.md#knowledgelegal_holdlist) | A namespace's legal holds, newest first, with what each covers. | admin | idempotent | no |  |
-| [`knowledge.legal_hold.place`](operations/knowledge.md#knowledgelegal_holdplace) | Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes) and each document target stay undeletable and unmovable until a namespace admin… | admin | write | no | yes |
+| [`knowledge.legal_hold.place`](operations/knowledge.md#knowledgelegal_holdplace) | Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes, a mirrored source's copies in the namespace's mirror included), each document target… | admin | write | no | yes |
 | [`knowledge.legal_hold.release`](operations/knowledge.md#knowledgelegal_holdrelease) | Release a legal hold: its documents can be deleted and moved again. | admin | write | hidden | yes |
 | [`knowledge.legal_hold.update`](operations/knowledge.md#knowledgelegal_holdupdate) | Add or remove a hold's targets, or change its matter. | admin | write | hidden | yes |
 | [`knowledge.list`](operations/knowledge.md#knowledgelist) | Paginated listing of the documents of one namespace or several, for curation tools. | viewer | read | yes |  |

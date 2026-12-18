@@ -450,7 +450,7 @@ def test_an_operator_reranker_carries_the_customer_and_refuses_outside_its_fail_
             )
         )
 
-    with customer.for_org("acme"):
+    with customer.for_org("acme", namespace="ns"):
         call()
     assert sent[0]["X-Customer"] == "acme"
     with pytest.raises(customer.Unattributed):  # a missed path is an error, not "kept the order"
@@ -1194,6 +1194,7 @@ def test_the_retrieval_judge_names_the_judged_org(metered, monkeypatch, caplog) 
         "namespace": "ns",
         "query": "q",
         "excerpts": ["e"],
+        "carried": [],
     }
     asyncio.run(retrieval_judge._judge_one(item))
     # The prompt is the org's content, so the call is the org's, named as the judge.

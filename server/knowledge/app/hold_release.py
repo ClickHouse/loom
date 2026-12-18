@@ -421,14 +421,21 @@ async def _free_page(org: str, namespace: str, start: str) -> list[Removal]:
     page. A failed read, a hold of a kind this build does not know included, is
     unreadable holds."""
     try:
+        holds = await holds_store.held_params_of(org, [namespace])
         with sequential_reads():
             page = await removals_store.free_deferred(
-                org, namespace, after=(start, ""), upto=_TOP, limit=ROWS_PER_NAMESPACE
+                org,
+                namespace,
+                holds=holds,
+                after=(start, ""),
+                upto=_TOP,
+                limit=ROWS_PER_NAMESPACE,
             )
             if len(page) < ROWS_PER_NAMESPACE:
                 page += await removals_store.free_deferred(
                     org,
                     namespace,
+                    holds=holds,
                     after=("", ""),
                     upto=start,
                     limit=ROWS_PER_NAMESPACE - len(page),

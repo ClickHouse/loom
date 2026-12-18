@@ -182,6 +182,19 @@ def test_a_partial_leg_reads_partly_searched() -> None:
     assert "Partly searched: documents." in coded
 
 
+def test_a_capped_keyword_ranking_reads_partly_searched() -> None:
+    """A documents leg whose keyword ranking read a sample: the block is not complete,
+    and its summary names the leg partly searched without saying nothing was searched.
+    Fails when the reason lacks words, narrows, or the lead contradicts the clause."""
+    leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", lexical="capped")
+    finished = _finish(_block([leg]), empty=False)
+    assert finished.complete is False
+    assert "lexical_capped" not in NARROWING_REASONS
+    assert finished.summary == (
+        "Partly searched: documents (very common words ranked over a sample). " + ABSENCE_SENTENCE
+    )
+
+
 def test_searched_nothing_only_when_legs_are_listed() -> None:
     """A block whose legs were all narrowed away says it searched nothing; a block with
     no legs says nothing about legs."""

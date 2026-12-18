@@ -746,18 +746,70 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(left.get("namespace")).toBe("other");
   });
 
-  // Fails when the Library of another namespace opens its Sources section because the
-  // namespace left had it open: the key says which section one namespace's page shows.
-  it("a namespace switch drops the sources key", () => {
+  // Fails when a namespace switch closes the Library's Sources panel or leaves its tab:
+  // the panel lists the new namespace's sources, on the tab that was open.
+  it("a namespace switch keeps the Sources panel and its tab", () => {
     useStore.setState({ view: "knowledge", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
-    history.replaceState(null, "", "/documents?sources=open");
-    // The Library owns the key: a navigation to it keeps it, and one elsewhere drops it.
-    const carried = (href: string) => new URL(href, window.location.origin).searchParams.get("sources");
-    expect(carried(navigationHref("knowledge"))).toBe("open");
-    expect(carried(navigationHref("knowledge", { sources: "open" }))).toBe("open");
-    expect(carried(navigationHref("memories"))).toBeNull();
+    history.replaceState(null, "", "/library?sources=open&sources_tab=live");
+    // The Library owns both keys: a navigation to it keeps them, and one elsewhere drops them.
+    const carried = (href: string) => {
+      const params = new URL(href, window.location.origin).searchParams;
+      return [params.get("sources"), params.get("sources_tab")];
+    };
+    expect(carried(navigationHref("knowledge"))).toEqual(["open", "live"]);
+    expect(carried(navigationHref("memories"))).toEqual([null, null]);
     useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
-    expect(window.location.search).toBe("?namespace=other");
+    expect(window.location.search).toBe("?namespace=other&sources=open&sources_tab=live");
+  });
+
+  // Fails when a change of the Library's own keys drops another key it owns, keeps a key
+  // another view owns, or leaves a key set to null in the address.
+  it("a navigation's changes apply over the keys its view owns", () => {
+    useStore.setState({ view: "knowledge", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/documents?namespace=team&doc=d1&sources=open&sources_tab=live&run=r1");
+    const query = (href: string) => Object.fromEntries(new URL(href, window.location.origin).searchParams);
+    expect(query(navigationHref("knowledge", undefined, undefined, [], { sources_tab: "catalogue" }))).toEqual({
+      doc: "d1",
+      sources: "open",
+      sources_tab: "catalogue",
+      namespace: "team",
+    });
+    expect(query(navigationHref("knowledge", undefined, undefined, [], { sources: null, sources_tab: null }))).toEqual({
+      doc: "d1",
+      namespace: "team",
+    });
+  });
+
+  // Fails when a page that changes its own keys opens its document again: the Library
+  // reads a pending document and resets its preview.
+  it("a navigation with changes keeps the open document and pends none", () => {
+    useStore.setState({
+      view: "knowledge",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+      pendingDocSourceUri: null,
+    });
+    history.replaceState(null, "", "/documents?namespace=team&doc=d1");
+    useStore.getState().navigate("knowledge", { changes: { sources: "open" } });
+    expect(window.location.search).toBe("?namespace=team&doc=d1&sources=open");
+    expect(useStore.getState().pendingDocSourceUri).toBeNull();
+  });
+
+  // Fails when a page that changes its own keys drops a read of the past: the Library's
+  // Sources toggle would show today's list and offer writes again.
+  it("a navigation with changes keeps the times of a read of the past", () => {
+    useStore.setState({ view: "knowledge", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/library?namespace=team&known_as_of=2026-01-01T00%3A00%3A00Z&as_of=2025-12-01");
+    useStore.getState().navigate("knowledge", { changes: { sources: "open" } });
+    expect(window.location.search).toBe(
+      "?namespace=team&known_as_of=2026-01-01T00%3A00%3A00Z&as_of=2025-12-01&sources=open",
+    );
+    useStore.getState().navigate("knowledge", { changes: { sources: null } });
+    expect(window.location.search).toBe("?namespace=team&known_as_of=2026-01-01T00%3A00%3A00Z&as_of=2025-12-01");
+    // From another page, the same navigation starts on today.
+    useStore.setState({ view: "memories" });
+    history.replaceState(null, "", "/memories?namespace=team&known_as_of=2026-01-01T00%3A00%3A00Z");
+    useStore.getState().navigate("knowledge", { changes: { sources: null } });
+    expect(window.location.pathname + window.location.search).toBe("/documents?namespace=team");
   });
 
   // Fails when the Sources section of another namespace says how a connection in the

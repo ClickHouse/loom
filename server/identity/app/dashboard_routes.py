@@ -149,8 +149,8 @@ async def _page(request: Request) -> Response:
     from server.auth import oauth, org_connections
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
-    from server.auth.public_url import is_loopback_host
     from server.auth.single_user import single_user_subject
+    from server.core.hosts import is_loopback_host
     from server.identity.app import org_find
 
     try:

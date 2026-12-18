@@ -52,7 +52,12 @@ from server.memory.app import decisions as svc
 from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
-from server.memory.app.decision_supersede import SupersedeResult, named_keys, supersede_keys
+from server.memory.app.decision_supersede import (
+    SupersedeResult,
+    Supersession,
+    named_keys,
+    supersede_keys,
+)
 from server.memory.app.kind_edges import (
     edge_input,
     edge_keys,
@@ -594,7 +599,19 @@ async def _supersede(
         return SupersedeResult([], [])
     follows: list[Follow] = []
     try:
-        return await supersede_keys(input, new_key=key, new_row=written.row, follows=follows)
+        return await supersede_keys(
+            Supersession(
+                org=input.org,
+                namespace=input.namespace,
+                agent=input.agent,
+                user_id=input.user_id,
+                session_id=input.session_id,
+                supersedes=input.supersedes,
+            ),
+            new_key=key,
+            new_row=written.row,
+            follows=follows,
+        )
     except Exception as e:  # re-raised: the decision is recorded, and the answer names it
         named = named_keys(input.supersedes, key)
         log.warning("decision.record: superseding %s failed for %s: %s", named, key, e)
