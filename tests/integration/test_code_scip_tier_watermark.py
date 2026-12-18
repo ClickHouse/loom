@@ -2686,3 +2686,72 @@ async def test_a_late_batch_leaves_a_file_whose_symbol_a_later_build_wrote_at_an
     assert await _names(repo, org, ns, new) == {"p.Moved"}
     assert await _names(repo, org, ns, old) == set()
     assert old in await repo.scip_stale_marks(org, ns, "go", value=c["a"])
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_base_the_watermark_has_not_reached_leaves_the_window_between_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The watermark is at `base`, and the fast tier indexed `web/app.ts` at `a`, which
+    changed it. The batch of `b`, built from `a`, applies before the batch of `a`, as a
+    producer's jobs can finish out of order: its window does not hold `web/app.ts`, whose
+    compiler rows are still `base`'s, so the file reads stale, marked at `b`, until the
+    late batch of `a` applies it. `web/b.ts` keeps the rows `b`'s build wrote for its
+    bytes. A pass whose read of the window fails leaves the batch pending."""
+    from server.code.app.index import gitrepo
+
+    other = "web/b.ts"
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    c: dict[str, str] = {}
+    for name, paths in (("base", [TS, other]), ("a", [TS]), ("b", [other])):
+        for path in paths:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(f"// {name}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", name)
+        c[name] = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-gap"), "code-ts-gap"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+
+    def blob(name: str, path: str) -> dict[str, str]:
+        return {path: _git(root, "rev-parse", f"{c[name]}:{path}")}
+
+    for path in (TS, other):
+        _fast_tier_writes(ch_client, org, ns, [path], _ago(180), c["base"], blob("base", path))
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app"), _symbol_file(other, "b")])
+    await _stage(repo, org, ns, seeded, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(140), c["a"], blob("a", TS))
+    _fast_tier_writes(ch_client, org, ns, [other], _ago(130), c["b"], blob("b", other))
+    later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
+    await _stage(repo, org, ns, later, producer="scip-typescript")
+
+    async def timed_out(*_args: Any, **_kw: Any) -> list[str]:
+        raise gitrepo.GitTimedOut("git diff timed out")
+
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(gitrepo, "diff_name_only", timed_out)
+        await scip_apply._run(result)
+    assert (result.batches_held, result.batches_applied) == (1, 0)  # its window unread
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["base"]
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await _names(repo, org, ns, TS) == {"app"}
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["b"]) == {TS}
+    files = [_symbol_file(TS, "app.a")]
+    await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=c["a"], base=c["base"], files=files),
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await _names(repo, org, ns, TS) == {"app.a"}
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == set()

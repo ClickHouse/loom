@@ -559,13 +559,20 @@ async def _apply_held(
     write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews it
     there, and one that lost it writes nothing more (`jobs.JobLost`)."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
-    from server.code.app.index.scip_delta import apply_delta, watermark_past, watermark_stamp
+    from server.code.app.index.scip_delta import (
+        apply_delta,
+        mark_window_unbuilt,
+        watermark_past,
+        watermark_stamp,
+        window_unbuilt,
+    )
 
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         async with batch_held(tier, org, ns):
             commit = sha_text(batch.get("commit_sha"))
             later = await watermark_past(repo, org, ns, tier, commit)
+            unbuilt = [] if later else await window_unbuilt(repo, org, ns, tier, delta)
             if later:
                 logger.info(
                     "code_scip_apply: batch %s of %s is late: the %s build of %s follows it;"
@@ -592,6 +599,7 @@ async def _apply_held(
                     repo, org, ns, delta, tier=tier, leased=leased, late=later
                 )
                 async with leased():
+                    await mark_window_unbuilt(repo, org, ns, tier, delta.commit, unbuilt)
                     attempt = moved_detail(str(batch["batch_id"]), digest, later)
                     published = await _publish(
                         repo, batch, delta, tier=tier, held_to=held_to, at=at, attempt=attempt

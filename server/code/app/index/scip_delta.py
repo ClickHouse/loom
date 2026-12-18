@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import sys
 import time
 from collections.abc import Callable, Generator
 from contextlib import AbstractAsyncContextManager
@@ -686,6 +687,67 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
         if later is None:  # the mirror here lacks the later commit
             logger.info("compiler tier: %s: no mirror here holds %s", ns, other[:12])
     return ""
+
+
+async def window_unbuilt(
+    repo: CodeRepo, org: str, ns: str, tier: str, delta: ScipDelta
+) -> list[str]:
+    """The files of `tier` an uploaded batch's move would vouch for though its build did
+    not compile them: those it does not list whose bytes differ between the commit the
+    tier's watermark holds and the batch's base, the commit its build ran from. Their
+    compiler rows are the watermark's build's, of other bytes, when a batch of a later
+    window applies before the batch of the window between, as a producer's jobs can
+    finish out of order. Empty for a tier dated by indexed_at, a batch with no base or a
+    full one, one built from the watermark's commit, while the watermark is unset, and,
+    logged, where no mirror here holds the batch's commit, the watermark's and the base.
+    `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
+    from server.code.app.index import gitrepo
+
+    if tier in INDEXED_AT_TIERS or not delta.base or FEATURE_FULL in delta.features:
+        return []
+    with own_write_reads():
+        held = await repo.get_state(org, ns, _WATERMARKS[tier])
+    if not held or held == delta.base:
+        return []
+    try:
+        git_dir = await _mirror_here(org, ns, delta.commit)
+        if git_dir is None:
+            return []
+        if not git_dir or await gitrepo.missing_commits(git_dir, [held, delta.base]):
+            logger.info(
+                "compiler tier: %s: no mirror here holds %s, %s and %s; the window between"
+                " the watermark and the batch's base is not marked",
+                ns,
+                delta.commit[:12],
+                held[:12],
+                delta.base[:12],
+            )
+            return []
+        changed = await gitrepo.diff_name_only(git_dir, held, delta.base, limit=sys.maxsize)
+    except Exception as e:
+        raise OrderUnread(
+            f"no read of the window {held[:12]}..{delta.base[:12]}: {caller_text(e)}"
+        ) from e
+    listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
+    return sorted(p for p in changed if owns_path(tier, p) and p not in listed)
+
+
+async def mark_window_unbuilt(
+    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, paths: list[str]
+) -> None:
+    """Mark stale at `commit` each of `paths` (`window_unbuilt`) that holds compiler rows
+    and no mark in force, `MARKS_PAGE` at a time: a delta of the tier that applies or
+    deletes the file ends the mark, as the late batch of the window does."""
+    prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+    for start in range(0, len(paths), MARKS_PAGE):
+        page = paths[start : start + MARKS_PAGE]
+        with own_write_reads():
+            to_mark = await repo.scip_rowed_paths(org, ns, page)
+            if to_mark:
+                to_mark -= await repo.scip_stale_marks(org, ns, tier, paths=sorted(to_mark))
+        if to_mark:
+            check_held()
+            await repo.set_states(org, ns, {prefix + p: commit for p in sorted(to_mark)})
 
 
 async def uncovered_of(
