@@ -68,14 +68,15 @@ flowchart LR
 
 ## `cost.summary`
 
-| Field                                        | Meaning                                                                                                                                                                                                                                                              |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                     |
-| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                       |
-| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
-| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                              |
-| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                    |
-| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                       |
+| Field                                        | Meaning                                                                                                                                                                                                                                                                                            |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                                                   |
+| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                                                     |
+| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
+| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                                                            |
+| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                                                  |
+| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                                                     |
+| `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                  |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
 `cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
@@ -99,9 +100,10 @@ counts in `unpriced_ops` only for a verified platform admin without namespace-ro
 restrictions, since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
-`traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
-same shape, more reads. Per-row `cache_hits` and `response_tokens` are filled only on
-the scan path; a roll-up row reads `response_tokens` as `null`.
+`traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`) switches
+to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits` and
+`response_tokens` are filled only on the scan path; a roll-up row reads `response_tokens`
+as `null`.
 
 Grouped by `model`, each model an op called gets its own spend and tokens, read from the
 ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
@@ -117,6 +119,89 @@ spend, embedding included, under the row's `model`, the LLM model it spent most 
 `traffic_class` is a token claim (`production`, `interactive`, `bench`); `instance_label`
 is the process that wrote the row. A bench run with a service-account token is
 `production` by class and a bench by label.
+
+### By bot, by source and by identity-provider group
+
+- **`bot`** is the bot a call ran as, from the ledger row's `bot` column; a call that
+  ran as no bot reads `''`.
+- **`source`** is the registered knowledge source a row books to, the
+  `args['source_id']` of its ledger row, and each row also carries `source_name`. A
+  source's sync turn writes one `worker.knowledge_source_sync.turn` row (or
+  `worker.knowledge_source_requests.turn` for a requested turn) in the source's
+  namespace, with what the turn spent, whether or not it spent anything. A turn that
+  failed, was blocked or was rate limited counts in `errors`, with its sync status as
+  the row's `error_code`; one that raised, with the exception's name. Mining books
+  to the source too: one `worker.knowledge_source_sync` row for each document whose
+  mining spent. A call by a source worker that proves a source's turn, and a push setup
+  call, book to that source. `source_name` is the registry's name for the source, a
+  removed source's included, or `''` when the registry no longer holds the id (its
+  namespace was erased, or a newer source took its name), never held it, or the source
+  lives in a namespace the summary does not read. A row of no source reads `source`
+  `''`. Rows written before a build that records the source read `''`.
+- **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
+  member of when the summary runs, as grants read them. Group history is not kept, so
+  a member who left a group no longer counts in it, back to the start of the window.
+  A call counts in each of its caller's groups, so the rows overlap. `total_ops`,
+  `total_errors`, `total_cost_usd` and the cache totals come from one read over the
+  scope, with each call counted once. A call by a caller in no group, or by no caller
+  (a worker), reads `''`.
+
+### Storage, index memory and compute
+
+`measures` adds three figures the ledger does not hold:
+
+| Measure        | Row field            | What it counts                                                                                                                                                    |
+| -------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows              |
+| `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them; a graph still building counts nothing        |
+| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica |
+
+Storage and index memory are per namespace: they fill rows grouped by `namespace` alone,
+and the single row when `group_by` is empty, where they are the scope's sum. A namespace
+that holds bytes but made no call the summary counts in the window gains a row with zero
+ops, the largest first, while the answer holds fewer than 5,000 rows. An answer already
+cut at 5,000 rows gains none, since a namespace past the cut may have made calls; the
+totals count every namespace either way. Compute fills every row. A call counts once in
+each row its ledger rows fall in, so, like `ops`, in each `model` and `idp_group` row it
+belongs to, and once in `total_compute_cpu_s` whatever the grouping. The output adds
+`total_storage_bytes`, `total_index_memory_bytes`, `total_compute_cpu_s` and
+`compute_from`, the first day every replica's query log still holds. Compute before that
+day is not counted. A measure not asked for reads `null`.
+
+With any of `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH`,
+`LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` or `LOOM_COST_UNIT_PRICE_CPU_S` set, each
+row's `estimated_cost_usd` and `total_estimated_cost_usd` price the measures read: the
+sizes per GiB-month (2^30 bytes, a month of 30 days) held over the window's days, and
+the CPU per second. A figure is `null` when no measure it holds has a price, as on a row
+grouped by `bot` that holds no size and no priced CPU, and `estimated` is `true` when
+the totals carry one. These are the deployment's estimates, not a bill, and `cost_usd`
+(model spend) is unchanged. A read with `measures` is priced as its own budget shape:
+storage reads every such table's rows of the scope, and compute reads every statement of
+the window in each replica's query log, whatever its org, so its cost grows with the
+window and the deployment's traffic. A query log of 10.3 million rows in 30 days took
+about 2 s to read over 7 days and about 10 s over 30 days on one thread: read compute
+over a short window, and a long one past the statement timeout answers 504.
+
+What the measures leave out:
+
+- **Storage** is one replica's copy, the replica that answers. It covers the tables
+  whose sort key starts with `org` and that have a `namespace` column; tables not keyed
+  by `org` first, or without a `namespace` column, count toward no namespace. Rows a
+  lightweight delete masked still count in their part until it merges, toward no
+  namespace. The billing meter `held.ch_bytes`
+  ([billing](../../operations/billing.md#what-is-metered)) is a different figure: per
+  org, over every table with an `org` column, each table's rows times its mean bytes per
+  row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
+  differ for the same org.
+- **Compute** counts statements tagged `<op> <request id>`: requests, a registered
+  source's sync turn (`worker.<name>.turn st_<id>`) and its mining leg
+  (`worker.knowledge_source_sync st_<id>`) once a document of it spent. A mining leg that
+  spent nothing, a removed source's retirement, other worker passes, private work (whose
+  statements carry an empty `log_comment`) and statements already rotated out of
+  `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
+  reused for calls of the same operation in the org counts the statements of all of them
+  in each of their rows.
+- **Index memory** reads the build rows, not a process's memory.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/cost.summary" \
@@ -135,7 +220,9 @@ async with Agent(org="acme", namespace="support", agent="ops-report") as a:
     # namespace=None for the org-wide roll-up
 ```
 
-The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`.
+The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`. Its
+breakdown offers bot, source and identity-provider group, and its storage, index memory
+and compute section reads the last seven days by namespace when you choose **Measure**.
 
 ## Spend by turn, run and session
 
@@ -150,8 +237,8 @@ read that returned items, and where its time and money went.
 - **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
 - **Session**: the `session_id` of the call's identity.
 
-A turn dimension is the only dimension of the call, and the window covers at most 31
-days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
+A turn dimension is the only dimension of the call, the call reads no `measures`, and the
+window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
 `agent_events`, and the answer holds at most 5,000 groups: the undeclared group first,
 then the most recently started. Without `namespace`, each group sums only the rows in the
 namespaces you read: a turn that also called a namespace you cannot read counts none of
@@ -481,15 +568,18 @@ What does move:
 
 ## Settings
 
-| Setting                                  | Default | Effect                                                                                                       |
-| ---------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD`        | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped                                           |
-| `LOOM_BUDGET_SPEND_CACHE_SECONDS`        | `60`    | how long a process answers cost checks from one read of a namespace's caps and spend; 0 reads on every check |
-| `LOOM_BUDGET_SPEND_STALE_SECONDS`        | `600`   | how long that read still answers a fail-open check while the next reads fail                                 |
-| `LOOM_WORKER_LEDGER_ROWS`                | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                                              |
-| `LOOM_USAGE_FOLD_ENABLED`                | `true`  | runs `usage_fold`, and `usage_reconcile` under Postgres                                                      |
-| `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` | `120`   | how far behind its first read each fold pass re-reads; 1 = the boundary second                               |
-| `LOOM_USAGE_RECONCILE_INTERVAL_SECONDS`  | `86400` | seconds between starts of the usage reconcile walk                                                           |
+| Setting                                       | Default | Effect                                                                                                       |
+| --------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped                                           |
+| `LOOM_BUDGET_SPEND_CACHE_SECONDS`             | `60`    | how long a process answers cost checks from one read of a namespace's caps and spend; 0 reads on every check |
+| `LOOM_BUDGET_SPEND_STALE_SECONDS`             | `600`   | how long that read still answers a fail-open check while the next reads fail                                 |
+| `LOOM_WORKER_LEDGER_ROWS`                     | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                                              |
+| `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH`      | unset   | estimated USD per GiB-month of storage, for `cost.summary`'s `estimated_cost_usd`                            |
+| `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` | unset   | estimated USD per GiB-month of loaded vector index memory                                                    |
+| `LOOM_COST_UNIT_PRICE_CPU_S`                  | unset   | estimated USD per ClickHouse CPU second                                                                      |
+| `LOOM_USAGE_FOLD_ENABLED`                     | `true`  | runs `usage_fold`, and `usage_reconcile` under Postgres                                                      |
+| `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS`      | `120`   | how far behind its first read each fold pass re-reads; 1 = the boundary second                               |
+| `LOOM_USAGE_RECONCILE_INTERVAL_SECONDS`       | `86400` | seconds between starts of the usage reconcile walk                                                           |
 
 See the [configuration reference](../../reference/configuration.md#runtime) for the full list.
 

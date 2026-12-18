@@ -10381,7 +10381,40 @@ in ClickHouse as before.
      ([read receipts](read-receipts.md#rolling-upgrades)). `receipt_columns_across` in the
      mixed-version gate checks the columns and the private table across builds.
 
-506. **A call names a namespace of at most 128 characters and an org of at most 2,048
+506. **`cost.summary` groups by bot, source and identity-provider group, and reads
+     storage, index memory and compute** (no migration; a ledger argument and a request id
+     form): N accepts `bot`, `source` and `idp_group` in `group_by` and the `measures`
+     field, and answers their row and total fields. N writes each registered source's sync
+     turn as one worker row in the source's namespace, operation `worker.<name>.turn`,
+     whatever it spent, with the source in `args['source_id']` and a request id
+     `st_<32 hex>` that the turn's statements carry in `log_comment` after that operation;
+     the mining leg's `worker.knowledge_source_sync` rows carry the source and a leg's own
+     `st_` id the same way, and a source worker's call that proves a turn carries the
+     source too. While both builds serve:
+     - N-1 refuses a `group_by` naming `bot`, `source` or `idp_group` as invalid, and
+       serves a request with `measures` without them, naming `measures` in `ignored_args`,
+       so an SDK that sent it raises `NotAppliedError`. On an N-1 replica the Usage page
+       shows the 422 of a new breakdown as an error, and its measures section says the
+       server does not support measures instead of showing figures.
+     - A turn N-1 runs books its spend to the pass row under org `-`, with no source, and a
+       turn N runs books it to the source's namespace. So a namespace's spend, and its
+       daily cap, count the sync turns N ran and not those N-1 ran, and
+       `group_by=["source"]` reads an N-1 turn under `''`. The mining leg's share of the
+       cap (`knowledge_source_sync_cap_share`) reads `worker.knowledge_source_sync`
+       alone on both builds, so no sync turn counts in it.
+     - N adds `bot` to the ledger columns the analyst views select from. The views still
+       show no `bot` column, but their text changes, so the analyst entity version is 10,
+       and N-1 (version 9) never puts its own views back over N's (rule 108).
+
+     A rollback leaves the rows N wrote: N-1 reads `args['source_id']` as any other
+     argument and an `st_` id as any other request id, and the entities stay at
+     version 10. `tests/unit/test_cost_summary_by_bot_source_group.py`,
+     `tests/unit/test_cost_summary_measures.py`, `tests/unit/test_usage_measures.py` and
+     `tests/unit/test_source_context.py` check N's side; the mixed-version gate checks
+     that N-1 names `measures` in `ignored_args`, that the Python SDK raises
+     `NotAppliedError` for it, and that N-1 refuses `group_by` `bot` with a 422.
+
+507. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and

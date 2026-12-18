@@ -348,6 +348,7 @@ def _index(
         org="acme", namespace="code-a", git_dir=git_dir, git_branch="main", path_prefixes=("",)
     )
     cfg.embed_reuse_from = ""
+    cfg.source = "config"  # an operator entry, as RepoConfig defaults
     from server.code.store import index as code_index
 
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)

@@ -26,7 +26,7 @@ from server.clients import gdrive
 from server.code.app.index import pass_budget, repo_registry
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
-from server.core.ch import sequential_reads_active
+from server.core.ch import current_query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
@@ -433,7 +433,7 @@ def _mock_mining(monkeypatch: pytest.MonkeyPatch, w: _World) -> None:
     def _cost(**kw: Any) -> None:
         acc = cost_accumulator.current()
         spent = acc.drain().llm_input_tokens if acc is not None else 0
-        w.cost_rows.append({**kw, "llm_input_tokens": spent})
+        w.cost_rows.append({**kw, "llm_input_tokens": spent, "tag": current_query_tag()})
 
     monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
     monkeypatch.setattr(decision_extract, "extract_document", _extract_document)
@@ -2362,6 +2362,23 @@ def test_a_delete_request_past_the_bound_waits_and_marks_the_pass_cut(
     assert list(world.docs) == [_uri("bbb")]
 
 
+def test_a_removed_sources_retirement_runs_in_no_source_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a sync turn and a mining leg write the rows a turn id joins its statements to."""
+    from server.core import source_context
+
+    world.sources = [_source("aaa", active=False, pending_delete=True, credential_enc="")]
+    turns: list[source_context.SourceTurn | None] = []
+
+    async def _retire_all(*_: Any) -> None:
+        turns.append(source_context.current())
+
+    monkeypatch.setattr(source_sync, "_retire_all", _retire_all)
+    asyncio.run(source_sync.run_sync())
+    assert turns == [None]
+
+
 def test_a_full_run_turns_a_waiting_plain_request_into_a_full_one(world: _World) -> None:
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
@@ -2412,10 +2429,19 @@ def test_a_written_document_is_mined_in_the_same_pass_as_the_worker(
     assert world.cap_reads == [
         {"operation": "worker.knowledge_source_sync", "share": 0.4, "fail_open": False}
     ]
-    # The document's spend bills its namespace, in a row of its own.
+    # The sync turn writes its one row, which spent nothing, under an operation of its
+    # own, so the share the cap reads counts the document's spend alone; that bills its
+    # namespace, in a row of its own. Each row's statements are tagged with its operation.
     assert [
-        (r["org"], r["namespace"], r["operation"], r["llm_input_tokens"]) for r in world.cost_rows
-    ] == [(ORG, NS, "worker.knowledge_source_sync", 10)]
+        (r["org"], r["namespace"], r["operation"], r["llm_input_tokens"], r.get("always", False))
+        for r in world.cost_rows
+    ] == [
+        (ORG, NS, "worker.knowledge_source_sync.turn", 0, True),
+        (ORG, NS, "worker.knowledge_source_sync", 10, False),
+    ]
+    assert [r["tag"].split(" ")[0] for r in world.cost_rows] == [
+        r["operation"] for r in world.cost_rows
+    ]
     # The pass's own accumulator stays bound, and holds none of it.
     assert cost_accumulator.current() is outer and outer.drain().llm_input_tokens == 0
     assert (result.extracted, result.failed, result.extract_deferred) == (1, 0, 0)
@@ -2433,6 +2459,33 @@ def test_a_written_document_is_mined_in_the_same_pass_as_the_worker(
     world.files = [_file("doc1", DOCS, "2026-03-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
     assert len(world.mined) == 2
+
+
+@pytest.mark.parametrize(
+    ("ending", "outcome"),
+    [
+        ("ok", (True, "")),
+        ("rate_limited", (False, "rate_limited")),
+        ("raises", (False, "RuntimeError")),
+    ],
+)
+def test_a_sync_turns_row_reports_how_the_turn_ended(
+    world: _World, monkeypatch: pytest.MonkeyPatch, ending: str, outcome: tuple[bool, str]
+) -> None:
+    """Grouped by source, `errors` counts the source's failed turns: the turn's row fails
+    with the status the pass tallies the turn under, or the exception that ended it."""
+    world.files = [_file("doc1", DOCS, REV1)]
+    if ending == "rate_limited":
+        world.fail_listing = 429
+    elif ending == "raises":
+
+        async def _fails(*_: Any, **__: Any) -> None:
+            raise RuntimeError("state store down")
+
+        monkeypatch.setattr(source_sync, "_write_state", _fails)
+    asyncio.run(source_sync.run_sync())
+    (row,) = [r for r in world.cost_rows if r["operation"] == "worker.knowledge_source_sync.turn"]
+    assert (row["success"], row["error_code"]) == outcome
 
 
 def test_a_source_retired_after_its_sync_turn_mines_nothing(
@@ -2968,7 +3021,8 @@ def test_a_write_unit_a_cancel_leaves_running_is_billed(
             await task
 
     asyncio.run(_run())
-    assert [(r["org"], r["llm_input_tokens"]) for r in world.cost_rows] == [(ORG, 7)]
+    # The sync turn's own row, then the document's.
+    assert [(r["org"], r["llm_input_tokens"]) for r in world.cost_rows] == [(ORG, 0), (ORG, 7)]
 
 
 def test_a_failed_state_write_of_a_waiting_source_does_not_stop_the_leg(

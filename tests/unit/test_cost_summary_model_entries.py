@@ -166,8 +166,9 @@ def test_marked_spend_needs_include_marked() -> None:
     # A marked row is kept in the private table.
     marked = insert_sql("loom.agent_events_private", [_spent(_escalated(), mirror_marked=True)])
     ch = LocalCH(ddl("agent_events"), ddl("agent_events_private"), marked)
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
     where, params = cost_store.summary_where(
-        "acme", TODAY, TODAY, namespace="team-a", scope_where="", scope_params={}, filters={}
+        "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
 
     def rows(include_marked: bool) -> list[Any]:
@@ -262,8 +263,9 @@ def _unpriced() -> _Accumulator:
 
 
 def _scan(ch: LocalCH, *, dims: list[str]) -> list[dict[str, Any]]:
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
     where, params = cost_store.summary_where(
-        "acme", TODAY, TODAY, namespace="team-a", scope_where="", scope_params={}, filters={}
+        "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
     return asyncio.run(
         cost_store.summary_rows(

@@ -175,6 +175,19 @@ async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]
     return [(str(r["namespace"]), str(r["name"])) for r in found]
 
 
+async def names_by_id(org: str, source_ids: Sequence[str]) -> list[tuple[str, str, str]]:
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT source_id::text AS source_id, namespace, name FROM {TABLE} "
+        "WHERE org = $1 AND source_id::text = ANY($2::text[])",
+        org,
+        ids,
+    )
+    return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in found]
+
+
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
     ids = _names(connection_ids)
     if not ids or not _held(org, namespace):
