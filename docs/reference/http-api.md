@@ -96,7 +96,7 @@ change in any release.
 | Method and path                                                                 | Auth   | What it is                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /`, `/{page}`, `/me`, `/assets/*`, `/favicon.svg`                          | none   | The dashboard single-page app and its assets, served from `frontend/dist/` (503 when not built). `/me` is where a sign-in lands with its token in the URL fragment: it serves the page even when `LOOM_DASHBOARD_REDIRECT_URL` sends the others away. A path under `/v1`, `/mcp`, `/oauth`, `/.well-known` or any other route never answers with the page. |
-| `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves) and revoke, for **Settings → Tokens**.                                                                                                                                                                    |
+| `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves; a list names at most 500 namespaces) and revoke, for **Settings → Tokens**.                                                                                                                               |
 | `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants.                                                                                                                                                                                           |
 | `GET /v1/me/sharing-summary`                                                    | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                        |
 
@@ -645,9 +645,11 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
   replicas can both execute. That is why only ops that are already safe to
   repeat take a key; the key removes duplicate work, it is not a lock.
 
-The TypeScript SDK sends a fresh key with every idempotent op; the Python
-SDK sends one with every request, and the server ignores it where the op is
-not idempotent. Pass your own key to make a retry across processes replay.
+The TypeScript SDK sends a fresh key with every call of an idempotent op that is
+not read-only. The Python SDK sends one with every op call, except a call of a
+read-only op, and the server ignores it where it keeps no replay of the op.
+Neither sends a key for a read-only op unless the caller passes one. Pass your
+own key to make a retry across processes replay.
 
 ## Pagination
 

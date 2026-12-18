@@ -242,38 +242,188 @@ async def test_list_hides_namespace_list_sagas_naming_a_hidden_namespace(monkeyp
         assert listed == [_named("mine")], caller.subject
 
 
-@pytest.mark.asyncio
-async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_id(monkeypatch):
-    """erasure.status serves a namespace-list saga to an org admin, a platform admin or a
-    member's flat token only where it names no namespace an org-wide read hides from the
-    caller, none while that cannot be told, and none whose scope does not parse."""
+def _status_row(*namespaces: str) -> dict[str, str]:
+    """A namespace-list saga's ledger row, a platform admin's."""
+    return {
+        "org": "dev",
+        "scope_type": "namespace_list",
+        "scope_value": _named(*namespaces),
+        "requester": "human:root",
+    }
+
+
+# An org admin whose claim names no repository: its reach covers none of them.
+_OPS = _auth("ops", ("personal",), (Role.ORG_ADMIN,))
+
+
+@pytest.fixture
+def classified(monkeypatch):
+    """`vault` and `board` are restricted in `dev`, `code-vault` a restricted repository of
+    it and `code-private` a standard one no claim names; no grant names anyone, and the
+    repository registry holds no row. Returns the restricted set's read."""
     from unittest.mock import AsyncMock
 
-    import server.auth.context as ctx
+    from server.auth import authz
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.core import grant_cache
+    from server.identity.app import namespace_classification as classification
+    from tests.unit.code_fixtures import repo_config
+
+    entries = [
+        repo_config(org="dev", namespace="code-vault", repo="o/vault", classification="restricted"),
+        repo_config(org="dev", namespace="code-private", repo="o/private", org_readable=False),
+    ]
+    by_name = {(e.org, e.namespace): e for e in entries}
+    monkeypatch.setattr(repos, "config_entry", lambda org, ns: by_name.get((org, ns)))
+    monkeypatch.setattr(repos, "config_entries", lambda: entries)
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    restricted = AsyncMock(return_value=frozenset({"vault", "board"}))
+    monkeypatch.setattr(classification, "restricted_set", restricted)
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
+    monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap({})))
+    monkeypatch.setattr(repo_registry, "registered", AsyncMock(return_value=False))
+    monkeypatch.setattr(repo_registry, "registered_namespaces", AsyncMock(return_value=frozenset()))
+    return restricted
+
+
+async def _decided(row) -> tuple[bool, bool]:
+    """(served, marked the server's) of one erasure.status read of `row`, in a request of
+    its own that reads the repository registry once, as `handle_erasure_status` does."""
+    from server.auth import fail_closed
+    from server.auth.directory import repositories_read_once
+    from server.core import request_work
     from server.erasure.app import handlers as h
 
-    def row(*namespaces: str) -> dict[str, str]:
-        return {
-            "org": "dev",
-            "scope_type": "namespace_list",
-            "scope_value": _named(*namespaces),
-            "requester": "human:root",
-        }
+    request_work.begin()
+    with repositories_read_once():
+        served = await h._authorize_status_read(row)
+    return served, fail_closed.answered_unverified()
 
-    hidden = AsyncMock(return_value=["vault"])
-    monkeypatch.setattr(ctx, "org_wide_read_hidden", hidden)
+
+@pytest.mark.asyncio
+async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_id(
+    monkeypatch, classified
+):
+    """erasure.status serves a namespace-list saga to an org admin, a platform admin or a
+    member's flat token only where it names no restricted namespace the restricted gate
+    does not admit it to, and none whose scope does not parse. A platform admin reads a
+    restricted repository without a grant, as every org-wide read of it does."""
+    import server.auth.context as ctx
+
     for auth in (
         _auth("ops", ("*",), (Role.ORG_ADMIN,)),
-        _auth("root", ("*",), (Role.PLATFORM_ADMIN,)),
+        _auth("root", ("personal",), (Role.PLATFORM_ADMIN,)),
         _auth("bob", ("mine",), (Role.VIEWER,)),
     ):
         monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
-        assert await h._authorize_status_read(row("mine"))
-        assert not await h._authorize_status_read(row("mine", "vault"))
-    hidden.return_value = ["*"]
-    assert not await h._authorize_status_read(row("mine"))
-    hidden.return_value = []
-    assert not await h._authorize_status_read({**row("mine"), "scope_value": "not json"})
+        assert (await _decided(_status_row("mine")))[0], auth.subject
+        assert not (await _decided(_status_row("mine", "vault")))[0], auth.subject
+        repository = (await _decided(_status_row("mine", "code-vault")))[0]
+        assert repository is (auth.subject == "root"), auth.subject
+    assert not (await _decided({**_status_row("mine"), "scope_value": "not json"}))[0]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_list_status_that_could_not_be_decided_is_the_servers(
+    monkeypatch, classified
+):
+    """A saga refused because a named namespace's grant or the restricted set could not be
+    read marks the request the server's; one refused for sure, or served, does not. Every
+    name is read, so a name refused for sure refuses unmarked before or after one that
+    could not be decided."""
+    import server.auth.context as ctx
+    from server.auth import authz
+    from server.auth.directory import ClassificationUnavailable
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ops", ("*",), (Role.ORG_ADMIN,)))
+    assert await _decided(_status_row("mine", "vault")) == (False, False)
+    assert await _decided(_status_row("mine")) == (True, False)
+
+    async def verdict(auth, role, org, namespace, **_):
+        return None if namespace == "vault" else False
+
+    monkeypatch.setattr(authz, "restricted_verdict", verdict)
+    assert await _decided(_status_row("mine", "vault")) == (False, True)
+    assert await _decided(_status_row("vault", "board")) == (False, False)
+    assert await _decided(_status_row("board", "vault")) == (False, False)
+    classified.side_effect = ClassificationUnavailable("down")
+    assert await _decided(_status_row("mine")) == (False, True)
+
+
+@pytest.mark.asyncio
+async def test_an_unread_grant_map_leaves_a_sure_status_refusal_unmarked(monkeypatch, classified):
+    """A repository whose grant map could not be read is undecided, never a 503 that would
+    tell the caller the id exists: beside a restricted name refused for sure, either
+    order, the saga is refused unmarked, and alone it is refused as the server's."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError
+
+    unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
+    monkeypatch.setattr(ctx, "current_auth", lambda: _OPS)
+    assert await _decided(_status_row("code-private", "board")) == (False, False)
+    assert await _decided(_status_row("board", "code-private")) == (False, False)
+    assert await _decided(_status_row("code-private", "mine")) == (False, True)
+    unread.assert_awaited()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served(
+    monkeypatch, classified
+):
+    """On the same reads, erasure.list keeps a namespace-list saga for a caller with the
+    org-wide view exactly when erasure.status serves it: an org admin whose reach covers
+    no repository, one with a `*` claim, which reads every repository, and a platform
+    admin, which also reads a restricted repository. (A member's flat token lists no
+    namespace-list saga, though it is served one by id.)"""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.auth import sharing
+    from server.auth.directory import repositories_read_once
+    from server.erasure.app import handlers as h
+    from tests.unit.clickhouse_local import LocalCH
+
+    names = [
+        ("mine",),
+        ("mine", "vault"),
+        ("mine", "code-vault"),
+        ("mine", "code-private"),
+        ("code-private", "code-vault"),
+    ]
+    sagas = [("namespace_list", _named(*n), "human:root") for n in names]
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    expected = {
+        "ops": [("mine",)],
+        "ops-star": [("mine",), ("mine", "code-private")],
+        "root": [n for n in names if "vault" not in n],
+    }
+    for label, auth in (
+        ("ops", _OPS),
+        ("ops-star", _auth("ops", ("*",), (Role.ORG_ADMIN,))),
+        ("root", _auth("root", ("personal",), (Role.PLATFORM_ADMIN,))),
+    ):
+        monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
+        with repositories_read_once():
+            scope = await h._list_scope("dev")
+        assert scope is not None, label
+        where, params = scope
+        rows = await LocalCH().query_all(
+            "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
+            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
+            " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
+            f" WHERE 1 {where}",
+            {**params, "sagas": sagas},
+        )
+        served = [n for n in names if (await _decided(_status_row(*n)))[0]]
+        assert served == expected[label], label
+        assert sorted(r["scope_value"] for r in rows) == sorted(_named(*n) for n in served), label
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

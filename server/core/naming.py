@@ -185,6 +185,23 @@ def names_session(session_id: str) -> bool:
     return named(session_id.strip()) is not None
 
 
+# The most namespaces one token mint names.
+# not a setting: a wire maximum, which the token guide and the HTTP reference state
+MINT_NAMESPACES_MAX = 500
+# What every mint path answers for an entry that names no namespace. It repeats no entry.
+NO_NAMESPACE_NAMED = (
+    'a namespace entry is a name as written: not empty, not blank, not "-", '
+    "and with no white space around it"
+)
+
+
+def names_no_namespace(entry: str) -> bool:
+    """Whether a token mint's entry names no namespace as written: it is empty, blank
+    or the "-" sentinel, or has white space around its name. A mint refuses such an
+    entry; it neither trims it nor leaves it out."""
+    return present(entry) != entry
+
+
 _NAMESPACE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 

@@ -382,6 +382,7 @@ def _mentor_hint(
     try:
         from server.insights.app import mentor as _mentor
         from server.observability.ledger import set_hint_context
+        from server.transport import gates
 
         # The tenant the call's ledger row names. The mentor is handed that row's
         # namespace, which the gate checked or a handler's check noted: none for a call
@@ -396,6 +397,7 @@ def _mentor_hint(
             namespace=present(tenant["namespace"]) or "",
             agent=tenant["agent"] or "-",
             user_id=tenant["user_id"] or "-",
+            scope_completes=gates.scope_completes,
         )
         set_hint_context("")
         if hint is None:

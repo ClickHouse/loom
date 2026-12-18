@@ -193,8 +193,9 @@ Some of the largest wins are in the request:
   on `context.pack` and `code.search`.
 - Load context once per task (`context.pack`) instead of one search per step.
 - Use `retrieval_budget` to pick a cheaper or deeper search profile per call.
-- Retry idempotent ops with an `Idempotency-Key` header (the SDKs generate one): a
-  replay returns the stored response instead of running the op again.
+- Retry an idempotent op that is not read-only with an `Idempotency-Key` header (the
+  SDKs generate one for each call of such an op): a replay returns the stored response
+  instead of running the op again.
 
 ## Related
 

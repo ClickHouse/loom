@@ -321,6 +321,12 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.conflict_allowlist",
         (("namespace", "text"), ("memory_key_a", "text"), ("memory_key_b", "text")),
     ),
+    Batch("loom.namespace_calibration", (("namespace", "text"),)),
+    Batch(
+        "loom.conversation_states",
+        (("namespace", "text"), ("thread_id", "text"), ("agent", "text"), ("msg_id", "text")),
+    ),
+    Batch("loom.conversation_marks", (("namespace", "text"),)),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -339,6 +345,7 @@ PG_ORG_KEPT: dict[str, str] = {
     ),
     "loom.erased_memories": "deletion evidence, no content; swept to its window.",
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
+    "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
 }

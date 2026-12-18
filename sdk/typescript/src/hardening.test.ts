@@ -13,7 +13,7 @@ import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASSISTANT_ROUTE } from "./assistant.js";
 import { LoomClient, readEnv } from "./client.js";
-import { AuthError, LoomError, RateLimited } from "./errors.js";
+import { AuthError, BackendUnavailable, LoomError, RateLimited } from "./errors.js";
 import { DEFAULT_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";
 import { runtimeIdent } from "./runtime.js";
 import { SessionProtection, SessionProtectionUnavailable } from "./session-protection.js";
@@ -116,6 +116,63 @@ const UNREAD_HEADERS_SAID =
   "headers must be an object of header names and values; " +
   "an array of pairs, a Headers object, a Map or another iterable is not read";
 const UNREAD_HEADER_PARTS = ["made-up-key", "made-up-team", "X-Api-Key", "X-Team"];
+
+/** The header names the runtime keeps for itself, as a refusal lists them. */
+const KEPT_NAMES = [
+  "Connection",
+  "Content-Length",
+  "Expect",
+  "Host",
+  "Keep-Alive",
+  "Proxy-Connection",
+  "TE",
+  "Transfer-Encoding",
+  "Upgrade",
+];
+const KEPT_SAID =
+  "a header of the headers option is one the runtime keeps for itself: " +
+  "Connection, Content-Length, Expect, Host, Keep-Alive, Proxy-Connection, TE, Transfer-Encoding or Upgrade";
+/** Each kept name as a caller can write it: as listed, in lower case and in upper case, and one name in mixed case. */
+const KEPT_AS_GIVEN = [
+  ...new Set(KEPT_NAMES.flatMap((name) => [name, name.toLowerCase(), name.toUpperCase()])),
+  "hOsT",
+];
+/** Made-up headers with a kept name beside one a request carries. */
+const KEPT_GIVEN = { "X-Team": "made-up-team", Host: "made-up-word" };
+const UNSENDABLE_SAID = "a header of the headers option holds a character it cannot carry (TypeError)";
+
+/**
+ * Each way a caller's header reaches a request: the `headers` option through a call and
+ * through a stream, and a stream's own `headers`, each with its op and what its refusal
+ * says. The last row holds a header the runtime's `Headers` refuses beside the kept name,
+ * which keeps its own refusal.
+ */
+const KEPT_SENDS: Array<
+  [string, { headers?: Record<string, string> }, (t: Transport) => Promise<unknown>, string, string]
+> = [
+  [
+    "the headers option of a call",
+    { headers: KEPT_GIVEN },
+    (t) => t.postWithMeta("memory.get", {}),
+    "memory.get",
+    KEPT_SAID,
+  ],
+  [
+    "the headers option of a stream's transport",
+    { headers: KEPT_GIVEN },
+    (t) => t.stream(ASSISTANT_ROUTE, {}),
+    ASSISTANT_ROUTE,
+    KEPT_SAID,
+  ],
+  ["a stream's headers", {}, (t) => t.stream(ASSISTANT_ROUTE, {}, { headers: KEPT_GIVEN }), ASSISTANT_ROUTE, KEPT_SAID],
+  [
+    "the headers option of a call beside a header the runtime's Headers refuses",
+    { headers: { ...KEPT_GIVEN, "X-Api-Key": WORDS } },
+    (t) => t.postWithMeta("memory.get", {}),
+    "memory.get",
+    UNSENDABLE_SAID,
+  ],
+];
 
 /** Fails when `text` holds one of `parts`. */
 function holdsNone(text: string, parts: string[]): void {
@@ -525,6 +582,107 @@ describe("credential hygiene", () => {
     },
   );
 
+  it.each(KEPT_AS_GIVEN)(
+    "does not send a request with a header named %s, which the runtime keeps for itself, from the headers option or from a stream's headers",
+    async (name) => {
+      const given = { "X-Team": "made-up-team", [name]: "made-up-word" };
+      const sends: Array<[string, { headers?: Record<string, string> }, (t: Transport) => Promise<unknown>]> = [
+        ["memory.get", { headers: given }, (t) => t.postWithMeta("memory.get", {})],
+        [ASSISTANT_ROUTE, { headers: given }, (t) => t.stream(ASSISTANT_ROUTE, {})],
+        [ASSISTANT_ROUTE, {}, (t) => t.stream(ASSISTANT_ROUTE, {}, { headers: given })],
+      ];
+      for (const [op, opts, call] of sends) {
+        const f = fakeFetch([{ status: 200, body: {} }]);
+        const t = new Transport({ baseUrl: "http://x", apiKey: "sk-clean", fetch: f.fetch, logLevel: "off", ...opts });
+        const err = await call(t).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(err).toBeInstanceOf(LoomError);
+        const refused = err as LoomError;
+        expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+        expect(refused.message).toBe(`${op}: not sent: ${KEPT_SAID}`);
+        expect(refused.cause).toBeUndefined();
+        holdsNone(inspect(refused, { depth: 5, showHidden: true }), ["made-up"]);
+        expect(f.calls).toEqual([]);
+      }
+    },
+  );
+
+  it("refuses a header the runtime's Headers refuses before a header named as one the runtime keeps for itself", async () => {
+    const f = fakeFetch([{ status: 200, body: {} }]);
+    const headers = { Host: "made-up-word", "X-Team": WORDS };
+    const t = new Transport({ baseUrl: "http://x", apiKey: "sk-clean", fetch: f.fetch, logLevel: "off", headers });
+    await expect(t.post("memory.get", {})).rejects.toMatchObject({
+      message: "memory.get: not sent: a header of the headers option holds a character it cannot carry (TypeError)",
+    });
+    expect(f.calls).toEqual([]);
+  });
+
+  it.each(KEPT_SENDS)(
+    "refuses a request with a header the runtime keeps for itself in %s before a token provider is asked for its token, and writes no log line",
+    async (_, opts, call, op, said) => {
+      const f = fakeFetch([{ status: 200, body: {} }]);
+      const kept = keptLines();
+      let asked = 0;
+      const token = () => {
+        asked += 1;
+        return "made-up-token-0001";
+      };
+      const t = new Transport({
+        baseUrl: "http://x",
+        tokenProvider: { token, label: "bot:made" },
+        fetch: f.fetch,
+        logger: kept.logger,
+        logLevel: "debug",
+        ...opts,
+      });
+      const err = await call(t).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(LoomError);
+      const refused = err as LoomError;
+      expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+      expect(refused.message).toBe(`${op}: not sent: ${said}`);
+      expect(refused.cause).toBeUndefined();
+      expect(asked).toBe(0);
+      expect(f.calls).toEqual([]);
+      expect(kept.lines).toEqual([]);
+    },
+  );
+
+  it.each(KEPT_SENDS)(
+    "raises the refusal of a request with a header the runtime keeps for itself in %s when the token provider cannot hand a token",
+    async (_, opts, call, op, said) => {
+      const f = fakeFetch([{ status: 200, body: {} }]);
+      let asked = 0;
+      const token = (): string => {
+        asked += 1;
+        throw new BackendUnavailable("made-up sign-in: no answer");
+      };
+      const t = new Transport({
+        baseUrl: "http://x",
+        tokenProvider: { token, label: "bot:made" },
+        fetch: f.fetch,
+        logLevel: "off",
+        sleep: async () => {},
+        ...opts,
+      });
+      const err = await call(t).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).not.toBeInstanceOf(BackendUnavailable);
+      expect(err).toBeInstanceOf(LoomError);
+      const refused = err as LoomError;
+      expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+      expect(refused.message).toBe(`${op}: not sent: ${said}`);
+      expect(asked).toBe(0);
+      expect(f.calls).toEqual([]);
+    },
+  );
+
   it.each(UNREAD_HEADERS)(
     "does not build a transport or a client with %s as the headers option: the error holds no part of the option",
     (_, headers) => {
@@ -815,18 +973,24 @@ describe("identifying headers and the response envelope", () => {
     const f = fakeFetch([
       { status: 200, body: {} },
       { status: 200, body: {} },
+      { status: 200, body: {} },
     ]);
-    const warned: string[] = [];
-    const noop = () => {};
-    const logger = { debug: noop, info: noop, warn: (m: string) => warned.push(m), error: noop };
-    const t = new Transport({ baseUrl: "http://x", fetch: f.fetch, logger, logLevel: "debug" });
+    const kept = keptLines();
+    const t = new Transport({ baseUrl: "http://x", fetch: f.fetch, logger: kept.logger, logLevel: "debug" });
+    const replaced = ["my id", `${"A".repeat(4000)}!`];
     await t.postWithMeta("memory.get", {}, { requestId: "dbg-0001" });
-    await t.postWithMeta("memory.get", {}, { requestId: "my id" });
-    expect(warned).toHaveLength(1);
-    expect(warned[0]).toContain('"my id"');
+    for (const requestId of replaced) await t.postWithMeta("memory.get", {}, { requestId });
+    // One warning for each replaced id, the same text for both, with no part of the id.
+    const said = "memory.get requestId is not 1-64 letters, digits, '.', '_' or '-'; a generated id is sent";
+    expect(kept.lines.filter((l) => l.level === "warn")).toEqual(
+      replaced.map(() => ({ level: "warn", message: said, args: [] })),
+    );
+    holdsNone(inspect(kept.lines, { depth: 5 }), ["my id", "AAAA"]);
     expect(f.calls[0].headers["X-Request-Id"]).toBe("dbg-0001");
-    expect(f.calls[1].headers["X-Request-Id"]).not.toBe("my id");
-    expect(f.calls[1].headers["X-Request-Id"]).toMatch(/^[A-Za-z0-9._-]{1,64}$/);
+    for (const [i, requestId] of replaced.entries()) {
+      expect(f.calls[i + 1].headers["X-Request-Id"]).not.toBe(requestId);
+      expect(f.calls[i + 1].headers["X-Request-Id"]).toMatch(/^[A-Za-z0-9._-]{1,64}$/);
+    }
   });
 
   it("postWithMeta and callWithResponse return request id, schema version, timing and rate limit", async () => {

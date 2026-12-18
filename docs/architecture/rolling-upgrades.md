@@ -608,7 +608,14 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
       `*` and a collection before `*`, which N-1 mints (dropping `saves_to`). A retry once
       the rollout ends works. N also refuses a `roles` entry of `admin/token.mint` that is
       not `viewer`, `writer` or `admin` as written, which N-1 serves; the name as written
-      works on both builds.
+      works on both builds. N also refuses a mint with an entry that names no namespace
+      (empty, blank, padded with white space or `-`), an entry of
+      `service_accounts.create` that is neither a name nor an object, and a mint past
+      its maximum (500 namespaces, and three `roles` entries on `admin/token.mint`). N-1
+      mints past the maximum; on `service_accounts.create` it leaves out an empty entry,
+      trims a padded one and reads any other value as its text, and it mints the rest
+      where its grant read admits it. Both builds serve those tokens. A mint that names
+      each namespace as written, within the maximum, works on both builds.
     - _A mint N-1 accepts._ A named list mint is saved by N-1, which answers without
       `saves_to`, `mcp_url`, `reads_everything`, `roles` and `clients`; N's dashboard
       fills those from the page (its own `/mcp`, the claim) and shows the token. A list
@@ -6553,7 +6560,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-three steps:
+     the start runs them first. N names these twenty-five steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6580,13 +6587,15 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
      projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
-     webhook events of the last 3 days not yet delivered (rule 432), and
+     webhook events of the last 3 days not yet delivered (rule 432),
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
-     watches (rule 435). A step may be added only by a release whose upgrade is a full stop:
-     a process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     watches (rule 435), and `table_copied:namespace_calibration_result` and
+     `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
+     the ClickHouse tables (rule 446). A step may be added only by a release whose upgrade
+     is a full stop: a process of the build before it would run sagas while the step copies.
+     N is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot. Under the ClickHouse authority N runs no step and reads no
+     record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8530,17 +8539,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends, refuses a name it
      refuses for sure whatever else could not be read, and otherwise refuses with a
      retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a named namespace's
-     grant cannot be read, and with a 503 while the repository registry cannot be read;
-     N-1 admits each. A platform admin and the namespace's admins erase it on both
-     builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga that
-     names a namespace an org-wide read hides from the caller, which N-1 lists to an org
-     admin and serves by id to any flat token of the org; a platform admin is decided the
-     same way, so one that holds no grant on a restricted namespace no longer sees its
-     own namespace-list saga naming it, as for a namespace saga. N's `erasure.export`
-     that cannot tell what to leave out refuses with a retryable 403, N-1's with one that
-     is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
-     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as
-     unknown, names `add_org_admin` in `ignored_args` and refuses that update as one that
+     grant cannot be read, and with a 503 while the repository registry or a grant map
+     cannot be read; N-1 admits each. A platform admin and the namespace's admins erase it
+     on both builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga
+     that names a namespace an org-wide read hides from the caller, which N-1 lists to an
+     org admin and serves by id to any flat token of the org; a platform admin that the
+     restricted gate does not admit to a restricted namespace other than a repository no
+     longer sees its own namespace-list saga naming it, as for a namespace saga. N's
+     `erasure.export` that cannot tell what to leave out refuses with a retryable 403, N-1's
+     with one that is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
+     names `add_org_admin` in `ignored_args` and refuses that update as one that
      makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
      change on an answer from N-1. Both builds read and write the same `loom.org_admins`
      rows, so an org admin N made carries `org_admin` from a sign-in on either; after a
@@ -8705,8 +8714,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-437. **A subject's revocation is written for a caller every org admits**
-     (`POST /v1/admin/revoke_subject` and `POST /v1/admin/sso.adopt`; no migration): N
+437. **A subject's revocation is written, and a bot whose tokens act in every org is
+     registered, for a caller every org admits**
+     (`POST /v1/admin/revoke_subject`, `POST /v1/admin/sso.adopt` and
+     `POST /v1/admin/bots.create` with `platform_admin`; no migration): N
      writes a subject's own revocation and its operator cutoff, which hold in every
      org, only for a caller every org admits, and with auth off. Any other token
      caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing
@@ -8716,11 +8727,16 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `sso.adopt` with `apply` and without `keep_tokens` writes that cutoff for each
      owner it links: N-1 applies it for a caller the orgs of its accounts admit, and N
      only for a caller every org admits, answering any other the 403 before the plan
-     is read. A call is answered by the build of the replica it reaches, so this
-     holds for every call once every replica runs N. Both builds write rows of one
-     form and nothing else is stored, so a rollback needs no step.
-     `tests/unit/test_admin_revoke_subject.py` and
-     `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
+     is read. N registers a platform-admin bot, whose tokens act in every org, only
+     for a caller every org admits, and with auth off, answering any other the 403,
+     the same for every body whose org admits the caller, before a key is generated
+     or a row saved. The row either build saves is the same and serves on both. A
+     call is answered by the build of the replica it reaches, so this holds for every
+     call once every replica runs N. Both builds write rows of one form and nothing
+     else is stored, so a rollback needs no step.
+     `tests/unit/test_admin_revoke_subject.py`,
+     `tests/unit/test_admin_writes_answer_as_for_no_row.py` and
+     `tests/unit/test_platform_admin_bots.py` check N's side, and the
      mixed-version gate does not check this rule.
 
 438. **A restored row comes back at the status it held before its delete**
@@ -8955,7 +8971,49 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      full stop's restore; N-1 does not read the head. The mixed-version gate does not check
      this rule.
 
-446. **A call names a namespace of at most 128 characters and an org of at most 2,048
+446. **The similarity calibrations live in Postgres under the Postgres authority**
+     (`loom.namespace_calibration` and `loom.embedder_calibration`, Postgres migration
+     `096_calibration.sql`; the one-time steps `table_copied:namespace_calibration_result`
+     and `table_copied:embedder_calibration`): N writes a namespace's calibration
+     (`code.calibrate`, the `code_calibration` worker) and the cluster's for each embedding
+     space (a boot's first probe, the refresh loop's publish, the `recalibration` worker) as
+     Postgres upserts that leave a higher stored version alone, and reads both by key from
+     Postgres. No calibration read or write of N touches ClickHouse's
+     `loom.namespace_calibration_result` or `loom.embedder_calibration`, which N keeps, and
+     an org's deletion deletes the org's namespace rows in both stores. N's first boot
+     copies into Postgres every ClickHouse row whose key Postgres can store, logging the
+     count of those it leaves out, and keeps the ClickHouse rows. N-1 writes and reads the
+     calibrations in ClickHouse alone, so beside N each build would miss the other's
+     calibrations: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N. Under the ClickHouse authority N writes and reads both tables in
+     ClickHouse with the statements N-1 runs, and runs no step. A rollback is the full
+     stop's restore; N-1 ignores the Postgres tables. An N-1 started without the restore
+     serves the calibrations as they stood at the upgrade until the next probe or
+     recalibration writes them again. `tests/unit/test_embedder_calibration.py` and
+     `tests/unit/test_calibration_boot_copy.py` check the writes, the reads and the copies,
+     and `tests/integration/test_calibration_pg.py` checks them on a live Postgres;
+     `tests/unit/test_moved_auth_tables.py` and the Postgres-mode integration runs
+     (`tests/integration/_moved_tables.py`) check that under the Postgres authority no
+     server statement but the copy's and org deletion's names the ClickHouse tables. The
+     mixed-version gate does not check this rule.
+
+447. **A narrowed call is told a per-call hint only when its scope completes on every
+     operation the hint points at, and a brief names a key only while a live row holds
+     it** (no migration, no stored form): on N a call narrowed to one user or session is
+     told a per-call mentor hint only when its own read scope completes on every
+     operation the hint points at, and never `set_large_value`; `mentor.brief` names a
+     key or a key prefix only while a live row holds it; `coordination_loop` and
+     `records_for_identities` count calls that returned without an error; and a
+     session's hint state is filed under the subject the call acts as (a call sent with
+     the `X-Loom-On-Behalf-Of` header counts under the subject it acts for) as well as its
+     org, namespace, user id and session id. A process answers by its own build, so this
+     holds for every such call and brief once every process runs N. Nothing is stored in
+     a new shape, and a rollback needs no step.
+     `tests/unit/test_mentor_narrowed_caller.py`, `tests/unit/test_mentor_profile_keys.py`
+     and `tests/unit/test_mentor_session_state.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+448. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it; N refuses the call
      (422 `VALIDATION_FAILED`), serves no call that names such a namespace or org, and

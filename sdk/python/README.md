@@ -72,7 +72,7 @@ from loom.ops import OPS, MemorySearchBody
 body: MemorySearchBody = {"query": "deploy window", "top_k": 5, "exclude_keys": ["seen_1"]}
 out = await agent.call(
     "memory.search", body, user_id="u-42"
-)  # identity stamped; Idempotency-Key when OPS says idempotent
+)  # identity stamped; a read-only op such as this one gets no Idempotency-Key
 p = await agent.probe(
     ops=["memory.ask", "context.pack"], fields={"memory.search": ["exclude_keys"]}
 )
@@ -84,7 +84,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 `await agent.capabilities()` pairs `ops.capabilities` with what the bearer token itself says (`roles` / `ns_roles`, decoded, not verified) so an integration does not poll ops its token cannot call: `caps.can_call("conflicts.list")` is `True` / `False` when known and `None` when the SDK cannot tell — then make the call; `await agent.can_call(op)` answers for the Agent's namespace; `caps.callable()` lists every served op the token may call. Cached 60 s.
 
-`agent.call_with_meta(...)` is the same call returning a `CallResult`: `.data`, `.request_id` (finds the call in the server's ledger), `.schema_version`, `.server_timing_ms`, `.rate_limit` and `.attempts`. Every request identifies itself (`User-Agent` / `X-Loom-SDK: loom-py/<version>`, `X-Loom-Runtime`, `X-Loom-Retry-Count`); `Retry-After` is honoured as seconds or an HTTP-date. A header of a call or of a stream whose name is not an HTTP token, or whose value is not printable ASCII text with no space at either end, is refused before anything is sent, with an `input` `LoomError`, not retryable, that names the argument to fix and holds no header name a caller wrote and no header value. The credential never appears in `repr(agent.transport)` (it shows `api_key=…1234`), and a blank `LOOM_API_KEY` is treated as unset. The package ships `py.typed` and passes `mypy --strict`.
+`agent.call_with_meta(...)` is the same call returning a `CallResult`: `.data`, `.request_id` (finds the call in the server's ledger), `.schema_version`, `.server_timing_ms`, `.rate_limit` and `.attempts`. Every request identifies itself (`User-Agent` / `X-Loom-SDK: loom-py/<version>`, `X-Loom-Runtime`, `X-Loom-Retry-Count`); `Retry-After` is honoured as seconds or an HTTP-date. A header of a call or of a stream whose name is not an HTTP token, or whose value is not printable ASCII text with no space at either end, is refused before anything is sent, with an `input` `LoomError`, not retryable, that names the argument to fix and holds no header name a caller wrote and no header value. So is a header named as one the connection keeps for itself (`Host`, `Connection`, `Content-Length` and six more, which the [reference](https://github.com/ClickHouse/loom/blob/main/docs/reference/python-sdk.md#errors) lists). The credential never appears in `repr(agent.transport)` (it shows `api_key=…1234`), and a blank `LOOM_API_KEY` is treated as unset. The package ships `py.typed` and passes `mypy --strict`.
 
 ## Give your agent the guide
 

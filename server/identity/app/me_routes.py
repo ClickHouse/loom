@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, me_service_accounts
@@ -306,7 +306,14 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
         )
         member_counts = {r["namespace"]: int(r["members"]) for r in member_rows}
 
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            vis_rows = await pg_registry.select(
+                ("namespace", "visibility"),
+                "org = $1 AND namespace = ANY($2::text[])",
+                org,
+                my_ns_set,
+            )
+        else:
             vis_rows = await ch.query_all(
                 """
                 SELECT namespace, toString(visibility) AS visibility

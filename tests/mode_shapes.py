@@ -209,12 +209,10 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _seq("knowledge.app.conversations.handle_conversation_get", "namespaces", "org_retention"),
         _SETTINGS,
     ),
-    # Reads a process caches: namespace kinds, retention stamps, capture consent and a
-    # caller's aliases.
+    # Reads a process caches: retention stamps, capture consent and a caller's aliases.
     *_allowed(
         ANY,
         [
-            *_seq("identity.app.namespace_kinds._read", "namespaces"),
             *_seq("identity.app.retention_stamp._read", "namespaces", "org_retention"),
             "final:namespaces",
             "final:sso_links",
@@ -687,8 +685,8 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, or the copy of the memory rows that search and advice
-# read in both modes: an agent's mentor profile, a namespace's search calibration and
-# the spellings of a search's words (for a minute).
+# read in both modes: an agent's mentor profile and the spellings of a search's words
+# (for a minute).
 CACHED_SCANS: frozenset[str] = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
@@ -722,13 +720,6 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " countIf((memory_type = 'episodic') AND (length(value) > _CAST(1, 'UInt32')))"
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
-        "SELECT embedder_model, similar_p10, similar_p25, similar_p50, similar_p75,"
-        " distractor_p50, distractor_p90, noise_floor, rerank_skip_above,"
-        " hyde_fallback_threshold, query_rewrite_threshold, abstain_threshold,"
-        " conflict_threshold, duplicate_threshold, similar_pairs_n, distractor_pairs_n,"
-        " rule_paraphrase_p10, rule_distractor_p90, instruction_close_threshold"
-        " FROM loom.namespace_calibration_result FINAL"
-        " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
     )
 )

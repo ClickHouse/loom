@@ -198,7 +198,7 @@ def test_checks_refuse_last_and_only_when_required() -> None:
         assert _accept_refusal(nobody, _T, sent, checks) == triage.PROPOSER_UNKNOWN
         assert _accept_refusal(row, _T, sha256_value("old"), checks) == triage.CHANGED
     # A rejection is never held by a suite.
-    assert p._refusal(row, "reject", p.Decider(admin=True), None, held) == ("", False)
+    assert p._refusal(row, "reject", p.Decider(admin=True), None, held) == ("", "")
 
 
 @needs_clickhouse

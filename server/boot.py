@@ -167,24 +167,30 @@ async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
     collection's reserved prefix (`col-`) without being one: a `col-` name not in
     the collection tree admits only a platform admin. Returns the names."""
-    from server.core import pg_registry
+    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
 
     try:
-        # A row that owes the mirror its delivery is reported at the next boot.
-        with pg_registry.skipping() as skip:
-            params: dict[str, Any] = {"prefix": COLLECTION_PREFIX}
-            left_out = await skip.term(params)
+        if pg.enabled():
+            # The prefix holds no LIKE wildcard, and the name index serves it.
+            rows = await pg_registry.select(
+                ("namespace",),
+                "namespace LIKE $1 AND kind NOT IN ('collection', 'personal') AND active",
+                COLLECTION_PREFIX + "%",
+                order=("namespace",),
+                limit=20,
+            )
+        else:
             rows = await get_client().query_all(
-                f"""
+                """
                 SELECT namespace FROM loom.namespaces FINAL
-                WHERE startsWith(namespace, {{prefix:String}})
-                  AND kind NOT IN ('collection', 'personal') AND active{left_out}
+                WHERE startsWith(namespace, {prefix:String})
+                  AND kind NOT IN ('collection', 'personal') AND active
                 ORDER BY namespace
                 LIMIT 20
                 """,
-                params=params,
+                params={"prefix": COLLECTION_PREFIX},
             )
     except Exception as e:  # noqa: BLE001 — a boot report, never a boot failure
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)
@@ -613,6 +619,18 @@ def _code_coverage_watches(ch: Any, unfinished: Unfinished) -> Step:
     return watches_boot.mode_step(ch, unfinished)
 
 
+def _namespace_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.namespaces_step(ch, unfinished)
+
+
+def _embedder_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.embedders_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -662,6 +680,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
     # The undelivered watches of the last 30 days, then the ClickHouse table emptied.
     "queue_carried:code_coverage_watches": _code_coverage_watches,
+    # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
+    "table_copied:namespace_calibration_result": _namespace_calibrations,
+    "table_copied:embedder_calibration": _embedder_calibrations,
 }
 
 

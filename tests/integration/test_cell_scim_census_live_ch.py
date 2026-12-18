@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from server import boot
 from server.auth import claims
 from server.auth.oauth_store import token_id
 from server.cli import cell_scim
@@ -28,6 +29,9 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 async def people(cell_stores):
     # The existing native owner creates the database pair and removes it at teardown.
     # Reuse only the row builders; that owner alone closes its connected client.
+    # The cell's one-time steps pass as its `loom migrate` passes them: a sign-in claim
+    # read refuses until the step that copies the claims has.
+    await boot.carry_moved_queues(cell_stores["ch"])
     yield People(cell_stores["ch"])
 
 

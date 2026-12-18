@@ -1065,6 +1065,7 @@ def _mentor_headers(
             namespace=present(tenant["namespace"]) or "",
             agent=tenant["agent"] or "-",
             user_id=tenant["user_id"] or "-",
+            scope_completes=gates.scope_completes,
         )
         set_hint_context(hint[0] if hint else "")
         if hint is not None:

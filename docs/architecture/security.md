@@ -316,6 +316,10 @@ Each op declares `required_role`.
   `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
   holding the role cannot mint itself a lasting successor, and a third-party client's
   session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
+  Over the API the person is one every org of the namespace directory admits, since the
+  bot's tokens act in every org: any other caller answers 403 `AUTH_INSUFFICIENT`, the
+  same for every body whose org admits the caller, and 503 while the orgs or a decision
+  cannot be read. `loom bot create --platform-admin` on the host asks no org.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -522,13 +526,13 @@ An org admin's org-wide reads of a person's data leave the same repositories out
 namespace-list and speaker sagas `erasure.status` and `erasure.list` show; any flat token
 of the org reads a namespace-list saga only where it names none of the namespaces this read
 hides from that token. An export that cannot tell what to leave out is refused with a
-retryable 403 `AUTH_INSUFFICIENT`. Its org-wide erasure does not: `erasure.request` of a
-user reaches every namespace that holds the user's rows, repositories included, and a
-speaker erasure's own check admits a repository it names (`speaker_authz.org_wide_view`
-with `erasing`), since deleting a person's rows reads none of them and an erasure must be
-complete. The request's answer says what it found, and a speaker saga that names such a
-repository then stays hidden from the org admin in `erasure.status` and `erasure.list`, as
-every read of the repository does.
+retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does not leave them out:
+`erasure.request` of a user reaches every namespace that holds the user's rows,
+repositories included, and a speaker erasure's own check admits a repository it names
+(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
+of them and an erasure must be complete. The request's answer says what it found, and a
+speaker saga that names such a repository then stays hidden from the org admin in
+`erasure.status` and `erasure.list`, as every read of the repository does.
 
 A namespace, session or namespace-list erasure by an org admin's org-wide view needs every
 namespace it names to be one an org-wide read shows the caller
@@ -541,13 +545,14 @@ names sent are read, and a name refused for sure is refused whatever else could 
 read. Otherwise an unread grant or restricted set answers a retryable 403
 `AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does, and an
 unread repository registry a 503, which a namespace or session erasure outside the caller's
-claim already meets in its admin check. No namespace saga is left that its requester cannot
-read; a session saga's status still asks admin of the namespace of anyone but the session's
-owner. A platform admin and the namespace's own admins erase it. A collection the org
-admin's grants do not open is erased, and its saga's status is the org admin's to read.
-`erasure.list` and `erasure.status` decide a platform admin the same way as an org admin:
-one that holds no grant on a restricted namespace does not see a namespace-list saga naming
-it, its own included, as for a namespace saga.
+claim already meets in its admin check. A grant map that could not be read answers a 503
+too. No namespace saga is left that its requester cannot read; a session saga's status
+still asks admin of the namespace of anyone but the session's owner. A platform admin and
+the namespace's own admins erase it. A collection the org admin's grants do not open is
+erased, and its saga's status is the org admin's to read. In `erasure.list` and
+`erasure.status`, a platform admin that the restricted gate does not admit to a restricted
+namespace other than a repository does not see a namespace-list saga naming it, its own
+included, as for a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
@@ -1617,6 +1622,12 @@ alone, with no spelling of the directory. An `sso.adopt` that applies
 without `keep_tokens` writes the same cutoff for each owner it links, so only such a
 caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
+Every token of a bot registered with `platform_admin` holds the role in every org, so
+`bots.create` with the flag registers it only for such a caller: any other answers 403
+`AUTH_INSUFFICIENT`, the same for every body whose org admits the caller, before a key
+is generated or a row saved, and 503 while the orgs or a decision cannot be read. A bot
+without the role is decided in the org its body names and the org of a bot that holds
+its name.
 
 An account route that finds its row by a name the body gave, and its org from the row,
 answers a row in an org that refuses the person as it answers a name nobody holds:
