@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from server.auth import agents, attempts, issuer_keys, machines, oauth, revocation
-from server.core import grant_cache
+from server.core import claim_conditions, grant_cache
 from server.core.errors import BackendUnavailableError
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -932,6 +932,14 @@ def test_an_exchange_naming_no_client_finds_its_trust_by_issuer_and_claims(
     bots["registered"]["fleet2"] = {**bots["registered"]["fleet"], "name": "fleet2"}
     r = exchange(_ci_token(bots, agent_id="a1"))
     assert r.status_code == 400 and "several trusts" in r.json()["error_description"]
+
+
+def test_a_trust_condition_is_the_matcher_end_user_issuers_share() -> None:
+    """A trust's claims match through `claim_conditions.matches`, the one an issuer's
+    required claims use; this module keeps no copy of it."""
+    assert not hasattr(machines, "matches")
+    assert claim_conditions.matches("refs/heads/main", "refs/heads/*")
+    assert not claim_conditions.matches("refs/tags/v1", "refs/heads/*")
 
 
 def test_a_workload_token_living_longer_than_the_trust_allows_is_refused(bots) -> None:

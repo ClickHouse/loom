@@ -31504,6 +31504,7 @@ class OrgIssuer(TypedDict, total=False):
     audiences: Required[list[str]]
     enabled: Required[bool]
     version: Required[int]
+    required_claims: NotRequired[Optional[dict[str, str]]]
 
 
 class OrgIssuersSetInput(TypedDict, total=False):
@@ -31514,6 +31515,7 @@ class OrgIssuersSetInput(TypedDict, total=False):
     jwks_url: NotRequired[Optional[str]]
     audiences: NotRequired[Optional[list[str]]]
     enabled: NotRequired[Optional[bool]]
+    required_claims: NotRequired[Optional[dict[str, str]]]
 
 
 class OrgIssuersSetBody(TypedDict, total=False):
@@ -31524,6 +31526,7 @@ class OrgIssuersSetBody(TypedDict, total=False):
     jwks_url: NotRequired[Optional[str]]
     audiences: NotRequired[Optional[list[str]]]
     enabled: NotRequired[Optional[bool]]
+    required_claims: NotRequired[Optional[dict[str, str]]]
 
 
 class OrgListInput(TypedDict, total=False):

@@ -17335,6 +17335,8 @@ export interface OrgIssuer {
   enabled: boolean;
   /** Raised by every change. */
   version: number;
+  /** Claims every token of this issuer must carry: claim name to the exact value or a `prefix*`. Null when the stored conditions cannot be read: every token of the i */
+  required_claims?: Record<string, string> | null;
 }
 
 export interface OrgIssuersOutput {
@@ -17357,6 +17359,8 @@ export interface OrgIssuersSetInput {
   audiences?: string[] | null;
   /** Whether its tokens are accepted; default true. */
   enabled?: boolean | null;
+  /** Claims every token of this issuer must carry, as claim name to the exact value or a prefix ending in `*`; a token that misses one is refused 401 with reason `au */
+  required_claims?: Record<string, string> | null;
 }
 
 export interface OrgListInput {

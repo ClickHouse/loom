@@ -9704,6 +9704,24 @@ those tables in ClickHouse as before.
      `tests/unit/test_me_default_namespace.py`, `tests/unit/test_sdk_cli.py`,
      `tests/unit/test_cli_demo.py` and `tests/unit/test_loom_ingest.py` check N's side; the
      mixed-version gate does not check this rule.
+473. **An end-user issuer's required claim conditions** (`268_issuer_conditions_gate.sql`,
+     no statement; the Postgres migration `105_issuer_required_claims.sql` adds
+     `loom.org_token_issuers.required_claims`, default `{}`). N-1 does not read the column
+     and would accept a token the conditions refuse, so N's `org.issuers.set` writes a
+     non-empty value only once `machines.fleet_at` says every live process runs the gate
+     migration (503 `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s` 30 until
+     then); a set that leaves the field out or sends `{}` writes what N-1 reads the same
+     way, and is never refused. N-1's `org.issuers.set` names `required_claims` in
+     `ignored_args` and lists no conditions; its change of a row keeps them, since its
+     statements do not name the column. An N-1 process given `required_claims` in
+     `LOOM_JWT_END_USER_ISSUERS_JSON` refuses to start (an unknown field), so the key is
+     added once every process runs N. N's 401 refusals of a bearer carry `reason`, in
+     `detail` on HTTP and in `error.data` on MCP, which N-1's lack: a client reads a
+     missing reason as one it does not know. Rolled back to N-1 with conditions stored,
+     N-1 accepts the tokens they refuse, so the
+     [rollback](../operations/upgrades.md#rollback) disables those issuers first.
+     `tests/unit/test_org_issuers.py` checks N's gate; the mixed-version gate has no
+     Postgres leg and does not check this rule.
 
 ## What checks them
 

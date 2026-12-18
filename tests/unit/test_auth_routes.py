@@ -108,6 +108,7 @@ def test_an_op_call_with_no_token_is_told_the_header_and_where_a_token_comes_fro
         "code": "AUTH_INVALID",
         "message": "missing bearer token: send `Authorization: Bearer <token>`; `loom login` "
         "signs a terminal in, and the dashboard's Settings → Tokens makes a token",
+        "reason": "missing",
     }
 
 

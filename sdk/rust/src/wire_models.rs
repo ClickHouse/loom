@@ -83460,6 +83460,8 @@ pub struct OrgIssuer {
     pub audiences: Vec<String>,
     pub enabled: bool,
     pub version: Integer,
+    #[serde(default = "default_org_issuer_required_claims")]
+    pub required_claims: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83530,6 +83532,12 @@ pub struct OrgIssuersSetInput {
         deserialize_with = "present_nullable"
     )]
     pub enabled: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub required_claims: Option<Option<std::collections::HashMap<String, String>>>,
 }
 impl OrgIssuersSetInput {
     pub fn new(issuer: impl Into<String>) -> Self {
@@ -83539,6 +83547,7 @@ impl OrgIssuersSetInput {
             jwks_url: None,
             audiences: None,
             enabled: None,
+            required_claims: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -83567,6 +83576,17 @@ impl OrgIssuersSetInput {
     }
     pub fn enabled_null(mut self) -> Self {
         self.enabled = Some(None);
+        self
+    }
+    pub fn required_claims(
+        mut self,
+        required_claims: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.required_claims = Some(Some(required_claims));
+        self
+    }
+    pub fn required_claims_null(mut self) -> Self {
+        self.required_claims = Some(None);
         self
     }
     pub async fn send(
@@ -115015,6 +115035,9 @@ fn default_org_deleting_at() -> Option<String> {
 }
 fn default_org_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_org_issuer_required_claims() -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_org_list_output_org_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

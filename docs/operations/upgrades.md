@@ -1678,6 +1678,22 @@ Once the newer build serves again, its review worker rejects a revived decision 
 within six hours, and a deleted one stays deleted with its quote refused. Nothing is done
 by hand ([rolling upgrades](../architecture/rolling-upgrades.md), rule 332).
 
+Before rolling back to a build that does not enforce an end-user issuer's required claims,
+take them out of service: a previous build ignores them and would accept a token they
+refuse ([rolling upgrades](../architecture/rolling-upgrades.md), rule 468). List the org
+issuers that name any, under the Postgres memory authority, and disable each with
+`org.issuers.set enabled=false` (or clear its conditions with `required_claims:='{}'` when
+accepting every token of the issuer is acceptable):
+
+```sql
+SELECT org, issuer FROM loom.org_token_issuers WHERE required_claims <> '{}'::jsonb
+```
+
+Remove the `required_claims` key from every entry of `LOOM_JWT_END_USER_ISSUERS_JSON` too,
+or the entry itself when the issuer's tokens for other applications must stay refused: a
+previous build refuses to start with the key. Set the conditions again once the newer build
+serves alone.
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 

@@ -16936,11 +16936,12 @@ type OrgHTTPResponse struct {
 
 // OrgIssuer is a model used by Loom operations.
 type OrgIssuer struct {
-	Issuer    string   `json:"issuer"`
-	JwksURL   string   `json:"jwks_url"`
-	Audiences []string `json:"audiences"`
-	Enabled   bool     `json:"enabled"`
-	Version   int64    `json:"version"`
+	Issuer         string                      `json:"issuer"`
+	JwksURL        string                      `json:"jwks_url"`
+	Audiences      []string                    `json:"audiences"`
+	Enabled        bool                        `json:"enabled"`
+	Version        int64                       `json:"version"`
+	RequiredClaims Optional[map[string]string] `json:"required_claims,omitempty"`
 }
 
 // OrgIssuersDeleteInput is the request to org.issuers.delete.
@@ -16980,11 +16981,12 @@ type OrgIssuersOutput struct {
 
 // OrgIssuersSetInput is the request to org.issuers.set.
 type OrgIssuersSetInput struct {
-	Org       string             `json:"org"`
-	Issuer    string             `json:"issuer"`
-	JwksURL   Optional[string]   `json:"jwks_url,omitempty"`
-	Audiences Optional[[]string] `json:"audiences,omitempty"`
-	Enabled   Optional[bool]     `json:"enabled,omitempty"`
+	Org            string                      `json:"org"`
+	Issuer         string                      `json:"issuer"`
+	JwksURL        Optional[string]            `json:"jwks_url,omitempty"`
+	Audiences      Optional[[]string]          `json:"audiences,omitempty"`
+	Enabled        Optional[bool]              `json:"enabled,omitempty"`
+	RequiredClaims Optional[map[string]string] `json:"required_claims,omitempty"`
 }
 
 // OrgIssuersSetOutput is the response from org.issuers.set.

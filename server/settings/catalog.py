@@ -38,7 +38,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core import org_patterns
+from server.core import claim_conditions, org_patterns
 from server.core.document_formats import route_key
 from server.core.embedding_space import inferred_provider
 from server.core.numbers import parse_budget_value
@@ -126,11 +126,13 @@ def _public_numbers(pem: str) -> object:
 
 @dataclass(frozen=True)
 class EndUserIssuer:
-    """One end-user issuer: the orgs its tokens may name and where its keys are."""
+    """One end-user issuer: the orgs its tokens may name, where its keys are, and the
+    claims each of its tokens must carry."""
 
     orgs: tuple[str, ...]
     jwks_url: str = ""
     keys: dict[str, str] = dataclass_field(default_factory=dict)
+    required_claims: claim_conditions.Conditions = ()
 
     @classmethod
     def parse(cls, issuer: str, spec: object) -> EndUserIssuer:
@@ -153,13 +155,16 @@ class EndUserIssuer:
             raise ValueError(f"end-user issuer {issuer!r}: `keys` maps kid to a public PEM")
         if not jwks_url and not keys:
             raise ValueError(f"end-user issuer {issuer!r}: give `jwks_url` or `keys`")
-        unknown = sorted(set(spec) - {"orgs", "jwks_url", "keys"})
+        unknown = sorted(set(spec) - {"orgs", "jwks_url", "keys", "required_claims"})
         if unknown:
             raise ValueError(f"end-user issuer {issuer!r}: unknown fields {unknown}")
         return cls(
             orgs=tuple(o.strip() for o in orgs),
             jwks_url=jwks_url,
             keys={str(k): str(v) for k, v in keys.items()},
+            required_claims=claim_conditions.parse(
+                spec.get("required_claims", {}), what=f"end-user issuer {issuer!r}"
+            ),
         )
 
     def signs_for(self, org: str) -> bool:
@@ -694,15 +699,18 @@ class AuthSettings(BaseModel):
 
     # The services that sign a short-lived token per end user (a chat app in
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
-    # "https://…", "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its
-    # tokens may name (exact names, or `prefix*`); its keys come from `jwks_url`
-    # (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or
-    # `keys`. A key here verifies only its own issuer's tokens, and only as an end user
-    # (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`),
-    # never any other token. Under the Postgres authority an org's admin also registers the
-    # org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's
-    # issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched
-    # symmetric key, or RSA key under 2048 bits, is dropped.
+    # "https://…", "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs`
+    # lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from
+    # `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`)
+    # and/or `keys`. `required_claims` maps a claim name to an exact value or `prefix*`,
+    # at most 16 and never a bare `*`: every token must meet all of them, or it is refused
+    # (401, reason `authorized_party`), so a token the service signed for another
+    # application (its `azp`, say) is not accepted. A key here verifies only its own
+    # issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an
+    # optional `agent: agent:<id>`), never any other token. Under the Postgres authority an
+    # org's admin also registers the org's own issuers with org.issuers.set. Empty: no
+    # end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA
+    # key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped.
     jwt_end_user_issuers_json: str = ""
     # The longest an end-user token may live, from its `iat` to its `exp`.
     jwt_end_user_max_ttl_seconds: int = Field(default=300, ge=60, le=3600)

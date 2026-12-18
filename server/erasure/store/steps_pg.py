@@ -2763,7 +2763,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_token_issuers": (
         "auth plane: an org's own end-user token issuers (issuer, the URL of its keys, "
-        "audiences), which the org's admin writes with org.issuers.set; no memory content; "
+        "audiences, required claim conditions: claim names and expected values, no person "
+        "data), which the org's admin writes with org.issuers.set; no memory content; "
         "deleted with the org. Move class: fenced."
     ),
     "loom.org_usage_counts": (
