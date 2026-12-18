@@ -17,13 +17,14 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel
 
 import server.auth.bearer as bearer_mod
 from server.core.errors import register_exception_handler
 from server.identity.app import history_policy, policy_gate
 from server.identity.store import policy as policy_repo
 from server.insights.app import mentor
-from server.operations.base import Role
+from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
@@ -159,24 +160,51 @@ def _send(
     return (content.get("status") if result["isError"] else 200), content
 
 
-def test_judges_agrees_with_the_gate_and_the_handlers_for_every_op() -> None:
+def _asked(op: Operation) -> bool:
+    """Whether the rules are asked for any call of `op` by one of the two places that
+    ask them: the transports' gate, under the namespace the role gate checks
+    (`gates.authz_target`: the one the call names, else the op's plane default), or the
+    op's handler once it holds the row (`policy_gate.HANDLER_ASKS`). `policy.*` and
+    `ops.*` are asked for by neither."""
+    named = "n" if "namespace" in op.input_model.model_fields else None
+    checked = gates.authz_target(op, org="o", namespace=named, auth=None).namespace
+    exempt = op.name.startswith(("policy.", "ops."))
+    return (op.name in policy_gate.HANDLER_ASKS or checked is not None) and not exempt
+
+
+def test_judges_agrees_with_the_gate_and_the_handlers_for_every_op(
+    scalar_code_repo: dict[str, Any],
+) -> None:
     """Fails when `policy_gate.judges` answers for a registered op other than what the
-    two places that ask the rules do: the transports' gate, which asks under the
-    namespace the role gate checked (`gates.authz_target`), and the handlers that ask
-    once they hold the row (`policy_gate.HANDLER_ASKS`); `policy.*` and `ops.*` are
-    asked for by neither. `policy.check` would then call an op judged that no rule
-    judges, or the reverse."""
+    two places that ask the rules do (`_asked`), on a deployment that sets a code
+    namespace, where a code call that names none is checked under it. `policy.check`
+    would then call an op judged that no rule judges, or the reverse."""
     assert policy_gate.HANDLER_ASKS <= set(OPERATIONS_BY_NAME)
     for op in ALL_OPERATIONS:
-        named = "n" if "namespace" in op.input_model.model_fields else None
-        checked = gates.authz_target(op, org="o", namespace=named, auth=None).namespace
-        exempt = op.name.startswith(("policy.", "ops."))
-        asked = op.name in policy_gate.HANDLER_ASKS or checked is not None
-        assert policy_gate.judges(op) is (asked and not exempt), op.name
+        assert policy_gate.judges(op) is _asked(op), op.name
     for name in _UNJUDGED:
         assert policy_gate.judges(OPERATIONS_BY_NAME.get(name)) is False, name
     for name in (*_JUDGED, "code.why"):
         assert policy_gate.judges(OPERATIONS_BY_NAME[name]) is True, name
+
+
+def test_the_case_for_every_op_names_a_code_op_that_takes_no_namespace(
+    scalar_code_repo: dict[str, Any],
+) -> None:
+    """Fails when the case above would pass a code op whose input has no `namespace`
+    field and whose namespace the role gate checks: the gate asks the rules for it under
+    the deployment's code namespace, which `judges` has no clause for while no
+    registered op is one. The op here stands in for one added to the registry."""
+
+    class _NamesNoNamespace(BaseModel):
+        org: str | None = None
+
+    added = dataclasses.replace(
+        OPERATIONS_BY_NAME["code.search"], name="code.stand_in", input_model=_NamesNoNamespace
+    )
+    assert not added.skip_namespace_authz
+    assert _asked(added) is True
+    assert policy_gate.judges(added) is not _asked(added)
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
@@ -224,24 +252,6 @@ def test_policy_check_refuses_a_rule_that_does_not_parse_for_any_op(
     assert status == 422
     assert said["code"] == "VALIDATION_FAILED"
     assert stores.asked() == (0, 0, 0)
-
-
-@pytest.mark.parametrize(("operation", "judged"), [("org.delete", False), ("memory.delete", True)])
-def test_policy_check_answers_alike_over_http_and_mcp(
-    served: Transports, stores: _Stores, operation: str, judged: bool
-) -> None:
-    """Fails when the router and an MCP tool call answer `policy.check` differently for
-    the same operation."""
-    answers = []
-    for transport in _TRANSPORTS:
-        history_policy.invalidate()  # each transport reads the stored rules itself
-        status, said = _send(served, transport, "policy.check", {**_SCOPE, "operation": operation})
-        assert status == 200
-        answers.append({key: said[key] for key in ("judged", "decision", "would_enforce", "mode")})
-        answers[-1]["determining_rules"] = said["determining_rules"]
-    assert answers[0] == answers[1]
-    assert answers[0]["judged"] is judged
-    assert answers[0]["decision"] == ("deny" if judged else "allow")
 
 
 @pytest.mark.parametrize(

@@ -66,7 +66,8 @@ class PolicyRuleOut(BaseModel):
 
 
 class PolicySetOutput(BaseModel):
-    # The rule as stored.
+    # The rule as stored, with the entries of its `actions` that judge no call noted in
+    # `unjudged_actions`.
     rule: PolicyRuleOut
     # How many history leaves the condition has; each is one query per evaluation, and a
     # breadth fraction also reads the namespace's cached row count.

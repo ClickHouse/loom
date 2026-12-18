@@ -138,21 +138,27 @@ def judges(op: Operation | None) -> bool:
     return not op.skip_namespace_authz and "namespace" in op.input_model.model_fields
 
 
-@functools.lru_cache(maxsize=256)
-def _judges_no_call(action: str) -> bool:
-    """Whether the `actions` entry `action` matches no op a call of which is judged, by
-    the matcher a rule applies with (`PolicyRule.applies_to`). The registry does not
-    change while the process runs, so the answer for an entry is kept."""
+@functools.cache
+def _judged_names() -> tuple[str, ...]:
+    """The names of the ops a call of which is judged. The registry does not change
+    while the process runs, so they are read once, at first use: the registry imports
+    this module's package, so not at import."""
     from server.operations.registry import ALL_OPERATIONS
 
-    return not any(judges(op) and fnmatch.fnmatchcase(op.name, action) for op in ALL_OPERATIONS)
+    return tuple(op.name for op in ALL_OPERATIONS if judges(op))
 
 
 def unjudged(actions: list[str]) -> list[str]:
     """The entries of a rule's `actions`, in their order, that match no op a call of
-    which a namespace's rules judge: the rule is stored and enforced with them, and they
-    judge no call."""
-    return [action for action in actions if _judges_no_call(action)]
+    which a namespace's rules judge, by the matcher a rule applies with
+    (`PolicyRule.applies_to`): the rule is stored and enforced with them, and they judge
+    no call."""
+    judged = _judged_names()
+    return [
+        action
+        for action in actions
+        if not any(fnmatch.fnmatchcase(name, action) for name in judged)
+    ]
 
 
 def _record(
