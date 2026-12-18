@@ -29,6 +29,7 @@ from server.storage import retention_overrides
 from server.workers import pass_context
 from server.workers import pg_publish_jobs as loop
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.schema_ddl import column_names
 
 FAR = 10**9.0
 AT = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
@@ -126,6 +127,12 @@ async def test_a_job_per_thread_and_saver_names_its_thread_at_the_top(
 
 
 # -- the publisher ---------------------------------------------------------------------------
+
+
+def test_a_head_row_carries_every_column_of_the_projection() -> None:
+    # Every write of loom.conversation_states is a head_row; a column it left out would
+    # land its DEFAULT over the head's value under FINAL.
+    assert set(state_publish.head_row(_head())) == set(column_names("conversation_states"))
 
 
 @pytest.fixture
