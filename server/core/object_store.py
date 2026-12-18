@@ -101,15 +101,10 @@ class Location:
         return cls(bucket, key)
 
 
-# The suffix `document_s3_prefix` takes for each root a cell writes under: none for the
-# originals, `-scip` for the compiler-tier upload parts (`scip_root`) and `-offloads` for
-# the context offloads (`offload_root`).
-ROOT_SUFFIXES = ("", "-scip", "-offloads")
-
-
 def roots() -> list[str]:
-    """Every root this cell writes under, each ending in '/'."""
-    return [f"{settings.document_s3_prefix}{suffix}/" for suffix in ROOT_SUFFIXES]
+    """Every root this cell writes under, each ending in '/': the originals', the
+    compiler-tier upload parts' and the context offloads'."""
+    return [root_prefix(), scip_root(), offload_root()]
 
 
 def root_prefix() -> str:

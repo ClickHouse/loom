@@ -2,7 +2,7 @@
 cell's (server/router/directory.py `_overlaps`; docs/architecture/cells.md, "Checked
 continuously, not only at attach"), every root a cell writes under counted: its prefix (the
 originals), its compiler-tier parts' root and its context offloads' root
-(server/core/object_store.py `ROOT_SUFFIXES`)."""
+(server/core/object_store.py `roots()`)."""
 
 from __future__ import annotations
 
@@ -33,6 +33,8 @@ from server.settings import settings
         # Cell A's offloads sit under `cells/a-offloads/`: A's offload sweep deletes a
         # day-old object there that no head of A names, another cell's original among them.
         ("cells/a", "cells/a-offloads", True),
+        # A cell under `cells/a-offloads/sub` keeps every object under the prefix A's
+        # deletion of an org named `sub` deletes.
         ("cells/a", "cells/a-offloads/sub", True),
         ("cells/a-scip", "cells/a-offloads", False),
         ("cells/a", "cells/ab", False),
@@ -49,9 +51,9 @@ def test_two_prefixes_share_objects_when_a_root_of_one_holds_a_root_of_the_other
 
 
 # Where `document_s3_prefix` is read, by (module, function): the object store's root
-# builders, and the cell identity checks that pass the prefix whole to the router.
+# builders, and the cell identity checks that send or compare the prefix whole, never
+# building a key from it.
 _PREFIX_READERS = {
-    ("server/core/object_store.py", "roots"),
     ("server/core/object_store.py", "root_prefix"),
     ("server/core/object_store.py", "scip_root"),
     ("server/core/object_store.py", "offload_root"),
@@ -101,15 +103,13 @@ def _prefix_reads(root: Path) -> set[tuple[str, str]]:
 def test_the_router_counts_the_roots_the_object_store_writes_under(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The router keeps its own copy of the roots' suffixes, so it loads no object store
-    client: it fails here when the two differ, and when code under `server/` other than the
-    root builders and the identity checks reads `document_s3_prefix`, which is how a new
-    root would be added without its suffix."""
-    assert directory._ROOT_SUFFIXES == object_store.ROOT_SUFFIXES
+    """The router keeps its own copy of the roots' suffixes, so it imports neither the
+    object store nor the ClickHouse client it pulls in: it fails here when the roots the
+    two name differ, and when code under `server/` other than the root builders and the
+    identity checks reads `document_s3_prefix`, as a root built from the setting would."""
     assert _prefix_reads(Path(__file__).resolve().parents[2]) == _PREFIX_READERS
     monkeypatch.setattr(settings, "document_s3_prefix", "cells/a")
-    expected = [object_store.root_prefix(), object_store.scip_root(), object_store.offload_root()]
-    assert object_store.roots() == expected
+    assert object_store.roots() == [f"cells/a{suffix}/" for suffix in directory._ROOT_SUFFIXES]
 
 
 def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
@@ -119,7 +119,8 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
     namespace or an original under them) and each key its builders of a whole key make (an
     original, an offload, a compiler-tier job's placement and its part) lies inside one of
     the roots the router counts, not above them, where a cell the check admits could share
-    its objects. A new builder of a whole key fails here until the test builds its key."""
+    its objects. A new public function of the store annotated to return a `Location`
+    fails here until the test builds its key."""
     monkeypatch.setattr(settings, "document_s3_prefix", "cells/a")
     builders = {
         name
@@ -127,7 +128,7 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
         if inspect.isfunction(fn)
         and fn.__module__ == object_store.__name__
         and not name.startswith("_")
-        and inspect.signature(fn).return_annotation in ("Location", object_store.Location)
+        and "Location" in str(inspect.signature(fn).return_annotation)
     }
     assert builders == _LOCATION_BUILDERS
     built = {}

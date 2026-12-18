@@ -3306,18 +3306,18 @@ An integration test with two cells and a router in CI's Postgres job:
   process is live; a configuration change while `attaching` goes through
   `loom cell update` and the resumed attach reserves both values; a process whose
   configured stores differ from its cell's row answers 503 and stands aside from the
-  workers, so a gated newer build beside an ungated older one leaves the workers running
-  and erasing; `loom cell update` refuses a change to the deployment id, the bucket name
-  or the prefix, adding a bucket included; a gated process in `on` mode runs no worker
-  pass; preparing a clone with the first cell's bucket name and prefix is refused, on
-  its endpoint or any other; a later cell whose prefix holds another deployment's
+  workers, so a gated newer build beside an ungated older one leaves the workers running and
+  erasing; `loom cell update` refuses a change to the deployment id, the bucket name or the
+  prefix, adding a bucket included; a gated process in `on` mode runs no worker pass;
+  preparing a clone with the first cell's bucket name and prefix is refused, on its endpoint
+  or any other; a later cell whose prefix or the roots beside it hold another deployment's
   objects is refused at prepare; two concurrent prepares of nested prefixes do not both
-  pass; two cells without a bucket both prepare; prepare refuses a later cell whose
-  process carries another cell's `LOOM_CELL`, and a process whose `first` row names
-  another cell answers 503 and runs no worker; a flood on the main port's id route does
-  not stall attach; and a cell restored onto a new Postgres, ClickHouse or bucket
-  endpoint serves once its configuration names it; a bearer request on the shared host
-  is served before prepare, between prepare and attach, and during attach;
+  pass; two cells without a bucket both prepare; prepare refuses a later cell whose process
+  carries another cell's `LOOM_CELL`, and a process whose `first` row names another cell
+  answers 503 and runs no worker; a flood on the main port's id route does not stall attach;
+  and a cell restored onto a new Postgres, ClickHouse or bucket endpoint serves once its
+  configuration names it; a bearer request on the shared host is served before prepare,
+  between prepare and attach, and during attach;
 - the chart renders no probe listener by default, and with it on renders the probe
   Service and changes no NetworkPolicy, so with the chart's policy on no rule of its own
   admits the probe port; prepare names the router's `PROBE_UNREACHABLE` and `PROBE_BUSY`

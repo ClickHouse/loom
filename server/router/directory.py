@@ -676,10 +676,10 @@ FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 """
 
 
-# The suffix a cell's prefix takes for each root it writes under, as
-# `object_store.ROOT_SUFFIXES` names them (none for the originals, then the compiler-tier
-# upload parts and the context offloads), kept here so the router loads no object store
-# client; a unit test holds the two equal.
+# The suffix a cell's prefix takes for each root it writes under, as `object_store.roots()`
+# builds them (none for the originals, then the compiler-tier upload parts and the context
+# offloads), kept here so the router imports neither the object store nor the ClickHouse
+# client it pulls in; a unit test holds the two equal.
 _ROOT_SUFFIXES = ("", "-scip", "-offloads")
 
 
