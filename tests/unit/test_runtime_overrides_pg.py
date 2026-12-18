@@ -352,7 +352,7 @@ def test_the_postgres_table_has_the_clickhouse_columns() -> None:
     schema = (ROOT / "schemas/schema.sql").read_text()
     clickhouse = schema.split("CREATE TABLE IF NOT EXISTS loom.runtime_overrides\n(\n", 1)[1]
     names = [line.split("`")[1] for line in clickhouse.split("\n)", 1)[0].splitlines()]
-    migration = (ROOT / "schemas/pg_migrations/071_runtime_overrides.sql").read_text()
+    migration = (ROOT / "schemas/pg_migrations/117_runtime_overrides.sql").read_text()
     body = migration.split("CREATE TABLE IF NOT EXISTS loom.runtime_overrides (", 1)[1]
     columns = [line.split()[0] for line in body.split("\n)", 1)[0].strip().splitlines()]
     assert columns == [*names, "PRIMARY"]

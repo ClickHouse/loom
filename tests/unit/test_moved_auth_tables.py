@@ -284,6 +284,15 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "runtime_overrides": {
+        # TABLE, which only the ClickHouse statements and the copy load.
+        "server/core/runtime_overrides.py:<module>": "ch_only",
+        "server/core/runtime_overrides.py:_write": "pg:server.core.pg_overrides.write",
+        "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
+        "server/core/runtime_overrides.py:copy_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 
