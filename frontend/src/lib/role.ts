@@ -92,7 +92,7 @@ export function adminEverywhere(whoami: WhoAmI | null): boolean {
 
 /** A token whose role on each namespace is its own, which list_mine answers as `token_role` on
  *  every active row: one scoped per namespace (`ns_roles`) or delegated. A grant row names the
- *  person's role, not the token's, so a line for such a token never asks for a grant. */
+ *  person's role, not the token's; `needsRole` names the role such a token acts as. */
 export function rolePerRow(whoami: WhoAmI): boolean {
   return !!whoami.authenticated && (!!whoami.ns_roles || !!whoami.delegated);
 }

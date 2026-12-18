@@ -490,7 +490,7 @@ export function Documents() {
   // Who the tree remembers folds for. App draws no page before whoami answers (with auth off
   // it is the server's single user), so it is "" only for a token that names no subject.
   const subject = whoami?.subject ?? "";
-  const viewerOfShown = shown && shown.role === "viewer" ? needsRole("writer", collectionTitle(shown)) : null;
+  const viewerOfShown = shown && shown.role === "viewer" ? needsRole("writer", collectionTitle(shown), whoami) : null;
   const roleLoading = !shown && (roleRead.loading || !whoami);
   // A repository grants no writer: on its trunk a write needs its maintainer.
   const viewerHere = trunk.repository
@@ -1695,7 +1695,7 @@ export function Documents() {
       const ns = r.namespace || identity.namespace;
       if (then || ns === identity.namespace) return writeReason;
       const c = byName.get(ns);
-      if (c) return c.role === "viewer" ? needsRole("writer", collectionTitle(c)) : null;
+      if (c) return c.role === "viewer" ? needsRole("writer", collectionTitle(c), whoami) : null;
       // With a collection shown, `viewerHere` does not wait for the namespace's role: this does.
       if (ns === picked.namespace) return roleRead.loading || !whoami ? ROLE_LOADING : viewerHere;
       return null;

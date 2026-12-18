@@ -8,6 +8,7 @@ import {
   canEditGuide,
   resetNamespaceRoleCache,
   useNamespaceRoleRead,
+  useWriterReason,
 } from "./namespaceRole";
 import { useStore } from "./state";
 
@@ -116,8 +117,8 @@ describe("roleOnNamespace", () => {
 
 describe("needsRole", () => {
   it("names the role, the namespace and who grants it", () => {
-    expect(needsRole("writer", "team")).toBe("Needs writer on team. An admin of it can grant that.");
-    expect(needsRole("admin", "team")).toBe("Needs admin on team. An admin of it can grant that.");
+    expect(needsRole("writer", "team", null)).toBe("Needs writer on team. An admin of it can grant that.");
+    expect(needsRole("admin", "team", null)).toBe("Needs admin on team. An admin of it can grant that.");
   });
 });
 
@@ -194,6 +195,29 @@ describe("useNamespaceRoleRead", () => {
     useStore.setState({ whoami: user(["USER"]), identity: null, myNamespaces: null });
     const { result } = renderHook(() => useNamespaceRoleRead("team"));
     expect(result.current).toMatchObject({ role: null, loading: false });
+  });
+
+  it("gives a scoped token the one line whichever of its own role and the grant limits it", () => {
+    const line = "Needs writer on team. This token acts as viewer there: its own role and the grant there both limit it.";
+    const scoped = (role: string) => ({ ...user([]), ns_roles: { team: role } });
+    // Its own role (viewer) below the person's admin grant.
+    useStore.setState({
+      whoami: scoped("viewer"),
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+      myNamespaces: [{ ...row("team", "admin"), token_role: "viewer" }],
+    });
+    expect(renderHook(() => useWriterReason()).result.current("team")).toBe(line);
+    // Its own role (admin) above the person's viewer grant.
+    useStore.setState({
+      whoami: scoped("admin"),
+      myNamespaces: [{ ...row("team", "viewer"), token_role: "viewer" }],
+    });
+    expect(renderHook(() => useWriterReason()).result.current("team")).toBe(line);
+    // A flat token keeps the grant line.
+    useStore.setState({ whoami: user(["USER"]), myNamespaces: [row("team", "viewer")] });
+    expect(renderHook(() => useWriterReason()).result.current("team")).toBe(
+      "Needs writer on team. An admin of it can grant that.",
+    );
   });
 
   it("reads nothing when the store already holds the rows", () => {

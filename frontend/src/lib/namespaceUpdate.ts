@@ -1,7 +1,8 @@
 import type { MyNamespaceEntry, NamespaceInfo, WhoAmI } from "../api";
 import { RANK } from "./canCall";
 import { hasAdminClaim, hasWriterClaim, isNamespaceAdmin } from "./role";
-import { loadingLine, rolesUnseen, serverDecides, unreadLine } from "./callReason";
+import { loadingLine, rolesUnseen, unreadLine } from "./callReason";
+import { serverDecides } from "./namespaceRole";
 import { andList } from "./format";
 
 // Apart from role.ts, which the boot chunk holds: only lazy pages ask (the settings dialog,

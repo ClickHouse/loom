@@ -32,6 +32,7 @@ import {
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
+import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { RetentionFields } from "./RetentionFields";
@@ -293,13 +294,14 @@ export function SourceRegistrationFields({
   /** The repositories the person reads, which a shared source's documents may describe. */
   repos: readonly CodeRepoSummary[];
 }) {
+  const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
   const unavailable = !!destination && !allowShared;
-  const adminOnly = unavailable && destination.namespace !== null ? needsRole("admin", destination.title) : undefined;
+  const adminOnly = unavailable && destination.namespace !== null ? needsRole("admin", destination.title, whoami) : undefined;
   // A worker subject's connection is listed wherever an account is chosen. A caller who
   // does not administer the place sees it unavailable, with the role its two calls need
   // there; with no pick yet there is no place to name, and it says what the choice is.
@@ -308,10 +310,10 @@ export function SourceRegistrationFields({
     allowShared || (destination && destination.namespace === null)
       ? ASSIGN_WORDS.hint
       : destination
-        ? needsRole(assignRole, destination.title)
+        ? needsRole(assignRole, destination.title, whoami)
         : noun === "repository"
           ? needsMaintainer(label)
-          : needsRole(assignRole, label);
+          : needsRole(assignRole, label, whoami);
   return (
     <>
       {!destination && (

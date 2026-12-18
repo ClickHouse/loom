@@ -74,7 +74,7 @@ describe("callReason", () => {
     ).toMatch(/^Needs writer/);
   });
 
-  it("tells a scoped or delegated token the role it holds, never to ask for a grant", () => {
+  it("tells a scoped or delegated token the role it acts as, limited by its own role and the grant", () => {
     // The person admins team and notes; the token was minted admin on gated, viewer on team.
     const scoped: WhoAmI = { ...token([], ["gated", "team"]), ns_roles: { gated: "admin", team: "viewer" } };
     const rows: MyNamespaceEntry[] = [
@@ -85,22 +85,22 @@ describe("callReason", () => {
     const read = (ns: string) => ({ role: roleOnNamespace(scoped, rows, ns), loading: false, rows });
     expect(callReason("memory.pin", read("gated"), scoped, "gated")).toBeNull();
     expect(callReason("memory.pin", read("team"), scoped, "team")).toBe(
-      "Needs writer on team. This token holds viewer there.",
+      "Needs writer on team. This token acts as viewer there: its own role and the grant there both limit it.",
     );
     expect(needsLine("memory.pin", read("team"), scoped, "team")).toBe(
-      "Needs writer on team. This token holds viewer there.",
+      "Needs writer on team. This token acts as viewer there: its own role and the grant there both limit it.",
     );
     // A row without token_role (outside the map, or from a replica that does not answer it).
     expect(callReason("memory.pin", read("notes"), scoped, "notes")).toBe(
       "The server decides this token's access to notes; it does not show here.",
     );
     expect(needsLine("memory.pin", read("notes"), scoped, "notes")).toBeNull();
-    expect(manageLine(scoped, true, false, "team", "viewer")).toBe("Needs admin on team. This token holds viewer there.");
+    expect(manageLine(scoped, true, false, "team", "viewer")).toBe("Needs admin on team. This token acts as viewer there: its own role and the grant there both limit it.");
     expect(manageLine(scoped, true, false, "notes", undefined)).toBe(
       "The server decides this token's access to notes; it does not show here.",
     );
     expect(manageLine(scoped, true, true, "acme/app @ main", "writer")).toBe(
-      "Needs maintainer on acme/app @ main. This token holds writer there.",
+      "Needs maintainer on acme/app @ main. This token acts as writer there: its own role and the grant there both limit it.",
     );
     // A delegated token's row outside its claim.
     const delegated: WhoAmI = { ...token(["WRITER"], ["team"]), delegated: true };

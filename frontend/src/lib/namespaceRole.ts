@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
-import { adminEverywhere, rowRole, wieldedRoles } from "./role";
-import { isPersonalCollection } from "./namespace";
+import { adminEverywhere, rolePerRow, rowRole, wieldedRoles } from "./role";
+import { isPersonalCollection, repoRoleWord } from "./namespace";
 
 /**
  * The caller's role on one namespace — what the role chip next to ScopeBadge shows and
@@ -32,11 +32,32 @@ import { isPersonalCollection } from "./namespace";
  */
 export type NamespaceRole = "admin" | "writer" | "viewer";
 
-/** Why a control is unavailable to the caller's role: the role it needs on the namespace,
- *  and who can grant it. Every in-page control a role cannot use shows this as its reason
- *  (`ui/Unavailable`) rather than disappearing. */
-export function needsRole(role: NamespaceRole, namespace: string): string {
-  return `Needs ${role} on ${namespace}. An admin of it can grant that.`;
+export const serverDecides = (namespace: string) =>
+  `The server decides this token's access to ${namespace}; it does not show here.`;
+
+/** Why a control is unavailable to the caller's role on `name`: the role it needs (`role`),
+ *  and what limits it. Every in-page control a role cannot use shows this as its reason
+ *  (`ui/Unavailable`) rather than disappearing, and every role gap is put in words here.
+ *  - A flat token's role there is its grant's, which an admin can raise.
+ *  - A token whose role is its own on each namespace (`rolePerRow`) acts as `held` there,
+ *    which both its own role and the grant there limit; the server's refusal says which binds
+ *    when the call is made. With `held` unknown (a list that does not carry `token_role`),
+ *    the server decides.
+ *  On a repository (`isCode`) the roles are its words: what a writer op needs is maintainer. */
+export function needsRole(
+  role: NamespaceRole,
+  name: string,
+  whoami: WhoAmI | null,
+  held: NamespaceRole | null = null,
+  isCode = false,
+): string {
+  const needs = isCode ? "maintainer" : role;
+  if (whoami && rolePerRow(whoami)) {
+    if (!held) return serverDecides(name);
+    const acts = isCode ? repoRoleWord(held) : held;
+    return `Needs ${needs} on ${name}. This token acts as ${acts} there: its own role and the grant there both limit it.`;
+  }
+  return `Needs ${needs} on ${name}. ${isCode ? "A maintainer" : "An admin"} of it can grant that.`;
 }
 
 /** Why a control or a tab that reads or writes the picked namespace is unavailable with none
@@ -134,13 +155,16 @@ export function canEditGuide(role: NamespaceRole | null, namespace: string): boo
 }
 
 /** Why the caller cannot write each namespace, for controls that send a write to documents
- *  of several (a group confirm): `needsRole("writer", ns)` for a known viewer, else null, so
+ *  of several (a group confirm): `needsRole("writer", …)` for a known viewer, else null, so
  *  an unknown role never locks a control. */
 export function useWriterReason(): (namespace: string) => string | null {
   const whoami = useStore((s) => s.whoami);
   const { rows } = useNamespaceRoleRead(undefined);
   return useCallback(
-    (namespace: string) => (canWrite(roleOnNamespace(whoami, rows, namespace)) ? null : needsRole("writer", namespace)),
+    (namespace: string) => {
+      const role = roleOnNamespace(whoami, rows, namespace);
+      return canWrite(role) ? null : needsRole("writer", namespace, whoami, role);
+    },
     [whoami, rows],
   );
 }
