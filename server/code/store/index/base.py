@@ -91,8 +91,9 @@ def file_rows_fence(
 
 def _is_fenced(row: dict[str, Any]) -> bool:
     """A live file row, which reads current or stale by its stamp against the watermark of
-    the tier that owns its path, the C++ one for a path no tier owns (`scip_stale_paths`);
-    a tombstone never reads current, so it needs no fence."""
+    the tier that owns its path, the C++ one for a path no other tier's suffix names
+    (`path_tier`, `scip_stale_paths`); a tombstone never reads current, so it needs no
+    fence."""
     return row.get("tombstoned_at") is None
 
 

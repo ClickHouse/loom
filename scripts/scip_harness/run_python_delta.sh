@@ -149,10 +149,12 @@ if [[ -n "$BASE" ]]; then
   # every suffix compiler_tiers.SUFFIXES gives this tier, in upper or lower case as
   # owns_path reads one: its watermark vouches for them
   window_files "$WORK" "$BASE" "$HEAD_SHA" '*.[pP][yY]' '*.[pP][yY][iI]'
-  # The project's config, which scip-python reads at the root only, says which files the
-  # index holds: a window that changes it can drop or add any file, changed or not.
+  # The project's config says which files the index holds: a window that changes it can
+  # drop or add any file, changed or not. scip-python reads the first of these at the root
+  # that exists, and the harness writes the second when the tree has neither (below), so
+  # it never reads a pyproject.toml.
   mkdir -p "$WORK/config-window"
-  window_files "$WORK/config-window" "$BASE" "$HEAD_SHA" pyrightconfig.json pyproject.toml
+  window_files "$WORK/config-window" "$BASE" "$HEAD_SHA" scip-pyrightconfig.json pyrightconfig.json
   if [[ -s "$WORK/config-window/changed.txt" || -s "$WORK/config-window/deleted.txt" ]]; then
     CONFIG_CHANGED=1
   fi

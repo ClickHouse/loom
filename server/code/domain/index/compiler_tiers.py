@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import string
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -173,11 +174,17 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
 }
 
 
+# ASCII letters only, as ClickHouse's `lower` and the harnesses' `[pP][yY]` globs fold a
+# path: `str.lower` folds more (the Kelvin sign to `k`), and a path the store's reads and a
+# harness's window give one tier would read against another's watermark.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
 def path_tier(path: str) -> str:
-    """The tier that owns `path`: the one with a suffix it ends in, in any case, else the
-    C++ tier. That tier's watermark vouches for the file's compiler rows
-    (`path_watermark_key`), and its runs alone write or retire them (`owns_path`)."""
-    low = path.lower()
+    """The tier that owns `path`: the one with a suffix it ends in, in either case of an
+    ASCII letter, else the C++ tier. That tier's watermark vouches for the file's compiler
+    rows (`path_watermark_key`), and its runs alone write or retire them (`owns_path`)."""
+    low = path.translate(_ASCII_LOWER)
     return next((tier for tier, suffixes in SUFFIXES.items() if low.endswith(suffixes)), "clang")
 
 
@@ -189,9 +196,9 @@ def owns_path(producer: str, path: str) -> bool:
 
 def owned_suffixes(producer: str) -> tuple[tuple[str, ...], bool]:
     """`owns_path` as a test of suffixes, for a read that picks the tier's paths in SQL:
-    the tier owns a path when whether the path ends in one of the suffixes, in any case,
-    is the flag. That is its own suffixes and True, or for the C++ tier every other
-    tier's and False; a producer of no tier owns no path."""
+    the tier owns a path when whether the path ends in one of the suffixes, in either case
+    of an ASCII letter (`lower`), is the flag. That is its own suffixes and True, or for
+    the C++ tier every other tier's and False; a producer of no tier owns no path."""
     tier = normalize_producer(producer)
     if tier != "clang":
         return SUFFIXES.get(tier, ()), True

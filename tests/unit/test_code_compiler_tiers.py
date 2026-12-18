@@ -7,6 +7,7 @@ card, or a "Calls catching up" badge while its own tier is at the tip."""
 
 from __future__ import annotations
 
+import string
 from typing import Any
 
 import pytest
@@ -56,6 +57,8 @@ def test_a_file_reads_the_watermark_of_the_tier_that_owns_its_suffix() -> None:
 
 _PATHS = ["src/core.cpp", "src/kernel.CU", "src/main.mm", "include/custom", "web/a.TSX"]
 _PATHS += ["cmd/main.go", "lib/run.py", "lib/api.pyi", "src/A.java", "docs/README.md"]
+# the Kelvin sign: `str.lower` folds it to `k`, ClickHouse's `lower` does not
+_PATHS += ["src/A.\u212at"]
 
 
 @pytest.mark.parametrize("path", _PATHS)
@@ -63,13 +66,15 @@ def test_one_tier_owns_a_file_for_its_watermark_its_runs_and_the_reads_in_sql(pa
     """scip-clang emits a document for each file its compile database reaches, whatever
     its name, so the C++ tier owns every file no other tier's suffix names. The watermark
     the stale read takes for the file, the tier whose runs write and retire its rows, and
-    the suffix test the store's reads run in SQL (`owned_suffixes`) name that one tier."""
+    the suffix test the store's reads run in SQL (`owned_suffixes`, over ClickHouse's
+    `lower`, which folds ASCII letters only) name that one tier."""
     tier = path_tier(path)
+    low = path.translate(str.maketrans(string.ascii_uppercase, string.ascii_lowercase))
     assert path_watermark_key(path) == next(t.watermark_key for t in TIERS if t.producer == tier)
     for t in TIERS:
         suffixes, owned = owned_suffixes(t.producer)
         assert owns_path(t.producer, path) is (t.producer == tier), t.producer
-        assert (path.lower().endswith(suffixes) is owned) is (t.producer == tier), t.producer
+        assert (low.endswith(suffixes) is owned) is (t.producer == tier), t.producer
     assert owns_path("cpp", path) is owns_path("scip-clang", path) is (tier == "clang")
     assert not owns_path("", path) and owned_suffixes("") == ((), True)
 

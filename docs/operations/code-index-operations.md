@@ -960,13 +960,15 @@ memory the workers process has. The full index of such a tree takes about an hou
   ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's rc
   file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
   found only through a relative PATH entry.
-- **A Python window retires the files the index leaves out.** scip-python indexes the
-  whole tree on every pass, and the delta carries the window's changed `.py` and `.pyi`
+- **A Python window retires the files the index leaves out.** A window that changes a
+  `.py` or `.pyi` file indexes the whole tree, and the delta carries the window's changed
   files: one the index holds no document for, such as one the project's config excludes,
   is listed as deleted, so its rows are retired before the watermark moves. A window that
-  changes the root `pyrightconfig.json` or `pyproject.toml`, which say which files the
-  index holds, converts the whole index and lists as deleted each tracked Python file the
-  index lacks.
+  changes the root `scip-pyrightconfig.json` or `pyrightconfig.json`, which say which files
+  the index holds, converts the whole index and lists as deleted each tracked Python file
+  the index lacks. scip-python reads the first of the two that exists, and the harness
+  writes a `pyrightconfig.json` when the tree has neither, so it never reads a
+  `pyproject.toml`.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`

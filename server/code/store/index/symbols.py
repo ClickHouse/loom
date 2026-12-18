@@ -52,9 +52,8 @@ UNMOVED_APPLY = "(an apply its move did not follow)"
 # The watermarks of the tiers dated by indexed_at, which `scip_stale_paths` reads by age
 # and commit (`INDEXED_AT_TIERS`)
 _DATED_KEYS = [t.watermark_key for t in TIERS if t.producer in INDEXED_AT_TIERS]
-# `owns_path` over a row's `path`, bound by `_owned`. `lower` folds ASCII only;
-# `owns_path`'s `str.lower` folds more, but no fold of another character makes a path end
-# in a tier's suffix.
+# `owns_path` over a row's `path`, bound by `_owned`: `lower` folds ASCII letters only, as
+# `path_tier` does.
 _OWNED = "arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)}) = {owned:Bool}"
 # Paths whose rows spell a member after a `.` (Java's and Scala's `<scope>::Type.member`)
 _DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
