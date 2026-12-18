@@ -981,22 +981,33 @@ def _channel_lines(args: argparse.Namespace, name: str, source: dict[str, Any]) 
     return lines
 
 
+def _source_lines(
+    out: dict[str, Any], lines_of: Callable[[dict[str, Any], dict[str, Any]], list[str]]
+) -> list[str]:
+    """The lines `lines_of` gives for each listed source and its `sync` block, {} for an
+    answer without one."""
+    lines = []
+    for source in out.get("sources") or []:
+        if isinstance(source, dict):
+            found = source.get("sync")
+            lines += lines_of(source, found if isinstance(found, dict) else {})
+    return lines
+
+
 def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """For each listed Slack source: how far it follows Slack's deletions and edits, and
     each channel it stopped reading. An answer without the fields, an older server's,
     names none."""
     now = datetime.now(UTC)
-    lines = []
-    for source in out.get("sources") or []:
-        if not isinstance(source, dict) or source.get("kind") != "slack":
-            continue
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        if source.get("kind") != "slack":
+            return []
         name = str(source.get("name") or "")
-        found = source.get("sync")
-        sync: dict[str, Any] = found if isinstance(found, dict) else {}
-        if follow := _follow_line(_one_line(name), sync, now):
-            lines.append(follow)
-        lines += _channel_lines(args, name, source)
-    return lines
+        follow = _follow_line(_one_line(name), sync, now)
+        return ([follow] if follow else []) + _channel_lines(args, name, source)
+
+    return _source_lines(out, lines_of)
 
 
 def _paused_lines(out: dict[str, Any]) -> list[str]:
@@ -1004,19 +1015,15 @@ def _paused_lines(out: dict[str, Any]) -> list[str]:
     budget lets the next request out, while that is ahead. An answer without the field,
     an older server's, names none."""
     now = datetime.now(UTC)
-    lines = []
-    for source in out.get("sources") or []:
-        if not isinstance(source, dict):
-            continue
-        found = source.get("sync")
-        sync: dict[str, Any] = found if isinstance(found, dict) else {}
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
         until = _when(sync.get("paused_until"))
-        if sync.get("status") == "rate_limited" and until is not None and until > now:
-            lines.append(
-                f"{_one_line(str(source.get('name') or ''))}: rate limited; continues at "
-                f"{sync.get('paused_until')}."
-            )
-    return lines
+        if sync.get("status") != "rate_limited" or until is None or until <= now:
+            return []
+        name = _one_line(str(source.get("name") or ""))
+        return [f"{name}: rate limited; continues at {sync.get('paused_until')}."]
+
+    return _source_lines(out, lines_of)
 
 
 def _utc_minute(raw: Any) -> str:

@@ -1143,22 +1143,27 @@ def test_a_stored_next_due_at_no_longer_holds_a_turn_back(
     assert result.kind_state["next_due_at"] == ""
 
 
-def test_a_credential_paused_by_another_turn_s_retry_after_sends_no_channel_list(
+def test_another_source_on_the_token_draws_its_own_budget_and_takes_its_own_pause(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = _added(world)
-    # Two registrations of one source id draw from one budget.
     world.slack.queue("users.conversations", httpx.Response(429, headers={"Retry-After": "30"}))
     assert _turn(world, src, monkeypatch).status == "rate_limited"
-    other = dataclasses.replace(src, name="other-slack")
+    # A second source on the same token keys a budget of its own: the first one's pause
+    # does not hold it back, and the pause its own answer names is its alone.
+    other = dataclasses.replace(src, name="other-slack", source_id="s-other")
     world.store.states["other-slack"] = world.store.states["eng-slack"] | {
         "detail": json.dumps({"slack_channels": {}})
     }
-    result = _turn(world, other, monkeypatch)
-    assert result.status == "rate_limited" and world.slack.methods() == ["auth.test"]
-    world.advance(31)
     assert _turn(world, other, monkeypatch).status == "ok"
     assert "users.conversations" in world.slack.methods()
+    world.advance(31)
+    world.slack.queue("users.conversations", httpx.Response(429, headers={"Retry-After": "60"}))
+    paused = _turn(world, other, monkeypatch)
+    assert paused.status == "rate_limited"
+    until = datetime.fromisoformat(paused.paused_until).timestamp()
+    assert until == pytest.approx(time.time() + 60, abs=2)
+    assert _turn(world, src, monkeypatch).status == "ok"
 
 
 @pytest.mark.parametrize(

@@ -7,14 +7,17 @@ waits out a refusal of at most `SYNC_MAX_WAIT_S`. An op and a live read open
 `live_scope`: it draws in the `live` class as the caller and waits out each refusal of
 at most `LIVE_WAIT_S`; the read's deadline, where it has one, bounds the total wait, and
 an op's probe bounds its own draws by its time bound (`source_probes`).
-`knowledge.source.add` draws before the source exists, on `adding_scope`. Sources that
-hold one credential share its budgets. No source declares a rate: each method class
-runs at its client's documented rate, else the unknown-limit rate, until a response
-reports the upstream's own.
+`knowledge.source.add` draws before the source exists, on `adding_scope`. Each source
+draws from its own budgets, and the sources of one account connection from the
+connection's: two sources holding copies of one credential have a budget each. No
+source declares a rate: each method class runs at its client's documented rate, else
+the unknown-limit rate, until a response reports the upstream's own.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -69,12 +72,21 @@ def live_scope(
 
 
 @contextmanager
-def adding_scope(org: str, source_id: str, kind: str) -> Iterator[upstream_draw.DrawScope]:
+def adding_scope(
+    org: str, namespace: str, name: str, kind: str, *, source_id: str, dry_run: bool
+) -> Iterator[upstream_draw.DrawScope]:
     """The live scope of `knowledge.source.add`'s probes, which run before the source
-    exists: on the budget of the id the add gives it, which its turns draw on, so what
-    the probes spend holds its first turns back and a pause they learn stays with it. A
-    dry run or a refused add leaves the budget of an id no source holds."""
-    credential = upstream_draw.credential_ref(connection_id="", source_id=source_id)
+    exists. An add draws on the budget of `source_id`, the id it gives the source, which
+    its turns draw on, so what the probes spend holds its first turns back and a pause
+    they learn stays with it. A dry run stores no source: it draws on the budgets of the
+    namespace and name it checks, so the checks before an add, however many, leave one
+    set of budgets behind rather than a set each."""
+    if dry_run:
+        named = json.dumps([namespace, name], separators=(",", ":")).encode()
+        # A fixed width whatever the names' length, under a prefix no source's id takes.
+        credential = f"checking:{hashlib.sha256(named).hexdigest()}"
+    else:
+        credential = upstream_draw.credential_ref(connection_id="", source_id=source_id)
     with _live(org, credential, kind, deadline=None, principal=None) as s:
         yield s
 

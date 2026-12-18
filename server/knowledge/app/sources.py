@@ -1333,7 +1333,9 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
 
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
     source_id = str(uuid.uuid4())
-    with source_draw.adding_scope(input.org, source_id, kind):
+    with source_draw.adding_scope(
+        input.org, input.namespace, name, kind, source_id=source_id, dry_run=input.dry_run
+    ):
         return await _add_shared(
             input,
             source_id=source_id,

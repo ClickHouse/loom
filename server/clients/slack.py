@@ -390,8 +390,9 @@ async def _call(
 ) -> tuple[dict[str, Any], httpx.Headers]:
     """One GET of `method`, drawn from the budget as its own method class, and its `ok`
     answer with the answer's headers."""
+    documented = _DOCUMENTED.get(method)
     try:
-        await upstream_draw.draw(method, documented=_DOCUMENTED.get(method))
+        await upstream_draw.draw(method, documented=documented)
     except upstream_draw.BudgetDenied as e:
         wait = max(1, math.ceil(e.retry_after_s))
         raise Throttled(f"{method}: rate_limited", retry_after_s=wait) from e
@@ -407,7 +408,6 @@ async def _call(
             status, headers = resp.status_code, resp.headers
     except httpx.RequestError as e:
         raise Unreachable(f"{method}: {type(e).__name__}") from None
-    documented = _DOCUMENTED.get(method)
     answer = json_object(body, method) if 200 <= status < 300 and body is not None else {}
     if status == 429 or answer.get("error") == "ratelimited":
         # Slack answers a rate limit inside a 200 body too, and advises a minute when it

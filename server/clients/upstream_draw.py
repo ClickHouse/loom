@@ -65,7 +65,8 @@ class DrawScope:
     paused_until: datetime | None = None
     unavailable: bool = False  # sticky: after one Unavailable every draw raises at once
 
-    def paused(self, until: datetime | None) -> None:
+    def note_pause(self, until: datetime | None) -> None:
+        """Keep `until` as `paused_until` when it is later than the one kept."""
         if until is not None and (self.paused_until is None or until > self.paused_until):
             self.paused_until = until
 
@@ -184,7 +185,7 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
             resume = out.paused_until or datetime.now(UTC) + timedelta(
                 seconds=min(out.retry_after_s, gcra.MAX_PAUSE_S)
             )
-            s.paused(resume)
+            s.note_pause(resume)
             raise BudgetDenied(out.retry_after_s, resume, out.reason)
         await _sleep(out.retry_after_s)
 
@@ -213,7 +214,7 @@ async def observed(
     await upstream_budget.report(key, obs, declared=s.declared.get(method_class) or documented)
     if obs.throttled and obs.retry_after_s is not None:
         pause = min(obs.retry_after_s, gcra.MAX_PAUSE_S)
-        s.paused(datetime.fromtimestamp(now, tz=UTC) + timedelta(seconds=pause))
+        s.note_pause(datetime.fromtimestamp(now, tz=UTC) + timedelta(seconds=pause))
 
 
 def _memoized(key: BudgetKey, obs: gcra.Observation) -> bool:

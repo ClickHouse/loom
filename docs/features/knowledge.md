@@ -1705,17 +1705,17 @@ rest from where the previous pass stopped. A source whose namespace is inactive 
 skipped. Each turn holds a lease of its own, so two copies of the worker never sync one
 source at once.
 
-Every request a turn sends to the upstream draws from the source credential's
-[upstream budget](../architecture/upstream-budgets.md) first, which every process of the
-deployment shares, and the probes of `add`, `update`, `check` and `rotate`, a live search
-and a person erasure's lookup draw from the same budget. A turn waits out a refusal of at
-most 10 seconds that fits its pass; a longer one, or a `Retry-After` the upstream
-answers, ends the turn `rate_limited` with `sync.paused_until`, the time the budget lets
-the next request out, and the next turn sends nothing before it (a
-[Slack source](#a-slack-source)'s pause holds back only the method it names). When the
-budget store does not answer, the turn sends nothing more, charges no file a pass, and
-ends `upstream_budget_unavailable`; the source is not listed as failing, and the next
-pass tries again.
+Every request a turn sends to the upstream draws from the source's
+[upstream budget](../architecture/upstream-budgets.md) first (a connected source's is its
+account connection's), which every process of the deployment shares, and the probes of
+`add`, `update`, `check` and `rotate`, a live search and a person erasure's lookup draw
+from the same budget. A turn waits out a refusal of at most 10 seconds that fits its
+pass; a longer one, or a `Retry-After` the upstream answers, ends the turn `rate_limited`
+with `sync.paused_until`, the time the budget lets the next request out, and the next
+turn sends nothing before it (a [Slack source](#a-slack-source)'s pause holds back only
+the method it names). When the budget store does not answer, the turn sends nothing more,
+charges no file a pass, and ends `upstream_budget_unavailable`; the source is not listed
+as failing, and the next pass tries again.
 `loom knowledge source list` prints `<name>: rate limited; continues at <time>.` on
 standard error while that time is ahead.
 
@@ -1897,9 +1897,11 @@ Trouble with one file is that file's:
 A `notion` source's turn follows the same rules, with pages for files. Its listing is
 each listed page, the pages of each listed database, read through the database's data
 sources (on an incremental turn, only the pages edited after the stamp), and each known
-child page. Within each server process, the requests of one integration are paced to the
-store's average of three a second; two integrations do not wait on each other, and a
-rate limit (`429`) ends the turn, which the next pass retries. A page's revision is its
+child page. Each request draws from the source's
+[upstream budget](../architecture/upstream-budgets.md), which every process of the
+deployment shares, at the store's documented average of three a second. A rate limit
+(`429`) ends the turn `rate_limited` and pauses the budget until its `Retry-After`
+passes, for every process; no turn sends a request before then. A page's revision is its
 last edit time and its address the page URL the store reports, so a renamed page moves
 to its new address and the document at the old one is retired. A page whose stored copy
 has the listed revision is skipped only when that copy was read 90 seconds or more after
@@ -2599,7 +2601,7 @@ from now, with the threads of the source's `backfill_days`; the call checks the 
 first and refuses one still private, shared, deleted, archived or without the app. A
 removed channel's documents are retired, restorable.
 
-**Rate limits and bounds.** Each method draws from the token's budget at Slack's
+**Rate limits and bounds.** Each method draws from the source's budget at Slack's
 published tier for it. A `Retry-After` ends the turn `rate_limited` and pauses the
 method's budget for every process; `paused_until` is the time that method's next request
 may go out. Until then a turn sends the other methods' requests and ends `rate_limited`

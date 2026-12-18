@@ -176,15 +176,16 @@ sent and reports its answer after (`server/clients/upstream_draw.py`): `draw`, t
 the draws name (`server/knowledge/app/source_draw.py`): the org, the source's credential
 (its account connection's id, else the source's own id), the source's kind as the
 upstream, the principal and a deadline. Sources that hold one connection share its
-budgets.
+budgets; two sources that each hold a copy of one credential, such as two chat sources on
+one token, have a budget each.
 
-| Entry point                                                         | Scope                                                                                                   |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's end (a store check: its slice's) |
-| `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, within each probe's bound; `add` draws on the id it gives the source                |
-| a live search and the revalidation of its hits                      | `live`, the caller, until the search's deadline                                                         |
-| `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, 60 s                                                     |
-| `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token                                  |
+| Entry point                                                         | Scope                                                                                                                           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's end (a store check: its slice's)                         |
+| `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, within each probe's bound; `add` draws on the id it gives the source, a dry run on the name it checks       |
+| a live search and the revalidation of its hits                      | `live`, the caller, until the search's deadline                                                                                 |
+| `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, within `LOOM_KNOWLEDGE_SOURCE_PUSH_PROVIDER_TIMEOUT_S`, a cleanup within its own |
+| `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token                                                          |
 
 A draw outside a scope raises `RuntimeError`: an upstream call nobody accounts for fails
 closed. A refusal is waited out while its wait fits the scope's deadline and is at most
@@ -197,10 +198,12 @@ its draws to its own time bound (`LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`), and a
 probe's channel checks go out together as one batch (`upstream_draw.step`): a class drawn
 one at a time takes them at once, and its later draws wait until the rate has paid them
 back. `add` draws before the source exists, on the budget of the id it gives the source,
-so what its probes spend holds back the source's first turns; a dry run or a refused add
-leaves the budget of an id no source holds, until the org's deletion. A store that does
-not answer raises `Unavailable`, and every later draw of the scope raises it too with no
-store call, so a flapping store lets nothing through unmetered; a turn that met it ends
+so what its probes spend holds back the source's first turns; an add refused after its
+probes leaves the budget of an id no source holds, until the org's deletion. A dry run,
+which stores nothing, draws on the budget of the namespace and name it checks, so every
+check before an add of one name shares one budget. A store that does not answer raises
+`Unavailable`, and every later draw of the scope raises it too with no store call, so a
+flapping store lets nothing through unmetered; a turn that met it ends
 `upstream_budget_unavailable`, charges no file a pass for it, and is not listed by the
 failing sources read. An unchanged header limit is reported at most once a minute per
 process. `tests/integration/test_upstream_draw_fleet.py` runs processes that take this

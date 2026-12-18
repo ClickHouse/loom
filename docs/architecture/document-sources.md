@@ -2720,10 +2720,11 @@ nothing outside those, `users:read`, `users:read.email` and `reactions:read`, so
 token can never read a private channel or a direct message, or write. A token of an app
 installed for a whole Enterprise org, a rotating token (`xoxe.`) and anything but a bot
 token (`xoxb-`, bare or as `{"bot_token": …}`) are refused. Each request draws its method
-from the token's upstream budget at Slack's published tier for it, and a rate limit, a
-429 or `ratelimited` in a 200 answer, pauses that method on that credential for every
-process for its `Retry-After`, or for the minute Slack advises when it names none, with
-no request sent ([upstream budgets](upstream-budgets.md)). Errors carry the method and
+from the source's upstream budget at Slack's published tier for it, and a rate limit, a
+429 or `ratelimited` in a 200 answer, pauses that method on that source for every process
+for its `Retry-After`, or for the minute Slack advises when it names none, with no
+request sent ([upstream budgets](upstream-budgets.md)). Two sources on one token have a
+budget each, so one's pause does not hold the other back. Errors carry the method and
 Slack's code, never a body. Every channel id, message time and email is checked before it
 is sent.
 

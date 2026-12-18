@@ -72,7 +72,12 @@ async def test_an_add_s_probes_draw_on_the_budget_of_the_source_it_adds(
     upstream_budgets: FakeBudgets, budget_waits: list[float]
 ) -> None:
     one_at_a_time = Declared(1.0, burst=1)
-    with source_draw.adding_scope(ORG, SRC.source_id, SRC.kind), upstream_draw.step(batch=5):
+    with (
+        source_draw.adding_scope(
+            ORG, NS, SRC.name, SRC.kind, source_id=SRC.source_id, dry_run=False
+        ),
+        upstream_draw.step(batch=5),
+    ):
         for _ in range(5):
             await upstream_draw.draw(documented=one_at_a_time)
     assert budget_waits == [] and list(upstream_budgets.rows) == [KEY]
@@ -80,3 +85,13 @@ async def test_an_add_s_probes_draw_on_the_budget_of_the_source_it_adds(
     with source_draw.sync_scope(SRC, deadline=upstream_draw._monotonic() + 60):
         await upstream_draw.draw(documented=one_at_a_time)
     assert budget_waits == [pytest.approx(5)]
+
+
+async def test_the_dry_runs_of_one_name_share_one_budget_no_source_draws_on(
+    upstream_budgets: FakeBudgets,
+) -> None:
+    for source_id, name in (("s-2", "wiki"), ("s-3", "wiki"), ("s-4", "team-wiki")):
+        with source_draw.adding_scope(ORG, NS, name, "notion", source_id=source_id, dry_run=True):
+            await upstream_draw.draw()
+    credentials = [k.credential_id for k in upstream_budgets.rows]
+    assert len(credentials) == 2 and all(c.startswith("checking:") for c in credentials)
