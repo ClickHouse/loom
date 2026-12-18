@@ -34,8 +34,9 @@ _TRANSIENT = "a short-lived claim or projection in Keeper"
 _STORED_ANSWER = (
     "a stored answer of a keyed call, served only to the subject, operation and key it "
     "was stored for, so a later owner of the name is served no answer but one of its own "
-    "call; row_namespace names the namespace that held the row its call addressed, and "
-    "the namespace erasure deletes the org's stored answers"
+    "call; row_namespace names the namespace that held the row its call addressed, "
+    "handler_checks names the namespaces the call's handler checked, and the namespace "
+    "erasure deletes the org's stored answers"
 )
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids and counts, no "
@@ -234,6 +235,7 @@ PG_EXEMPT: dict[str, str] = {
         "an inbox's wait for a commit of the name's code index; no content, and the "
         "namespace's erasure deletes it (`pg_cell_jobs.delete`)"
     ),
+    "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
 }
 
 

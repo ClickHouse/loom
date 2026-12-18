@@ -733,7 +733,8 @@ class MemoryDeleteOutput(BaseModel):
     # number that no row carries.
     version: int
     # False when no live row of this key exists for the caller's user under any agent or
-    # session — already deleted, or never written.
+    # session (under the `*` agent with a session named, in that session) — already
+    # deleted, or never written.
     found: bool = True
     # When nothing was deleted, why, and the user_id the key is live under when the call
     # named no user; "" when a row was deleted.
@@ -763,7 +764,8 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value."""
+    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+    An `agent` of `*` answers 422: name the agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str

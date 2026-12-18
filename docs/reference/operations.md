@@ -140,7 +140,7 @@ Fields for every `admin` op: [operations/admin.md](operations/admin.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`admin.users`](operations/admin.md#adminusers) | Aggregate subjects from namespace_grants + namespaces.owner_email, join in last-active from the audit log, mark configured platform admins and the org's org admins. | org_admin | idempotent, no replay | no |  |
+| [`admin.users`](operations/admin.md#adminusers) | The org's users, each with their namespace grants, last activity and whether they are an org or platform admin; for the org's admins. | org_admin | idempotent, no replay | no |  |
 
 ### agents
 
@@ -183,7 +183,7 @@ Fields for every `calibration` op: [operations/calibration.md](operations/calibr
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`calibration.get`](operations/calibration.md#calibrationget) | Resolve the active calibration for (org, namespace): per-namespace, then cluster-wide, then scalar fallback, with the source tier reported. | viewer | read | no |  |
+| [`calibration.get`](operations/calibration.md#calibrationget) | The search and write thresholds calibration gives this namespace, and whether its own, the deployment's or the settings set them. | viewer | read | no |  |
 
 ### code
 
@@ -425,7 +425,7 @@ Fields for every `facts` op: [operations/facts.md](operations/facts.md).
 | [`facts.expire_by_adapter`](operations/facts.md#factsexpire_by_adapter) | Tombstone graph-level triples emitted by a specific extractor (e.g. a buggy adapter) without touching the parent memories. | admin | write | no | yes |
 | [`facts.list`](operations/facts.md#factslist) | Subject-relation-object triples from the entity graph, filtered by subject / object / relation / entity; optional source keys. | viewer | read | yes |  |
 | [`facts.path`](operations/facts.md#factspath) | Find how two entities are connected: a bounded bidirectional breadth-first search over the same validity-filtered edge set `facts.traverse` walks, meeting in the middle. | viewer | read | no |  |
-| [`facts.related`](operations/facts.md#factsrelated) | Return the entities that co-occur with `input.entity` via any relation, ranked by total co_occur (DESC). | viewer | read | no |  |
+| [`facts.related`](operations/facts.md#factsrelated) | The entities that share a relation with `entity` in the namespace's fact graph, ranked by how often the two occur together. | viewer | read | no |  |
 | [`facts.traverse`](operations/facts.md#factstraverse) | Walk the entity co-occurrence graph N hops out from a seed, one bounded query per hop. | viewer | read | yes |  |
 
 ### grants
@@ -665,7 +665,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.health`](operations/memory.md#memoryhealth) | Knowledge-base health for (org, namespace): how much of what is stored is ever recalled, what is silent, what earns its keep. agent + user_id are sentinels — the report aggregates across them. | viewer | read | yes |  |
 | [`memory.history`](operations/memory.md#memoryhistory) | Enumerate the version history of one memory_key. | viewer | read | no |  |
 | [`memory.import`](operations/memory.md#memoryimport) | Import items another memory system distilled, through every check a write makes. | writer | idempotent | no |  |
-| [`memory.import_curated`](operations/memory.md#memoryimport_curated) | Split a curated markdown doc into sections, write each via handle_memory_set, returning per-section verdicts. | writer | write | no | yes |
+| [`memory.import_curated`](operations/memory.md#memoryimport_curated) | Save each section of a curated markdown document as a memory, with a verdict per section; a section a pinned memory contradicts is refused. | writer | write | no | yes |
 | [`memory.import_evidence`](operations/memory.md#memoryimport_evidence) | Write exported evidence chunks and digests into a namespace, re-embedded here and linked to their memory keys. | writer | write | yes | yes |
 | [`memory.inspect`](operations/memory.md#memoryinspect) | Inspect one user, agent or session of a namespace, read-only. | viewer | read | no |  |
 | [`memory.instructions_plan`](operations/memory.md#memoryinstructions_plan) | Plan the rules from Loom for one instruction file of a repository. | viewer | read | no |  |
@@ -822,8 +822,8 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.retention`](operations/org.md#orgretention) | The org's default retention; 0 when it was never set. | org_admin | idempotent | no |  |
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | no | yes |
 | [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | no | yes |
-| [`org.sso.delete`](operations/org.md#orgssodelete) |  | org_admin | idempotent | no | yes |
-| [`org.sso.get`](operations/org.md#orgssoget) |  | org_admin | idempotent | no |  |
+| [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it. | org_admin | idempotent | no | yes |
+| [`org.sso.get`](operations/org.md#orgssoget) | The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins. | org_admin | idempotent | no |  |
 | [`org.sso.set`](operations/org.md#orgssoset) | A field left out keeps its stored value on a change, or takes its default on a create. | org_admin | idempotent, no replay | no | yes |
 | [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, make an account of the org an org admin, revoke an org admin, ending its org admin tokens in the org, or suspend or reactivate… | platform_admin | idempotent, no replay | hidden | yes |
 
@@ -983,7 +983,7 @@ Fields for every `task` op: [operations/task.md](operations/task.md).
 | [`task.reassign`](operations/task.md#taskreassign) | Owner side: cancel here, re-post into another inbox as a child task (the destination's trust policy applies to the original poster). | writer | write | no |  |
 | [`task.reopen`](operations/task.md#taskreopen) | A transition anyone entitled may make, with a reason; ``fence`` is required only when the caller is the current owner of an in_progress task. | writer | write | no |  |
 | [`task.resume`](operations/task.md#taskresume) | A deferred task back to ``todo`` now, ahead of its ``resume_at``. | writer | write | no |  |
-| [`task.unblock`](operations/task.md#taskunblock) | Owner side, or the poster when the task is blocked on the sender. | writer | write | no |  |
+| [`task.unblock`](operations/task.md#taskunblock) | Move a blocked task back to todo; the inbox's owner side, or the poster when the task is blocked on the sender, may call it. | writer | write | no |  |
 | [`task.update`](operations/task.md#taskupdate) | Edit the brief. | writer | write | no |  |
 | [`task.updates`](operations/task.md#taskupdates) | The sender's cursor: events on tasks this caller posted (or, with ``inbox``, every event in an inbox the caller owns) after ``since_seq``. | viewer | read | no |  |
 | [`task.wont_do`](operations/task.md#taskwont_do) | A transition anyone entitled may make, with a reason; ``fence`` is required only when the caller is the current owner of an in_progress task. | writer | write | no |  |

@@ -424,15 +424,20 @@ the org (what it leaves is listed below). Every erasure deletes the rows it reac
 tombstones none. `memory.clear` tombstones one agent's or user's memories in one
 namespace only ([delete is not erase](#delete-is-not-erase)).
 
-| `scope_type`     | `scope_value`                                                                  | Who may request it                           |
-| ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------- |
-| `user_id`        | The user id, across every namespace of the org                                 | An org admin                                 |
-| `namespace`      | One namespace                                                                  | An admin of that namespace (or an org admin) |
-| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | An org admin                                 |
-| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace (or an org admin) |
+| `scope_type`     | `scope_value`                                                                  | Who may request it                               |
+| ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
+| `user_id`        | The user id, across every namespace of the org                                 | The org-wide view                                |
+| `namespace`      | One namespace                                                                  | An admin of that namespace, or the org-wide view |
+| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | The org-wide view                                |
+| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace, or the org-wide view |
 
-The op is callable with a writer token, but the handler requires admin on the target
-(403 `AUTH_INSUFFICIENT` otherwise).
+The org-wide view is an org admin signed in itself, or a platform admin. The op is
+callable with a writer token, but the handler refuses anyone else with 403
+`AUTH_INSUFFICIENT`. An org admin's `namespace`, `session` or `namespace_list` erasure
+that names a namespace an org-wide read hides from it, a restricted namespace without its
+grant and claim or a repository its reach does not cover, answers 404
+`NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
+([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
 
 Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure leaves them
 and the `memory.import` audit rows that list them. For an imported item the link's key is
@@ -531,7 +536,7 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 264 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 265 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205: a later build writes the start row of a session saga such a build
@@ -663,10 +668,13 @@ flowchart TD
   is kept first as a row with no identity (`agent`, `user_id` and `session_id` `'-'`,
   `actor` empty), so that job stays cancelled.
 - **Org-wide caches.** `loom.idempotency` (replayed responses) and `loom.embedding_cache`
-  (query vectors, never their text) carry the org but no end user, and a namespace only
-  on the stored answer of a call addressed by a row's id, which records the namespace
-  that held the row. An erasure at either scope deletes all of the org's rows in both
-  tables. The cost is cache misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
+  (query vectors, never their text) carry the org but no end user. A stored answer is
+  filed under the org its call acted in, whichever org its caller's token is of. It names
+  namespaces only in what it records for its replay: the namespace that held the row,
+  for a call addressed by a row's id, and each namespace its handler was admitted on by
+  the gate's check, with the role. An erasure at either scope deletes all of the org's
+  rows in both tables. The cost is cache misses. The census counts `loom.idempotency`
+  org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
 - **Mentor profiles.** Each server process keeps an agent's

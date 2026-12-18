@@ -46,10 +46,11 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `handled`: the dispatch, then the restricted-access audit row of the namespace the
   handler's own check admitted the caller on, where `admitted` wrote none for it: a call
   addressed by a row's id, and an op whose namespace only its handler checks.
-- `idempotency_check`: the stored answer of a key, read once the call is admitted. The
-  answer of a call addressed by a row's id is served to a caller who holds the op's role
-  on the namespace it records, and leaves that namespace's restricted-access audit row;
-  any other caller's call runs as one sent with no key.
+- `idempotency_check`: the stored answer of a key, read once the call is admitted. It is
+  served to a caller who holds each role the answer records its handler was admitted at
+  on a namespace. The answer of a call addressed by a row's id is served to a caller who
+  also holds the op's role on the namespace it records, and leaves that namespace's
+  restricted-access audit row. Any other caller's call runs as one sent with no key.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError): the namespace the role gate checked, and none for an op that
   skips that check, with the agent, user and session the call's ledger row is filed
@@ -577,7 +578,10 @@ async def handled(
     refuses in its handler, after the handler's check (`policy_gate.gate_row`), leaves it
     too, as a call `policy` refuses has left what `admitted` wrote."""
     try:
-        result = await op.handler(input_obj)
+        # A check that admits the caller on a namespace is kept only while the handler
+        # runs: the stored answer of the call records what its handler asked.
+        with request_work.handler_checks_noted():
+            result = await op.handler(input_obj)
     except Exception:  # raised again: the row is written for a call that failed too
         await _row_admitted(op, auth, target, transport=transport)
         raise
@@ -609,18 +613,22 @@ async def _row_admitted(
 async def _stored_answer_admitted(
     op: Operation, auth: AuthInfo | None, target: Target, hit: CacheHit, *, transport: str
 ) -> bool:
-    """Whether the stored answer `hit` is served to this caller. The answer of an op
-    that is not addressed by a row's id (`row_scoped` false) records nothing and is
-    served as the role gate admitted the call: where the op names a namespace the gate
-    checks, that check ran before the read. An op addressed by a row's id
-    (`row_scoped`): on the namespace the answer records, the one its handler's check
-    admitted the first caller on as holding the row. "-" (that check admitted the caller
-    on no namespace) is served; an answer that records none is not; a name is served
-    once the caller holds the op's role on it in the org the call is admitted in, which
-    is the handler's own check (`authz.row_in_scope`), and then leaves what a handler's
-    admission leaves (`_row_admitted`) and files the call's ledger row there. The row
-    is not looked up again: where it is now, or that it is gone, changes nothing. The
-    check is a wait the op's budget does not price."""
+    """Whether the stored answer `hit` is served to this caller. First on the checks
+    the answer records (`_handler_checks_held`): the caller holds each role the first
+    call's handler was admitted at on a namespace. Then, the answer of an op that is not
+    addressed by a row's id (`row_scoped` false) records no row namespace and is served
+    as the role gate admitted the call: where the op names a namespace the gate checks,
+    that check ran before the read. An op addressed by a row's id (`row_scoped`): on the
+    namespace the answer records, the one its handler's check admitted the first caller
+    on as holding the row. "-" (that check admitted the caller on no namespace) is
+    served; an answer that records none is not; a name is served once the caller holds
+    the op's role on it in the org the call is admitted in, which is the handler's own
+    check (`authz.row_in_scope`), and then leaves what a handler's admission leaves
+    (`_row_admitted`) and files the call's ledger row there. The row is not looked up
+    again: where it is now, or that it is gone, changes nothing. The check is a wait the
+    op's budget does not price."""
+    if not await _handler_checks_held(target, hit):
+        return False
     if not op.row_scoped or hit.row_namespace == SENTINEL:
         return True
     if not hit.row_namespace or target.org is None:
@@ -634,6 +642,30 @@ async def _stored_answer_admitted(
     if held:
         await _row_admitted(op, auth, target, transport=transport)
     return held
+
+
+async def _handler_checks_held(target: Target, hit: CacheHit) -> bool:
+    """Whether the caller holds each role the stored answer `hit` records on its
+    namespace (`CacheHit.handler_checks`), in the org the call is admitted in: the checks
+    that admitted the first call's handler, asked again as a handler asks them
+    (`authz.row_in_scope`), up to the first one that refuses. An answer that records none
+    is held by every caller. One that records a role name this build does not know, or a
+    call admitted in no org, is not. A refusal that could not be verified marks the
+    request the server's. The checks file no ledger row and leave no restricted-access
+    row; they are a wait the op's budget does not price."""
+    if not hit.handler_checks:
+        return True
+    if target.org is None:
+        return False
+    from server.auth import authz
+    from server.operations.base import Role
+
+    with request_work.gate_wait():
+        for namespace, name in hit.handler_checks.items():
+            role = Role.__members__.get(name)
+            if role is None or not await authz.row_in_scope(target.org, namespace, role):
+                return False
+    return True
 
 
 async def policy(
@@ -962,17 +994,19 @@ async def idempotency_check(
     or an in-progress claim. Otherwise the key scoped to the verified caller, the end user
     its token is pinned to included (an anonymous call to the target's org), and the op, the
     validated input's hash — `unset` names fields the transport filled for the caller — and
-    what the replay cache holds for them.
+    what the replay cache holds for them. The row is filed under the org the call acted in
+    (`target.org`), and under the caller's where the call has none.
     Under the ClickHouse authority the cache fails open (a failed read is a miss); under
     Postgres, `loom.idempotency` fails closed (503). The claim and the read are a wait the
     op's budget does not price (`request_work.gate_wait`): whether a call sends a key is the
     client's choice.
 
-    A stored answer of an op addressed by a row's id is served only to a caller who holds
-    the op's role on the namespace the answer records (`_stored_answer_admitted`). Any
-    other caller's call goes on as one sent with no key: its handler answers, as for an
-    id no namespace holds where the caller does not reach the row, and the stored answer
-    stays as it is."""
+    A stored answer is served only to a caller who holds each role the answer records its
+    handler was admitted at on a namespace, and, for an op addressed by a row's id, the
+    op's role on the namespace the answer records (`_stored_answer_admitted`). Any other
+    caller's call goes on as one sent with no key: its handler answers, as for an id no
+    namespace holds where the caller does not reach the row, and the stored answer stays
+    as it is."""
     from server.core import idempotency, pg
     from server.identity.domain.read_scope import pinned_user
 
@@ -980,12 +1014,14 @@ async def idempotency_check(
     if not op.idempotent or op.read_only or not op.replays or not client_key:
         return Replay()
 
+    keyed_org = auth.org if auth is not None else (target.org or "")
     scope = idempotency.scope(
         client_key,
-        org=auth.org if auth is not None else (target.org or ""),
+        org=keyed_org,
         subject=auth.subject if auth is not None else "",
         operation=op.name,
         pinned_user=pinned_user(auth),
+        filed_under=target.org or keyed_org,
     )
     body_hash = idempotency.request_hash(input_obj, unset=unset)
     with request_work.gate_wait():

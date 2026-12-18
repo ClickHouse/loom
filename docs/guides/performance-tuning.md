@@ -60,7 +60,7 @@ deployment and overridden per request, so a change can be A/B-tested on one call
 > **Warning:** a threshold tuned on one embedder is wrong on the next. With
 > `LOOM_ADAPTIVE_THRESHOLDS=false`, or on a fake embedder, re-bench (`make bench-quick`,
 > `make bench-quality-gate`) after every embedder change. `calibration.get` shows which
-> tier produced the gates in force for a namespace.
+> tier produced a namespace's calibrated gates.
 
 ## Vector reads
 

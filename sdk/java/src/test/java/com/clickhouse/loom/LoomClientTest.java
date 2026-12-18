@@ -518,10 +518,12 @@ class LoomClientTest {
     assertEquals(400, body.get("offset").asInt());
     assertEquals("c2", r.threads().get(0).threadId());
     assertEquals(4, r.threads().get(0).msgCount());
-    // The paged form lists this agent's threads; the form with input fields, every agent's.
-    assertEquals("java-test", body.get("agent").asText());
+    // Both forms list every agent's threads unless the call names an agent.
+    assertEquals("*", body.get("agent").asText());
     client(null).conversationThreads(Map.of("limit", 5));
     assertEquals("*", last().body().get("agent").asText());
+    client(null).conversationThreads(Map.of("limit", 5, "agent", "planner"));
+    assertEquals("planner", last().body().get("agent").asText());
   }
 
   @Test

@@ -1001,7 +1001,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
-  again (the table above). A build from migration `205_session_erasure.sql` to 264 wrote
+  again (the table above). A build from migration `205_session_erasure.sql` to 265 wrote
   both audit rows after the ledger's and passed a failed write, so a session it erased may
   have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus
@@ -1485,9 +1485,9 @@ removed since. The restore ends both before any client reaches it:
    LOOM_BACKGROUND_WORKERS=off clickhouse-loom-lite --path ~/.loom/lite --port 7799
    ```
 
-   A platform admin, a handle in `LOOM_PLATFORM_ADMINS` or a token from
-   `loom mint-token --platform-admin` ([platform admins](sso.md#platform-admins)), sends
-   each other `cutoff` row of step 1 again with `POST /v1/admin/revoke_subject`, its
+   A platform admin [every org admits](sso.md#deprovisioning-without-scim), a handle in
+   `LOOM_PLATFORM_ADMINS` or a token from `loom mint-token --platform-admin` ([platform
+   admins](sso.md#platform-admins)), sends each other `cutoff` row of step 1 again with `POST /v1/admin/revoke_subject`, its
    subject, `org` an org the subject signs in to, and `issued_before` six seconds before
    the recorded one: the route adds six seconds for clock skew, so this writes the
    recorded cutoff beside the subject's own row. For each `scim` row it sends the same

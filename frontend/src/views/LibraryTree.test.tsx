@@ -205,6 +205,8 @@ describe("LibraryTree", () => {
     const { onPick } = tree();
     const legal = screen.getByRole("link", { name: "Legal" });
     expect(legal.getAttribute("href")).toContain("collection=col-legal");
+    // A new tab loads Documents as /library, which every build serves.
+    expect(new URL(legal.getAttribute("href")!, location.origin).pathname).toBe("/library");
     await userEvent.click(legal);
     expect(onPick).toHaveBeenLastCalledWith("col-legal", placeFocusKey("col-legal"), "Legal");
     await userEvent.click(screen.getByRole("link", { name: "Namespace bench" }));

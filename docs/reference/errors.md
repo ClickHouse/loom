@@ -889,7 +889,7 @@ Raised in `server/transport/mcp_auth.py`. Category `auth`, retryable: no; when t
 
 #### `NAMESPACE_NOT_FOUND`
 
-Raised in `server/identity/app/claim_release.py`, `server/insights/app/admin_routes.py`.
+HTTP 404, raised as `server.core.errors.NamespaceNotFoundError`. 404 — the namespace is not one the caller may name here: a missing one, or one an org-wide read hides from it, answered alike, with no reason. Category `input`, retryable: no.
 
 #### `NAMESPACE_TAKEN`
 

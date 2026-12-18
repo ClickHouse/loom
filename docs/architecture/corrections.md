@@ -392,6 +392,7 @@ computed under the reader's token on each read and never stored.
 |                                   | `procedure`: the `graph` the procedure serves now, its `revision`, its `digest` and its `steps`                                                   |
 | `target_changed`                  | `revise`: whether the row is no longer at the item's version and hash; `add`: whether the key now holds a row; `null` when the row cannot be read |
 |                                   | `procedure`: whether the procedure serves a graph of another digest than the item's `graph_digest`                                                |
+|                                   | `false` for a target that holds this plan's own write, as the accept's resume read counts it: an interrupted accept's row reads as no change      |
 | `citations`                       | one entry per kept token, then one per missed quote                                                                                               |
 | `verdict_counts`, `reason_counts` | the item's citations by verdict, always the three verdicts, and by reason                                                                         |
 | `note`                            | what the verdicts mean, the quote check's fixed text                                                                                              |
