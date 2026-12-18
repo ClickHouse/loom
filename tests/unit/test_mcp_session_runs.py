@@ -1202,7 +1202,7 @@ class _Session:
         self.receipts: list[dict[str, Any]] = []
         monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", self.receipts.extend)
         monkeypatch.setattr(settings, "read_receipts_enabled", True)
-        live = [{"schema_version": receipts_store.MIGRATION}]
+        live = [{"schema_version": receipts_store.MIGRATION_V2}]
         monkeypatch.setattr(instances, "live_rows", lambda: live)
         # The op ledger row of each call, as the transport's emitter builds it.
         self.events: list[Any] = []

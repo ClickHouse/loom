@@ -207,8 +207,10 @@ async def _step_delete_corrections_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
-    """The receipts of the user's reads: as the end user, or as the token's subject under
-    any spelling the directory ties to the user."""
+    """The receipts that name the user, in `loom.read_receipts` and
+    `loom.read_receipts_private`: as the end user (`user_id`), the token's subject
+    (`actor`), the person read for (`person`) or a `user:` entry of the audience, under any
+    spelling the directory ties to the user."""
     return await ledger_steps.delete_read_receipts_by_user(
         org, await folded_spellings(org, user_id)
     )
@@ -525,7 +527,7 @@ async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int
     return await revoke_for_namespaces(org, namespaces_of(namespace), wait_s=REVOKE_WAIT_S)
 
 
-async def _mirrors_of(
+async def mirrors_of(
     org: str, namespace: _NS, *, live_only: bool = False, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The named namespaces' mirrors (`knowledge_mirrors.mirrors_of`), read from every
@@ -543,7 +545,7 @@ async def erased_scope(
     """The scope a namespace step erases and a census counts: when it holds a mirror,
     every named namespace and every mirror they have had."""
     names = namespaces_of(scope_value) if scope_type == "namespace" else []
-    mirrors = list(await _mirrors_of(org, names, ch=ch))
+    mirrors = list(await mirrors_of(org, names, ch=ch))
     if not mirrors and not any(is_mirror_name(ns) for ns in names):
         yield scope_value
         return
@@ -562,7 +564,7 @@ async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
     if pg.enabled():
         named = [ns for ns in namespaces_of(namespace) if not is_mirror_name(ns)]
         return await knowledge_mirrors.forget_frozen(org, named)
-    found = await _mirrors_of(org, namespace, live_only=True)
+    found = await mirrors_of(org, namespace, live_only=True)
     await knowledge_mirrors.forget_mirrors(org, found)
     return len(found)
 

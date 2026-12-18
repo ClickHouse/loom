@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 271 tables + 6 views + 26 materialized views.
+-- Counts: 272 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (271)
+-- Tables (272)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5836,15 +5836,77 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
     `session_id` String DEFAULT '-',
     `consumer` LowCardinality(String) DEFAULT '',
     `as_of_ns` UInt64 DEFAULT 0,
+    `receipt_id` UUID DEFAULT reinterpretAsUUID(sipHash128(org, namespace, kind, item_key, toUnixTimestamp(ts), request_id, actor, token_id, version, chunk_idx, operation)),
+    `bot` LowCardinality(String) DEFAULT '',
+    `person` String DEFAULT '',
+    `audience` Array(String) DEFAULT [],
+    `source_id` String DEFAULT '',
+    `leg` LowCardinality(String) DEFAULT 'indexed',
+    `credential_mode` LowCardinality(String) DEFAULT '',
+    `op_digest` String DEFAULT '',
+    `rows` UInt64 DEFAULT 0,
+    `bytes` UInt64 DEFAULT 0,
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX request_id_bloom_idx request_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ts_minmax_idx ts TYPE minmax GRANULARITY 1,
+    INDEX person_lc_bloom_idx lowerUTF8(person) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX actor_lc_bloom_idx lowerUTF8(actor) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX user_id_lc_bloom_idx lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX audience_lc_bloom_idx arrayMap(a -> lowerUTF8(a), audience) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX bot_bloom_idx bot TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX source_id_bloom_idx source_id TYPE bloom_filter(0.01) GRANULARITY 1,
     CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, kind, item_key, ts)
-TTL ts + toIntervalDay(190)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
+-- loom.read_receipts_private
+CREATE TABLE IF NOT EXISTS loom.read_receipts_private
+(
+    `ts` DateTime DEFAULT now(),
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `kind` LowCardinality(String),
+    `item_key` String,
+    `version` UInt64 DEFAULT 0,
+    `content_sha256` String DEFAULT '',
+    `doc_version` UInt64 DEFAULT 0,
+    `chunk_idx` Int32 DEFAULT -1,
+    `operation` LowCardinality(String),
+    `request_id` String DEFAULT '',
+    `run_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `token_id` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `consumer` LowCardinality(String) DEFAULT '',
+    `as_of_ns` UInt64 DEFAULT 0,
+    `receipt_id` UUID DEFAULT reinterpretAsUUID(sipHash128(org, namespace, kind, item_key, toUnixTimestamp(ts), request_id, actor, token_id, version, chunk_idx, operation)),
+    `bot` LowCardinality(String) DEFAULT '',
+    `person` String DEFAULT '',
+    `audience` Array(String) DEFAULT [],
+    `source_id` String DEFAULT '',
+    `leg` LowCardinality(String) DEFAULT 'indexed',
+    `credential_mode` LowCardinality(String) DEFAULT '',
+    `op_digest` String DEFAULT '',
+    `rows` UInt64 DEFAULT 0,
+    `bytes` UInt64 DEFAULT 0,
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX request_id_bloom_idx request_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX item_key_bloom_idx item_key TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX person_lc_bloom_idx lowerUTF8(person) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX actor_lc_bloom_idx lowerUTF8(actor) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX user_id_lc_bloom_idx lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX audience_lc_bloom_idx arrayMap(a -> lowerUTF8(a), audience) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX bot_bloom_idx bot TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX source_id_bloom_idx source_id TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (org, namespace, ts, item_key)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
 -- loom.retention_backfills

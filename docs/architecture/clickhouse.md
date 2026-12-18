@@ -543,7 +543,6 @@ writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
 | 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`      |
 | 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                      |
 | 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome` |
-| 190 days   | `read_receipts`                                                                                                                            |
 | 400 days   | `loom_telemetry.sli_minute`                                                                                                                |
 | 5 years    | `erasure_reversals`                                                                                                                        |
 | other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                   |
@@ -568,6 +567,10 @@ The worker leader applies them at boot and
 `MODIFY TTL` is a mutation. When the last window on a table is cleared, the same pass
 issues `ALTER TABLE … REMOVE TTL`; none of these tables has a schema TTL. Every window
 defaults to 0 (off).
+
+The read receipts (`read_receipts`, `read_receipts_private`) take one window for every
+namespace the same way, `retention_read_receipts_days`, which defaults to 190 days
+([read receipts](read-receipts.md#retention)).
 
 A TTL deletes in a merge that rewrites the parts holding expired rows, and a partition
 takes one at most every `merge_with_ttl_timeout`. `agent_events`, `agent_events_private`

@@ -1058,36 +1058,40 @@ class _Reader:
         return {}
 
 
-@pytest.mark.parametrize("base_receipts", [False, True])
+@pytest.mark.parametrize("base", ["none", "table", "private"])
 def test_no_receipt_is_looked_for_beside_a_base_build_without_the_receipt_table(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, base_receipts: bool
+    tmp_path, monkeypatch: pytest.MonkeyPatch, base: str
 ) -> None:
     """Fails when the passage check reads the receipt module of a base tree that has
-    none, asks such a build for `run.reliance`, or waits for the receipt N does not
-    write beside it; and when a base build that has the table is no longer asked."""
+    none, asks such a build for `run.reliance`, or waits for a receipt N does not write
+    beside it (N writes none beside a base build without the private receipt store);
+    and when a base build that has the table is no longer asked."""
     monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
-    (tmp_path / "schemas" / "migrations").mkdir(parents=True)
-    if base_receipts:
-        (tmp_path / "schemas" / "migrations" / "122_read_receipts.sql").write_text("SELECT 1;\n")
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if base != "none":
+        (migrations / "122_read_receipts.sql").write_text("SELECT 1;\n")
         module = tmp_path / "server" / "memory" / "app" / "read_receipts.py"
         module.parent.mkdir(parents=True)
         module.write_text("def pack_items() -> None: ...\n")
-    old = _Reader("N-1", tmp_path, receipts=base_receipts)
-    new = _Reader("N", tmp_path, receipts=base_receipts)
+    if base == "private":
+        (migrations / "276_read_receipts_private.sql").write_text("SELECT 1;\n")
+    old = _Reader("N-1", tmp_path, receipts=base != "none")
+    new = _Reader("N", tmp_path, receipts=base != "none")
     scenario = object.__new__(mixed_version.Scenario)
     scenario.builds = {"N-1": old, "N": new}  # type: ignore[dict-item]
     scenario.org, scenario.token, scenario.failures = "org", "token", []
     scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
     scenario.passage_receipts_across()
     assert scenario.failures == []
-    assert old.ops.count("run.reliance") == (1 if base_receipts else 0)
+    assert old.ops.count("run.reliance") == (1 if base == "private" else 0)
     assert [op for op in old.ops if op != "run.reliance"] == [
         "run.begin",
         "context.pack",
         "run.begin",
         "memory.ask",
     ]
-    assert new.ops.count("run.reliance") == (6 if base_receipts else 0)
+    assert new.ops.count("run.reliance") == {"none": 0, "table": 4, "private": 6}[base]
 
 
 _REVIEWED = {"reviewed_by": "human:gate@example.com", "result": "confirmed"}

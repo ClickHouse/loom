@@ -10348,6 +10348,27 @@ in ClickHouse as before.
      ClickHouse authority N reads and writes the tables as N-1. A rollback is the full
      stop's restore of both stores. The mixed-version gate does not check this rule.
 
+505. **Who a read served and the private receipt store** (migrations
+     `276_read_receipts_private.sql` and `277_read_receipts_remove_ttl.sql`): N adds `bot`,
+     `person`, `audience`, `source_id`, `leg`, `credential_mode`, `op_digest`, `rows`,
+     `bytes` and `receipt_id` to `loom.read_receipts` and creates
+     `loom.read_receipts_private`, where N files the receipts of a read that touched a
+     mirror, ran as private work or served a reserved name. N-1's erasure saga has no step
+     for the private table and its user step matches neither `person` nor `audience`, so
+     under rule 75's gate N queues no receipt while a live replica's schema is below 276
+     (`read_receipts.MIGRATION_V2`). A person erasure is refused with 503 `OVERLOADED`,
+     reason `rollout_incomplete`, until every live replica of every deployment runs 276: an
+     N-1 resuming the saga would skip `speaker.receipts`. N-1 writes its receipts to the
+     ordinary table without the new columns, which read as their defaults, and its
+     `receipt_id` reads as a hash of the row's identity columns, the same at each read. N-1
+     does not read `X-Loom-Unmapped-Person`, so a call it serves records no person and does
+     not name the header in `ignored_args`. Migration 277 removes the ordinary table's
+     fixed TTL; N's retention pass puts `retention_read_receipts_days` on both tables, and
+     N-1's pass manages neither, so while N-1 holds the workers lease the ordinary table
+     may have no TTL. A rollback follows rule 75 for both tables
+     ([read receipts](read-receipts.md#rolling-upgrades)). `receipt_columns_across` in the
+     mixed-version gate checks the columns and the private table across builds.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -10387,14 +10408,22 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   leave a receipt for the document passage each shows, which `run.reliance` lists on
   either build; the same reads served by a base build that writes no passage receipt
   list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
-  base build without the receipt table this build writes no receipt, so both builds
-  serve the two reads and what a run lists is skipped;
+  base build without the private receipt store this build writes no receipt, so both
+  builds serve the two reads and what this build's runs list is skipped, and without the
+  receipt table what any run lists;
+- while both builds serve, a memory read that this build answers leaves no receipt in
+  either table beside a base build without the private receipt store, and one beside a
+  base build with it; the receipt of one the base build answers keeps the same
+  `receipt_id` at each read, and beside a base build without the store reads the
+  reader, source and leg columns as their defaults; once such a base build stops, the
+  next read this build answers leaves its receipt (`receipt_columns_across`, rule 505);
 - a `run.complete` that carries `used_versions` is served by a base build that does not
   know the field, which stores the keys and names the field in `ignored_args`, from the
   op and from the Python run scope; a run this build closes with the version it was
   served reads `reported_and_served`, and after a grade by such a base build reads
   `reported` with an empty `reported_version` (`reported_versions_across`, rules 216 and
-  217; what the run reads is skipped where the base build has no receipt table);
+  217; what the run reads is skipped where the base build has no private receipt
+  store, since this build writes no receipt beside it);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);

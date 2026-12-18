@@ -17,14 +17,18 @@ Then it writes from each build and reads from the other, and checks:
 - a `context.pack` with documents and a `memory.ask` that N serves under a run leave a
   receipt for the document passage each shows, which `run.reliance` lists on either
   build; the same reads served by a base build without passage receipts list the
-  run's memory and no document (what a run lists is skipped where N-1 has no receipt
-  table: N writes no receipt while such a replica serves);
+  run's memory and no document (what N's runs list is skipped where N-1 has no
+  private receipt store: N writes no receipt while such a replica serves);
+- a memory read N answers leaves no receipt in either table beside a base build without
+  the private receipt store, and its receipt once that base build stops; a receipt the
+  base build writes keeps one `receipt_id` and reads N's reader, source and leg columns
+  at their defaults;
 - a `run.complete` that names the version of each memory it relied on
   (`used_versions`) is served by a base build that does not know the field, which
   stores the keys and names the field in `ignored_args`, from the op and from the
   Python run scope; a run N closes with the version it was served reads
   `reported_and_served`, and after a grade by such a base build reads `reported` with
-  no version (what the run reads is skipped where N-1 has no receipt table);
+  no version (what the run reads is skipped where N-1 has no private receipt store);
 - a document N deleted and the base build restored reads on N, at a time between the
   two, as deleted then, or, when the base build's record of the restore keeps no
   delete time, as restored since with the gap `not_recorded`;
@@ -199,6 +203,11 @@ LOGGED_MAX = 20000
 _LOG_LINE = re.compile(r"^(?:\[req=|\d{4}-\d\d-\d\d |INFO:)", re.MULTILINE)
 # How long a row link written or deleted beside a response may take to show.
 LINK_WAIT_S = 30.0
+# How long N may take to read a fleet without N-1 once N-1 has stopped: a stopping
+# process writes its last beat as stopped, and N reads the list on its next beat (the
+# default `instance_heartbeat_seconds` is 10); the live window (three beats) bounds it
+# when that last beat is lost.
+REOPEN_WAIT_S = 60.0
 # How long a process may take to adopt an override of a setting: the default of
 # `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
 # refresh's own time.
@@ -583,6 +592,7 @@ class Scenario:
         self.past_time_skills_across()
         self.past_time_documents_across()
         self.passage_receipts_across()
+        self.receipt_columns_across()
         self.reported_versions_across()
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
@@ -772,6 +782,96 @@ class Scenario:
                 f"N-1 answers {op} with known_as_of with no {block} and names the field",
             )
 
+    def receipts_beside_base(self) -> bool:
+        """Whether N writes read receipts while N-1 serves: N waits until every live
+        replica runs the migration that creates the private receipt store, which an
+        older replica's erasure does not reach (`read_receipts.MIGRATION_V2`)."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        return any(migrations.glob("*_read_receipts_private.sql"))
+
+    def receipt_columns_across(self) -> None:
+        """One memory read by each build while both serve, each its own key. N-1
+        writes its receipt with its own columns, and the reader, source and leg columns
+        N added read at their defaults, with one stored `receipt_id` however often it is
+        read. N writes no receipt, private or not, while an N-1 without the private
+        store serves (rule 478): that N-1's user erasure matches no `person` or
+        `audience`, so N writes no row only those name. Once that N-1 stops, the next
+        read N serves writes its receipt, and N-1 starts again for the cases after this
+        one. A base build without the receipt table writes none either; one with the
+        private store and N each write their own, and the defaults and the reopening
+        are not checked."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        recorded = any(migrations.glob("*_read_receipts.sql"))
+        beside = self.receipts_beside_base()
+        keys = {label: f"facts/receipt-columns-{label.lower()}" for label in ("N", "N-1")}
+        # Two values far apart: a second write of the same fact is merged into the first
+        # key, which leaves the second key with no row to read.
+        values = {
+            "N": f"the north stairwell holds {uuid.uuid4().hex[:8]} folding chairs",
+            "N-1": f"invoices from {uuid.uuid4().hex[:8]} are filed every quarter",
+        }
+        for label, key in keys.items():
+            self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": values[label]})
+            found = self.call(label, "memory.get", {**self.ident, "memory_key": key})
+            self.check(bool(found.get("found")), f"{label} reads the memory N wrote for it")
+        columns = (
+            "SELECT person, toString(bot) AS bot, toString(leg) AS leg,"
+            " toString(credential_mode) AS credential_mode, op_digest, source_id,"
+            " toString(rows) AS rows, toString(bytes) AS bytes,"
+            " toString(length(audience)) AS audience, toString(receipt_id) AS receipt_id"
+        )
+        where = "WHERE org = {org:String} AND item_key = {key:String}"
+
+        def rows(label: str, table: str = "loom.read_receipts") -> list[dict[str, Any]]:
+            query = f"{columns} FROM {table} {where} ORDER BY receipt_id FORMAT JSONEachRow"
+            out = sql(self.ch_port, query, {"org": self.org, "key": keys[label]})
+            return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+        deadline = time.monotonic() + LINK_WAIT_S
+        while recorded and not rows("N-1") and time.monotonic() < deadline:
+            time.sleep(0.5)
+        time.sleep(2)  # past the batch's half second: a receipt N queued would be written
+        first, again = rows("N-1"), rows("N-1")
+        self.check(len(first) == int(recorded), "N-1 writes its own receipt")
+        written = len(rows("N")) + len(rows("N", "loom.read_receipts_private"))
+        self.check(
+            written == int(beside),
+            "N writes its receipt beside N-1"
+            if beside
+            else "N writes no receipt, private or not, while N-1 serves",
+        )
+        self.check(
+            [r["receipt_id"] for r in first] == [r["receipt_id"] for r in again],
+            "a receipt N-1 wrote has one receipt_id however often it is read",
+        )
+        if beside:
+            return
+        defaults = {
+            "person": "",
+            "bot": "",
+            "leg": "indexed",
+            "credential_mode": "",
+            "op_digest": "",
+            "source_id": "",
+            "rows": "0",
+            "bytes": "0",
+            "audience": "0",
+        }
+        self.check(
+            all({k: r[k] for k in defaults} == defaults for r in first),
+            "N-1's receipt reads N's columns at their defaults",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while not rows("N") and time.monotonic() < deadline:
+                self.call("N", "memory.get", {**self.ident, "memory_key": keys["N"]})
+                time.sleep(2)  # past the batch's half second
+            self.check(bool(rows("N")), "N writes its receipt once N-1 has stopped")
+        finally:
+            base.start()
+
     def passage_receipts_across(self) -> None:
         """One document and one memory that match a question; the same `context.pack`
         with documents and the same `memory.ask`, served by each build under its own
@@ -779,9 +879,10 @@ class Scenario:
         document under N's runs, and the base build reads that row as N does. A base
         build without passage receipts writes its answer's memory row alone: once that
         row is listed, its run names no document. A base build that writes them lists
-        the document as N does. A base build without the receipt table cannot erase a
-        receipt, so N writes none while it serves (`server/memory/app/read_receipts.py`):
-        both builds serve the two reads, and what a run lists is skipped."""
+        the document as N does. A base build without the private receipt store cannot
+        erase every receipt N writes, so N writes none while it serves
+        (`server/memory/app/read_receipts.py`): what N's runs list is skipped, and
+        without the receipt table what any run lists."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         text = f"the gate keeps {uuid.uuid4().hex[:8]} spare gaskets in the east locker"
         uri, key = "doc://mixed-version-gaskets", "facts/gaskets"
@@ -789,10 +890,13 @@ class Scenario:
         self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         recorded = any(migrations.glob("*_read_receipts.sql"))
+        beside = self.receipts_beside_base()
         receipts = self.builds["N-1"].tree / "server" / "memory" / "app" / "read_receipts.py"
         base_writes = recorded and "def ask_items(" in receipts.read_text()
         if not recorded:
             print("  skip  run.reliance: N writes no receipt while N-1 has no receipt table")
+        elif not beside:
+            print("  skip  what N's runs list: N writes no receipt while N-1 serves")
         cited = f"knowledge:{scope['namespace']}/{uri}"
         packed = {"include_knowledge": True, "only_sections": ["memories", "knowledge"]}
         reads = (
@@ -825,11 +929,12 @@ class Scenario:
                 self.check(shown, f"{label} shows the document's passage in {op}")
             if not recorded:
                 continue
-            self.check(
-                listed("N", runs["N"], "document", uri),
-                f"{what} N served lists its document under the run",
-            )
-            if op == "context.pack":
+            if beside:
+                self.check(
+                    listed("N", runs["N"], "document", uri),
+                    f"{what} N served lists its document under the run",
+                )
+            if beside and op == "context.pack":
                 self.check(
                     listed("N-1", runs["N"], "document", uri),
                     "N-1 reads the passage receipt N wrote",
@@ -860,7 +965,8 @@ class Scenario:
         `reported_and_served`; a grade by such a base build writes the row again without
         the column, and N then reads the report as `reported` with no version. A base
         build that knows the field keeps the versions in each. What the run reads is
-        skipped where N-1 has no receipt table: N writes no receipt while it serves."""
+        skipped where N-1 has no private receipt store: N writes no receipt while it
+        serves."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         key = "facts/reported-version"
         text = f"the gate reports relying on {uuid.uuid4().hex[:8]}"
@@ -868,7 +974,6 @@ class Scenario:
         tree = self.builds["N-1"].tree
         models = tree / "server" / "tasks" / "api" / "models_run.py"
         knows = models.is_file() and "used_versions" in models.read_text()
-        recorded = any((tree / "schemas" / "migrations").glob("*_read_receipts.sql"))
 
         def row(run_id: str) -> dict[str, Any]:
             out = self.call("N", "run.get", {**self.ident, "run_id": run_id})
@@ -898,8 +1003,8 @@ class Scenario:
         )
         scoped = asyncio.run(self.closed_by_run_scope(key, int(version)))
         self.check(kept(scoped, stored), "the Python run scope closes a run on N-1 with a version")
-        if not recorded:
-            print("  skip  a reported version read on N: N-1 has no receipt table")
+        if not self.receipts_beside_base():
+            print("  skip  a reported version read on N: N writes no receipt while N-1 serves")
             return
         run_id = str(self.call("N", "run.begin", {**self.ident, "goal": "closed on N"})["run_id"])
         under = {"X-Loom-Run-Id": run_id}

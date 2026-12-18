@@ -1640,11 +1640,13 @@ applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a re
 environment) and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
-table above its `max_table_size_to_drop`, 50 GB by default), then run it again once
-every process of the newer build has exited, the send bound (80 s by default) has passed
-since the last one exited and the check above finds no insert into the table, for the
-rows written in between. That build's erasure has no step for the table
-([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75).
+table above its `max_table_size_to_drop`, 50 GB by default) and the same for
+`read_receipts_private`, then run both again once every process of the newer build has
+exited, the send bound (80 s by default) has passed since the last one exited and the
+check above finds no insert into either table, for the rows written in between. An
+older build's erasure has no step for the tables, or none for the private one and its
+person and audience columns
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
 Before rolling back to a build without knowledge reports, delete the rows of

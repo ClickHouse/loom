@@ -768,8 +768,13 @@ How a caller gets a token at all is the deployment's identity mode
 - **`gateway`**: an upstream identity layer authenticates people and mints short-lived
   Loom tokens with the shared secret; Loom only verifies. A subject in
   `LOOM_TRUSTED_CALLERS` may act for an end user with `X-Loom-On-Behalf-Of`, and every
-  ledger row records the real caller. A service whose users have no Loom account signs a
-  short-lived token per request for a `user:<id>` instead, with a key registered for it
+  ledger row records the real caller. Acting as itself, such a subject can name an
+  upstream user with no Loom account with `X-Loom-Unmapped-Person`, which grants nothing:
+  the call's read receipts record `person = unmapped:<id>`, and when the call names no
+  user its ledger row is filed under that id
+  ([read receipts](../architecture/read-receipts.md#an-unmapped-person)). A service whose
+  users have no Loom account signs a short-lived token per request for a `user:<id>`
+  instead, with a key registered for it
   as an end-user issuer ([act for a service's end users](../guides/tokens-and-grants.md#act-for-a-services-end-users)).
 
 ## Collections

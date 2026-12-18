@@ -1969,6 +1969,20 @@ def _request_repo_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _unmapped_person_left_as_found() -> Iterator[None]:
+    """Start every test with no unmapped person and no ignored header, and put back what
+    was there: a sync test that calls `unmapped_person.bind` writes the main thread's
+    context, and every later ledger row and read receipt of a request that binds nothing
+    would name that person."""
+    from server.auth import unmapped_person
+
+    named, ignored = unmapped_person._named.set(""), unmapped_person._ignored.set(False)
+    yield
+    unmapped_person._ignored.reset(ignored)
+    unmapped_person._named.reset(named)
+
+
+@pytest.fixture(autouse=True)
 def _query_tag_left_as_found() -> Iterator[None]:
     """Restore `ch.query_tag_var` after every test.
 
