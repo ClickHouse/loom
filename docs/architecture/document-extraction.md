@@ -836,7 +836,7 @@ in the other slices, and the harness refuses a reference that cannot be scored i
 `over 300 s with word times`.
 
 **The verdict.** A row's value is a ratio of sums over its recordings, with a 95% interval from 10,000 resamples of the
-recordings. A row passes when its lower bound is above the floor, fails when its upper bound is below it, and is
+recordings, widened where a percentile misses the value by a rounding step so that it holds the value. A row passes when its lower bound is above the floor, fails when its upper bound is below it, and is
 unresolved otherwise. A floor of 1.00 is an exact check: the share must be 1. A row measured on fewer than 8 recordings,
 or a word-time row whose matched words are under 70% of the reference's timed words, is withheld. Only a pass counts:
 `audio` is declared when its clean long-form word accuracy and its announced loss pass, `video` when both video rows
@@ -845,8 +845,9 @@ word-time row passes. `word_confidence` has no floor; the startup check verifies
 
 **The record.** It names the build it measured (the profile, backend and model, `pins_sha256` over the pinned model
 files and the recognition package's version, and the artifact's `parser_version`), the held-out set's digest and each
-recording's SHA-256, each row's value, interval, recordings and verdict, the real-time factor (wall seconds per decoded
-second) with the architecture, logical cores and threads it was measured on, and how many recordings the run failed on.
+recording's SHA-256, each row's value, interval, recordings and verdict, the word-time row's matched share, the
+real-time factor (wall seconds per decoded second) with the architecture, logical cores and threads it was measured on,
+and how many recordings the run failed on.
 It holds no date, host, path or name from the set. The transcriber recomputes each verdict from the record's intervals
 against its own floors, which `tests/unit/test_extraction_gates.py` holds equal to this table, so a raised floor voids
 an old record at once. It declares no format when there is no record, when the run failed on a recording, when any
@@ -857,7 +858,9 @@ short.
 The image carries each profile's record in `extractor/loom_extractor/stt/qualification/`, committed only from an
 approved run and never edited by hand; while none is committed, the transcriber declares no format.
 `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE` names an operator's record to read instead, and one that cannot be read or is
-not a valid record stops the start (exit 78). Each pod declares what its own record qualifies, so during a rolling
+not a valid record stops the start (exit 78): a field missing, extra, of the wrong type or out of its range, a row whose
+interval does not hold its value, and a matched share missing from the word-time row or present on another row each
+make it invalid. Each pod declares what its own record qualifies, so during a rolling
 upgrade pods of two builds may declare different sets.
 
 ## Retrieval floors

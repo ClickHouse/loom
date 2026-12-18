@@ -9,8 +9,6 @@ from typing import Any
 from loom_extractor.stt import qualify
 from loom_extractor.stt.config import SttConfig
 
-WORD_TIMES = ("audio", "over 300 s with word times", "words timed within 0.5 s")
-
 
 def passing(stt: SttConfig | None = None, **changes: Any) -> qualify.Record:
     """A record of this build whose every row clears its floor, with `changes` over it."""
@@ -24,7 +22,7 @@ def passing(stt: SttConfig | None = None, **changes: Any) -> qualify.Record:
             n=n,
             clusters=n,
             withheld="",
-            matched_share=0.95 if key == WORD_TIMES else None,
+            matched_share=0.95 if key == qualify.WORD_TIMES else None,
             verdict="pass",
         )
         for key, floor in qualify.FLOORS.items()

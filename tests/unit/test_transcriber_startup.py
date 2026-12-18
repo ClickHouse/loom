@@ -373,6 +373,9 @@ def test_with_no_qualification_record_it_declares_nothing_and_skips_the_clip(
     assert declared is not None and dict(declared.formats) == {}
 
 
+_SPEAKERS = ("audio", "with speakers", "speaker accuracy")
+
+
 @pytest.mark.parametrize(
     ("record", "named"),
     [
@@ -384,6 +387,26 @@ def test_with_no_qualification_record_it_declares_nothing_and_skips_the_clip(
         (
             records.passing().to_json().replace(b'"record_version": 1', b'"record_version": 2'),
             "record_version must be 1",
+        ),
+        (
+            records.passing().to_json().replace(b'"seconds": 3600.0', b'"seconds": 1' + b"0" * 400),
+            "held_out.seconds must be a finite number",
+        ),
+        (
+            records.with_row(records.passing(), _SPEAKERS, value=0.5).to_json(),
+            r"measures\[1\] must have lb <= value <= ub",
+        ),
+        (
+            records.with_row(records.passing(), _SPEAKERS, ub=0.5).to_json(),
+            r"measures\[1\] must have lb <= value <= ub",
+        ),
+        (
+            records.with_row(records.passing(), qualify.WORD_TIMES, matched_share=None).to_json(),
+            r"measures\[3\].matched_share must be a share on the word-time row",
+        ),
+        (
+            records.with_row(records.passing(), _SPEAKERS, matched_share=0.9).to_json(),
+            r"measures\[1\].matched_share must be a share on the word-time row, else null",
         ),
     ],
 )

@@ -741,11 +741,11 @@ _WORD_ACCURACY = ("audio", "clean long-form", "word accuracy")
             ["audio", "video"], False, True, id="speaker row on 7 recordings",
         ),
         pytest.param(
-            records.with_row(records.passing(), records.WORD_TIMES, matched_share=0.6),
+            records.with_row(records.passing(), qualify.WORD_TIMES, matched_share=0.6),
             ["audio", "video"], True, False, id="word times poorly aligned",
         ),
         pytest.param(
-            records.with_row(records.passing(), records.WORD_TIMES),
+            records.with_row(records.passing(), qualify.WORD_TIMES),
             ["audio", "video"], True, False, id="no word-time row",
         ),
         pytest.param(

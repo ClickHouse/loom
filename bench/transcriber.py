@@ -71,6 +71,8 @@ REGRESSION = FIXTURES[0]
 RESAMPLES = 10_000
 SEED = 7
 TIMED_WITHIN_S = 0.5
+# The longest deadline a caller may ask: the run times each job and never cuts one short.
+_, DEADLINE_FACTOR = DEADLINE_FACTORS
 # The row every recording of a format is in; the manifest names the others.
 EVERY = {"audio": "every slice", "video": "held-out video"}
 NAMED = {fmt: {s for f, s, _ in qualify.FLOORS if f == fmt} - {EVERY[fmt]} for fmt in MEDIA_FORMATS}
@@ -103,16 +105,12 @@ class Tally:
 
     good: float
     total: float
-    matched: int = 0  # word-time rows: the reference's timed words matched
-    timed: int = 0  # and their number
+    timed: int = 0  # the word-time row: the reference's timed words, `total` of them matched
 
 
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as f:
-        while chunk := f.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _files(directory: Path) -> list[Path]:
@@ -143,7 +141,7 @@ NEEDS: dict[str, tuple[Callable[[TranscriptUpload], bool], str]] = {
     "with speakers": (lambda t: _speakers(t) >= 2, "two or more speakers"),
     "three or more speakers": (lambda t: _speakers(t) >= 3, "three or more speakers"),
     "over 300 s with word times": (
-        lambda t: _word_times(t) and t.turns[-1].end > 300,
+        lambda t: _word_times(t) and max(turn.end for turn in t.turns) > 300,
         "a start on every word and speech past 300 s",
     ),
 }
@@ -202,7 +200,7 @@ def read_held_out(directory: Path) -> tuple[bytes, list[Recording]]:
 async def _transcribe(config: Config, rec: Recording) -> Done:
     assert config.stt is not None
     caps = declared_by_profile(config.stt).formats[rec.format]
-    opts = JobOptions("auto", caps.speakers, config.stt.max_media_seconds, DEADLINE_FACTORS[1])
+    opts = JobOptions("auto", caps.speakers, config.stt.max_media_seconds, DEADLINE_FACTOR)
     job = pipeline.Job.create(config.stt.work_dir)
     try:
         shutil.copyfile(rec.path, job.media)
@@ -223,7 +221,7 @@ async def transcribe_all(config: Config, recordings: Sequence[Recording]) -> lis
         try:
             done = await _transcribe(config, rec)
         except Exception as e:  # noqa: BLE001 — a failed recording is counted in the record, and the run goes on
-            print(f"manifest line {rec.line}: failed, {getattr(e, 'code', type(e).__name__)}")
+            print(f"manifest line {rec.line}: failed, {getattr(e, 'code', type(e).__name__)}: {e}")
             out.append(None)
             continue
         print(f"manifest line {rec.line}: {done.seconds:.0f} s in {done.wall_s:.0f} s")
@@ -250,40 +248,41 @@ def _timed(t: TranscriptUpload) -> list[scoring.Word]:
     return [scoring.Word(w.text, w.start) for turn in t.turns for w in turn.words]
 
 
-def word_accuracy(ref: TranscriptUpload, done: Done, video: bool) -> Tally:
-    r = _words(ref)
+def word_accuracy(rec: Recording, done: Done) -> Tally:
+    r = _words(rec.reference)
     return Tally(len(r) - scoring.edits(r, _words(done.transcript)), len(r))
 
 
-def speaker_accuracy(ref: TranscriptUpload, done: Done, video: bool) -> Tally:
-    error, scored = scoring.speaker_error(_segments(ref), _segments(done.transcript), done.seconds)
+def speaker_accuracy(rec: Recording, done: Done) -> Tally:
+    ref, hyp = _segments(rec.reference), _segments(done.transcript)
+    error, scored = scoring.speaker_error(ref, hyp, done.seconds)
     return Tally(scored - error, scored)
 
 
-def attributed_accuracy(ref: TranscriptUpload, done: Done, video: bool) -> Tally:
-    streams = _streams(ref)
+def attributed_accuracy(rec: Recording, done: Done) -> Tally:
+    streams = _streams(rec.reference)
     words = sum(map(len, streams.values()))
     return Tally(words - scoring.cp_word_errors(streams, _streams(done.transcript)), words)
 
 
-def timed_within(ref: TranscriptUpload, done: Done, video: bool) -> Tally:
-    errors, timed = scoring.word_time_errors(_timed(ref), _timed(done.transcript))
-    return Tally(sum(e <= TIMED_WITHIN_S for e in errors), len(errors), len(errors), timed)
+def timed_within(rec: Recording, done: Done) -> Tally:
+    errors, timed = scoring.word_time_errors(_timed(rec.reference), _timed(done.transcript))
+    return Tally(sum(e <= TIMED_WITHIN_S for e in errors), len(errors), timed)
 
 
-def announced_loss(ref: TranscriptUpload, done: Done, video: bool) -> Tally:
+def announced_loss(rec: Recording, done: Done) -> Tally:
     """Of the capabilities the transcript lacks, those its artifact names as lost."""
     hyp = done.transcript
     lacks = {
-        "speakers": _speakers(hyp) < 2 <= _speakers(ref),
+        "speakers": _speakers(hyp) < 2 <= _speakers(rec.reference),
         "word_times": any(w.start is None for turn in hyp.turns for w in turn.words),
-        "visual": video,
+        "visual": rec.format == "video",
     }
     lacking = {name for name, lacked in lacks.items() if lacked}
     return Tally(len(lacking & done.lost), len(lacking))
 
 
-METRICS: dict[str, Callable[[TranscriptUpload, Done, bool], Tally]] = {
+METRICS: dict[str, Callable[[Recording, Done], Tally]] = {
     "word accuracy": word_accuracy,
     "speaker accuracy": speaker_accuracy,
     "speaker-attributed word accuracy": attributed_accuracy,
@@ -299,13 +298,14 @@ def _share(x: float) -> float:
 def measure(key: qualify.Key, tallies: Sequence[Tally]) -> qualify.Measure:
     """The row of `key` over its recordings' tallies. A floor of 1 is an exact check:
     its value is the share itself, 1 when nothing was lacking, and its interval that
-    value. Any other row is a ratio of sums with its bootstrap interval."""
+    value. Any other row is a ratio of sums with its bootstrap interval, widened to hold
+    the value where a percentile misses it by a rounding step, as a record's must."""
     fmt, slice_, metric = key
     floor = qualify.FLOORS[key]
     matched = None
-    if metric == "words timed within 0.5 s":
+    if key == qualify.WORD_TIMES:
         timed = sum(t.timed for t in tallies)
-        matched = sum(t.matched for t in tallies) / timed if timed else 0.0
+        matched = sum(t.total for t in tallies) / timed if timed else 0.0
     if floor == 1.0:
         good, total = sum(t.good for t in tallies), sum(t.total for t in tallies)
         value = lb = ub = good / total if total else 1.0
@@ -314,7 +314,8 @@ def measure(key: qualify.Key, tallies: Sequence[Tally]) -> qualify.Measure:
         boot = paired_ratio_bootstrap(
             [(t.good, t.total) for t in tallies], resamples=RESAMPLES, seed=SEED
         )
-        value, lb, ub, clusters = boot.mean, boot.lb, boot.ub, boot.clusters
+        value, clusters = boot.mean, boot.clusters
+        lb, ub = min(boot.lb, value), max(boot.ub, value)
     m = qualify.Measure(
         format=fmt,
         slice=slice_,
@@ -339,7 +340,7 @@ def measures(
     for key in qualify.FLOORS:
         fmt, slice_, metric = key
         tallies = [
-            METRICS[metric](rec.reference, done, fmt == "video")
+            METRICS[metric](rec, done)
             for rec, done in zip(recordings, outcomes, strict=True)
             if done is not None and rec.format == fmt and slice_ in rec.slices
         ]

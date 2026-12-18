@@ -4,8 +4,10 @@ the transcriber's answers, the record it writes, and the held-out set it refuses
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
+import math
 import random
 import shutil
 from dataclasses import replace
@@ -16,6 +18,8 @@ import pytest
 
 from bench import transcriber as harness
 from bench._gate import verdict_for
+from bench.bootstrap import BootResult
+from loom_extractor.service import Config, Refused
 from loom_extractor.stt import qualify, scoring
 from loom_extractor.stt.config import SttConfig
 from server.knowledge.domain.transcript_upload import TranscriptUpload, parse_transcript_json
@@ -203,10 +207,7 @@ def test_a_transcript_equal_to_its_reference_passes_every_row(tmp_path: Path) ->
     assert set(rows) == set(qualify.FLOORS)
     for key, m in rows.items():
         assert (m.value, m.n, m.withheld, m.verdict) == (1.0, 8, "", "pass"), key
-    assert (
-        rows[("audio", "over 300 s with word times", "words timed within 0.5 s")].matched_share
-        == 1.0
-    )
+    assert rows[qualify.WORD_TIMES].matched_share == 1.0
 
 
 def test_a_lost_capability_the_artifact_does_not_name_fails_announced_loss(tmp_path: Path) -> None:
@@ -220,6 +221,17 @@ def test_a_lost_capability_the_artifact_does_not_name_fails_announced_loss(tmp_p
     assert rows[("audio", "every slice", "announced loss")].value == 0.0
     assert rows[("video", "held-out video", "announced loss")].verdict == "fail"
     assert rows[("audio", "with speakers", "speaker accuracy")].verdict == "fail"
+
+
+def test_a_row_s_interval_holds_its_value_when_the_percentiles_miss_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missed(*args: object, **kwargs: object) -> BootResult:
+        return BootResult(8, 8, 0.1, math.nextafter(0.1, 1), 0.2, 0, 8, 0, 10_000)
+
+    monkeypatch.setattr(harness, "paired_ratio_bootstrap", missed)
+    m = harness.measure(("audio", "clean long-form", "word accuracy"), [harness.Tally(1, 10)] * 8)
+    assert (m.lb, m.value, m.ub) == (0.1, 0.1, 0.2)
 
 
 def test_rows_on_too_few_recordings_are_withheld(tmp_path: Path) -> None:
@@ -265,6 +277,36 @@ def test_the_record_holds_only_its_named_keys_and_no_date_host_or_path(tmp_path:
     text = raw.decode()
     for leak in (str(tmp_path), "r1.bin", "Ana", "importer"):
         assert leak not in text
+
+
+def test_a_failed_recording_is_counted_and_its_refusal_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, recordings = harness.read_held_out(_held_out(tmp_path, 1))
+
+    async def refused(*args: object) -> harness.Done:
+        raise Refused("too_long", "the media is 11000 s, over 10800 s")
+
+    monkeypatch.setattr(harness, "_transcribe", refused)
+    config = Config(token="-" * 16, stt=SttConfig())
+    assert asyncio.run(harness.transcribe_all(config, recordings)) == [None]
+    shown = "manifest line 1: failed, too_long: the media is 11000 s, over 10800 s"
+    assert shown in capsys.readouterr().out
+
+
+def test_the_latest_turn_decides_speech_past_300_s_whatever_the_file_order(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "r0.bin").write_bytes(b"recording")
+    line = {
+        "file": "r0.bin",
+        "format": "audio",
+        "slices": ["over 300 s with word times"],
+        "reference": _transcript([_DIALOGUE[2], *_DIALOGUE[:2]]),  # the latest turn first
+    }
+    (tmp_path / "manifest.jsonl").write_text(json.dumps(line) + "\n")
+    _, (recording,) = harness.read_held_out(tmp_path)
+    assert "over 300 s with word times" in recording.slices
 
 
 def test_the_harness_refuses_a_held_out_file_equal_to_a_committed_fixture(tmp_path: Path) -> None:

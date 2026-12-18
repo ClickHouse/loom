@@ -41,6 +41,8 @@ FLOORS: dict[Key, float] = {
     ("video", "held-out video", "word accuracy"): 0.85,
     ("video", "held-out video", "announced loss"): 1.00,
 }
+# The one row that carries a matched share.
+WORD_TIMES: Key = ("audio", "over 300 s with word times", "words timed within 0.5 s")
 # The rows each format and capability is declared on.
 REQUIRES: dict[str, tuple[Key, ...]] = {
     "audio": (
@@ -55,7 +57,7 @@ REQUIRES: dict[str, tuple[Key, ...]] = {
         ("audio", "with speakers", "speaker accuracy"),
         ("audio", "three or more speakers", "speaker-attributed word accuracy"),
     ),
-    "word_times": (("audio", "over 300 s with word times", "words timed within 0.5 s"),),
+    "word_times": (WORD_TIMES,),
 }
 MAX_RTF = 1.0  # wall seconds per media second, on the threads and machine the record names
 MIN_RECORDINGS = 8  # a row measured on fewer is withheld
@@ -121,7 +123,7 @@ class Record:
     @staticmethod
     def of(raw: bytes) -> Record:
         """The record in `raw`, or ValueError naming the first field that is missing,
-        extra, of the wrong type or out of its range."""
+        extra, of the wrong type or out of its range (`_measure` says what a row holds)."""
         doc = _object(json.loads(raw), Record, "the record")
         if _whole(doc["record_version"], "record_version") != RECORD_VERSION:
             raise ValueError(f"record_version must be {RECORD_VERSION}")
@@ -194,15 +196,20 @@ def _whole(value: Any, where: str) -> int:
 
 
 def _number(value: Any, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value < math.inf:
-        raise ValueError(f"{where} must be a finite number of 0 or more")
-    return float(value)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:  # a JSON integer past the largest float
+            number = math.inf
+        if 0 <= number < math.inf:  # also refuses nan
+            return number
+    raise ValueError(f"{where} must be a finite number of 0 or more")
 
 
 def _share(value: Any, where: str) -> float:
-    if _number(value, where) > 1:
+    if (share := _number(value, where)) > 1:
         raise ValueError(f"{where} must be a number from 0 to 1")
-    return float(value)
+    return share
 
 
 def _digest(value: Any) -> bool:
@@ -216,12 +223,14 @@ def _sha256(value: Any, where: str) -> str:
 
 
 def _measure(doc: Any, i: int) -> Measure:
+    """The row in `doc`. `row_verdict` reads its bounds and its share as they are, so
+    its interval must hold its value, and the `WORD_TIMES` row alone has a share."""
     where = f"measures[{i}]"
     d = _object(doc, Measure, where)
     if d["verdict"] not in VERDICTS:
         raise ValueError(f"{where}.verdict must be one of {', '.join(VERDICTS)}")
     matched = d["matched_share"]
-    return Measure(
+    m = Measure(
         format=_text(d["format"], f"{where}.format"),
         slice=_text(d["slice"], f"{where}.slice"),
         metric=_text(d["metric"], f"{where}.metric"),
@@ -234,6 +243,11 @@ def _measure(doc: Any, i: int) -> Measure:
         matched_share=None if matched is None else _share(matched, f"{where}.matched_share"),
         verdict=d["verdict"],
     )
+    if not m.lb <= m.value <= m.ub:
+        raise ValueError(f"{where} must have lb <= value <= ub")
+    if (m.matched_share is None) == (m.key == WORD_TIMES):
+        raise ValueError(f"{where}.matched_share must be a share on the word-time row, else null")
+    return m
 
 
 def shortfall(n: int, matched_share: float | None) -> str:
