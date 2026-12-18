@@ -1127,6 +1127,34 @@ async def test_on_a_cell_an_org_holding_a_parked_audit_row_ends_stuck(
     assert store.closed == []
 
 
+async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_is_stuck(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the count leaves out a prefix the bucket's object count names, or the
+    compiler-tier parts, or reads them only while a pre-copy exists, or closes an org whose
+    bucket still holds some: acme keeps its documents, offloads and parts and goes round
+    until it is stuck with each named, while beta, whose last offload goes after one round,
+    closes."""
+    store, _ = job
+    store.states = {"acme": "deleting", "beta": "deleting"}
+    objects = {"acme": [{"acme/": 2, "acme-offloads/": 1}] * 9, "beta": [{"beta-offloads/": 1}]}
+
+    async def object_residue(org: str) -> dict[str, int]:
+        return objects[org].pop(0) if objects[org] else {}
+
+    async def part_residue(org: str) -> int:
+        return 3 if org == "acme" else 0
+
+    monkeypatch.setattr(org_scope, "object_residue", object_residue)
+    monkeypatch.setattr(org_scope, "part_residue", part_residue)
+    await _passes(store, 0, *(4200 + n * 100 for n in range(8)))
+    record = store.records["acme"]
+    assert record.step == "stuck" and record.rounds == 3
+    parts = org_delete.object_store.scip_org_prefix("acme")
+    assert record.cursor == {"left": {"acme/": 2, "acme-offloads/": 1, parts: 3}}
+    assert store.records["beta"].rounds == 1 and store.closed == ["beta"]
+
+
 class _Accounts:
     """The org's source worker accounts, each pass's revocation answering in turn: rows its
     workers confirmed and deleted, then whether one is left unconfirmed."""
