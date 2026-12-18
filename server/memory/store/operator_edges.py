@@ -23,6 +23,9 @@ sort key, so no status is derived from part of a key's edges and no hypothesis i
 
 A chain walk reads one hop's edges in one statement (`chain_edges`): those out of the
 frontier on the sort key and those into it through the `to_key` bloom, each leg capped.
+
+An accepted link suggestion is written only when its edge is not live already
+(`live_between`): writing a live watched edge again would settle its note.
 """
 
 from __future__ import annotations
@@ -411,3 +414,39 @@ def _chain_edge(r: dict[str, Any]) -> Edge:
         author=str(r["author"] or ""),
         declared=as_aware_utc(r["declared_at"]),
     )
+
+
+# The live edges among exact triples: the key lists bound the range read, and the tuple
+# test keeps only the triples asked, so no limit cuts a live one.
+_LIVE_BETWEEN_SQL = """
+        SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND from_key IN {froms:Array(String)} AND to_key IN {tos:Array(String)}
+          AND (from_key, to_key, relation) IN {triples:Array(Tuple(String, String, String))}
+          AND tombstoned_at IS NULL
+        LIMIT {n:UInt32}
+        """
+
+
+async def live_between(
+    org: str,
+    namespace: str,
+    triples: Sequence[tuple[str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live edges among the `(from_key, to_key, relation)` triples asked, each as its
+    three keys; no statement for none. The triple is the table's key, so FINAL answers at
+    most one row a triple."""
+    wanted = sorted(set(triples))
+    if not wanted:
+        return []
+    params = {
+        "org": org,
+        "ns": namespace,
+        "froms": sorted({f for f, _, _ in wanted}),
+        "tos": sorted({t for _, t, _ in wanted}),
+        "triples": wanted,
+        "n": len(wanted),
+    }
+    return await (ch or _default_client()).query_all(_LIVE_BETWEEN_SQL, params)

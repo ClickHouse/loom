@@ -1171,16 +1171,19 @@ class OverloadedError(LoomServerError):
     under the Postgres authority while a live process lacks the recheck columns or one that
     lacks them beat within the live window and the shutdown drain budget, or when no live
     process was read because ClickHouse did not answer or no server runs (`reason:
-    "rollout_incomplete"`, `retry_after_s` 30); `decision.review` while a live replica lacks
-    the review records table (`retry_after_s` 30), while another review of the decision is
-    being saved (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger
-    cannot be read when an attestation no record explains must be recorded first
-    (`retry_after_s` 2; nothing was written); `session.brief_save` while another save of the
-    same session brief held its claim past the 10 s wait (`retry_after_s` 2; nothing was
-    written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
-    held its claim past the 5 s wait (`retry_after_s` 1; nothing was written); the fleet
-    gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
-    the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
+    "rollout_incomplete"`, `retry_after_s` 30); a `knowledge.update_metadata` with
+    `hidden_visible` or a `knowledge.ingest` with `recheck_hidden` while a live replica
+    lacks the hidden-text review columns (`reason: "rollout_incomplete"`, `retry_after_s`
+    30); `decision.review` while a live replica lacks the review records table
+    (`retry_after_s` 30), while another review of the decision is being saved
+    (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger cannot be
+    read when an attestation no record explains must be recorded first (`retry_after_s` 2;
+    nothing was written); `session.brief_save` while another save of the same session brief
+    held its claim past the 10 s wait (`retry_after_s` 2; nothing was written);
+    `code.repo.set_pr_decisions` while another save of the same trunk's switches held its
+    claim past the 5 s wait (`retry_after_s` 1; nothing was written); the fleet gate of a
+    workstream brief's close (`session.brief_close`) while a live replica lacks the
+    workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
     live replica runs a build that drops them, and a `hypothesis.record`,
     `requirement.record`, `experiment.record` or `memory.set_aside` while one does
@@ -1526,10 +1529,10 @@ class AssistantUnavailableError(LoomServerError):
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
     LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
     the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table: loom.revoked_tokens
-    from ClickHouse, loom.signing_keys from ClickHouse or, under the Postgres authority, from
-    Postgres. `detail.reason` names the refusal; `/v1/health` reports a configured assistant
-    that cannot answer."""
+    retryable since each clears once the process next reads its own table, loom.revoked_tokens
+    or loom.signing_keys, from ClickHouse or, under the Postgres authority, from Postgres.
+    `detail.reason` names the refusal; `/v1/health` reports a configured assistant that
+    cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503

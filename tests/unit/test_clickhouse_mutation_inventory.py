@@ -113,6 +113,9 @@ _EXPECTED_MUTATIONS = Counter(
         # ... and the same version in the history of shared copies, which the view
         # fills from inserts alone
         ("server/memory/store/redaction.py", "shared_versions", "UPDATE"): 1,
+        # memory.redact deletes the older suggestion versions that hold a redacted row's
+        # text, waited for: a decided suggestion's earlier pending versions keep it.
+        ("server/memory/store/link_suggestions.py", "memory_suggestions", "DELETE"): 1,
         # Historical definition redaction scrubs every private candidate version,
         # including status copies; a replacement row leaves the copied text in history.
         ("server/memory/store/learnings.py", "learnings_queue", "UPDATE"): 1,
@@ -165,6 +168,9 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
         # The same for the memory index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
+        # grants' partition once Postgres holds them, metadata only.
+        ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
     }
 )
 

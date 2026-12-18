@@ -575,13 +575,24 @@ async def test_a_repo_name_is_stored_carried_and_answered_without_the_user_info_
     assert answered.repo_name == NAMED and "made-up" not in answered.model_dump_json()
 
 
-async def test_a_stored_repo_name_the_type_refuses_is_answered_empty(world: World) -> None:
+@pytest.mark.parametrize(
+    "refused",
+    [
+        "ci:made-up@git.example/acme/api",
+        "https:///ci:made-up@git.example/acme/api",
+        "https:///made-up@git.example/acme/api",
+    ],
+    ids=["no-scheme", "past-the-scheme", "login-after-an-empty-authority"],
+)
+async def test_a_stored_repo_name_the_type_refuses_is_answered_empty(
+    world: World, refused: str
+) -> None:
     """Fails when a memory read answers a stored ref's `repo_name` that the wire type of
-    a repository reference refuses (a value that is not read as a URL and may hold user
-    info) as written, when a sync that sends no name writes it to the ref's row, when a
-    decline of a line that stays or an undecline, which copy the stored row, write it,
-    or when a sync that sends a name and builds the row stores another name."""
-    refused = "ci:made-up@git.example/acme/api"
+    a repository reference refuses (a value that, as read, may still hold user info:
+    with no scheme at its start, past the scheme it starts with, or after an empty
+    authority) as written, when a sync that sends no name writes it to the ref's row,
+    when a decline of a line that stays or an undecline, which copy the stored row,
+    write it, or when a sync that sends a name and builds the row stores another name."""
     stored = MemoryRef(
         repo_id="0123456789",
         repo_name=refused,

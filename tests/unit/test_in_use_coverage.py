@@ -203,6 +203,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
+    "loom.shared_sources": "the sources of a shared head, which the in-use check reads",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
@@ -245,6 +246,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.namespace_calibration": _DERIVED,
+    "loom.oauth_state": "clients and refresh grants for names a registered row holds",
 }
 
 

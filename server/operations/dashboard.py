@@ -197,6 +197,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.keys",
             # an SDK reads raw turns; an agent searches them through loom_search
             "memory.recall",
+            # a coding plugin accepts or rejects the suggestions its person reviewed
+            "memory.suggestion_decide",
             # an SDK or a coding plugin lists and counts the link and kind suggestions
             "memory.suggestions",
             "observe.crystallize",

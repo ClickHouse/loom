@@ -243,7 +243,7 @@ GENERIC_SQL_EXCLUSIONS = {
     # The boot copy into one of the two Postgres calibration tables.
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
-    "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
+    "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -503,6 +503,13 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},
+    # loom.shared's rows and its rebuild twin, and the shared-scope vectors.
+    "server/memory/store/pg_shared.py": {
+        ("_delete_counted", "DELETE FROM", "{table}"): 1,
+        ("unpartition_start", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
+        ("unpartition_finish", "DROP TABLE", "loom.{TWIN}"): 1,
+        ("unpartition", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
+    },
     "server/memory/store/term_freq.py": {("_delete", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},
     "server/storage/retention_overrides.py": {

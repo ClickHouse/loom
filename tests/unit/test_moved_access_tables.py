@@ -12,7 +12,7 @@ with what it is:
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
   under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
-  function runs; `mention`: a table list, no statement.
+  function runs; `mention`: a table list or a view's text, no read of the rows.
 
 A new site fails until it is listed, and `skip` is a closed list (`SKIP`)."""
 
@@ -64,7 +64,7 @@ SITES = {
     "server/auth/sso_links.py::unlinked_in_domain": "patch: 503",
     "server/boot.py::warn_collection_named_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/cli/cell_scan.py::pg_classified": "pg: the Postgres tables a cell scan classifies",
-    "server/cli/cell_scim.py::_page_sql": "ch_only: the head's keyset page under Postgres (_head_accounts_page)",
+    "server/cli/cell_scim.py::_page_sql": "ch_only: the head's keyset page under Postgres (_pg_page)",
     "server/cli/cell_scim.py::check": "mention: the census kinds it reads through _page",
     "server/cli/hygiene.py::_adopt_run": "ch_only: the head's writer or reader under Postgres",
     "server/cli/hygiene.py::_gc_candidates": "orgs: the command fails",
@@ -101,6 +101,10 @@ SITES = {
     "server/core/pg_registry.py::source": "builder: patching sites",
     "server/core/pg_registry.py::term": "builder: skipping sites",
     "server/core/pg_registry.py::walk": "pg: the head's own statements",
+    "server/core/schema/migrate.py::_finish_views": "mention: the SQL view's Postgres-mode DDL",
+    "server/core/schema/mode_views.py::redefined": "mention: the SQL view's Postgres-mode DDL",
+    "server/core/schema/mode_views.py::stale": "mention: the SQL view's Postgres-mode DDL",
+    "server/core/schema/mode_views.py::statement": "mention: the SQL view's Postgres-mode DDL",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
@@ -168,6 +172,7 @@ SITES = {
     "server/insights/store/adoption_telemetry.py::_reading": "builder: domain_snapshot, window_report",
     "server/insights/store/adoption_telemetry.py::_registered_users": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::domain_snapshot": "patch: the pass runs again",
+    "server/insights/store/adoption_telemetry.py::pairs": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::window_report": "patch: the pass runs again",
     "server/insights/store/analytics_export.py::_hashed": "builder: parquet",
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again",

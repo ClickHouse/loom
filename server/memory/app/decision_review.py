@@ -47,7 +47,7 @@ from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
 from server.core import ch, leases, org_registry, request_work
 from server.core.ch import own_write_reads
-from server.core.datetimes import parse_iso_dt, to_naive_utc, utc_now
+from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -276,8 +276,13 @@ def _new_record(
     reason: str = "",
 ) -> ReviewRecord:
     """A record of `action` on content `sha` (a correction's: leaving `sha_after`), timed
-    after every record."""
-    newest = max((r.at for r in records), default=None)
+    after every record and after the head's attestation."""
+    ats = [r.at for r in records]
+    if row.verified_at is not None:
+        # A steward's repeat dates `verified_at` to the next whole second: a record older
+        # than it would make `adopted` read it as an older build's confirmation.
+        ats.append(as_aware_utc(row.verified_at))
+    newest = max(ats, default=None)
     return ReviewRecord(
         review_id=uuid.uuid4().hex,
         memory_id=str(row.memory_id),

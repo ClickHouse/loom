@@ -200,7 +200,7 @@ async def org_whole_read(org: str) -> tuple[OrgRead, str]:
     reading whole namespaces, with no restricted namespace or repository hidden from it
     (`repositories_hidden`); with auth off, the install's caller. The counts include calls
     to collections it cannot read, which they do not name. Fails closed: a member, a
-    narrowed or pinned token, a delegated one (never an org admin), or no token where one
+    narrowed or pinned token, a delegated one, whatever its roles, or no token where one
     is required, is `not_permitted`; an unknown restricted set, an unread repository
     registry, a restricted namespace whose grant could not be read, or an org whose
     tenancy a platform administrator's repository read could not check

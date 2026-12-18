@@ -65,23 +65,23 @@ settings (and `LOOM_INFERENCE_TOKEN_AUDIENCE` with the token URL); they cover ev
 call, not only the assistant's. To answer through the gateway instead, set
 `LOOM_ASSISTANT_PROVIDER` to `anthropic` or `openai`, or to `local` with
 `LOOM_LOCAL_LLM_BASE_URL` at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists; readiness reports
-`local_requires_gateway_host` while it is at another host. That local route is billed, so
-it needs `LOOM_ASSISTANT_PRICE_MODEL` unless its model is priced. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
-for workload and local credentials.
+`local_requires_gateway_host` while it is at another host. That local route is billed, so it
+needs `LOOM_ASSISTANT_PRICE_MODEL` unless its model is priced. See [Vertex AI
+setup](../getting-started/models-and-keys.md#vertex-ai) for workload and local credentials.
 An unknown price or missing credential refuses an answer. With auth off, so does a
 revocation list or signing keyring this process has not read within
-`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`: each answer's tool calls present a token
-checked against both. The `assistant` readiness check reports it as
-`revocation_list_unready` or `signing_keyring_unready`, and the refusal is retryable
-(from the chat route; the `assistant.ask` op is not idempotent, so it answers
-`retryable: false`): `revocation_list_unready` clears once the process next reads
-`loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
-`loom.signing_keys` (from Postgres under the Postgres authority). The required checks stay
-ready. A second check, `assistant_provider`, registered beside it and never required, reports
-`provider_failing` while this process's last assistant model call failed (a provider's
-error, or an answer cut at `LOOM_ASSISTANT_MAX_OUTPUT_CHARS`); `/v1/health` lists that call's
-error as `provider_failing:<provider>:assistant`. The check reads the record of calls already
-made and makes no model call; the reason refuses no answer, and the next call that succeeds
+`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`: each answer's tool calls present a token checked
+against both. The `assistant` readiness check reports it as `revocation_list_unready` or
+`signing_keyring_unready`, and the refusal is retryable (from the chat route; the
+`assistant.ask` op is not idempotent, so it answers `retryable: false`):
+`revocation_list_unready` clears once the process next reads `loom.revoked_tokens`, and
+`signing_keyring_unready` once it reads `loom.signing_keys` (each from Postgres under the
+Postgres authority). The required checks stay ready. A second check, `assistant_provider`,
+registered beside it and never required, reports `provider_failing` while this process's
+last assistant model call failed (a provider's error, or an answer cut at
+`LOOM_ASSISTANT_MAX_OUTPUT_CHARS`); `/v1/health` lists that call's error as
+`provider_failing:<provider>:assistant`. The check reads the record of calls already made
+and makes no model call; the reason refuses no answer, and the next call that succeeds
 clears it. A price reference records an estimate from the configured rate, not a provider
 invoice. `LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the readiness
 check reports `budget_required`. Model calls never send temperature by default and do not

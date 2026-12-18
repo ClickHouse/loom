@@ -592,6 +592,14 @@ class AuthSettings(BaseModel):
     # `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by
     # it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead.
     oauth_device_starts_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
+    # Under the Postgres authority, the OAuth client registrations (/oauth/register) the
+    # deployment admits per 15 minutes, beside the 60 per address. Past it a registration
+    # answers 429 and /v1/health reports `auth_attempts_full`; ClickHouse-only has no such
+    # bound.
+    oauth_registrations_per_window: Annotated[int, LIVE] = Field(default=10000, ge=1)
+    # Under the Postgres authority, seconds a registered OAuth client is kept while no
+    # sign-in has used it; one a sign-in used is kept 90 days after its registration.
+    oauth_unused_client_seconds: Annotated[int, LIVE] = Field(default=86400, ge=60)
     # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
     # deployment-wide; past it /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
@@ -950,10 +958,11 @@ class ClickHouseSettings(BaseModel):
     ch_read_your_writes: bool = True
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage
-    # modes, facts.traverse and identity decisions read that way. Under Postgres a search
-    # reads no window: its gap read decides, and it reads sequentially only when an
-    # unconfirmed marker stands or it waited for a namespace past the overlay's cap.
-    # 0 turns the window off; the empty-pool retry stays. See
+    # modes, facts.traverse and identity decisions read that way, and under Postgres so do
+    # the conversation reads after a tombstone of its turns landed. Under Postgres a memory
+    # search reads no window: its gap read decides, and it reads sequentially only when an
+    # unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns
+    # the window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -1265,7 +1274,8 @@ class CodeSettings(BaseModel):
     # Files indexed per pass while a new entry's initial index builds; the
     # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
-    # Seconds between re-reads of loom.code_repos.
+    # Seconds between re-reads of loom.code_repos; under the Postgres authority each
+    # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
     # Seconds a bare clone may take before the worker gives up for the pass
     # and retries next pass.
@@ -5111,8 +5121,9 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use or from
-    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # inserts one: owner = the person whose own token wrote (none on a name
+    # already in use, for a service account's or delegated token, or from a token
+    # of another org), `kind = 'bench'` under a bench prefix,
     # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
@@ -8236,6 +8247,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,
+    # A fixed number of statements for up to 50 ids: the suggestions and their ends by id,
+    # the live edges, one kind write, two edge inserts and one status recompute (about 10
+    # sequential statements), then the rejections and the decided versions.
+    "memory.suggestion_decide": 3000,
     "memory.sweep_expired": 2000,
     "memory.timeline": 120,
     "memory.touch": 40,
