@@ -476,17 +476,18 @@ where the user id is over the bound another user adds that copy, and each docume
 writes later can refuse the pass again. A source that writes the document at the refused
 address is then changed or removed, as its next listing would write it back, and a
 repository that writes it there leaves the path out of its documents
-(`code.repo.set_documents`) or is removed, as its next commit would; deleting the document
-under the ClickHouse authority then clears the refusal. A legal hold that keeps the document
-refuses its delete and an exclusion of its address, and a retirement that a source's or a
-repository's change or removal starts waits for the hold's release, so the pass refuses at
-its scope until then. The delete forgets the catalog rows of the version it retires, and the
-copy skips a deleted head whose text is over the bound and counts it. The Postgres authority
-serves such a document as ClickHouse serves it, an address with no head, deleted, and, as
-for a head a ledger request may cover, `loom reconcile` does not reassert its delete after a
-restore of a ClickHouse backup older than the delete. The memory copy has no such refusal
-yet: a memory head or revision whose index text is over the bound, such as one of that user,
-can stop the pass with Postgres's own error, which names no scope ([Status](#status)).
+(`code.repo.set_documents`), as its next commit would; deleting the document under the
+ClickHouse authority then clears the refusal. A legal hold that keeps the document refuses
+its delete and an exclusion of its address, and a retirement that a source's change or
+removal, or a repository's change of its documents, starts waits for the hold's release, so
+the pass refuses at its scope until then. The delete forgets the catalog rows of the version
+it retires, and the copy skips a deleted head whose text is over the bound and counts it.
+The Postgres authority serves such a document as ClickHouse serves it, an address with no
+head, deleted, and, as for a head a ledger request may cover, `loom reconcile` does not
+reassert its delete after a restore of a ClickHouse backup older than the delete. The memory
+copy has no such refusal yet: a memory head or revision whose index text is over the bound,
+such as one of that user, can stop the pass with Postgres's own error, which names no scope
+([Status](#status)).
 
 ### Refusals: an org unit, only added
 

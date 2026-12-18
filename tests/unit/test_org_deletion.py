@@ -1093,19 +1093,16 @@ async def test_on_a_cell_the_erase_waits_for_a_pending_audit_row_but_not_a_parke
     assert await org_delete._erase_one(record) and record.step == "delete"
 
 
-async def test_on_a_cell_an_org_holding_a_parked_audit_row_ends_stuck(
-    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A row parked after its attempts never publishes: the count names it, round after
-    round, until the org is stuck."""
-    store, _ = job
-    store.states = {"acme": "deleting"}
+def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, int]) -> None:
+    """A cell's passes: the admins not local, the Postgres batches holding nothing of any
+    org and their publish done, no audit row pending, and `pg_left` each org's Postgres
+    count."""
     monkeypatch.setattr(org_delete.org_admins, "local", lambda: False)
     monkeypatch.setattr(org_delete, "serves", lambda: True)
 
     async def _batches(work: Any) -> None:
         for record in work.due("pg"):
-            record.step = "erase"  # the batch tables hold nothing of the org
+            record.step = "erase"  # the batch tables hold nothing of any org
 
     async def _publish(work: Any) -> None:
         return None
@@ -1114,12 +1111,22 @@ async def test_on_a_cell_an_org_holding_a_parked_audit_row_ends_stuck(
         return 0
 
     async def _counts(org: str) -> dict[str, int]:
-        return {"pg:loom.audit_outbox": 1}
+        return pg_left
 
     monkeypatch.setattr(org_delete, "_pg_batches", _batches)
     monkeypatch.setattr(org_delete, "_publish", _publish)
     monkeypatch.setattr(org_scope, "outbox_pending", _pending)
     monkeypatch.setattr(org_scope, "pg_counts", _counts)
+
+
+async def test_on_a_cell_an_org_holding_a_parked_audit_row_ends_stuck(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row parked after its attempts never publishes: the count names it, round after
+    round, until the org is stuck."""
+    store, _ = job
+    store.states = {"acme": "deleting"}
+    _on_a_cell(monkeypatch, {"pg:loom.audit_outbox": 1})
     await _passes(store, 0, *(4200 + n * 100 for n in range(8)))
     record = store.records["acme"]
     assert record.step == "stuck" and record.rounds == 3
@@ -1133,13 +1140,15 @@ async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_i
 ) -> None:
     """Fails when the count leaves out a prefix the bucket's object count names, or the
     compiler-tier parts, or reads them only while a pre-copy exists or only while none
-    does, or closes an org whose bucket still holds some: acme keeps its documents,
-    offloads and parts and goes round until it is stuck with each named, while beta, whose
-    last offload goes after one round, closes. With a pre-copy that holds nothing of
-    either org, and on a cell (no local admins, the Postgres batches and their publish
-    before the count), the same."""
-    store, _ = job
+    does, or only while no table holds a row, or closes an org whose bucket still holds
+    some: acme keeps a row in a table, its documents, offloads and parts and goes round
+    until it is stuck with each named, while beta, whose last offload goes after one round,
+    closes. With a pre-copy that holds nothing of either org, and on a cell (no local
+    admins, the Postgres batches and their publish before the count), the same."""
+    store, chs = job
     store.states = {"acme": "deleting", "beta": "deleting"}
+    chs.rows["loom.chunks"] = {"acme": 1}
+    chs.after_delete = {"acme": 1}  # a row of acme lands after every delete
     if where == "a pre-copy":
 
         async def marker() -> authority_copy.Marker:
@@ -1156,26 +1165,7 @@ async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_i
         monkeypatch.setattr(authority_copy, "org_residue", org_residue)
     posted: list[str] = []
     if where == "a cell":
-        monkeypatch.setattr(org_delete.org_admins, "local", lambda: False)
-        monkeypatch.setattr(org_delete, "serves", lambda: True)
-
-        async def _batches(work: Any) -> None:
-            for record in work.due("pg"):
-                record.step = "erase"  # the batch tables hold nothing of either org
-
-        async def _publish(work: Any) -> None:
-            return None
-
-        async def _pending(org: str) -> int:
-            return 0
-
-        async def _counts(org: str) -> dict[str, int]:
-            return {}
-
-        monkeypatch.setattr(org_delete, "_pg_batches", _batches)
-        monkeypatch.setattr(org_delete, "_publish", _publish)
-        monkeypatch.setattr(org_scope, "outbox_pending", _pending)
-        monkeypatch.setattr(org_scope, "pg_counts", _counts)
+        _on_a_cell(monkeypatch, {})
 
         async def ask_router(org: str, *_: Any, **__: Any) -> None:
             posted.append(org)  # a cell closes an org at the router
@@ -1195,7 +1185,8 @@ async def test_objects_and_parts_left_in_the_bucket_send_the_org_back_until_it_i
     record = store.records["acme"]
     assert record.step == "stuck" and record.rounds == 3
     parts = org_delete.object_store.scip_org_prefix("acme")
-    assert record.cursor == {"left": {"acme/": 2, "acme-offloads/": 1, parts: 3}}
+    left = {"loom.chunks": 1, "acme/": 2, "acme-offloads/": 1, parts: 3}
+    assert record.cursor == {"left": left}
     closed = posted if where == "a cell" else store.closed
     assert store.records["beta"].rounds == 1 and closed == ["beta"]
 
