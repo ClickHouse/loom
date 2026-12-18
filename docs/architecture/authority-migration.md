@@ -520,9 +520,10 @@ index entry holds refuses the pass, naming the org and up to five scopes and use
 text is over `pg.KEY_MAX_BYTES`, each once by its scope kind and the first 100 characters of
 its value and of its user, quoted as Python string literals, with the bytes of its longest
 key read (a long literal's `unmarked` hint, which the pass may write beside it, is one byte
-longer), and counting the rest: the Postgres authority cannot keep it, and a skipped refusal
-would let through a write it refuses. Only the org's deletion removes a refusal, so the
-deployment stays on the ClickHouse authority while such a refusal stands.
+longer than the literal's key), and counting the rest: the Postgres authority cannot keep
+it, and a skipped refusal would let through a write it refuses. Only the org's deletion
+removes a refusal, so the deployment stays on the ClickHouse authority while such a refusal
+stands.
 
 **The answer check before the switch.** `--apply` samples 10,000 random keys, plus 10% of
 the scopes copied in its window. It compares `memory.get` as Postgres serves it with the
