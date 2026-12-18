@@ -49,7 +49,7 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
-elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered" \
+elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover --tree "$WORK/tree.json" "$CHECKOUT" >"$WORK/discovered" \
   && [[ -s "$WORK/discovered" ]]; then
   # umbrella root tsconfig: index member projects instead of loading the root.
   # One NUL-terminated path per record (a member directory may contain a space, a tab
@@ -268,8 +268,8 @@ JSONEOF
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
   # without a skip record for the member whose rows the worker then retired.
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" \
-    -- "${targets[@]}" >"$WORK/plan" || exit $?
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" --tree "$WORK/tree.json" \
+    "${known_args[@]}" -- "${targets[@]}" >"$WORK/plan" || exit $?
   while IFS= read -r -d '' kind; do
     case "$kind" in
       config)
@@ -391,7 +391,7 @@ JSONEOF
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
-    --checkout "$CHECKOUT" \
+    --checkout "$CHECKOUT" --tree "$WORK/tree.json" \
     "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
@@ -410,7 +410,9 @@ if [[ "$BASE" != "--full" ]]; then
     [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
-      --base-rev "$BASE" --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
+      --base-rev "$BASE" --base-tree "$WORK/tree.base.json" --tree "$WORK/tree.json" \
+      --dropped-file-list "$WORK/dropped.txt" \
+      --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
@@ -427,8 +429,15 @@ if [[ "$BASE" != "--full" ]]; then
     # anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] \
       && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}" \
-        --checkout "$CHECKOUT" -- "${PROJECTS[@]}"; then
+        --checkout "$CHECKOUT" --tree "$WORK/tree.json" --base-tree "$WORK/tree.base.json" \
+        -- "${PROJECTS[@]}"; then
       CONFIG_ONLY_REBUILD=1
+    fi
+    if [[ -s "$WORK/dropped.txt" ]]; then
+      cat "$WORK/deleted.txt" "$WORK/dropped.txt" >"$WORK/deleted-all.txt"
+      DELETED_LIST="$WORK/deleted-all.txt"
+    else
+      DELETED_LIST="$WORK/deleted.txt"
     fi
   fi
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
@@ -450,11 +459,11 @@ if [[ "$BASE" != "--full" ]]; then
       # files are listed as skipped, so its own rows stay).
       CONVERT_ARGS+=(--full)
     fi
-    if [[ -s "$WORK/deleted.txt" ]]; then
-      CONVERT_ARGS+=(--deleted-files "$WORK/deleted.txt")
+    if [[ -s "${DELETED_LIST:-$WORK/deleted.txt}" ]]; then
+      CONVERT_ARGS+=(--deleted-files "${DELETED_LIST:-$WORK/deleted.txt}")
     fi
   else
-    CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+    CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "${DELETED_LIST:-$WORK/deleted.txt}")
   fi
 else
   echo ">> no scip_commit_ts watermark — full TypeScript backfill"

@@ -1,9 +1,8 @@
-"""Oracle-driven project membership for the TypeScript tier.
+"""TypeScript project discovery, delta selection and merge ownership.
 
-The unit tests stub the oracle's JSON (`_MOD.run_oracle`): the scenarios run
-without node. The integration tests parse the same fixtures with the real
-TypeScript compiler through `tsconfig_files.mjs`, and skip when node or the
-typescript package is absent.
+Every test that asks what TypeScript returns runs the real compiler through
+`tsconfig_files.mjs`; there is no hand-written oracle record. Tests skip only
+when node or a TypeScript package with the compiler API is absent.
 """
 
 from __future__ import annotations
@@ -19,19 +18,43 @@ from typing import Any
 
 import pytest
 
-_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_ts_projects.py"
-_ORACLE = _SCRIPT.parent / "tsconfig_files.mjs"
+_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
+_SCRIPT = _SCRIPTS / "scip_ts_projects.py"
+_MERGE_SCRIPT = _SCRIPTS / "scip_merge_indexes.py"
+_ORACLE = _SCRIPTS / "tsconfig_files.mjs"
+_VENDOR = _SCRIPTS / "vendor"
 _SPEC = importlib.util.spec_from_file_location("scip_ts_projects_oracle", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
-discover_umbrella_projects = _MOD.discover_umbrella_projects
-expanded_config_paths = _MOD.expanded_config_paths
-is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
-load_tsconfig = _MOD.load_tsconfig
-member_emits_outside = _MOD.member_emits_outside
-plan_project_runs = _MOD.plan_project_runs
-write_plan = _MOD.write_plan
-select_projects_for_delta = _MOD.select_projects_for_delta
+_SPEC_MERGE = importlib.util.spec_from_file_location("scip_merge_for_oracle", _MERGE_SCRIPT)
+_MERGE = importlib.util.module_from_spec(_SPEC_MERGE)
+_SPEC_MERGE.loader.exec_module(_MERGE)
+
+
+def _typescript_dir() -> str | None:
+    override = os.environ.get("SCIP_TS_ORACLE_TYPESCRIPT")
+    if override and Path(override, "typescript").is_dir():
+        return override
+    root = Path(__file__).resolve().parents[2]
+    for candidate in (
+        root / "frontend" / "node_modules",
+        root / "sdk" / "typescript" / "node_modules",
+        root / "var" / "code-toolchains" / "lib" / "loom-node-tools" / "node_modules",
+    ):
+        if (candidate / "typescript" / "package.json").is_file():
+            return str(candidate)
+    return None
+
+
+@pytest.fixture
+def compiler(monkeypatch: Any) -> str:
+    if not shutil.which("node"):
+        pytest.skip("node is absent")
+    typescript = _typescript_dir()
+    if typescript is None:
+        pytest.skip("the typescript package is absent")
+    monkeypatch.setenv("SCIP_TS_ORACLE_TYPESCRIPT", typescript)
+    return typescript
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -46,395 +69,217 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _init_repo(root: Path) -> None:
-    _git(root.parent, "init", "-q", str(root))
+def _repo(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        _write(root, rel, text)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
     _git(root, "add", "-A")
     _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return root
 
 
-def _entry(
-    rel: str,
-    files: list[str],
-    refs: list[str] | None = None,
-    declares: bool | None = None,
+def _commit(root: Path, message: str = "change") -> str:
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(root, "rev-parse", "HEAD")
+
+
+def _scip_pb2() -> Any:
+    if str(_VENDOR) not in sys.path:
+        sys.path.insert(0, str(_VENDOR))
+    import scip_pb2
+
+    return scip_pb2
+
+
+def _part(path: Path, docs: list[str], tag: str) -> None:
+    if not docs:
+        path.write_bytes(b"")
+        return
+    scip_pb2 = _scip_pb2()
+    index = scip_pb2.Index()
+    index.metadata.project_root = "file:///repo"
+    for rel in docs:
+        doc = index.documents.add()
+        doc.relative_path = rel
+        doc.text = tag
+    path.write_bytes(index.SerializeToString())
+
+
+def _plan_fields(records: list[tuple[str, ...]]) -> tuple[dict, dict, list, list]:
+    fields = [field for record in records for field in record]
+    runs: dict[str, str] = {}
+    emitters: dict[str, str] = {}
+    pairs: list[tuple[str, str]] = []
+    configs: list[str] = []
+    i = 0
+    while i < len(fields):
+        kind = fields[i]
+        if kind == "config":
+            configs.append(fields[i + 1])
+            i += 2
+        elif kind == "index":
+            runs[fields[i + 1]] = fields[i + 2]
+            i += 5
+        elif kind == "emitter":
+            emitters[fields[i + 1]] = fields[i + 2]
+            i += 3
+        elif kind == "merge":
+            pairs.append((fields[i + 1], fields[i + 2]))
+            i += 3
+        else:
+            raise AssertionError(kind)
+    return runs, emitters, pairs, configs
+
+
+def _run_docs(root: Path, arg: str, tree: Any) -> list[str]:
+    raw = root / arg if not os.path.isabs(arg) else Path(arg)
+    config = raw / "tsconfig.json" if raw.is_dir() else raw
+    if config.name.startswith(".scip-root.") and config.is_file():
+        data = json.loads(config.read_text())
+        return [
+            (config.parent / name).resolve().relative_to(root.resolve()).as_posix()
+            for name in data.get("files", [])
+        ]
+    if config.name.startswith(".scip-norefs.") and config.is_file():
+        data = json.loads(config.read_text())
+        extends = str(data.get("extends", ""))
+        original = (config.parent / extends).resolve()
+        entry = tree.entry(_MOD._checkout_rel(root, original))
+        return list(entry["fileNames"]) if entry is not None else []
+    entry = tree.entry(_MOD._checkout_rel(root, config))
+    if entry is None or not entry["parsed"]:
+        return []
+    return list(entry["fileNames"])
+
+
+def _merged(
+    root: Path, targets: list[str], known: list[str] | None = None, tree: Any = None
 ) -> dict[str, Any]:
+    if tree is None:
+        tree = _MOD.load_tree(root)
+    known = targets if known is None else known
+    records = _MOD.write_plan(root, targets, known, tree)
+    runs, emitters, pairs, configs = _plan_fields(records)
+    pair_member_for_run: dict[str, str] = {}
+    for run, member in pairs:
+        pair_member_for_run.setdefault(run, member)
+    work = root.parent / f"{root.name}-parts"
+    work.mkdir(exist_ok=True)
+    parts: dict[str, Path] = {}
+    docs: dict[str, list[str]] = {}
+    for run, arg in runs.items():
+        docs[run] = _run_docs(root, arg, tree)
+        tag = emitters.get(run, pair_member_for_run.get(run, arg))
+        part = work / f"part.{run}.scip"
+        _part(part, docs[run], tag)
+        parts[run] = part
+    for config in configs:
+        Path(config).unlink(missing_ok=True)
+    out = work / "merged.scip"
+    _MERGE.merge_indexes(
+        [parts[run] for run, _member in pairs],
+        out,
+        [member for _run, member in pairs],
+        known,
+        [emitters.get(run, member) for run, member in pairs],
+        checkout=root,
+        tree=tree,
+    )
+    scip_pb2 = _scip_pb2()
+    index = scip_pb2.Index()
+    index.ParseFromString(out.read_bytes())
+    kept = {doc.relative_path: doc.text for doc in index.documents}
     return {
-        "path": rel,
-        "fileNames": files,
-        "projectReferences": refs or [],
-        "wildcardDirectories": [],
-        # the raw shape, not the parsed file set: an include that matches no
-        # file yet still runs the indexer's own walk
-        "declaresFiles": bool(files) if declares is None else declares,
-        "parsed": True,
-        "outputs": {},
-        "errors": [],
+        "runs": runs,
+        "pairs": pairs,
+        "docs": docs,
+        "kept": kept,
+        "tree": tree,
     }
 
 
-def _stub_oracle(monkeypatch: Any, entries: list[dict[str, Any]]) -> None:
-    """Answer the oracle with hand-written records, no node."""
-    monkeypatch.setattr(
-        _MOD,
-        "run_oracle",
-        lambda checkout, configs, typescript=None: {
-            "typescript": "stub",
-            "fallback": None,
-            "configs": entries,
-        },
+def _selection(
+    root: Path, base_rev: str, changed: list[str], deleted: list[str] | None = None
+) -> tuple[list[str], list[str], list[str], Any, Any]:
+    tree = _MOD.load_tree(root)
+    base_tree = _MOD.build_base_tree(root, base_rev)
+    members = _MOD.discover_umbrella_projects(root, tree=tree)
+    expanded = _MOD.expanded_config_paths(root, tree=tree)
+    dropped: list[str] = []
+    selected = _MOD.select_projects_for_delta(
+        members,
+        changed,
+        None,
+        expanded,
+        None,
+        tree,
+        root,
+        base_tree,
+        dropped,
     )
+    return members, selected, dropped, tree, base_tree
+
+
+def _oracle(checkout: Path, typescript: str | None, *configs: str) -> dict[str, Any]:
+    node = shutil.which("node")
+    assert node
+    argv = [node, str(_ORACLE)]
+    if typescript:
+        argv += ["--typescript", typescript]
+    argv += [str(checkout), *configs]
+    proc = subprocess.run(argv, capture_output=True, check=False)
+    return json.loads(proc.stdout or b"{}")
 
 
 # ---------------------------------------------------------------------------
-# the conservative reader (used when the oracle cannot run)
+# conservative reader and small pure helpers
 # ---------------------------------------------------------------------------
 
 
 def test_solution_style_shape_reads_from_the_text_alone() -> None:
-    assert is_umbrella_tsconfig({"files": [], "references": [{"path": "packages/app"}]})
-    assert is_umbrella_tsconfig({"files": [], "include": [], "references": [{"path": "a"}]})
-    assert not is_umbrella_tsconfig(
+    assert _MOD.is_umbrella_tsconfig({"files": [], "references": [{"path": "packages/app"}]})
+    assert _MOD.is_umbrella_tsconfig({"files": [], "include": [], "references": [{"path": "a"}]})
+    assert not _MOD.is_umbrella_tsconfig(
         {"files": [], "include": ["src"], "references": [{"path": "a"}]}
     )
-    assert not is_umbrella_tsconfig({"references": [{"path": "packages/app"}]})
+    assert not _MOD.is_umbrella_tsconfig({"references": [{"path": "packages/app"}]})
 
 
-def test_load_tsconfig_tolerates_comments_and_trailing_commas(tmp_path: Path) -> None:
-    path = tmp_path / "tsconfig.json"
-    path.write_text(
-        """{
-  // solution-style root
-  "files": [],
-  "references": [
-    { "path": "packages/app" },
-  ],
-}
-"""
-    )
-    data = load_tsconfig(path)
-    assert data["files"] == []
-    assert data["references"][0]["path"] == "packages/app"
+def test_trailing_comma_reader_keeps_commas_inside_strings() -> None:
+    text = '{\n  "paths": { "@/*": ["./a,]"], },\n  "x": "a,}",\n}\n'
+    assert _MOD.parse_tsconfig_text(text) == {"paths": {"@/*": ["./a,]"]}, "x": "a,}"}
+    assert '{"x": "a,}"}' == _MOD.strip_trailing_commas('{"x": "a,}",}')
 
 
-def _solution_repo(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps(
-            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
-        ),
-    )
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/lib/src/b.ts", "export const b = 1;\n")
-    _init_repo(tmp_path)
+def test_fallback_raw_files_stay_in_reads_config_dir(tmp_path: Path) -> None:
+    config = tmp_path / "packages" / "c" / "tsconfig.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"include": ["${configDir}/../shared/**/*.ts"]}))
+    assert not _MOD._raw_files_stay_in(config)
+    inside = tmp_path / "packages" / "inside" / "tsconfig.json"
+    inside.parent.mkdir(parents=True)
+    inside.write_text(json.dumps({"include": ["${configDir}/src/**/*.ts"]}))
+    assert _MOD._raw_files_stay_in(inside)
 
 
-def test_a_root_that_is_not_valid_json_is_rejected(tmp_path: Path, monkeypatch: Any) -> None:
-    _write(tmp_path, "tsconfig.json", "[1, 2]")
-    _init_repo(tmp_path)
-    monkeypatch.setattr(_MOD, "run_oracle", lambda *a, **k: None)
-    assert discover_umbrella_projects(tmp_path) == []
-
-
-def test_discovery_without_the_oracle_reads_the_references_conservatively(
+def test_solution_discovery_without_node_reads_raw_references(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """No node: the raw JSON still names the members; the root's own files
-    stay unclaimed, because the tier cannot tell which files they are."""
-    _solution_repo(tmp_path)
-    monkeypatch.setattr(_MOD, "run_oracle", lambda *a, **k: None)
-    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/lib"]
-
-
-def test_a_bom_prefixed_umbrella_root_is_discovered(tmp_path: Path, monkeypatch: Any) -> None:
-    _solution_repo(tmp_path)
-    (tmp_path / "tsconfig.json").write_bytes(
-        b"\xef\xbb\xbf" + (tmp_path / "tsconfig.json").read_bytes()
-    )
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", [], refs=["packages/app", "packages/lib"]),
-            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
-            _entry("packages/lib/tsconfig.json", ["packages/lib/src/b.ts"]),
-        ],
-    )
-    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/lib"]
-
-
-# ---------------------------------------------------------------------------
-# discovery through the stub oracle
-# ---------------------------------------------------------------------------
-
-
-def test_solution_style_root_expands_to_its_referenced_members(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """A root with references and no files of its own indexes its members."""
-    _solution_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", [], refs=["packages/app", "packages/lib"]),
-            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
-            _entry("packages/lib/tsconfig.json", ["packages/lib/src/b.ts"]),
-        ],
-    )
-    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/lib"]
-
-
-def test_an_include_style_root_expands_to_the_members_it_reaches(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """The root's parsed files are covered by member configs beneath it: the
-    members replace the root, and the root keeps its own files as a member."""
-    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src", "e2e"]}))
-    _write(tmp_path, "src/main.ts", "export const m = 1;\n")
-    _write(tmp_path, "e2e/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "e2e/test.ts", "export const t = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", ["src/main.ts", "e2e/test.ts"], declares=True),
-            _entry("e2e/tsconfig.json", ["e2e/test.ts"]),
-        ],
-    )
-    assert discover_umbrella_projects(tmp_path) == ["e2e", "."]
-
-
-def test_nested_umbrellas_expand_to_their_own_members(tmp_path: Path, monkeypatch: Any) -> None:
-    _write(
+    _repo(
         tmp_path,
-        "tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "packages"}]}),
-    )
-    _write(
-        tmp_path,
-        "packages/tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "app"}, {"path": "lib"}]}),
-    )
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/lib/src/b.ts", "export const b = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", [], refs=["packages"]),
-            _entry(
-                "packages/tsconfig.json",
-                [],
-                refs=["packages/app", "packages/lib"],
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
             ),
-            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
-            _entry("packages/lib/tsconfig.json", ["packages/lib/src/b.ts"]),
-        ],
+            "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/app/src/a.ts": "export const a = 1;\n",
+            "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/lib/src/b.ts": "export const b = 1;\n",
+        },
     )
-    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/lib"]
-    assert expanded_config_paths(tmp_path) == {"packages/tsconfig.json"}
-
-
-def test_a_plain_root_tsconfig_is_not_expanded(tmp_path: Path, monkeypatch: Any) -> None:
-    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "src/main.ts", "export const m = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(monkeypatch, [_entry("tsconfig.json", ["src/main.ts"])])
-    assert discover_umbrella_projects(tmp_path) == []
-
-
-def test_node_modules_is_never_a_member(tmp_path: Path, monkeypatch: Any) -> None:
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "packages/app"}]}),
-    )
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "node_modules/pkg/tsconfig.json", json.dumps({"include": ["src"]}))
-    _init_repo(tmp_path)
-    seen: list[list[str]] = []
-
-    def spy(checkout: Path, configs: list[str], typescript: str | None = None) -> dict:
-        seen.append(list(configs))
-        return {
-            "typescript": "stub",
-            "fallback": None,
-            "configs": [
-                _entry("tsconfig.json", [], refs=["packages/app"]),
-                _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
-            ],
-        }
-
-    monkeypatch.setattr(_MOD, "run_oracle", spy)
-    assert discover_umbrella_projects(tmp_path) == ["packages/app"]
-    assert all("node_modules/pkg/tsconfig.json" not in configs for configs in seen)
-
-
-# ---------------------------------------------------------------------------
-# the delta filter through the stub oracle
-# ---------------------------------------------------------------------------
-
-
-def _membership_repo(tmp_path: Path) -> list[dict[str, Any]]:
-    """Two members and a shared file only `app` includes."""
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/lib/src/b.ts", "export const b = 1;\n")
-    _write(tmp_path, "shared/util.ts", "export const u = 1;\n")
-    _init_repo(tmp_path)
-    return [
-        _entry(
-            "packages/app/tsconfig.json",
-            ["packages/app/src/a.ts", "shared/util.ts"],
-        ),
-        _entry("packages/lib/tsconfig.json", ["packages/lib/src/b.ts"]),
-    ]
-
-
-def _membership_entries(tmp_path: Path) -> list[dict[str, Any]]:
-    return _membership_repo(tmp_path)
-
-
-def test_delta_selects_every_project_whose_parsed_files_hold_the_change(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    projects = ["packages/app", "packages/lib"]
-    _stub_oracle(monkeypatch, _membership_repo(tmp_path))
-    # the shared file is in app's parsed set only: app selects, lib does not
-    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
-        "packages/app"
-    ]
-    assert select_projects_for_delta(projects, ["packages/lib/src/b.ts"], checkout=tmp_path) == [
-        "packages/lib"
-    ]
-    # a file no project parses selects none on its own
-    assert select_projects_for_delta(projects, ["tools/x.ts"], checkout=tmp_path) == []
-
-
-def test_a_shared_config_or_lockfile_keeps_the_full_set() -> None:
-    projects = ["packages/app", "packages/lib"]
-    assert select_projects_for_delta(projects, ["tsconfig.base.json"]) == projects
-    assert select_projects_for_delta(projects, ["pnpm-lock.yaml"]) == projects
-
-
-def test_a_config_change_selects_its_project_and_its_referrers(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """`lib` references `app`; changing app's config rebuilds both, and a
-    leaf member's own config still selects only its member."""
-    _write(
-        tmp_path,
-        "packages/app/tsconfig.json",
-        json.dumps({"include": ["src"], "compilerOptions": {"strict": True}}),
-    )
-    _write(
-        tmp_path,
-        "packages/lib/tsconfig.json",
-        json.dumps({"include": ["src"], "references": [{"path": "../app"}]}),
-    )
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
-            _entry(
-                "packages/lib/tsconfig.json",
-                ["packages/lib/src/b.ts"],
-                refs=["packages/app"],
-            ),
-        ],
-    )
-    projects = ["packages/app", "packages/lib"]
-    assert select_projects_for_delta(
-        projects, ["packages/app/tsconfig.json"], checkout=tmp_path
-    ) == ["packages/app", "packages/lib"]
-    assert select_projects_for_delta(
-        projects, ["packages/lib/tsconfig.json"], checkout=tmp_path
-    ) == ["packages/lib"]
-
-
-def test_an_unparsable_config_keeps_the_full_set(tmp_path: Path, monkeypatch: Any) -> None:
-    """The compiler refused the changed config: discovery may have walked it,
-    so only the full set is safe."""
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "tools/tsconfig.json", "[1, 2]")
-    _init_repo(tmp_path)
-    broken = _entry("tools/tsconfig.json", [])
-    broken.update({"parsed": False, "errors": ["Cannot read file"]})
-    _stub_oracle(
-        monkeypatch,
-        [_entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]), broken],
-    )
-    assert select_projects_for_delta(
-        ["packages/app"], ["tools/tsconfig.json"], checkout=tmp_path
-    ) == ["packages/app"]
-
-
-def test_a_typescript_path_no_member_holds_keeps_the_full_set_when_it_selects_one(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    projects = ["packages/app", "packages/lib"]
-    _stub_oracle(monkeypatch, _membership_repo(tmp_path))
-    assert (
-        select_projects_for_delta(
-            projects, ["tools/x.ts", "packages/app/src/a.ts"], checkout=tmp_path
-        )
-        == projects
-    )
-    assert select_projects_for_delta(projects, ["tools/x.ts"], checkout=tmp_path) == []
-
-
-def test_a_member_stop_config_selects_only_its_member() -> None:
-    projects = ["packages/app", "libs/core"]
-    assert select_projects_for_delta(projects, ["libs/core/tsconfig.json"]) == ["libs/core"]
-
-
-def test_a_collapsed_hub_selects_every_member_by_its_base_config() -> None:
-    projects = ["hub", "other"]
-    hub_umbrella = {"files": [], "references": [{"path": "../a"}, {"path": "../b"}]}
-    hub_leaf = {"include": ["src"]}
-    assert select_projects_for_delta(projects, ["hub/tsconfig.json"]) == ["hub"]
-    assert (
-        select_projects_for_delta(
-            projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_umbrella}
-        )
-        == projects
-    )
-    assert select_projects_for_delta(
-        projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_leaf}
-    ) == ["hub"]
-
-
-def test_a_dropped_reference_keeps_the_competing_emitters(tmp_path: Path, monkeypatch: Any) -> None:
-    """`app` referenced `mid` at BASE and drops it now; `mid` emitted shared
-    files into app's index, so the full set must reconvert the competing copy."""
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts", "shared/u.ts"]),
-            _entry("packages/lib/tsconfig.json", ["packages/lib/src/b.ts", "shared/u.ts"]),
-        ],
-    )
-    base = {"include": ["src"], "references": [{"path": "../mid"}]}
-    assert select_projects_for_delta(
-        ["packages/app", "packages/lib"],
-        ["packages/app/tsconfig.json"],
-        {"packages/app/tsconfig.json": base},
-        checkout=tmp_path,
-    ) == ["packages/app", "packages/lib"]
-
-
-def test_non_typescript_changes_do_not_select_a_member(tmp_path: Path, monkeypatch: Any) -> None:
-    projects = ["packages/app", "packages/lib"]
-    _stub_oracle(monkeypatch, _membership_repo(tmp_path))
-    assert select_projects_for_delta(projects, ["packages/app/README.md"], checkout=tmp_path) == []
+    monkeypatch.setenv("SCIP_TS_NODE", "/nonexistent-node")
+    assert _MOD.discover_umbrella_projects(tmp_path) == ["packages/app", "packages/lib"]
 
 
 def test_filter_drops_names_that_are_not_utf8(tmp_path: Path) -> None:
@@ -457,594 +302,32 @@ def test_filter_drops_names_that_are_not_utf8(tmp_path: Path) -> None:
     assert rc.stderr.count(b"warning: skipping a path that is not UTF-8") == 1
 
 
-def test_a_nested_include_umbrella_keeps_its_own_residual_files(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """A referenced include-style umbrella compiles files no child covers:
-    it gets its own residual member attached to the referenced project."""
-    _write(
-        tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "packages"}]})
-    )
-    _write(tmp_path, "packages/tsconfig.json", json.dumps({"include": ["app", "extra"]}))
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "packages/extra/x.ts", "export const x = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", [], refs=["packages"]),
-            _entry(
-                "packages/tsconfig.json",
-                ["packages/app/src/a.ts", "packages/extra/x.ts"],
-                declares=True,
-            ),
-            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
-        ],
-    )
-    members = discover_umbrella_projects(tmp_path)
-    assert members == ["packages/app", "packages"]
-    records = write_plan(tmp_path, members, members)
-    generated = [record[1] for record in records if record[0] == "config"]
-    assert len(generated) == 1
-    config_path = Path(generated[0])
-    assert config_path.parent == tmp_path / "packages"
-    config = json.loads(config_path.read_text())
-    assert config["extends"] == "./tsconfig.json"
-    assert config["files"] == ["extra/x.ts"]
-    for path in generated:
-        Path(path).unlink()
-
-
-def test_ancestor_compiled_files_a_child_excludes_stay_in_residual(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """Coverage is the child's parsed fileNames, not its directory prefix:
-    the ancestor's excluded file stays in the root member's generated config."""
-    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["sub"]}))
-    _write(
-        tmp_path,
-        "sub/tsconfig.json",
-        json.dumps({"include": ["*.ts"], "exclude": ["excluded.ts"]}),
-    )
-    _write(tmp_path, "sub/compiled.ts", "export const c = 1;\n")
-    _write(tmp_path, "sub/excluded.ts", "export const e = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", ["sub/compiled.ts", "sub/excluded.ts"], declares=True),
-            _entry("sub/tsconfig.json", ["sub/compiled.ts"], declares=True),
-        ],
-    )
-    assert discover_umbrella_projects(tmp_path) == ["sub", "."]
-    records = write_plan(tmp_path, ["sub", "."], ["sub", "."])
-    generated = [record[1] for record in records if record[0] == "config"]
-    assert len(generated) == 1
-    config = json.loads(Path(generated[0]).read_text())
-    assert config["files"] == ["sub/excluded.ts"]
-    for path in generated:
-        Path(path).unlink()
-
-
-def test_a_child_config_not_compiling_the_ancestor_file_does_not_cover_it(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """A nested config whose parsed fileNames miss the ancestor's file is not a
-    member covering it, even though the file lies under its directory."""
-    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["a", "b"]}))
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "a/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "b/tsconfig.json", json.dumps({"include": ["other.ts"]}))
-    _write(tmp_path, "b/b.ts", "export const b = 1;\n")
-    _write(tmp_path, "b/other.ts", "export const o = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", ["a/a.ts", "b/b.ts"], declares=True),
-            _entry("a/tsconfig.json", ["a/a.ts"], declares=True),
-            _entry("b/tsconfig.json", ["b/other.ts"], declares=True),
-        ],
-    )
-    assert discover_umbrella_projects(tmp_path) == ["a", "."]
-    records = write_plan(tmp_path, ["a", "."], ["a", "."])
-    generated = [record[1] for record in records if record[0] == "config"]
-    assert len(generated) == 1
-    config = json.loads(Path(generated[0]).read_text())
-    assert config["files"] == ["b/b.ts"]
-    for path in generated:
-        Path(path).unlink()
-
-
-def test_benign_diagnostics_do_not_block_umbrella_expansion(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """`No inputs were found in config file` is a benign diagnostic: root and
-    nested solution configs still expand, and the walk does not index them."""
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "packages"}]}),
-    )
-    _write(
-        tmp_path,
-        "packages/tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "app"}]}),
-    )
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
-    _init_repo(tmp_path)
-    benign = "No inputs were found in config file 'x'. Specified 'include' paths were '[]'."
-    root = _entry("tsconfig.json", [], refs=["packages"])
-    root["errors"] = [benign]
-    packages = _entry("packages/tsconfig.json", [], refs=["packages/app"])
-    packages["errors"] = [benign]
-    _stub_oracle(
-        monkeypatch,
-        [
-            root,
-            packages,
-            _entry("packages/app/tsconfig.json", ["packages/app/src/a.ts"]),
-        ],
-    )
-    assert discover_umbrella_projects(tmp_path) == ["packages/app"]
-    assert expanded_config_paths(tmp_path) == {"packages/tsconfig.json"}
-    tree = _MOD.load_tree(tmp_path)
-    walked = {
-        _MOD._indexer_config(tmp_path, str(root_path))
-        for root_path, _has_references in _MOD._walk_references(tmp_path, tree, ".", set())
-    }
-    assert tmp_path / "tsconfig.json" not in walked
-    assert tmp_path / "packages/tsconfig.json" not in walked
-    assert tmp_path / "packages/app/tsconfig.json" in walked
-
-
-def test_a_config_dropping_a_shared_file_pulls_in_the_competing_emitter(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """Remove `../shared.ts` from `a`'s files list: `b` still compiles it, so a
-    partial rebuild must include `b` to replace the document `a` dropped."""
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
-    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
-    _write(tmp_path, "b/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
-    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
-    _write(tmp_path, "shared.ts", "export const s = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("a/tsconfig.json", ["a/local.ts"]),
-            _entry("b/tsconfig.json", ["b/local.ts", "shared.ts"]),
-        ],
-    )
-    base = {"files": ["local.ts", "../shared.ts"]}
-    assert select_projects_for_delta(
-        ["a", "b"],
-        ["a/tsconfig.json"],
-        {"a/tsconfig.json": base},
-        checkout=tmp_path,
-    ) == ["a", "b"]
-
-
-def test_a_config_change_with_an_unknown_old_file_set_rebuilds_every_member(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """The BASE file set is not computable (a narrowed include glob): only the
-    full member set is safe, as the change may have dropped a shared file."""
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "a/src/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "b/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "b/src/b.ts", "export const b = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("a/tsconfig.json", ["a/src/a.ts"]),
-            _entry("b/tsconfig.json", ["b/src/b.ts", "shared.ts"]),
-        ],
-    )
-    base = {"include": ["src", "../shared"]}
-    assert select_projects_for_delta(
-        ["a", "b"],
-        ["a/tsconfig.json"],
-        {"a/tsconfig.json": base},
-        checkout=tmp_path,
-    ) == ["a", "b"]
-
-
-# ---------------------------------------------------------------------------
-# the plan
-# ---------------------------------------------------------------------------
-
-
-def _closure_tree(root: Path) -> list[str]:
-    _write(
-        root,
-        "packages/a/tsconfig.build.json",
-        json.dumps({"include": ["src"], "references": [{"path": "../b/tsconfig.build.json"}]}),
-    )
-    _write(
-        root,
-        "packages/a/tsconfig.spec.json",
-        json.dumps({"include": ["tests"], "references": [{"path": "./tsconfig.build.json"}]}),
-    )
-    _write(root, "packages/b/tsconfig.build.json", json.dumps({"include": ["src"]}))
-    return [
-        "packages/a/tsconfig.build.json",
-        "packages/a/tsconfig.spec.json",
-        "packages/b/tsconfig.build.json",
-    ]
-
-
-def test_plan_runs_each_project_once_for_the_members_that_keep_its_documents(
-    tmp_path: Path,
-) -> None:
-    targets = _closure_tree(tmp_path)
-    runs, merge = plan_project_runs(tmp_path, targets)
-    assert [(run.target, run.drop_references) for run in runs] == [
-        ("packages/a/tsconfig.build.json", True),
-        ("packages/a/tsconfig.spec.json", True),
-        ("packages/b/tsconfig.build.json", False),
-    ]
-    a_build, a_spec, b_build = targets
-    assert merge == [(0, a_build), (0, a_spec), (1, a_spec), (2, b_build)]
-
-
-def test_plan_without_references_runs_the_members_as_they_are(tmp_path: Path) -> None:
-    for name in ("app", "lib"):
-        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["src"]}))
-    targets = ["packages/app", "packages/lib"]
-    assert write_plan(tmp_path, targets) == [
-        ("index", "0", "packages/app", "1", "1"),
-        ("index", "1", "packages/lib", "1", "1"),
-        ("merge", "0", "packages/app"),
-        ("merge", "1", "packages/lib"),
-    ]
-    assert sorted(p.name for p in (tmp_path / "packages/app").iterdir()) == ["tsconfig.json"]
-
-
-def test_plan_names_the_emitting_project_of_a_walked_reference(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """`mid` is no member; `app` references it. The merge pair follows app's
-    walk into mid, so the plan names mid as the run's emitter."""
-    _write(
-        tmp_path,
-        "alpha/tsconfig.json",
-        json.dumps({"include": ["src"], "references": [{"path": "../mid"}]}),
-    )
-    _write(tmp_path, "zeta/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(
-        tmp_path,
-        "mid/tsconfig.json",
-        json.dumps({"include": ["src", "../shared/**/*.ts"]}),
-    )
-    _write(tmp_path, "shared/util.ts", "export const u = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry(
-                "alpha/tsconfig.json",
-                ["alpha/src/a.ts"],
-                refs=["mid"],
-                declares=True,
-            ),
-            _entry("zeta/tsconfig.json", ["zeta/src/z.ts"], declares=True),
-            _entry("mid/tsconfig.json", ["shared/util.ts"], refs=[], declares=True),
-        ],
-    )
-    tree = _MOD.load_tree(tmp_path)
-    runs, _merge = plan_project_runs(tmp_path, ["alpha", "zeta"], ["alpha", "zeta"], tree)
-    assert [run.emitter for run in runs] == ["mid", "alpha", "zeta"]
-    records = write_plan(tmp_path, ["alpha", "zeta"], ["alpha", "zeta"], tree)
-    assert ("emitter", "0", "mid") in records
-
-
-def test_the_root_member_runs_a_generated_config_listing_only_its_own_files(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """The covered umbrella's own member keeps the files no member covers:
-    its run reads a generated config listing exactly those files."""
-    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src", "e2e"]}))
-    _write(tmp_path, "src/main.ts", "export const m = 1;\n")
-    _write(tmp_path, "e2e/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "e2e/test.ts", "export const t = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", ["src/main.ts", "e2e/test.ts"], declares=True),
-            _entry("e2e/tsconfig.json", ["e2e/test.ts"]),
-        ],
-    )
-    records = write_plan(tmp_path, ["e2e", "."], ["e2e", "."])
-    configs = [record[1] for record in records if record[0] == "config"]
-    assert len(configs) == 1
-    assert Path(configs[0]).name.startswith(".scip-root.")
-    generated = json.loads(Path(configs[0]).read_text())
-    assert generated["files"] == ["src/main.ts"]
-    assert generated["extends"] == "./tsconfig.json"
-    # the pass removes what it wrote: the plan named the file, the caller unlinks it
-    for path in configs:
-        Path(path).unlink()
-    assert _git(tmp_path, "status", "--porcelain", "--ignored") == ""
-
-
-def test_plan_walks_a_solution_config_without_running_it(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        "packages/app/tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "./tools/tsconfig.build.json"}]}),
-    )
-    _write(
-        tmp_path,
-        "packages/app/tools/tsconfig.build.json",
-        json.dumps({"include": ["*.ts"]}),
-    )
-    runs, merge = plan_project_runs(tmp_path, ["packages/app"])
-    assert [run.target for run in runs] == [
-        str(tmp_path / "packages/app/tools/tsconfig.build.json")
-    ]
-    assert merge == [(0, "packages/app")]
-
-
-# ---------------------------------------------------------------------------
-# outside documents: the merge's questions, answered by the oracle
-# ---------------------------------------------------------------------------
-
-
-def test_a_member_emits_outside_only_what_its_files_hold(tmp_path: Path, monkeypatch: Any) -> None:
-    _write(
-        tmp_path,
-        "packages/c/tsconfig.json",
-        json.dumps({"include": ["src", "../../shared/**/*.ts"]}),
-    )
-    _write(tmp_path, "packages/d/tsconfig.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "packages/d/src/b.ts", "export const b = 1;\n")
-    _write(tmp_path, "shared/util.ts", "export const u = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("packages/c/tsconfig.json", ["shared/util.ts"]),
-            _entry("packages/d/tsconfig.json", ["packages/d/src/b.ts"]),
-        ],
-    )
-    tree = _MOD.load_tree(tmp_path)
-    assert member_emits_outside(tree, tmp_path, "packages/c", "shared/util.ts")
-    assert not member_emits_outside(tree, tmp_path, "packages/d", "shared/util.ts")
-    # a member directory with no tsconfig reads only its own directory
-    (tmp_path / "packages/e").mkdir()
-    assert not member_emits_outside(tree, tmp_path, "packages/e", "shared/util.ts")
-
-
-def test_without_the_oracle_an_outside_file_stays_claimable(tmp_path: Path) -> None:
-    tree = _MOD._Tree(configs={}, fallback="no oracle")
-    assert member_emits_outside(tree, tmp_path, "packages/c", "shared/util.ts")
-
-
-def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None:
-    _write(tmp_path, "app/build.json", json.dumps({"include": ["src"]}))
-    _write(tmp_path, "libs/core/tsconfig.json", json.dumps({"include": ["src"]}))
-    changed = tmp_path / "changed.txt"
-    changed.write_bytes(b"app/build.json\0")
-    deleted = tmp_path / "deleted.txt"
-    deleted.write_bytes(b"")
-    rc = subprocess.run(
-        [
-            sys.executable,
-            str(_SCRIPT),
-            "has-config",
-            "--changed-file-list",
-            str(changed),
-            "--deleted-file-list",
-            str(deleted),
-            "--",
-            "app/build.json",
-            "libs/core",
-        ],
-        capture_output=True,
-    ).returncode
-    assert rc == 0
-
-
-# ---------------------------------------------------------------------------
-# the node helper, with the real compiler
-# ---------------------------------------------------------------------------
-
-
-def _typescript_dir() -> str | None:
-    override = os.environ.get("SCIP_TS_ORACLE_TYPESCRIPT")
-    if override and Path(override, "typescript").is_dir():
-        return override
-    root = Path(__file__).resolve().parents[2]
-    for candidate in (
-        root / "frontend" / "node_modules",
-        root / "sdk" / "typescript" / "node_modules",
-        root / "var" / "code-toolchains" / "lib" / "loom-node-tools" / "node_modules",
-    ):
-        if (candidate / "typescript" / "package.json").is_file():
-            return str(candidate)
-    return None
-
-
-def _node_and_typescript() -> str | None:
-    if not shutil.which("node"):
-        return None
-    return _typescript_dir()
-
-
-def _oracle(checkout: Path, typescript: str | None, *configs: str) -> dict[str, Any]:
-    node = shutil.which("node")
-    assert node
-    argv = [node, str(_ORACLE)]
-    if typescript:
-        argv += ["--typescript", typescript]
-    argv += [str(checkout), *configs]
-    proc = subprocess.run(argv, capture_output=True, check=True)
-    return json.loads(proc.stdout)
-
-
-def test_the_oracle_parses_the_scenarios_with_the_compiler(tmp_path: Path) -> None:
-    """The scenario list end to end, through the real TypeScript parser:
-    an include-style umbrella, a nested umbrella, extends, and an outDir
-    exclude."""
-    typescript = _node_and_typescript()
-    if typescript is None:
-        pytest.skip("node or the typescript package is absent")
-    files = {
-        "tsconfig.json": json.dumps({"include": ["src", "packages"]}),
-        "src/root.ts": "export const r = 1;\n",
-        "packages/tsconfig.json": json.dumps({"files": [], "references": [{"path": "app"}]}),
-        "packages/app/tsconfig.json": json.dumps(
-            {
-                "extends": "../base.json",
-                "include": ["src"],
-                "exclude": ["dist"],
-                "compilerOptions": {"outDir": "dist"},
-            }
-        ),
-        "packages/base.json": json.dumps({"compilerOptions": {"strict": True}, "include": ["src"]}),
-        "packages/app/src/a.ts": "export const a = 1;\n",
-        "packages/app/dist/gen.ts": "export const g = 1;\n",
-    }
-    for rel, text in files.items():
-        _write(tmp_path, rel, text)
-    _init_repo(tmp_path)
-    payload = _oracle(
-        tmp_path,
-        typescript,
-        "tsconfig.json",
-        "packages/tsconfig.json",
-        "packages/app/tsconfig.json",
-    )
-    assert payload["fallback"] is None
-    by_path = {entry["path"]: entry for entry in payload["configs"]}
-    # the include-style umbrella reaches the nested umbrella's member through
-    # the extends-inherited include, and its outDir files stay out of the program
-    assert by_path["tsconfig.json"]["fileNames"] == [
-        "src/root.ts",
-        "packages/app/dist/gen.ts",
-        "packages/app/src/a.ts",
-    ]
-    assert by_path["packages/tsconfig.json"]["projectReferences"] == ["packages/app"]
-    member = by_path["packages/app/tsconfig.json"]
-    assert member["fileNames"] == ["packages/app/src/a.ts"]
-    assert member["outputs"] == {"outDir": "packages/app/dist"}
-    assert "packages/app/dist/gen.ts" not in member["fileNames"]
-    # discovery turns the same tree into members, and the filter selects by
-    # the compiler's own file sets
-    members = discover_umbrella_projects(tmp_path)
-    assert members == ["packages/app", "."]
-    # the list files stay outside the checkout: the tree must stay clean
-    lists = tmp_path.parent
-    changed = lists / "changed.txt"
-    changed.write_bytes(b"packages/app/src/a.ts\0")
-    deleted = lists / "deleted.txt"
-    deleted.write_bytes(b"")
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(_SCRIPT),
-            "filter",
-            "--changed-file-list",
-            str(changed),
-            "--deleted-file-list",
-            str(deleted),
-            "--checkout",
-            str(tmp_path),
-            "--",
-            *members,
-        ],
-        capture_output=True,
-        check=True,
-    )
-    assert proc.stdout.split(b"\0") == [b"packages/app", b""]
-    assert _git(tmp_path, "status", "--porcelain", "--ignored") == ""
-
-
-def test_the_oracle_parses_jsonc_and_reports_a_config_it_cannot_read(tmp_path: Path) -> None:
-    """Comments and trailing commas parse (the compiler's own reader); a
-    broken extends yields the compiler's diagnostics and no file set."""
-    typescript = _node_and_typescript()
-    if typescript is None:
-        pytest.skip("node or the typescript package is absent")
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        '{\n  // solution root\n  "files": [],\n  "references": [ { "path": "a" }, ],\n}\n',
-    )
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"extends": "./base.json", "include": ["src"]}))
-    _write(tmp_path, "broken.json", "[1, 2]")
-    payload = _oracle(tmp_path, typescript, "tsconfig.json", "a/tsconfig.json", "broken.json")
-    by_path = {entry["path"]: entry for entry in payload["configs"]}
-    assert by_path["tsconfig.json"]["projectReferences"] == ["a"]
-    assert by_path["a/tsconfig.json"]["fileNames"] == []
-    assert any("base.json" in error for error in by_path["a/tsconfig.json"]["errors"])
-    assert by_path["broken.json"]["fileNames"] == []
-    assert by_path["broken.json"]["errors"]
-
-
-def test_the_oracle_reads_the_compiler_from_a_probe_dir_that_lacks_it(tmp_path: Path) -> None:
-    """One bad probe directory is not a fallback: a missing typescript there
-    still finds the compiler elsewhere, and only a run with no compiler at
-    all reports the fallback."""
-    if not shutil.which("node"):
-        pytest.skip("node is absent")
-    typescript = _typescript_dir()
-    if typescript is None:
-        pytest.skip("the typescript package is absent")
-    probe = tmp_path / "nowhere"
-    payload = _oracle(tmp_path, str(probe), "tsconfig.json")
-    if payload["fallback"] is not None:
-        # the compiler lives outside the checkout: the probe dir cannot walk
-        # to it, so the environment names it, as the driver does
-        os.environ["SCIP_TS_ORACLE_TYPESCRIPT"] = typescript
-        payload = _oracle(tmp_path, str(probe), "tsconfig.json")
-    assert payload["fallback"] is None
-    assert payload["typescript"]
-
-
 def test_a_generated_residual_config_compiles_only_its_residual_files(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, compiler: str
 ) -> None:
-    """The residual member reads the umbrella's options over only its own
-    files: the generated config clears the include inherited through
-    `extends`, or tsc compiles the child-covered files in it too."""
-    typescript = _node_and_typescript()
-    if typescript is None:
-        pytest.skip("node or the typescript package is absent")
-    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hub"}]}))
-    _write(tmp_path, "hub/tsconfig.json", json.dumps({"include": ["child", "residual"]}))
-    _write(tmp_path, "hub/child/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "hub/child/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "hub/residual/r.ts", "export const r = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", [], refs=["hub"]),
-            _entry("hub/tsconfig.json", ["hub/child/a.ts", "hub/residual/r.ts"], declares=True),
-            _entry("hub/child/tsconfig.json", ["hub/child/a.ts"], declares=True),
-        ],
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "hub"}]}),
+            "hub/tsconfig.json": json.dumps({"include": ["child", "residual"]}),
+            "hub/child/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "hub/child/a.ts": "export const a = 1;\n",
+            "hub/residual/r.ts": "export const r = 1;\n",
+        },
     )
-    members = discover_umbrella_projects(tmp_path)
+    members = _MOD.discover_umbrella_projects(tmp_path)
     assert members == ["hub/child", "hub"]
-    records = write_plan(tmp_path, members, members)
+    records = _MOD.write_plan(tmp_path, members, members)
     generated = [record[1] for record in records if record[0] == "config"]
     assert len(generated) == 1
     config_path = Path(generated[0])
     config = json.loads(config_path.read_text())
     assert config["files"] == ["residual/r.ts"]
     assert config["include"] == []
-    node = shutil.which("node")
-    assert node
     proc = subprocess.run(
         [
-            node,
-            str(Path(typescript, "typescript", "bin", "tsc")),
+            shutil.which("node") or "node",
+            str(Path(compiler, "typescript", "bin", "tsc")),
             "-p",
             str(config_path),
             "--listFilesOnly",
@@ -1058,191 +341,1030 @@ def test_a_generated_residual_config_compiles_only_its_residual_files(
         for line in proc.stdout.splitlines()
         if line.startswith(f"{tmp_path}/")
     ]
-    # the parsed set is exactly the residual files: no child file leaks in
     assert listed == ["hub/residual/r.ts"]
-    config_path.unlink()
+    for path in generated:
+        Path(path).unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
-# second review round: residual plans, configDir, allowJs, last owner, manifests
+# the oracle reads what the indexer reads
 # ---------------------------------------------------------------------------
 
 
-def test_a_regular_project_with_a_nested_member_keeps_its_reference_walk(
-    tmp_path: Path, monkeypatch: Any
+def test_the_oracle_parses_configs_with_diagnostics_as_advisory(
+    tmp_path: Path, compiler: str
 ) -> None:
-    """A nested member that compiles none of its parent's files does not make
-    the parent a covered umbrella: its reference walk still runs."""
-    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "pkg"}]}))
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {
+                    "extends": "@tsconfig/node20/tsconfig.json",
+                    "files": [],
+                    "references": [{"path": "a"}, {"path": "b"}],
+                }
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    payload = _oracle(tmp_path, compiler, "tsconfig.json")
+    entry = payload["configs"][0]
+    assert entry["parsed"] is True
+    assert entry["projectReferences"] == ["a", "b"]
+    assert entry["errors"]
+    assert _MOD.discover_umbrella_projects(tmp_path) == ["a", "b"]
+    merged = _merged(tmp_path, ["a", "b"])
+    assert set(merged["kept"]) == {"a/src/a.ts", "b/src/b.ts"}
+
+
+def test_the_oracle_records_extended_source_files(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/a"}, {"path": "packages/b"}]}
+            ),
+            "tsconfig.base.json": json.dumps({"compilerOptions": {"strict": True}}),
+            "packages/a/tsconfig.json": json.dumps(
+                {"extends": "../../tsconfig.base.json", "include": ["src"]}
+            ),
+            "packages/a/src/a.ts": "export const a = 1;\n",
+            "packages/b/tsconfig.json": json.dumps(
+                {"extends": "../../tsconfig.base.json", "include": ["src"]}
+            ),
+            "packages/b/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    payload = _oracle(tmp_path, compiler, "packages/a/tsconfig.json")
+    assert payload["configs"][0]["extendedSourceFiles"] == ["tsconfig.base.json"]
+    tree = _MOD.load_tree(tmp_path)
+    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
+    assert members == ["packages/a", "packages/b"]
+    expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
+    assert (
+        _MOD.select_projects_for_delta(members, ["tsconfig.base.json"], None, expanded, None, tree)
+        == members
+    )
+
+
+def test_the_oracle_reads_jsconfig_defaults_only_when_compiler_options_exists(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "web/jsconfig.json": json.dumps({"include": ["src"]}),
+            "web/src/a.js": "export const a = 1;\n",
+        },
+    )
+    payload = _oracle(tmp_path, compiler, "web/jsconfig.json")
+    entry = payload["configs"][0]
+    assert entry["parsed"] is True
+    assert entry["fileNames"] == []
+    assert entry["errors"] == []
     _write(
         tmp_path,
-        "pkg/tsconfig.json",
-        json.dumps({"include": ["src"], "references": [{"path": "ref"}]}),
+        "web/jsconfig.json",
+        json.dumps({"compilerOptions": {}, "include": ["src"]}),
     )
-    _write(tmp_path, "pkg/src/a.ts", "export const a = 1;\n")
-    _write(tmp_path, "pkg/ref/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "pkg/ref/r.ts", "export const r = 1;\n")
-    _write(tmp_path, "pkg/nested/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "pkg/nested/s.ts", "export const s = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", [], refs=["pkg"]),
-            _entry("pkg/tsconfig.json", ["pkg/src/a.ts"], refs=["pkg/ref"], declares=True),
-            _entry("pkg/ref/tsconfig.json", ["pkg/ref/r.ts"], declares=True),
-            _entry("pkg/nested/tsconfig.json", ["pkg/nested/s.ts"], declares=True),
-        ],
+    payload = _oracle(tmp_path, compiler, "web/jsconfig.json")
+    assert payload["configs"][0]["fileNames"] == ["web/src/a.js"]
+
+
+def test_the_oracle_matches_tsc_for_js_and_jsonc(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": '{\n  // solution root\n  "files": [],\n  "references": [ { "path": "a" }, ],\n}\n',
+            "a/tsconfig.json": json.dumps(
+                {
+                    "extends": "./base.json",
+                    "include": ["src"],
+                    "compilerOptions": {"outDir": "dist"},
+                }
+            ),
+            "a/base.json": json.dumps({"compilerOptions": {"strict": True}}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "broken.json": "[1, 2]",
+        },
+    )
+    payload = _oracle(tmp_path, compiler, "tsconfig.json", "a/tsconfig.json", "broken.json")
+    by_path = {entry["path"]: entry for entry in payload["configs"]}
+    assert payload["fallback"] is None
+    assert by_path["tsconfig.json"]["projectReferences"] == ["a"]
+    assert by_path["a/tsconfig.json"]["fileNames"] == ["a/src/a.ts"]
+    assert by_path["a/tsconfig.json"]["extendedSourceFiles"] == ["a/base.json"]
+    assert by_path["a/tsconfig.json"]["outputs"] == {"outDir": "a/dist"}
+    assert by_path["broken.json"]["parsed"] is False
+    assert by_path["broken.json"]["errors"]
+
+
+def test_a_ts18003_diagnostic_is_filtered_by_code(tmp_path: Path, compiler: str) -> None:
+    _repo(tmp_path, {"tsconfig.json": json.dumps({"include": ["nothing/**/*.ts"]})})
+    payload = _oracle(tmp_path, compiler, "tsconfig.json")
+    entry = payload["configs"][0]
+    assert entry["parsed"] is True
+    assert entry["fileNames"] == []
+    assert entry["errors"] == []
+    assert _MOD.discover_umbrella_projects(tmp_path) == []
+
+
+def test_config_paths_are_passed_on_stdin(tmp_path: Path, compiler: str, monkeypatch: Any) -> None:
+    _repo(tmp_path, {"tsconfig.json": json.dumps({"include": ["src"]}), "src/a.ts": ""})
+    real_run = _MOD.subprocess.run
+    calls: list[tuple[list[str], bytes | None]] = []
+
+    def spy(argv: list[str], **kwargs: Any) -> Any:
+        calls.append((list(argv), kwargs.get("input")))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(_MOD.subprocess, "run", spy)
+    payload = _MOD.run_oracle(tmp_path, ["tsconfig.json"], compiler)
+    assert payload is not None
+    assert calls
+    argv, stdin = calls[0]
+    assert "tsconfig.json" not in argv
+    assert stdin is not None and b"tsconfig.json" in stdin
+
+
+def test_typescript_is_resolved_through_scip_typescript_and_api_is_checked(
+    tmp_path: Path, compiler: str, monkeypatch: Any
+) -> None:
+    layout = tmp_path / "node_modules"
+    top = layout / "typescript"
+    top.mkdir(parents=True)
+    (top / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "typescript",
+                "version": "7.0.2",
+                "main": "index.js",
+                "exports": {".": "./index.js"},
+            }
+        )
+    )
+    (top / "index.js").write_text("module.exports = {version: '7.0.2'};\n")
+    nested = layout / "@sourcegraph" / "scip-typescript" / "node_modules"
+    nested.mkdir(parents=True)
+    os.symlink(Path(compiler, "typescript"), nested / "typescript")
+    (layout / "@sourcegraph" / "scip-typescript" / "package.json").write_text(
+        json.dumps({"name": "@sourcegraph/scip-typescript", "version": "0.4.0"})
+    )
+    _repo(
+        tmp_path / "repo",
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+        },
+    )
+    payload = _oracle(tmp_path / "repo", str(layout), "tsconfig.json")
+    assert payload["fallback"] is None
+    assert payload["typescript"] != "7.0.2"
+    with_top_level = _oracle(tmp_path / "repo", str(top.parent), "tsconfig.json")
+    assert with_top_level["fallback"] is None
+    bad_root = tmp_path.parent / f"{tmp_path.name}-bad"
+    bad = bad_root / "node_modules"
+    bad_type = bad / "typescript"
+    bad_type.mkdir(parents=True)
+    (bad_type / "package.json").write_text(
+        json.dumps({"name": "typescript", "version": "7.0.2", "main": "index.js"})
+    )
+    (bad_type / "index.js").write_text("module.exports = {version: '7.0.2'};\n")
+    monkeypatch.delenv("SCIP_TS_ORACLE_TYPESCRIPT", raising=False)
+    fallback = _oracle(tmp_path / "repo", str(bad), "tsconfig.json")
+    assert fallback["fallback"]
+    assert "compiler API" in fallback["fallback"]
+
+
+def test_the_checkout_typescript_copy_is_not_preferred(tmp_path: Path, compiler: str) -> None:
+    repo = tmp_path / "repo"
+    fake = repo / "node_modules" / "typescript"
+    fake.mkdir(parents=True)
+    (fake / "package.json").write_text(
+        json.dumps({"name": "typescript", "version": "9.9.9", "main": "index.js"})
+    )
+    (fake / "index.js").write_text("module.exports = {version: '9.9.9'};\n")
+    _repo(repo, {"tsconfig.json": json.dumps({"include": ["src"]}), "src/a.ts": ""})
+    payload = _oracle(repo, compiler, "tsconfig.json")
+    assert payload["fallback"] is None
+    assert payload["typescript"] != "9.9.9"
+
+
+def test_a_persisted_tree_is_read_without_running_the_oracle_again(
+    tmp_path: Path, compiler: str, monkeypatch: Any
+) -> None:
+    _repo(tmp_path, {"tsconfig.json": json.dumps({"include": ["src"]}), "src/a.ts": ""})
+    tree_path = tmp_path.parent / f"{tmp_path.name}-tree.json"
+    tree = _MOD.load_or_build_tree(tmp_path, tree_path)
+    assert tree.entry("tsconfig.json")["fileNames"] == ["src/a.ts"]
+    assert tree_path.is_file()
+    assert _MOD.read_tree_file(tree_path) is not None
+    monkeypatch.setattr(
+        _MOD,
+        "run_oracle",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("oracle ran")),
+    )
+    again = _MOD.load_or_build_tree(tmp_path, tree_path)
+    assert again.entry("tsconfig.json")["fileNames"] == ["src/a.ts"]
+
+
+# ---------------------------------------------------------------------------
+# discovery and ownership through the real compiler and the real merge
+# ---------------------------------------------------------------------------
+
+
+def test_root_files_stay_beside_a_root_level_explicit_config(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": ["root.ts"], "references": [{"path": "./tsconfig.app.json"}]}
+            ),
+            "tsconfig.app.json": json.dumps({"composite": True, "files": ["app.ts"]}),
+            "root.ts": "export const r = 1;\n",
+            "app.ts": "export const a = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["tsconfig.app.json", "."]
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"root.ts", "app.ts"}
+
+
+def test_sibling_configs_in_one_directory_keep_their_own_files(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["packages"]}),
+            "packages/app/tsconfig.json": json.dumps({"include": ["src", "tests"]}),
+            "packages/app/tsconfig.build.json": json.dumps({"include": ["src"]}),
+            "packages/app/src/a.ts": "export const a = 1;\n",
+            "packages/app/tests/t.test.ts": "export const t = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert "packages/app" in members
+    assert "packages/app/tsconfig.build.json" in members
+    merged = _merged(tmp_path, members)
+    assert {"packages/app/src/a.ts", "packages/app/tests/t.test.ts"} <= set(merged["kept"])
+
+
+def test_removing_a_file_from_a_members_last_files_list_is_a_deleted_path(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"files": ["local.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+            "shared.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
+    head = _commit(tmp_path, "drop last owner")
+    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == ["a"]
+    assert dropped == ["shared.ts"]
+    full = _merged(tmp_path, members, members, tree)
+    assert set(full["kept"]) == {"a/local.ts", "b/local.ts"}
+    assert head
+
+
+def test_two_projects_in_one_directory_are_both_discovered_and_kept(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {
+                    "files": [],
+                    "references": [{"path": "./pkg"}, {"path": "./pkg/tsconfig.app.json"}],
+                }
+            ),
+            "pkg/tsconfig.json": json.dumps({"composite": True, "files": ["lib.ts"]}),
+            "pkg/lib.ts": "export const l = 1;\n",
+            "pkg/tsconfig.app.json": json.dumps({"composite": True, "files": ["app.ts"]}),
+            "pkg/app.ts": "export const a = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["pkg", "pkg/tsconfig.app.json"]
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"pkg/lib.ts", "pkg/app.ts"}
+
+
+def test_a_member_file_outside_its_directory_is_kept_by_its_emitter(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps(
+                {"compilerOptions": {"rootDir": ".."}, "files": ["local.ts", "../b/shared.ts"]}
+            ),
+            "a/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"files": ["local.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+            "b/shared.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    merged = _merged(tmp_path, members)
+    assert merged["kept"]["b/shared.ts"] == "a"
+    assert set(merged["kept"]) == {"a/local.ts", "b/local.ts", "b/shared.ts"}
+    # a filtered merge that selects only a still keeps a's outside document
+    tree = _MOD.load_tree(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    (tmp_path / "b/shared.ts").write_text("export const s = 2;\n")
+    head = _commit(tmp_path, "touch shared")
+    _members, selected, _dropped, head_tree, _base_tree = _selection(
+        tmp_path, base, ["b/shared.ts"]
+    )
+    assert selected == ["a"]
+    partial = _merged(tmp_path, selected, members, head_tree)
+    assert partial["kept"]["b/shared.ts"] == "a"
+    assert head and tree and _members
+
+
+def test_a_failed_outside_emitter_marks_its_paths_failed(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"files": ["local.ts", "../b/shared.ts"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"files": ["local.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+            "b/shared.ts": "export const s = 1;\n",
+        },
     )
     tree = _MOD.load_tree(tmp_path)
-    runs, merge = plan_project_runs(tmp_path, ["pkg", "pkg/nested"], ["pkg", "pkg/nested"], tree)
-    assert any(run.target.endswith("pkg/ref") for run in runs)
-    assert all(run.residual_files is None for run in runs)
-    assert (next(i for i, run in enumerate(runs) if run.target == "pkg"), "pkg") in merge
+    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
+    assert _MERGE.owned_by(
+        ["a/local.ts", "b/shared.ts", "b/local.ts"], ["a"], members, set(), tmp_path, tree
+    ) == [
+        "a/local.ts",
+        "b/shared.ts",
+    ]
 
 
-def test_root_files_kept_beside_a_root_level_explicit_config(
-    tmp_path: Path, monkeypatch: Any
+def test_a_residual_member_still_walks_its_references(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "pkg"}]}),
+            "pkg/tsconfig.json": json.dumps(
+                {"files": ["a.ts", "nested/n.ts"], "references": [{"path": "./ref"}]}
+            ),
+            "pkg/a.ts": "export const a = 1;\n",
+            "pkg/nested/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/nested/n.ts": "export const n = 1;\n",
+            "pkg/ref/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/ref/r.ts": "export const r = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["pkg/nested", "pkg"]
+    records = _MOD.write_plan(tmp_path, members, members)
+    runs, _emitters, _pairs, configs = _plan_fields(records)
+    assert any("pkg/ref" in arg for arg in runs.values())
+    for config in configs:
+        Path(config).unlink(missing_ok=True)
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"pkg/a.ts", "pkg/nested/n.ts", "pkg/ref/r.ts"}
+
+
+def test_child_excluded_residual_document_is_kept(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["sub"]}),
+            "sub/tsconfig.json": json.dumps({"include": ["*.ts"], "exclude": ["excluded.ts"]}),
+            "sub/compiled.ts": "export const c = 1;\n",
+            "sub/excluded.ts": "export const e = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["sub", "."]
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"sub/compiled.ts", "sub/excluded.ts"}
+
+
+def test_parent_files_outside_a_member_directory_are_kept(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["src", "test"]}),
+            "src/a.ts": "export const a = 1;\n",
+            "src/b.ts": "export const b = 1;\n",
+            "test/tsconfig.json": json.dumps(
+                {"extends": "../tsconfig.json", "include": [".", "../src"]}
+            ),
+            "test/a.test.ts": "export const t = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["test", "."]
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"src/a.ts", "src/b.ts", "test/a.test.ts"}
+
+
+def test_a_file_outside_a_member_directory_survives_a_root_residual(
+    tmp_path: Path, compiler: str
 ) -> None:
-    """The checkout root member and tsconfig.app.json are two resolved configs
-    in scope '.', so discovery keeps both."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["src", "packages"]}),
+            "src/root.ts": "export const r = 1;\n",
+            "packages/a/tsconfig.json": json.dumps({"include": ["src", "../../shared"]}),
+            "packages/a/src/a.ts": "export const a = 1;\n",
+            "shared/util.ts": "export const u = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["packages/a", "."]
+    merged = _merged(tmp_path, members)
+    assert merged["kept"]["shared/util.ts"] == "packages/a"
+    assert set(merged["kept"]) == {"packages/a/src/a.ts", "shared/util.ts", "src/root.ts"}
+
+
+def test_a_root_with_references_and_its_own_files_keeps_both(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"include": ["scripts"], "references": [{"path": "packages/app"}]}
+            ),
+            "scripts/run.ts": "export const r = 1;\n",
+            "packages/app/tsconfig.json": json.dumps({"include": ["src", "../../shared"]}),
+            "packages/app/src/a.ts": "export const a = 1;\n",
+            "shared/s.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["packages/app", "."]
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"scripts/run.ts", "packages/app/src/a.ts", "shared/s.ts"}
+
+
+def test_sibling_spec_config_owns_only_the_files_it_parses(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["packages"]}),
+            "packages/app/tsconfig.json": json.dumps(
+                {"include": ["src"], "exclude": ["**/*.spec.ts"]}
+            ),
+            "packages/app/tsconfig.spec.json": json.dumps({"include": ["src/**/*.spec.ts"]}),
+            "packages/app/src/a.ts": "export const a = 1;\n",
+            "packages/app/src/a.spec.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert "packages/app" in members
+    assert "packages/app/tsconfig.spec.json" in members
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {"packages/app/src/a.ts", "packages/app/src/a.spec.ts"}
+
+
+def test_sibling_configs_sharing_a_scope_keep_the_same_winner(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {
+                    "files": [],
+                    "references": [
+                        {"path": "pkg/tsconfig.app.json"},
+                        {"path": "pkg/tsconfig.test.json"},
+                    ],
+                }
+            ),
+            "pkg/tsconfig.app.json": json.dumps(
+                {"files": ["shared.ts"], "compilerOptions": {"strict": True}}
+            ),
+            "pkg/tsconfig.test.json": json.dumps({"files": ["shared.ts"]}),
+            "pkg/shared.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    full = _merged(tmp_path, members)
+    assert full["kept"]["pkg/shared.ts"] == "pkg/tsconfig.app.json"
     _write(
         tmp_path,
-        "tsconfig.json",
-        json.dumps({"files": ["root.ts"], "references": [{"path": "./tsconfig.app.json"}]}),
+        "pkg/tsconfig.app.json",
+        json.dumps({"files": ["shared.ts"], "compilerOptions": {"strict": False}}),
     )
-    _write(
-        tmp_path,
-        "tsconfig.app.json",
-        json.dumps({"composite": True, "files": ["app.ts"]}),
+    head = _commit(tmp_path, "change strict")
+    _members, selected, _dropped, tree, _base = _selection(
+        tmp_path, base, ["pkg/tsconfig.app.json"]
     )
-    _write(tmp_path, "root.ts", "export const r = 1;\n")
-    _write(tmp_path, "app.ts", "export const a = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("tsconfig.json", ["root.ts"], refs=["tsconfig.app.json"], declares=True),
-            _entry("tsconfig.app.json", ["app.ts"], declares=True),
-        ],
+    assert selected == ["pkg/tsconfig.app.json"]
+    partial = _merged(tmp_path, selected, members, tree)
+    head_full = _merged(tmp_path, members, members, tree)
+    assert (
+        partial["kept"]["pkg/shared.ts"]
+        == head_full["kept"]["pkg/shared.ts"]
+        == "pkg/tsconfig.app.json"
     )
-    assert discover_umbrella_projects(tmp_path) == ["tsconfig.app.json", "."]
-    runs, merge = plan_project_runs(
-        tmp_path, ["tsconfig.app.json", "."], ["tsconfig.app.json", "."]
-    )
-    assert {run.target for run in runs} == {"tsconfig.app.json", "."}
-    assert ("tsconfig.app.json" in {member for _run, member in merge}) and (
-        "." in {member for _run, member in merge}
-    )
+    assert head
 
 
-def test_a_base_files_entry_with_config_dir_resolves_against_the_config(
-    tmp_path: Path, monkeypatch: Any
+def test_a_referenced_emitter_is_selected_through_its_members_closure(
+    tmp_path: Path, compiler: str
 ) -> None:
-    """`${configDir}` in BASE `files` is the config's directory, so dropping
-    the shared entry still finds the competing emitter."""
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
-    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
-    _write(
+    _repo(
         tmp_path,
-        "b/tsconfig.json",
-        json.dumps({"files": ["local.ts", "${configDir}/../shared.ts"]}),
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../aa"}]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "aa/tsconfig.json": json.dumps({"include": ["src", "../shared.ts"]}),
+            "aa/src/aa.ts": "export const aa = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src", "../shared.ts"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "shared.ts": "export const s = 1;\n",
+        },
     )
-    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
-    _write(tmp_path, "shared.ts", "export const s = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("a/tsconfig.json", ["a/local.ts"]),
-            _entry("b/tsconfig.json", ["b/local.ts", "shared.ts"]),
-        ],
-    )
-    base = {"files": ["local.ts", "${configDir}/../shared.ts"]}
-    assert select_projects_for_delta(
-        ["a", "b"], ["a/tsconfig.json"], {"a/tsconfig.json": base}, checkout=tmp_path
-    ) == ["a", "b"]
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    full = _merged(tmp_path, members)
+    assert full["kept"]["shared.ts"] == "aa"
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    (tmp_path / "shared.ts").write_text("export const s = 2;\n")
+    head = _commit(tmp_path, "touch shared")
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["shared.ts"])
+    assert selected == ["a"]
+    partial = _merged(tmp_path, selected, members, tree)
+    assert partial["kept"]["shared.ts"] == "aa"
+    assert head
 
 
-def test_an_allow_js_change_that_drops_a_shared_file_rebuilds_all_members(
-    tmp_path: Path, monkeypatch: Any
+def test_a_projects_first_files_list_shrinks_membership_to_dropped_files(
+    tmp_path: Path, compiler: str
 ) -> None:
-    """Turning allowJs off can shrink a project's parsed set even when
-    files/include are unchanged; the competitor must be rebuilt."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"compilerOptions": {"composite": True}}),
+            "a/local.ts": "export const a = 1;\n",
+            "a/shared.ts": "export const s = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
     _write(
         tmp_path,
         "a/tsconfig.json",
-        json.dumps(
-            {"compilerOptions": {"allowJs": False}, "include": ["local.ts", "../shared.js"]}
-        ),
+        json.dumps({"compilerOptions": {"composite": True}, "files": ["local.ts"]}),
     )
-    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
+    head = _commit(tmp_path, "first files list")
+    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == ["a"]
+    assert dropped == ["a/shared.ts"]
+    head_full = _merged(tmp_path, members, members, tree)
+    assert set(head_full["kept"]) == {"a/local.ts", "b/local.ts"}
+    delta = _merged(tmp_path, selected, members, tree)
+    assert set(delta["kept"]) == {"a/local.ts"}
+    assert head
+
+
+def test_removing_a_file_from_an_extended_base_config_is_dropped(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"extends": "./tsconfig.base.json"}),
+            "a/tsconfig.base.json": json.dumps({"files": ["a.ts", "dropped.ts"]}),
+            "a/a.ts": "export const a = 1;\n",
+            "a/dropped.ts": "export const d = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "b/b.ts": "export const b = 1;\n",
+        },
+    )
+    _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a/tsconfig.base.json", json.dumps({"files": ["a.ts"]}))
+    head = _commit(tmp_path, "drop from base")
+    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.base.json"])
+    assert selected == ["a"]
+    assert dropped == ["a/dropped.ts"]
+    head_full = _merged(tmp_path, ["a", "b"], ["a", "b"], tree)
+    assert set(head_full["kept"]) == {"a/a.ts", "b/b.ts"}
+    assert head
+
+
+def test_an_extended_base_change_selects_every_extending_project(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["src", "packages"]}),
+            "src/root.ts": "export const r = 1;\n",
+            "packages/tsconfig.base.json": json.dumps({"include": []}),
+            "packages/a/tsconfig.json": json.dumps(
+                {"extends": "../tsconfig.base.json", "include": ["src"]}
+            ),
+            "packages/a/src/a.ts": "export const a = 1;\n",
+            "packages/b/tsconfig.json": json.dumps(
+                {"extends": "../tsconfig.base.json", "include": ["src"]}
+            ),
+            "packages/b/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["packages/a", "packages/b", "."]
+    base = _git(tmp_path, "rev-parse", "HEAD")
     _write(
         tmp_path,
-        "b/tsconfig.json",
-        json.dumps({"compilerOptions": {"allowJs": True}, "files": ["local.ts", "../shared.js"]}),
+        "packages/tsconfig.base.json",
+        json.dumps({"include": [], "compilerOptions": {"strict": True}}),
     )
-    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
-    _write(tmp_path, "shared.js", "module.exports = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("a/tsconfig.json", ["a/local.ts"]),
-            _entry("b/tsconfig.json", ["b/local.ts", "shared.js"]),
-        ],
+    head = _commit(tmp_path, "change base")
+    _members, selected, _dropped, tree, _base = _selection(
+        tmp_path, base, ["packages/tsconfig.base.json"]
     )
-    base = {
-        "compilerOptions": {"allowJs": True},
-        "include": ["local.ts", "../shared.js"],
+    assert selected == ["packages/a", "packages/b"]
+    delta = _merged(tmp_path, selected, members, tree)
+    assert set(delta["kept"]) == {"packages/a/src/a.ts", "packages/b/src/b.ts"}
+    assert head
+
+
+def test_a_shared_base_config_is_not_a_member(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["src", "packages"]}),
+            "src/root.ts": "export const r = 1;\n",
+            "packages/tsconfig.base.json": json.dumps({"compilerOptions": {"strict": False}}),
+            "packages/a/tsconfig.json": json.dumps(
+                {"extends": "../tsconfig.base.json", "include": ["src"]}
+            ),
+            "packages/a/src/a.ts": "export const a = 1;\n",
+            "packages/b/tsconfig.json": json.dumps(
+                {"extends": "../tsconfig.base.json", "include": ["src"]}
+            ),
+            "packages/b/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["packages/a", "packages/b", "."]
+    merged = _merged(tmp_path, members)
+    assert set(merged["kept"]) == {
+        "packages/a/src/a.ts",
+        "packages/b/src/b.ts",
+        "src/root.ts",
     }
-    assert select_projects_for_delta(
-        ["a", "b"], ["a/tsconfig.json"], {"a/tsconfig.json": base}, checkout=tmp_path
-    ) == ["a", "b"]
 
 
-def test_removing_the_last_owner_of_a_dropped_file_rebuilds_all_members(
-    tmp_path: Path, monkeypatch: Any
+def test_a_base_config_named_other_than_tsconfig_is_followed(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+            ),
+            "packages/base.json": json.dumps({"compilerOptions": {"strict": True}}),
+            "packages/app/tsconfig.json": json.dumps(
+                {"extends": "../base.json", "include": ["src"]}
+            ),
+            "packages/app/src/a.js": "export const a = 1;\n",
+            "packages/lib/tsconfig.json": json.dumps(
+                {"extends": "../base.json", "include": ["src"]}
+            ),
+            "packages/lib/src/l.js": "export const l = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "packages/base.json",
+        json.dumps({"compilerOptions": {"strict": True, "allowJs": True}}),
+    )
+    head = _commit(tmp_path, "allow js")
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["packages/base.json"])
+    assert selected == ["packages/app", "packages/lib"]
+    delta = _merged(tmp_path, selected, members, tree)
+    assert set(delta["kept"]) == {"packages/app/src/a.js", "packages/lib/src/l.js"}
+    changed = tmp_path.parent / f"{tmp_path.name}-changed.txt"
+    changed.write_bytes(b"packages/base.json\0")
+    tree_path = tmp_path.parent / f"{tmp_path.name}-tree.json"
+    _MOD.save_tree(tree, tree_path)
+    rc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "has-config",
+            "--changed-file-list",
+            str(changed),
+            "--checkout",
+            str(tmp_path),
+            "--tree",
+            str(tree_path),
+            "--",
+            *members,
+        ],
+        capture_output=True,
+    ).returncode
+    assert rc == 0
+    assert head
+
+
+def test_an_allow_js_change_keeps_the_remaining_emitter(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps(
+                {
+                    "compilerOptions": {"allowJs": True},
+                    "include": ["src", "../shared"],
+                }
+            ),
+            "a/src/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps(
+                {
+                    "compilerOptions": {"allowJs": True},
+                    "files": ["local.ts", "../shared/util.js"],
+                }
+            ),
+            "b/local.ts": "export const b = 1;\n",
+            "shared/util.js": "module.exports = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "a/tsconfig.json",
+        json.dumps({"compilerOptions": {"allowJs": False}, "include": ["src", "../shared"]}),
+    )
+    head = _commit(tmp_path, "allowjs off")
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == ["a", "b"]
+    head_full = _merged(tmp_path, members, members, tree)
+    delta = _merged(tmp_path, selected, members, tree)
+    assert head_full["kept"]["shared/util.js"] == delta["kept"]["shared/util.js"] == "b"
+    assert head
+
+
+def test_a_config_dir_base_files_entry_selects_the_other_emitter(
+    tmp_path: Path, compiler: str
 ) -> None:
-    """A dropped path no other member compiles has no emitter left to retire
-    its live rows in a partial pass, so the full set is selected."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"files": ["local.ts", "${configDir}/../shared.ts"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+            "shared.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
-    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
-    _write(tmp_path, "b/tsconfig.json", json.dumps({"files": ["local.ts"]}))
-    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
-    _write(tmp_path, "shared.ts", "export const s = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("a/tsconfig.json", ["a/local.ts"]),
-            _entry("b/tsconfig.json", ["b/local.ts"]),
-        ],
-    )
-    base = {"files": ["local.ts", "../shared.ts"]}
-    assert select_projects_for_delta(
-        ["a", "b"], ["a/tsconfig.json"], {"a/tsconfig.json": base}, checkout=tmp_path
-    ) == ["a", "b"]
+    head = _commit(tmp_path, "drop shared")
+    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == ["a", "b"]
+    assert dropped == []
+    head_full = _merged(tmp_path, members, members, tree)
+    delta = _merged(tmp_path, selected, members, tree)
+    assert head_full["kept"]["shared.ts"] == delta["kept"]["shared.ts"] == "b"
+    assert head
 
 
-def test_a_manifest_change_includes_competing_emitters(tmp_path: Path, monkeypatch: Any) -> None:
-    """A package.json change converts the selected member's whole index, so
-    the other emitter of a shared outside file joins the selection."""
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
-    _write(tmp_path, "a/local.ts", "export const a = 1;\n")
-    _write(tmp_path, "b/tsconfig.json", json.dumps({"files": ["local.ts", "../shared.ts"]}))
-    _write(tmp_path, "b/local.ts", "export const b = 1;\n")
-    _write(tmp_path, "b/package.json", json.dumps({"name": "b"}))
-    _write(tmp_path, "shared.ts", "export const s = 1;\n")
-    _init_repo(tmp_path)
-    _stub_oracle(
-        monkeypatch,
-        [
-            _entry("a/tsconfig.json", ["a/local.ts", "shared.ts"]),
-            _entry("b/tsconfig.json", ["b/local.ts", "shared.ts"]),
-        ],
+def test_an_extends_change_adds_the_new_js_files(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+            ),
+            "packages/app/tsconfig.base.json": json.dumps(
+                {"compilerOptions": {"strict": True}, "include": ["${configDir}/src"]}
+            ),
+            "packages/app/tsconfig.json": json.dumps({"extends": "./tsconfig.base.json"}),
+            "packages/app/src/a.ts": "export const a = 1;\n",
+            "packages/app/src/other.js": "export const other = 1;\n",
+            "packages/lib/tsconfig.json": json.dumps({"extends": "../app/tsconfig.base.json"}),
+            "packages/lib/src/j.js": "export const j = 1;\n",
+        },
     )
-    assert select_projects_for_delta(["a", "b"], ["b/package.json"], checkout=tmp_path) == [
-        "a",
-        "b",
-    ]
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.base.json",
+        json.dumps(
+            {"compilerOptions": {"strict": True, "allowJs": True}, "include": ["${configDir}/src"]}
+        ),
+    )
+    head = _commit(tmp_path, "allow js")
+    _members, selected, _dropped, tree, _base = _selection(
+        tmp_path, base, ["packages/app/tsconfig.base.json"]
+    )
+    assert selected == ["packages/app", "packages/lib"]
+    delta = _merged(tmp_path, selected, members, tree)
+    assert "packages/lib/src/j.js" in delta["kept"]
+    assert "packages/app/src/other.js" in delta["kept"]
+    assert head
+
+
+def test_a_manifest_change_does_not_change_the_shared_winner(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"files": ["local.ts", "../shared.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+            "b/package.json": json.dumps({"name": "b"}),
+            "shared.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    full = _merged(tmp_path, members)
+    assert full["kept"]["shared.ts"] == "a"
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "b/package.json", json.dumps({"name": "b", "version": "1.0.1"}))
+    head = _commit(tmp_path, "bump")
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["b/package.json"])
+    assert selected == ["b"]
+    delta = _merged(tmp_path, selected, members, tree)
+    assert "shared.ts" not in delta["kept"]
+    assert head
+
+
+def test_a_mixed_window_does_not_flip_the_shared_winner(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}, {"path": "c"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src", "../shared"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src", "../shared"]}),
+            "b/src/y.ts": "export const y = 1;\n",
+            "c/tsconfig.json": json.dumps({"include": ["src"]}),
+            "c/src/c.ts": "export const c = 1;\n",
+            "shared/s.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    full = _merged(tmp_path, members)
+    assert full["kept"]["shared/s.ts"] == "a"
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "c/tsconfig.json",
+        json.dumps({"include": ["src"], "compilerOptions": {"strict": True}}),
+    )
+    _write(tmp_path, "b/src/y.ts", "export const y = 2;\n")
+    head = _commit(tmp_path, "mixed")
+    _members, selected, _dropped, tree, _base = _selection(
+        tmp_path, base, ["c/tsconfig.json", "b/src/y.ts"]
+    )
+    assert "b" in selected and "c" in selected and "a" not in selected
+    delta = _merged(tmp_path, selected, members, tree)
+    assert "shared/s.ts" not in delta["kept"]
+    assert head
+
+
+def test_filter_cli_writes_dropped_files_and_persisted_trees(tmp_path: Path, compiler: str) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"compilerOptions": {"composite": True}}),
+            "a/local.ts": "export const a = 1;\n",
+            "a/shared.ts": "export const s = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "b/local.ts": "export const b = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "a/tsconfig.json",
+        json.dumps({"compilerOptions": {"composite": True}, "files": ["local.ts"]}),
+    )
+    _commit(tmp_path, "first files list")
+    work = tmp_path.parent / f"{tmp_path.name}-work"
+    work.mkdir()
+    tree_path = work / "tree.json"
+    base_tree_path = work / "tree.base.json"
+    changed = work / "changed.txt"
+    changed.write_bytes(b"a/tsconfig.json\0")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"")
+    dropped = work / "dropped.txt"
+    discovered = subprocess.run(
+        [sys.executable, str(_SCRIPT), "discover", "--tree", str(tree_path), str(tmp_path)],
+        capture_output=True,
+        check=True,
+    )
+    assert [name for name in discovered.stdout.split(b"\0") if name] == [b"a", b"b"]
+    assert tree_path.is_file()
+    filtered = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--base-tree",
+            str(base_tree_path),
+            "--tree",
+            str(tree_path),
+            "--dropped-file-list",
+            str(dropped),
+            "--checkout",
+            str(tmp_path),
+            "--",
+            "a",
+            "b",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert [name for name in filtered.stdout.split(b"\0") if name] == [b"a"]
+    assert base_tree_path.is_file()
+    assert dropped.read_bytes() == b"a/shared.ts\0"
+
+
+def test_sibling_configs_with_a_shared_file_and_one_config_change(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {
+                    "files": [],
+                    "references": [
+                        {"path": "pkg/tsconfig.app.json"},
+                        {"path": "pkg/tsconfig.test.json"},
+                    ],
+                }
+            ),
+            "pkg/tsconfig.app.json": json.dumps(
+                {"files": ["shared.ts"], "compilerOptions": {"strict": True}}
+            ),
+            "pkg/tsconfig.test.json": json.dumps({"files": ["shared.ts"]}),
+            "pkg/shared.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    full = _merged(tmp_path, members)
+    assert full["kept"] == {"pkg/shared.ts": "pkg/tsconfig.app.json"}

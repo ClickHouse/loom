@@ -119,15 +119,31 @@ def owned_by(
     checkout: Path | None = None,
     tree: Any = None,
 ) -> list[str]:
-    """The paths a member whose indexer failed would have given the merge: one of
-    `members` is among the path's preferred owners and no part kept its document
-    (`kept`, the raw paths `merge_indexes` returns), or the path lies outside every
-    member's directory and a failed member's project emits it (`checkout` and its
-    oracle-parsed `tree` answer that). A path is compared as its raw bytes,
-    the one spelling both sides hold. Sibling tsconfigs share a scope, so a sibling
-    that indexed a file stands in for one that failed; the rest of the failed
-    sibling's files stay failed."""
+    """The paths a member whose indexer failed would have given the merge:
+    a path whose owner is one of `members` and no part kept its document
+    (`kept`, the raw paths `merge_indexes` returns). With the oracle's tree,
+    ownership is the parsed fileNames' owner; without it, the directory scope
+    is the conservative fallback."""
     failed = {_member_id(member) for member in members}
+    if checkout is not None and tree is not None and not tree.fallback:
+        owner_map = _ts_projects.ownership_of(tree, checkout, known_projects) or {}
+        failed_ids = {_ts_projects.project_identity(member, checkout) for member in members}
+        out = []
+        for path in paths:
+            if path.encode("utf-8", "surrogateescape") in kept:
+                continue
+            owner = owner_map.get(posix_path(path))
+            if owner is not None:
+                if owner in failed_ids:
+                    out.append(path)
+                continue
+            if any(
+                member_emits_outside(tree, checkout, member, path)
+                for member in members
+                if _member_id(member) in failed
+            ):
+                out.append(path)
+        return out
     membership = None
     if checkout is not None and tree is not None and not tree.fallback:
         membership = _ts_projects._membership(tree, known_projects, checkout)
@@ -194,24 +210,26 @@ def merge_indexes(
     emitters: list[str] | None = None,
     checkout: Path | None = None,
     membership: dict[str, list[str]] | None = None,
+    tree: Any = None,
 ) -> set[bytes]:
     """Write the merged index; return the raw paths whose document it holds."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
     if emitters is not None and len(emitters) != len(paths):
         raise SystemExit("--emitter count must match the number of indexes")
-    # The plan names a member as argv text, where a directory whose name is not UTF-8
-    # arrives surrogate-escaped; a document's raw bytes decoded with `surrogateescape`
-    # are the same spelling. Ownership compares the two in that key, so two members that
-    # differ by one undecodable byte stay two owners — `replace` folds both to one U+FFFD
-    # text, and a member selected alone would then keep, or lose, the other's documents
-    # with its own. The returned set holds those raw bytes: a caller that compares a path
-    # decodes it under `surrogateescape` or encodes it back, and no second decoding sits
-    # between the two sides.
     owners = list(known_projects if known_projects is not None else (projects or []))
-    effective_membership = membership
-    if effective_membership is None and checkout is not None:
+    if tree is None and checkout is not None:
         tree = _ts_projects.load_tree(checkout)
+    owner_map = None
+    if tree is not None and not tree.fallback and checkout is not None:
+        owner_map = _ts_projects.ownership_of(tree, checkout, owners)
+    effective_membership = membership
+    if (
+        effective_membership is None
+        and owner_map is None
+        and checkout is not None
+        and tree is not None
+    ):
         if not tree.fallback:
             effective_membership = _ts_projects._membership(tree, owners, checkout)
     metadata: list[Any] = []
@@ -230,38 +248,39 @@ def merge_indexes(
                 if field == _METADATA and not has_payload:
                     metadata.append(payload)
                 elif field == _DOCUMENT:
-                    # Key on the raw bytes: two names that differ only by a
-                    # malformed byte and a literal U+FFFD decode alike but are
-                    # two documents. Ownership reads the same raw bytes, in the
-                    # spelling a member's argv name holds (`surrogateescape`).
                     raw = _document_path_bytes(payload)
                     rel = raw.decode("utf-8", "surrogateescape")
                     if project is None:
                         documents[raw] = payload
+                    elif owner_map is not None:
+                        owner = owner_map.get(rel)
+                        emitter_id = (
+                            _ts_projects.project_identity(emitter, checkout)
+                            if emitter is not None
+                            else _ts_projects.project_identity(project, checkout)
+                        )
+                        if owner is not None:
+                            if emitter_id == owner:
+                                documents[raw] = payload
+                        else:
+                            # No parsed project holds the path: keep the copy
+                            # from the first emitting project by path, so a
+                            # delta and a full pass keep the same document.
+                            member = posix_path(emitter if emitter is not None else project)
+                            chosen = outside_members.get(raw)
+                            if chosen is None or member < chosen:
+                                outside_members[raw] = member
+                                documents[raw] = payload
                     elif _preferred_owners(owners, rel, effective_membership):
                         if _keeps(project, rel, owners, effective_membership):
                             documents[raw] = payload
                     else:
-                        # Outside every member's directory: keep the copy from
-                        # the first emitting project by path, independent of
-                        # merge order, so a delta and a full pass keep the same
-                        # document. The emitter is the project that actually
-                        # emitted the part, not the member whose reference walk
-                        # brought it into this merge.
                         member = posix_path(emitter if emitter is not None else project)
                         chosen = outside_members.get(raw)
                         if chosen is None or member < chosen:
                             outside_members[raw] = member
                             documents[raw] = payload
                 elif field == _EXTERNAL_SYMBOL:
-                    # Key on the payload bytes, the way documents key on the raw
-                    # path: every member's part names the same external symbol
-                    # byte for byte, and the merge keeps the first copy. The
-                    # payload is a memoryview slice of the mmap, and a memoryview
-                    # is hashable only while it stays a read-only byte view — a
-                    # property of the buffer, not of the record. The key copies
-                    # the bytes (one copy per distinct symbol); the kept value
-                    # stays the view, written out byte for byte.
                     external_symbols.setdefault(bytes(payload), payload)
         except ValueError as e:
             raise SystemExit(f"{path}: corrupt part: {e}") from e
@@ -325,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="checkout root, so a failed member's outside files are marked failed",
     )
+    parser.add_argument("--tree", type=Path, help="persisted oracle tree of the pass")
     parser.add_argument(
         "--paths", type=Path, help="candidate paths, NUL-separated (`git ls-files -z`)"
     )
@@ -334,8 +354,17 @@ def main(argv: list[str] | None = None) -> int:
     projects = args.project or None
     known = args.known_project or None
     emitters = args.emitter or None
+    tree = _ts_projects.read_tree_file(args.tree) if args.tree is not None else None
+    if tree is None and args.checkout is not None:
+        tree = _ts_projects.load_tree(args.checkout)
     kept = merge_indexes(
-        args.indexes, args.output, projects, known, emitters, checkout=args.checkout
+        args.indexes,
+        args.output,
+        projects,
+        known,
+        emitters,
+        checkout=args.checkout,
+        tree=tree,
     )
     if args.failed_paths is not None:
         # git prints a name that is not UTF-8 as its raw bytes. The candidate list is
@@ -344,18 +373,14 @@ def main(argv: list[str] | None = None) -> int:
         # nothing and the file would lose its skip record.
         text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
         candidates = [part for part in text.split("\0") if part]
-        tree = (
-            _ts_projects.load_tree(args.checkout)
-            if args.checkout is not None
-            else _ts_projects._Tree(configs={}, fallback="no checkout")
-        )
+        checked_tree = tree or _ts_projects._Tree(configs={}, fallback="no checkout")
         failed = owned_by(
             candidates,
             args.failed_project,
             known or args.failed_project,
             kept,
             args.checkout,
-            tree,
+            checked_tree,
         )
         # NUL-separated too: the converter reads it as the same raw bytes.
         args.failed_paths.write_bytes(
