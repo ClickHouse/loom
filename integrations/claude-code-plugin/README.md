@@ -1208,7 +1208,11 @@ of different repositories both called `app` do not share memory, and a renamed
 clone keeps its history. `LOOM_REPO_REMOTE` overrides the URL the hooks read; a checkout with
 no remote carries the `project:` tag only. A remote's URL and that override are
 read by [the rule for a repository reference](../../docs/features/code-index/repositories.md#how-loom-reads-a-repository-reference),
-as the server reads one: the id is that of the address without its user info. Observations also record
+as the server reads one: the id is that of the address without its user info. One that is
+longer than 1,024 characters once read by that rule (its user info is not counted) names no
+repository, and the checkout carries the `project:` tag only. A checkout is asked about at
+most eight repositories in the code index: `origin`, `upstream` and the configured one, then
+the other remotes in `git remote` order; name another with `code_repo`. Observations also record
 `repo_slug` (`owner/name`) and `rel_dir` (where under the root the agent was
 working).
 
