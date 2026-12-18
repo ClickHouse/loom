@@ -1289,7 +1289,7 @@ def _history(
     keep their bytes from `base` on. Without `ahead` the mirror ends at `a`: `b` came from
     a fast tier whose mirror is ahead of this one. With `forked`, `a` is on a branch of its
     own off `base`, as a push that replaced it leaves it, and `main` runs `base`, `b`: a
-    batch of `a` that applies after a build of `b` is none `b` follows (`superseded_by`).
+    batch of `a` that applies after a build of `b` is not late (`watermark_past`).
     Returns the git dir, the commits by name, and each path's blob at each commit."""
     root = tmp_path / "mirror"
     root.mkdir()
@@ -1367,7 +1367,7 @@ async def test_a_late_go_batch_of_an_older_commit_leaves_its_later_row_stale(
 async def test_a_restamp_between_a_batch_s_apply_and_its_move_leaves_the_rows_between_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
 ) -> None:
-    """A native pass built `b`, and the fast tier then wrote `path` again at `b`. A late
+    """A native pass built `b`, and the fast tier then wrote `path` again at `b`. A delayed
     batch of `a`, which `b` does not follow (`_history`'s `forked`), lists the file, and its
     apply ties only the rows no newer than the watermark it read: this row is newer. Before
     the batch moves the watermark, a pass that finds the tier current at `b` moves the stamp
@@ -1412,7 +1412,7 @@ async def test_a_restamp_between_a_batch_s_apply_and_its_move_leaves_the_rows_be
 async def test_a_restamp_while_a_batch_applies_or_waits_leaves_the_rows_it_passes_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, when: str
 ) -> None:
-    """As above, but the late batch then waits for its move (`_publish` finds the fence
+    """As above, but the delayed batch then waits for its move (`_publish` finds the fence
     held), so the watermark stays at `b` with the edges of `a` applied. A pass that read
     the waiting batches before this one was uploaded moves the stamp past the row while
     the batch's rounds run: the apply ties the rows up to the stamp it finds after them,
@@ -1477,7 +1477,7 @@ async def test_a_native_pass_moves_no_watermark_past_a_batch_that_waits_for_its_
 ) -> None:
     """`a` and `b` change the TypeScript file, `c` the README alone. A native pass built
     `b`, and the fast tier then wrote the file again at `b`, so it reads stale by its age. A
-    late batch of `a`, which `b` does not follow (`_history`'s `forked`), applies `a`'s
+    delayed batch of `a`, which `b` does not follow (`_history`'s `forked`), applies `a`'s
     edges and finds the file-rows fence held for its move (`_publish`): the watermark stays
     at `b`, the batch pending. A native pass from `b` to `c` has no TypeScript change, and
     its move would read the row current at `c`, which holds `b`'s file, under `a`'s edges.
@@ -1589,7 +1589,7 @@ async def test_a_native_pass_moves_no_watermark_past_a_batch_that_waits_for_its_
 async def test_a_batch_past_an_expired_one_whose_apply_began_leaves_its_files_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lost: str, change: str
 ) -> None:
-    """As above, the watermark is at `b`, the file's row newer, and a late batch of `a`,
+    """As above, the watermark is at `b`, the file's row newer, and a delayed batch of `a`,
     which `b` does not follow, applies `a`'s rows to it, another symbol than `b`'s, or none,
     removing `b`'s, and finds the fence held for its move. Its parts expire, or its record,
     before a native pass runs, and an upload of `c` changes another file alone. No pass
@@ -1635,7 +1635,7 @@ async def test_a_batch_past_an_expired_one_that_only_ended_a_mark_leaves_its_fil
 ) -> None:
     """At `a` the TypeScript file's rows call `oldTarget`. `b` changes the call, its delta
     skips the file and marks it stale, and the fast tier then writes the file's row at `b`.
-    A late batch of `a`, which `b` does not follow (`_history`'s `forked`), finds the file's
+    A delayed batch of `a`, which `b` does not follow (`_history`'s `forked`), finds the file's
     rows unchanged, so it ends the mark and writes no compiler row, and finds the fence held
     for its move. Its parts expire, and an upload of `c` changes another file alone. The
     upload's scan of what the late batch wrote finds the ended mark, so the file stays
@@ -2145,8 +2145,9 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
     `tsconfig.json`, which resolves the file's import elsewhere. The build of `b` applied,
     then the late batch of `a`, which `b` follows: its rows would read current, as the
     file's bytes are `b`'s too, with `a`'s answers. The batch leaves the file as `b`'s
-    build wrote it, whether it lists the file or deletes it, and moves the watermark back
-    to `a`, from which the tier's next build covers `b`'s changes again."""
+    build wrote it, whether it lists the file or deletes it, marked stale at `a`: its move
+    takes the watermark back to `a`, which vouches for none of `b`'s rows, and the tier's
+    next build, from `a`, applies the file again."""
     git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
     org, ns = unique_org("scip-ts-late"), "code-ts-late"
     _entry(monkeypatch, org, ns, git_dir)
@@ -2163,7 +2164,8 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
     assert await _names(repo, org, ns, TS) == {"b.f"}
-    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
 
 
@@ -2221,8 +2223,9 @@ async def test_a_late_batch_applies_the_files_no_later_build_wrote(
     `a`, applies before `a`'s, of the window from `base`, as a producer's jobs can finish
     out of order. `b`'s build wrote `web/b.ts` and skipped `web/late.ts`, which `b` added,
     so `a`'s batch applies `web/app.ts`, which `a` changed, and `web/new.ts`, which it
-    added, and keeps `web/b.ts` as `b`'s build wrote it. Its move takes the watermark back
-    to `a`, and `web/late.ts`, absent at `a`, keeps the mark `b`'s build left."""
+    added, and `web/b.ts`, which it does not list, keeps the rows `b`'s build wrote for its
+    bytes. Its move takes the watermark back to `a`, and `web/late.ts`, absent at `a`,
+    keeps the mark `b`'s build left."""
     other, added, skipped = "web/b.ts", "web/new.ts", "web/late.ts"
     root = tmp_path / "mirror"
     root.mkdir()

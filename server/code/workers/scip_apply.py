@@ -499,9 +499,10 @@ async def _apply_held(
     writes the entry's compiler rows between the two. None, the batch left pending, when a
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
     is recorded applied, or the move is held. A batch of a commit its tier's watermark
-    follows, by the entry's mirror (`watermark_past`), is late: its apply leaves the files a
-    later build wrote (`apply_delta`'s `late`), and its move takes the watermark back to its
-    commit, from which the tier's next build covers them again. Before its first row the
+    follows, by the entry's mirror (`watermark_past`), is late, as is a run of a batch whose
+    move landed (`_moved`): its apply leaves the files a later build wrote, marked stale
+    (`apply_delta`'s `late`), and its move takes the watermark back to its commit, from
+    which the tier's next build applies them again. Before its first row the
     batch names itself under `applying_key`: a native pass that claims the rows while it is
     still pending, its apply cut or its move held, builds nothing past its rows
     (`entry_lock.BatchPending`); the key holds its commit and its upload's time beside its
@@ -524,6 +525,8 @@ async def _apply_held(
         async with batch_held(tier, org, ns):
             commit = sha_text(batch.get("commit_sha"))
             later = await watermark_past(repo, org, ns, tier, commit)
+            # a late batch whose move landed and whose record did not applies late again
+            late = bool(later) or await _moved(repo, batch, tier)
             if later:
                 logger.info(
                     "code_scip_apply: batch %s of %s is late: %s's watermark holds %s, which"
@@ -546,9 +549,7 @@ async def _apply_held(
                 None if tier in INDEXED_AT_TIERS else await watermark_stamp(repo, org, ns, tier)
             )
             try:
-                stats = await apply_delta(
-                    repo, org, ns, delta, tier=tier, leased=leased, late=bool(later)
-                )
+                stats = await apply_delta(repo, org, ns, delta, tier=tier, leased=leased, late=late)
                 async with leased():
                     published = await _publish(
                         repo, batch, delta, tier=tier, held_to=held_to, at=at

@@ -302,10 +302,11 @@ async def apply_delta(
     """Apply `delta` a round of files at a time, each round read off the event loop; its
     deleted paths go last. A `late` delta, an uploaded batch whose commit the tier's
     watermark follows (`watermark_past`), leaves each file a later build wrote, its rows and
-    marks (`_written_past`): its move takes the watermark back to its commit, and the tier's
-    next build from there builds the files that build changed again. `tier` is the compiler
-    tier the delta comes from: its skipped files are marked stale under it, and so is each
-    file it applies whose row nothing here ties to the delta's commit (`_mark_stale`,
+    marks (`_written_past`), and marks it stale at its commit: its move takes the watermark
+    back to its commit, which vouches for none of that build's rows, and the tier's next
+    build from there builds the files that build changed again. `tier` is the compiler tier
+    the delta comes from: its skipped files are marked stale under it, and so is each file
+    it applies whose row nothing here ties to the delta's commit (`_mark_stale`,
     `uncovered_of`), but for a tier dated by indexed_at (`INDEXED_AT_TIERS`). A native
     pass's first apply claims the tier's rows of the entry first, and applies nothing when a
     batch moved the tier's watermark while the pass built (`claim_tier_rows`), and names its
@@ -320,6 +321,7 @@ async def apply_delta(
     # watermark vouches for the rest, and its runs alone write or retire their rows
     # (`owns_path`), as an upload whose producer names no tier applies for the C++ one.
     skipped_paths = {p for p in delta.skipped_files if owns_path(tier, p)}
+    stats.files_skipped_other_tier += len(set(delta.skipped_files) - skipped_paths)
     prefixes = _indexable_prefixes(org, ns)
     refused = _path_refusal(org, ns)
 
@@ -359,7 +361,7 @@ async def apply_delta(
             await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
-    refreshed, applied, marked, restored = await _apply_rounds(
+    refreshed, applied, marked, restored, left = await _apply_rounds(
         repo, org, ns, tier, delta, rounds, skipped_paths, stats, leased, late=late
     )
     if stats.files_skipped_other_tier:
@@ -374,8 +376,7 @@ async def apply_delta(
     # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
     # file would come to clear it
     skipped = {p for p in skipped_paths if not out_of_scope(p) and not refused(p)}
-    if late and skipped:
-        skipped -= await _written_past(repo, org, ns, delta.commit, skipped)
+    skipped |= left
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     async with leased():
         await _mark_stale(
@@ -423,8 +424,8 @@ async def _written_past(
 ) -> set[str]:
     """Of `asked`, the paths holding a live compiler row a build wrote at a commit `commit`
     does not contain, by the entry's mirror: a later build, whose rows a late delta of
-    `commit` leaves (`apply_delta`'s `late`). Every path holding a row of another commit
-    when no mirror here reads `commit`."""
+    `commit` leaves (`apply_delta`'s `late`). Raises where no mirror here reads `commit`,
+    which `watermark_past` read: the batch fails, its files marked."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.blame_range import sha_text
 
@@ -443,8 +444,9 @@ async def _written_past(
     others = {c for commits in at.values() for c in commits if c and c != commit}
     if not others:
         return set()
-    git_dir = await _mirror_for(org, ns, commit)
-    beyond = await gitrepo.not_contained(git_dir, others, commit) if git_dir else others
+    if not (git_dir := await _mirror_for(org, ns, commit)):
+        raise RuntimeError(f"no mirror here reads {commit[:12]}, which the watermark follows")
+    beyond = await gitrepo.not_contained(git_dir, others, commit)
     return {p for p, commits in at.items() if commits & beyond}
 
 
@@ -460,15 +462,16 @@ async def _apply_rounds(
     leased: Callable[[], AbstractAsyncContextManager[Any]],
     *,
     late: bool,
-) -> tuple[set[str], set[str], set[str], set[str]]:
+) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
     """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
-    the rounds refreshed, those they applied, the tier's marks read before them, and the
-    deleted files whose rows they kept (`_restored`). A `late` delta's round leaves the
-    files a later build wrote (`_written_past`) first."""
+    the rounds refreshed, those they applied, the tier's marks read before them, the
+    deleted files whose rows they kept (`_restored`), and those a `late` delta's rounds
+    left first, as a later build wrote them (`_written_past`)."""
     reading = False
     refreshed: set[str] = set()
     applied: set[str] = set()
     restored: set[str] = set()
+    left: set[str] = set()
     try:
         # The tier's marks, read before the rounds: `_mark_stale` empties those of the files
         # this delta applied. A read that fails here aborts the apply with the rounds' file
@@ -484,6 +487,9 @@ async def _apply_rounds(
                 break
             # a skipped path keeps its rows, deleted or not (the full run's rule), as does
             # another tier's file
+            stats.files_skipped_other_tier += sum(
+                f.deleted and not owns_path(tier, f.path) for f in batch
+            )
             batch = [
                 f
                 for f in batch
@@ -494,6 +500,7 @@ async def _apply_rounds(
                 newer := await _written_past(repo, org, ns, delta.commit, {f.path for f in batch})
             ):
                 stats.files_skipped_later += len(newer)
+                left |= newer
                 batch = [f for f in batch if f.path not in newer]
             gone = {f.path for f in batch if f.deleted}
             if kept := await _restored(repo, org, ns, tier, delta.commit, gone):
@@ -511,7 +518,7 @@ async def _apply_rounds(
         # its thread keeps it until that read returns and the rounds are collected
         if not reading:
             rounds.close()
-    return refreshed, applied, marked, restored
+    return refreshed, applied, marked, restored, left
 
 
 async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
