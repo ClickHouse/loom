@@ -1,4 +1,5 @@
-"""`ControlStore` on Postgres: a row of `loom.control_state` per key (pg migration 103).
+"""`ControlStore` on Postgres: a row of `loom.control_state` per key (the `control_state`
+migration in `schemas/pg_migrations`).
 
 The Postgres authority's backend of `server/core/control_state.py`, imported only under
 `pg.enabled()` (`control_state.control_state`), so a ClickHouse-authority server opens no

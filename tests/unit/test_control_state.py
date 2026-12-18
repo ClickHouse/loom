@@ -1576,6 +1576,8 @@ async def test_a_retried_insert_refused_on_a_tombstone_is_refused_before_the_alt
 
         async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
             self.sent.append(sql)
+            # the deadline passes while the insert is in flight: its retry is refused
+            monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
             raise RequestDeadlineError("a ClickHouse insert was not started")
 
         async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -1590,7 +1592,7 @@ async def test_a_retried_insert_refused_on_a_tombstone_is_refused_before_the_alt
 
     ch = _Tombstone()
     state = cs.KeeperControlState(ch)
-    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
     with pytest.raises(RequestDeadlineError):
         await state.create("f:k", {"n": 1})
     assert ch.reads == 1
@@ -1612,6 +1614,8 @@ async def test_a_revive_after_the_write_deadline_passes_is_refused(
         async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
             self.sent.append(sql)
             if sql == cs.INSERT:
+                # the deadline passes while the insert is in flight
+                monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
                 raise RuntimeError("Node exists")
 
         async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -1625,7 +1629,7 @@ async def test_a_revive_after_the_write_deadline_passes_is_refused(
 
     ch = _Tombstone()
     state = cs.KeeperControlState(ch)
-    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
     with pytest.raises(RequestDeadlineError):
         await state.create("f:k", {"n": 1})
     assert ch.sent == [cs.INSERT], "no REVIVE after the write deadline passed"
@@ -3280,3 +3284,206 @@ async def test_a_pending_delete_stays_in_the_shutdown_drain_until_it_finishes(
         release.set()
         if tracked:
             await asyncio.wait_for(asyncio.gather(*tracked, return_exceptions=True), timeout=1.0)
+
+
+async def test_keeper_create_is_refused_past_the_write_deadline_before_its_insert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4984195980: `create` checks the write deadline before its first statement, as
+    `cas`, `delete_if` and `_revive` do: a create past the deadline sends nothing."""
+    from server.core import write_deadline
+    from server.core.errors import RequestDeadlineError
+
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+    with pytest.raises(RequestDeadlineError):
+        await state.create("f:k", {"n": 1})
+    assert ch.sent == [], "an INSERT went out after the write deadline passed"
+    monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
+    assert await state.create("f:k", {"n": 1}) == 1, "a create before the deadline lands"
+
+
+async def test_keeper_create_checks_the_write_deadline_on_every_insert_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4984195980: the insert runs under `checked_attempts`, so the client's own
+    242 retry is refused once the deadline has passed; the refusal reads back like any other
+    insert error (the first attempt may have landed)."""
+    from server.core import ch as ch_module
+    from server.core import write_deadline
+    from server.core.errors import RequestDeadlineError
+
+    attempts = 0
+    reads = 0
+
+    class _Retrying:
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            nonlocal attempts
+            ch_module._check_attempt()  # the first attempt
+            attempts += 1
+            monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+            ch_module._check_attempt()  # the 242 retry: refused
+            attempts += 1
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            nonlocal reads
+            reads += 1
+            return None
+
+    state = cs.KeeperControlState(_Retrying())
+    monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
+    with pytest.raises(RequestDeadlineError):
+        await state.create("f:k", {"n": 1})
+    assert attempts == 1, "the retry past the deadline was sent"
+    assert reads == 1, "the refused retry reads back"
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "path", "what"),
+    [
+        ("value", {"v": "a\u0000b"}, "$.v", "string"),
+        ("key", {"a\u0000b": 1}, "$['a\\x00b']", "object key"),
+        ("nested_value", {"m": {"xs": [{"k": "x\u0000"}]}}, "$.m.xs[0].k", "string"),
+        ("nested_key", {"m": {"xs": [{"\u0000k": 1}]}}, "$.m.xs[0]['\\x00k']", "object key"),
+        ("list_item", {"xs": ["ok", "\u0000"]}, "$.xs[1]", "string"),
+    ],
+)
+async def test_a_string_with_a_nul_is_refused_before_any_write_on_both_backends(
+    monkeypatch: pytest.MonkeyPatch, name: str, body: dict[str, Any], path: str, what: str
+) -> None:
+    """Review 4984229987: KeeperMap stores a NUL in a string and Postgres refuses it
+    (SQLSTATE 22P05), so the shared validator refuses it, as a value or as an object key
+    at any depth, with the path in the message, before a write on either backend."""
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    ch = _Ch()
+    keeper = cs.KeeperControlState(ch)
+    with pytest.raises(ValueError) as err:
+        await keeper.create("f:k", body)
+    assert path in str(err.value) and "NUL" in str(err.value) and what in str(err.value)
+    with pytest.raises(ValueError):
+        await keeper.cas("f:k", 1, "g1", body)
+    assert ch.sent == []
+
+    sent: list[Any] = []
+
+    async def fetchrow(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        sent.append(args)
+        return {"rev": 2}
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    pg_store = PgControlState()
+    with pytest.raises(ValueError) as pg_err:
+        await pg_store.create("f:k", body)
+    assert path in str(pg_err.value) and "NUL" in str(pg_err.value)
+    with pytest.raises(ValueError):
+        await pg_store.cas("f:k", 1, "g1", body)
+    assert sent == []
+
+    keys = _Keys()
+
+    async def decide(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write(body, "bad")
+
+    with pytest.raises(ValueError) as mutate_err:
+        await cs.mutate(keys, "f:k", decide)
+    assert path in str(mutate_err.value)
+    assert keys.sends == 0
+
+
+async def test_a_string_without_a_nul_is_still_written() -> None:
+    ch = _Ch()
+    assert await cs.KeeperControlState(ch).create("f:k", {"v": "a\\u0000b", "k\n": "é"}) == 1
+    assert len(ch.sent) == 1
+
+
+async def test_a_full_predicate_set_parks_the_cursor_before_the_unexamined_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4984195971: with the outstanding predicate set full the key was not judged,
+    so the cursor stays at the key before it (as a budget miss leaves it) and the next beat
+    examines it once a slot frees, instead of paging past it for the round."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_registry", cs._DEAD)
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    outstanding: dict[str, asyncio.Task[bool]] = {}
+    monkeypatch.setattr(cs, "_sweep_predicates", outstanding)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_PREDICATES", 1)
+    docs = [cs.Versioned(f"f:k{i}", 1, f"g{i}", "x", {"dead": True}) for i in range(3)]
+    judged: list[str] = []
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        judged.append(doc.key)
+        return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", is_dead)
+    stalled = asyncio.ensure_future(asyncio.Event().wait())  # k0's predicate, still live
+    try:
+        outstanding["f:k0"] = stalled
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 0
+        assert judged == [], "a key was judged with the predicate set full"
+        assert cs._sweep_cursor == (0, "f:k0"), "the cursor paged past the unexamined key"
+        outstanding.clear()  # a slot frees
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 2
+        assert deleted == ["f:k1", "f:k2"], "the parked key was not examined on the next beat"
+    finally:
+        stalled.cancel()
+
+
+async def test_a_full_delete_set_parks_the_cursor_before_the_undeleted_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4984195971: a key confirmed dead that the full outstanding-delete set left
+    undeleted keeps the cursor at the key before it, as a budget miss does."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_registry", cs._DEAD)
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_predicates", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    outstanding: dict[tuple[str, int, str], asyncio.Task[bool]] = {}
+    monkeypatch.setattr(cs, "_sweep_deletes", outstanding)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DELETES", 1)
+    docs = [cs.Versioned(f"f:k{i}", 1, f"g{i}", "x", {"dead": True}) for i in range(2)]
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    cs.register_dead("f:", lambda doc: _true())
+    stalled = asyncio.ensure_future(asyncio.Event().wait())  # k0's delete, still live
+    try:
+        outstanding[("f:k0", 1, "g0")] = stalled
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 0
+        assert deleted == []
+        assert cs._sweep_cursor == (0, "f:k0"), "the cursor paged past the undeleted dead key"
+        outstanding.clear()  # a slot frees
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) == 1
+        assert deleted == ["f:k1"], "the parked dead key was not deleted on the next beat"
+    finally:
+        stalled.cancel()
