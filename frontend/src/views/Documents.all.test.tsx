@@ -869,7 +869,10 @@ describe("The Library's search scope", () => {
     render(<Documents />);
     await screen.findByText("Drain a lane");
     fireEvent.click(screen.getAllByRole("button", { name: "Find a passage" })[0]);
-    expect(screen.getByText(/Searches every document in this place/)).toBeInTheDocument();
+    // The place shown is a collection: its search reads the collections inside it.
+    expect(
+      screen.getByText(/Searches every document in this collection and the collections inside it/),
+    ).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Search documents"), { target: { value: "a" } });
     await settle();
     fireEvent.click(
@@ -945,5 +948,40 @@ describe("The Library's search scope", () => {
     const [id, , , opts] = api.searchKnowledge.mock.calls[1] as [{ namespace: string }, string, number, ListOpts];
     expect([id.namespace, ...(opts.namespaces ?? [])]).toEqual(["team", "col-me", "col-eng", "col-legal"]);
     expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+  });
+
+  // Fails when a passage search of a collection names places the browser read from its list
+  // (the server reads the collections inside it), or a hit of one of them does not say where
+  // it is.
+  it("a passage search of a collection sends the collection alone and names the place of each hit", async () => {
+    const inside = { namespace: "col-db", parent: "col-eng", personal: false, role: "viewer", description: "" };
+    api.listCollections.mockResolvedValue({
+      collections: [...COLLECTIONS, { ...inside, title: "Database" }],
+      next_cursor: null,
+    });
+    api.searchKnowledge.mockResolvedValue({
+      results: [
+        {
+          source_uri: "deploy.md",
+          namespace: "col-db",
+          chunk_idx: 0,
+          content: "Ship the canary first.",
+          section: "",
+          score: 1,
+        },
+      ],
+    });
+    render(<Documents />);
+    await screen.findByText("Drain a lane");
+    fireEvent.click(screen.getAllByRole("button", { name: "Find a passage" })[0]);
+    expect(
+      await screen.findByText(/Searches every document in this collection and the collections inside it/),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Passage to find"), { target: { value: "canary" } });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    const found = await screen.findByRole("list", { name: "Passages found" });
+    const [id, , , opts] = api.searchKnowledge.mock.calls.at(-1) as [{ namespace: string }, string, number, ListOpts];
+    expect([id.namespace, ...(opts.namespaces ?? [])]).toEqual(["col-eng"]);
+    expect(within(found).getByText("in Database")).toBeInTheDocument();
   });
 });

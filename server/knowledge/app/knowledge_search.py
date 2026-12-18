@@ -13,7 +13,9 @@ import logging
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
+from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
+from server.auth.sharing import is_collection
 from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
@@ -46,7 +48,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.marks_read import Key
-from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
@@ -471,6 +473,19 @@ async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> l
     return [h for h in hits[:top_k] if 1.0 - h.distance >= close or h.keys_matched]
 
 
+async def _collection_and_inside(org: str, collection: str) -> tuple[list[str], list[str]]:
+    """What a search of `collection` reads under `namespace_scope: "this"`: the collection
+    and the collections inside it the caller reads, as a search of a folder reads its
+    sub-folders, level by level. One the caller may not read, or whose check could not
+    run, is left out and never refuses the search. Past `knowledge_search_max_namespaces`
+    besides the collection, the rest are skipped."""
+    # ponytail: one gate check a collection inside; a wide tree pays one cached check each.
+    inside = (await sharing.tree(org)).below(collection)
+    read = await readable_subset(org, collection, inside)
+    cap = settings.knowledge_search_max_namespaces
+    return read[: cap + 1], read[cap + 1 :]
+
+
 async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.context import current_auth
     from server.auth.gateway import is_end_user
@@ -505,6 +520,12 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     skipped: list[str] = []
     if input.namespaces:
         namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
+    elif (
+        input.namespace_scope == "this"
+        and input.known_as_of is None
+        and is_collection(input.namespace)
+    ):
+        namespaces, skipped = await _collection_and_inside(input.org, input.namespace)
     else:
         namespaces, skipped = await namespaces_to_search(
             input.org,

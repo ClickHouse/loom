@@ -9469,6 +9469,19 @@ before.
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/callReason.test.ts` check N's
      side; the mixed-version gate does not check this rule.
 
+463. **A search of a collection under `this` reads the collections inside it** (no
+     migration, no stored form): N's `knowledge.search` addressed to a collection under
+     `namespace_scope: "this"`, with no `namespaces` and no `known_as_of`, reads the
+     collection and the collections inside it the caller reads, up to
+     `knowledge_search_max_namespaces`, and names the rest in `namespaces_skipped`. N-1
+     reads the collection alone, so while both builds serve, the same search can answer
+     with the collections inside it from one replica and without them from another. N's
+     dashboard sends the collection alone and draws whatever the answer holds; it names a
+     hit's place when the answer spans several, and offers **Report missing knowledge…**
+     on a collection's search. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_source_search_request.py` and `tests/unit/test_sharing.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

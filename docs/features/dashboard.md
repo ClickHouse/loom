@@ -855,9 +855,10 @@ The states of a filtered search:
   ten more passages, up to a hundred.
 
 An answered search has **Report missing knowledge…** in its status row, with passages or
-with none, which files the search as Recall's button does. Under a search of several
-places it is unavailable with "A report is filed in one place. Search one place to
-report what is missing from it." The entry is not drawn before the first answer, after a
+with none, which files the search as Recall's button does. A collection's search, the
+collections inside it included, is one place. Under a search **Everywhere** the entry is
+unavailable with "A report is filed in one place. Search one place to report what is
+missing from it." The entry is not drawn before the first answer, after a
 search that failed, for an answer whose response carried no request id, or for a search
 at a record time.
 
@@ -1819,9 +1820,11 @@ page, with its query string. There a person can:
   offers no restore;
 - review the typed tables a document's file became from its preview's **Tables** and
   approve their column types (`knowledge.dataset_get`, `knowledge.dataset_approve`);
-- find a passage inside the documents with **Find a passage** (`knowledge.search`): each
-  hit is cited by its revision and place, in lines, a key, pages or slides, or rows, and
-  opens its document.
+- find a passage inside the documents with **Find a passage** (`knowledge.search`): on a
+  collection the server also reads the collections inside it that the person reads, the
+  panel says how many it left out past the server's cap, and a hit of one of them says
+  which one it is in; each hit is cited by its revision and place, in lines, a key, pages
+  or slides, or rows, and opens its document.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can
@@ -1831,7 +1834,10 @@ that holds others shows or hides them, which the browser remembers per person an
 the one shown and its parents open by themselves), and **Shared with you**
 (`collection.list`); **New collection** at its foot turns into a title field that says
 where the collection goes: inside the collection shown when it is pressed, if the person
-writes there, else at the top level. Narrower, a select above the list shows **All
+writes there, else at the top level. Under the field it says who reads it, in the words
+**New collection** uses: one inside another inherits its grants, and one at the top level
+belongs to the org, not to the namespace shown, and only the members its maker adds read
+it. Narrower, a select above the list shows **All
 documents**, the namespace or one of the collections, as a tree with each one's title
 and description (its `col-…` address in **About this place**; a title shown twice
 carries its address); `?collection=` names it (`?place=all` names All documents). At

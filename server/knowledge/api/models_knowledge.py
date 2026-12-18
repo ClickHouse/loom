@@ -546,9 +546,11 @@ class KnowledgeSearchInput(BaseModel):
     until: AwareDatetime | None = None
     # At most this many hits are returned (1-100).
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
-    # "this" → input.namespace only; "all_mine" → also the caller's own
-    # namespaces, up to `knowledge_search_max_namespaces`. Ignored when
-    # `namespaces` names the set; unset for an end-user token means "this".
+    # "this" → input.namespace only, and for a collection the collections inside it the
+    # caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the
+    # collection alone); "all_mine" → also the caller's own namespaces, up to the same
+    # cap. Ignored when `namespaces` names the set; unset for an end-user token means
+    # "this".
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
     # Search `namespace` and exactly these (an agent's collection, `@me`)
     # instead of a fan-out; each must be one the caller may read, else the call
@@ -752,8 +754,9 @@ class KnowledgeSearchOutput(BaseModel):
     reranked_by: str = ""
     # Embedding model the query was embedded with; only chunks of this model are searched.
     embedding_model: str
-    # Namespaces of the caller an all_mine search did not read because it stops
-    # at `knowledge_search_max_namespaces`; address one by name to search it.
+    # Namespaces of the caller an all_mine search, or the collections inside a collection
+    # a "this" search, did not read because it stops at `knowledge_search_max_namespaces`;
+    # address one by name to search it.
     namespaces_skipped: list[str] = Field(default_factory=list)
     # Candidates left out as not served: under the Postgres authority an older version
     # being retired, a deleted document or a write not committed; under the ClickHouse

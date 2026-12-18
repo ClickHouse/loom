@@ -2883,7 +2883,7 @@ export function Documents() {
                 : null
             }
             notSearched={passagesLeftOut}
-            placeLabel={across ? placeLabel : undefined}
+            placeLabel={placeLabel}
             everywhere={across && !then}
             navEnabled={!dialogOpen && keysIn === "passages"}
             onHitsShown={setPassageHitsShown}
