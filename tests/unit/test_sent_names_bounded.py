@@ -949,9 +949,9 @@ def test_a_name_past_the_bound_and_of_another_alphabet_is_answered_by_the_bound_
 ) -> None:
     """Fails when a path that names a namespace asks the rule for new names before the
     bound: a name of 129 characters with upper case and an underscore is answered with the
-    bound's sentence and field, never with the form a new name takes, and no statement is
-    sent for it, the registry read and the in-use read of that rule included, nor is a
-    verdict on it kept."""
+    bound's sentence, and with its field where the path's refusal names one, never with the
+    form a new name takes. No statement is sent for it, the registry read and the in-use
+    read of that rule included, nor is a verdict on it kept."""
     code, field = _PATHS[path]
     told = "namespace name is 129 characters; the maximum is 128"
     refused = _refusal_over(judged, path, _BOTH)
