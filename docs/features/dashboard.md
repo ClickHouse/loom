@@ -1075,8 +1075,10 @@ reads the memory again to show it: a cadence moves on, and a one-off date that p
 goes. **Pin** restates the value, which confirms the time as well, and the drawer reads
 the memory again after it. Adding or removing a tag and changing the expiry restate the
 value too, so they read the memory's recheck time again and send it back with the value,
-which leaves the time where it is; when that read fails or finds another memory of the
-key, the drawer makes no change and says the memory changed since it was opened. A memory
+which leaves the time where it is; when that read fails, finds another memory of the
+key or finds other text, the drawer makes no change and says the memory changed since it
+was opened. The write carries the text's hash, so text changed after that read refuses it
+too, and the drawer then reads the memory again. A memory
 an event also makes out of date shows the recheck line in its **Out of date** row, whose
 one **Still true** settles both. The worklist's **Due for a recheck** group opens these
 memories.
@@ -2857,7 +2859,8 @@ The To decide tabs, in order:
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, evidence that changed, stale document sections and verifications,
-  overdue stewardship reviews, suite drafts and questions), a section per kind that says
+  rows due for a recheck, overdue stewardship reviews, suite drafts and questions), a
+  section per kind that says
   why its rows wait, each row opening where it is settled. A kind whose count was cut short
   before it found any is named ("Evidence changed: the count was cut short before it
   found any.").

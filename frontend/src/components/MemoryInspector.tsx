@@ -1434,12 +1434,14 @@ export function MemoryInspector({
   };
 
   // A tag or expiry change refused before or by its write because the row holds other text:
-  // said once, and the row is read again to show what it holds.
-  const refusedAsChanged = async (e: unknown) => {
+  // said once, `undo` takes back what the drawer showed of the change, and the row is read
+  // again to show what it holds.
+  const refusedAsChanged = async (e: unknown, undo = () => {}) => {
     if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
     else if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED")
       toastWithId(CHANGED_SINCE, "info", e);
     else return false;
+    undo();
     await reread();
     return true;
   };
@@ -1465,9 +1467,10 @@ export function MemoryInspector({
     try {
       await write;
     } catch (e) {
-      if (await refusedAsChanged(e)) return;
+      const undo = () => setDetail((d) => (d ? { ...d, tags: prev } : d));
+      if (await refusedAsChanged(e, undo)) return;
       if (!committedAnyway("Tag update failed", e)) {
-        setDetail((d) => (d ? { ...d, tags: prev } : d));
+        undo();
         return;
       }
     }

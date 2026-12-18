@@ -447,6 +447,18 @@ describe("MemoryInspector recheck due", () => {
     expect(screen.queryByText("ops")).toBeNull();
   });
 
+  it("takes back a refused tag change when the read after it fails too", async () => {
+    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.setMemory).mockRejectedValueOnce(refused);
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce({ ...DUE, tags: ["release"] })
+      .mockRejectedValue(new Error("network"));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(toastWithId).toHaveBeenCalledWith(expect.any(String), "info", refused));
+    await waitFor(() => expect(screen.queryByText("ops")).toBeNull());
+  });
+
   it("refuses a tag change when the read before it finds another row of the key", async () => {
     await openDrawer({ ...DUE, tags: ["release"] });
     vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, memory_id: "m-2", session_id: "s-2", tags: ["release"] });
