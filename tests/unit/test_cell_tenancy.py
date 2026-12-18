@@ -1444,6 +1444,7 @@ ROUTES: dict[str, str] = {
     "/v1/me/personal_tokens.create POST": "token",
     "/v1/me/service_accounts.revoke POST": "token",
     "/v1/me/set-default-namespace POST": "token",
+    "/v1/me/default-namespace GET": "token",
     "/v1/me/sharing-summary GET": "token",
     "/v1/operations GET": "the op catalogue",
     "/v1/task/watch GET": "named",

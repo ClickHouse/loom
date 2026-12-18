@@ -530,7 +530,9 @@ _SENTENCE = "names a command in a sentence"
 _SUBJECT = "the subject of an error line"
 _LOCAL = "runs on this machine and takes no session option"
 _NO_SESSION = {
+    "cli._call": _SUBJECT,
     "cli_docs.<module>": _SENTENCE,
+    "cli_docs._command_name": _SUBJECT,
     "cli_docs.need_terminal": _SUBJECT,
     "cli_git_hook.<module>": _LOCAL,
     "cli_guardrails._name": _SUBJECT,
@@ -547,6 +549,8 @@ _NO_SESSION = {
     "cli_proposals._named": _SENTENCE,
     "cli_review._review": _SENTENCE,
     "cli_skill._preview": _SENTENCE,
+    "cli_skill._session": _SUBJECT,
+    "cli_worklist._call": _SUBJECT,
 }
 
 _PRINTERS = {

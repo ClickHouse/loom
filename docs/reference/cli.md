@@ -509,8 +509,13 @@ loom call <op> --help
 loom call --list [PREFIX]
 ```
 
-An op name is sent as `POST /v1/<op>` with the org and the namespace of the token (its
-first namespace) unless `--org` and `--namespace` give them. A name the installed SDK's
+An op name is sent as `POST /v1/<op>` with the org of the token unless `--org` gives
+one. An op that takes a namespace is sent the one `--namespace` gives, or, with none, the
+token's default namespace: the one a call that names none lands in over MCP, which the
+command asks the server for (`GET /v1/me/default-namespace`) and names on standard error.
+It is never the `*` of a claim. A token with no default namespace, a call in an org other
+than the token's, or a server that does not answer the route sends no namespace, and the
+command says on standard error to pass `--namespace`. A name the installed SDK's
 op table lacks is refused (exit 2) with a line that names `loom call --list` and
 `loom call /v1/<name>`. A target that starts with `/` is sent as given, as a GET without a
 body and a POST with one: its `name=text` is sent as text and its `name:=json` as a JSON
@@ -572,7 +577,7 @@ Identity decisions have no verb of their own: `loom call` reaches
 [`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
 dry run, the default, takes no reason and writes nothing; the commit sends the reason and
 `dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
-token's first namespace, and sends a value that is not text as JSON with `:=`.
+token's default namespace, and sends a value that is not text as JSON with `:=`.
 
 ```bash
 loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other

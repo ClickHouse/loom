@@ -9669,6 +9669,20 @@ before.
      so each build's MCP answer is its own. N-1's command line ignores the field. A rollback
      leaves nothing behind. `tests/unit/test_list_mine_inherited.py` and
      `tests/unit/test_cli_namespace.py` check N's side; the mixed-version gate does not check
+
+472. **A CLI command that names no namespace asks the server for the token's default**
+     (`GET /v1/me/default-namespace`; no migration, no stored form): N answers where a
+     call from the bearer's token that names no namespace lands
+     (`caller_home.default_and_readable`, which MCP and the token mint ask), and N's
+     Python SDK commands that default a namespace (`loom call`, `loom worklist`,
+     `loom skill`, `loom docs` and the commands that share its session, `loom-ingest`)
+     send that namespace and name it on standard error. N-1 answers the route 404: an N
+     command whose request reaches an N-1 replica says the server does not say where
+     such a call lands and sends its call with no namespace, which an op that needs one
+     refuses, so the person passes `--namespace`. N-1's CLI sends the token's first
+     claimed namespace, `*` included, to both builds, as before. Nothing is stored, so a
+     rollback leaves nothing behind. `tests/unit/test_me_default_namespace.py` and
+     `tests/unit/test_sdk_cli.py` check N's side; the mixed-version gate does not check
      this rule.
 
 ## What checks them

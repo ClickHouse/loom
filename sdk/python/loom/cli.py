@@ -206,6 +206,7 @@ import difflib
 import json
 import math
 import sys
+import typing
 from collections.abc import Sequence
 from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
@@ -248,8 +249,10 @@ from loom import (
     cli_why,
     cli_worklist,
     credentials,
+    ops,
 )
 from loom.cli_declaration import agent_options, answer_hint, scope
+from loom.cli_default_namespace import default_namespace
 from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
@@ -402,6 +405,12 @@ def _server(args: argparse.Namespace) -> str | None:
     return str(args.server or credentials.call_server()).rstrip("/")
 
 
+def _takes_namespace(op: str) -> bool:
+    """Whether `op` takes a namespace; one this SDK does not know may."""
+    spec = OPS.get(op)
+    return spec is None or "namespace" in typing.get_type_hints(getattr(ops, spec.input))
+
+
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     """The answer to print and the call's request id, '' when none is known: asked for
     only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
@@ -421,9 +430,10 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
             # The identity an op needs, from the token unless given.
             claims = agent.transport.token_claims()
             agent.org = args.org or (claims.org if claims else None) or "dev"
-            agent.namespace = args.namespace or (
-                claims.namespaces[0] if claims and claims.namespaces else "local"
-            )
+            if not (args.namespace or "namespace" in (body or {})) and _takes_namespace(
+                args.target
+            ):
+                agent.namespace = await default_namespace(agent, "loom call")
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
             body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
@@ -743,7 +753,9 @@ def _call_parser(sub: Any) -> None:
     )
     p.add_argument("--data", help="a JSON body, @file, or - for stdin")
     p.add_argument("--org", help="org for an op (default: the token's)")
-    p.add_argument("--namespace", help="namespace for an op (default: the token's first)")
+    p.add_argument(
+        "--namespace", help="namespace for an op (default: your token's default namespace)"
+    )
     p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
     p.add_argument(
         "--run-id",

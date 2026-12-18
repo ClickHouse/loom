@@ -25,7 +25,7 @@ client reports live state, as the coding-agent plugins and the SDK's run scope d
 state: working, waiting on a person, stuck, or no live status.
 
 `loom runs` alone lists your active runs in the namespaces you read: every namespace you
-can read that can hold runs, at most 20, your token's first namespace, then the rest by
+can read that can hold runs, at most 20, your token's default namespace, then the rest by
 name. `--namespace`, which repeats, names them instead; one you cannot read is left out
 and named on standard error. The runs are grouped by repository, one row a run: the
 start of its id that `show` takes, its worktree, its state with the time it names, its
@@ -53,7 +53,7 @@ characters or more, as `loom runs` prints it, matched against the runs the names
 read hold, active or closed in the last day; or `.` or a directory, for your active run
 whose worktree holds it. A start of a longer id names the run it opened on standard
 error. An id no run there starts with is read in `--namespace`, else in your token's
-first namespace, then in the other namespaces read. It prints the run's goal, its state,
+default namespace, then in the other namespaces read. It prints the run's goal, its state,
 whose run it is, its client, branch and worktree, and on your own run who sees it; its
 status, agent, session, user, start and close, environment, model and consumer; its
 summary, checks, requirements, commits and pull requests, the files and symbols it
@@ -743,9 +743,9 @@ async def _read(
     """The namespace and the `run.get` answer of the run RUN names, with `--served` its
     `run.reliance` answer, in one session. Raises `Stop` after saying why RUN names
     none."""
-    # The session's namespace is the token's first: `--namespace` names what is read.
+    # The session's namespace is the token's default: `--namespace` names what is read.
     session = argparse.Namespace(**{**vars(args), "namespace": None})
-    async with person_session(session, base_url) as agent:
+    async with person_session(session, base_url, quiet=True) as agent:
         configured = agent.namespace
         fleet = await cli_runs_active.runs_fleet(agent, args.namespace)
         # An id is read where `--namespace` says, else in the token's namespace first.

@@ -8,7 +8,8 @@
   loom worklist --namespace team --upstream runbooks/deploy
   loom worklist --namespace team --json
 
-`--namespace` defaults to the token's first namespace, as `loom call` reads it.
+`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the
+command says so on standard error.
 
 Without `--kind` the command prints each kind `namespace.worklist` read for you that has
 something waiting, in the server's fixed order, on three lines: its name, how many things
@@ -85,6 +86,7 @@ from typing import Any
 
 from loom import cli_output
 from loom.cli_curator import _line, _plural, _session, _session_options
+from loom.cli_default_namespace import default_namespace
 from loom.cli_output import notes
 from loom.cli_proposals import _age
 
@@ -149,7 +151,7 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--namespace", help="the namespace to read (default: the token's first)")
+    p.add_argument("--namespace", help="the namespace to read (default: your token's default)")
     p.add_argument(
         "-v",
         "--verbose",
@@ -510,12 +512,10 @@ def render(
 async def _call(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
 ) -> tuple[dict[str, Any], str]:
-    """The answer and the namespace it is of: `--namespace`, else the token's first."""
+    """The answer and the namespace it is of: `--namespace`, else the token's default."""
     async with _session(args, base_url) as agent:
         if not args.namespace:
-            # As `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.namespace = claims.namespaces[0] if claims and claims.namespaces else "local"
+            agent.namespace = await default_namespace(agent, "loom worklist")
         answer: dict[str, Any] = await agent.call(OP, body)
         return answer, agent.namespace
 

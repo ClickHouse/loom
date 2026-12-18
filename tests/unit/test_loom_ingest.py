@@ -81,12 +81,16 @@ class _Server:
     """The SDK's HTTP client routed to a scripted server: each upload, each
     ingest body, and each job ending in `state` after one `processing` poll."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, state: str = "ready") -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, state: str = "ready", default: str = ""
+    ) -> None:
         import functools
 
         import httpx
 
         self.state = state
+        # What `/v1/me/default-namespace` names for the token.
+        self.default = default
         self.uploads: list[dict[str, Any]] = []
         self.ingests: list[dict[str, Any]] = []
         self.polls = 0
@@ -102,6 +106,9 @@ class _Server:
         import httpx
 
         op = req.url.path.removeprefix("/v1/")
+        if op == "me/default-namespace":
+            answer = {"org": "clickhouse", "namespace": self.default, "readable": []}
+            return httpx.Response(200, json=answer)
         if op == "knowledge.upload":
             params = dict(req.url.params)
             self.uploads.append({**params, "data": req.content})
@@ -431,11 +438,21 @@ def test_dry_run_sends_nothing(
     assert "would upload 'n.txt' (5 bytes" in out and '"source_uri"' in out
 
 
-def test_identity_comes_from_the_token_claims(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_the_org_comes_from_the_token_and_the_namespace_from_the_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when the namespace is the token's first claim rather than the default the
+    server names for the token, or when no default ingests anything."""
     doc = tmp_path / "n.txt"
     doc.write_text("hello")
-    server = _Server(monkeypatch)
+    server = _Server(monkeypatch, default="personal-ada")
     assert loom_ingest.main([str(doc), "--base-url", "http://x", "--token", _fake_jwt()]) == 0
-    assert (server.ingests[0]["org"], server.ingests[0]["namespace"]) == ("clickhouse", "team")
+    assert (server.ingests[0]["org"], server.ingests[0]["namespace"]) == (
+        "clickhouse",
+        "personal-ada",
+    )
+    assert "loom-ingest: namespace personal-ada, this token's default" in capsys.readouterr().err
+    server = _Server(monkeypatch)
+    assert loom_ingest.main([str(doc), "--base-url", "http://x", "--token", _fake_jwt()]) == 2
+    assert server.uploads == [] and server.ingests == []
+    assert capsys.readouterr().err.endswith("; pass --namespace\n")

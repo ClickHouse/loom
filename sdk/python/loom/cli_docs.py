@@ -19,7 +19,7 @@
   loom docs publish --row 1
   loom docs deleted docs/
 
-Every command acts in `--namespace` (default: the first namespace of your token, as
+Every command acts in `--namespace` (default: your token's default namespace, as
 `loom call` reads it; for `from-code`, the repository's trunk). `--repo` names a
 repository by its code namespace, owner/name, host/owner/name, remote URL or id. A
 document is its source_uri, its `knowledge:<namespace>/<source_uri>` address, or with
@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from loom import _checkout
 from loom.cli_declaration import agent_options
+from loom.cli_default_namespace import default_namespace
 from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
 
@@ -584,7 +585,7 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    common = common_options("the namespace to act in (default: your token's first namespace)")
+    common = common_options("the namespace to act in (default: your token's default namespace)")
     actions = p.add_subparsers(dest="action", required=True)
     cli_docs_files.add_ls_parser(actions, common)
     cli_docs_files.add_cat_parser(actions, common)
@@ -767,11 +768,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 @contextlib.asynccontextmanager
 async def docs_session(
-    args: argparse.Namespace, base_url: str | None, *, consumer: str = ""
+    args: argparse.Namespace, base_url: str | None, *, consumer: str = "", quiet: bool = False
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given (as `loom call` reads them), labelled `consumer` ('' leaves the label to
-    the token), closed on the way out."""
+    unless given (as `loom call` reads them; the default namespace is said on standard
+    error unless `quiet`), labelled `consumer` ('' leaves the label to the token), closed
+    on the way out."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -786,12 +788,18 @@ async def docs_session(
     try:
         claims = agent.transport.token_claims()
         agent.org = args.org or (claims.org if claims else None) or "dev"
-        agent.namespace = args.namespace or (
-            claims.namespaces[0] if claims and claims.namespaces else "local"
+        agent.namespace = args.namespace or await default_namespace(
+            agent, _command_name(args), quiet=quiet
         )
         yield agent
     finally:
         await agent.close()
+
+
+def _command_name(args: argparse.Namespace) -> str:
+    """`loom <command> <action>` as the run named them, for a line the command prints."""
+    words = ("loom", getattr(args, "cmd", None), getattr(args, "action", None))
+    return " ".join(word for word in words if isinstance(word, str) and word)
 
 
 def say(key: str, /, **fields: object) -> None:

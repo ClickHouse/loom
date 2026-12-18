@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import dataclasses
 import io
 import json
@@ -156,6 +157,77 @@ def test_a_refused_loom_memory_call_names_the_command_typed(wire, capsys) -> Non
     wire.status, wire.body = 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no"}}
     assert cli.main(["memory", "set", "k", "v", "--org", "acme", "--namespace", "team"]) == 1
     assert capsys.readouterr().err.startswith("loom memory set: ")
+
+
+def _signed_in(monkeypatch: pytest.MonkeyPatch, **claims: Any) -> None:
+    """LOOM_API_KEY holds an unsigned token with `claims`: the CLI reads them unverified."""
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+
+
+DEFAULT_ROUTE = "/v1/me/default-namespace"
+SET = ["call", "memory.set", "memory_key=pref/editor", "value=vim"]
+
+
+def test_a_call_that_names_no_namespace_takes_the_one_the_server_names(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when a `*` token's call names the namespace `*` (or the token's first claim)
+    instead of asking the server where such a call lands, as MCP fills it in, or when the
+    command does not say on standard error which namespace it wrote."""
+    _signed_in(monkeypatch, sub="ada@example.test", org="agt", namespaces=["*"], roles=["admin"])
+    wire.queue = [(200, {"org": "agt", "namespace": "personal-ada", "readable": []})]
+    assert cli.main(SET) == 0
+    (asked, sent) = wire.seen
+    assert asked == ("GET", DEFAULT_ROUTE, None)
+    assert sent[1] == "/v1/memory.set" and sent[2]["namespace"] == "personal-ada"
+    assert capsys.readouterr().err == (
+        "loom call: namespace personal-ada, this token's default (--namespace names another)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (
+            (200, {"org": "agt", "namespace": "", "readable": ["agt-team", "agt-o11y"]}),
+            "this token has no default namespace (it reads agt-team, agt-o11y)",
+        ),
+        ((200, {"org": "agt", "namespace": "", "readable": []}), "reads none in agt"),
+        # A server older than the route.
+        ((404, {"detail": "Not Found"}), "this server does not say where a call"),
+    ],
+)
+def test_with_no_default_the_call_names_no_namespace_and_says_to_pass_one(
+    wire, capsys, monkeypatch, answer: tuple[int, Any], said: str
+) -> None:
+    _signed_in(monkeypatch, sub="ada@example.test", org="agt", namespaces=["*"], roles=["admin"])
+    wire.queue = [answer]
+    cli.main(SET)
+    assert "namespace" not in wire.seen[1][2]
+    err = capsys.readouterr().err
+    assert said in err and err.endswith("; pass --namespace\n")
+
+
+def test_a_call_in_another_org_or_that_names_its_namespace_gets_no_default(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when a call in an org other than the token's takes the token's default, or
+    when a call that names its namespace, or an op that takes none, asks for one."""
+    _signed_in(monkeypatch, sub="ada@example.test", org="agt", namespaces=["*"], roles=["admin"])
+    wire.queue = [(200, {"org": "agt", "namespace": "personal-ada", "readable": []})]
+    cli.main([*SET, "--org", "oth"])
+    assert "namespace" not in wire.seen[1][2]
+    assert "default namespace is in org agt, not oth" in capsys.readouterr().err
+    wire.seen.clear()
+    cli.main([*SET, "namespace=team"])
+    cli.main([*SET, "--namespace", "team"])
+    cli.main(["call", "namespace.list_mine"])
+    assert [path for _, path, _ in wire.seen] == ["/v1/memory.set"] * 2 + [
+        "/v1/namespace.list_mine"
+    ]
+    assert [body.get("namespace") for _, _, body in wire.seen] == ["team", "team", None]
+    assert capsys.readouterr().err == ""
 
 
 def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire, capsys) -> None:

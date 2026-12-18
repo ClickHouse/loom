@@ -117,12 +117,12 @@ _ELLIPSIS = "…"
 
 @contextlib.asynccontextmanager
 async def person_session(
-    args: argparse.Namespace, base_url: str | None, *, consumer: str = ""
+    args: argparse.Namespace, base_url: str | None, *, consumer: str = "", quiet: bool = False
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given, labelled `consumer` ('' leaves the label to the token), closed on the
-    way out."""
-    async with docs_session(args, base_url, consumer=consumer) as agent:
+    unless given (the default namespace said on standard error unless `quiet`), labelled
+    `consumer` ('' leaves the label to the token), closed on the way out."""
+    async with docs_session(args, base_url, consumer=consumer, quiet=quiet) as agent:
         yield agent
 
 

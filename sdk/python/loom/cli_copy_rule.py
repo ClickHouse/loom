@@ -616,7 +616,7 @@ def _rule_file(args: argparse.Namespace) -> dict[str, Any]:
             # A key passed through would read as a field the op applies: a listed
             # rule's `revision` is no guard of the save.
             call = ["loom", "call", "memory.copy_rule.set", "--data", "@FILE"]
-            # The run's namespace: a call that names none writes to the token's first.
+            # The run's namespace: a call that names none writes to the token's default.
             call += option("--namespace", args.namespace)
             raise _Usage(
                 f"{shown} holds '{_line(key)}', which a save does not take; a field this SDK "

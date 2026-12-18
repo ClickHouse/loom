@@ -71,6 +71,22 @@ async def me_set_default_namespace(
     return {"subject": subject, "org": org, "default_namespace": namespace}
 
 
+@me_router.get("/v1/me/default-namespace")
+async def me_default_namespace(request: Request) -> dict[str, object]:
+    """Where a call from the bearer's token that names no namespace lands, in the token's
+    own org: the namespace MCP fills into such a call and the token mint answers as
+    `saves_to` (`caller_home.default_and_readable`), never `*`. `namespace` is "" when the
+    token has none; `readable` then lists the namespaces it names and may read, one of which
+    such a call names instead. The CLI asks this before a command that names no namespace."""
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import default_and_readable
+
+    info = await me_callers.require_authed_info(request)
+    org = caller_org(info) or ""
+    namespace, readable = await default_and_readable(info, org) if org else ("", [])
+    return {"org": org, "namespace": namespace, "readable": readable}
+
+
 _SHARING_WRITE_OPS = [
     "memory.set",
     "memory.append_batch",
