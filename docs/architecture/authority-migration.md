@@ -474,11 +474,13 @@ catalog row's next version (an approval or an edit). To keep the document, it is
 at another address, with a key that fits. A user id is the writer's own, from its token, so
 where the user id is over the bound another user adds that copy, and each document the user
 writes later can refuse the pass again. A source that writes the document at the refused
-address is then changed or removed, as its next listing would write it back, and deleting
-the document under the ClickHouse authority clears the refusal. A legal hold that keeps the
-document refuses its delete and an exclusion of its address, and a retirement that a
-source's change or removal starts waits for the hold's release, so the pass refuses at its
-scope until then. The delete forgets the catalog rows of the version it retires, and the
+address is then changed or removed, as its next listing would write it back, and a
+repository that writes it there leaves the path out of its documents
+(`code.repo.set_documents`) or is removed, as its next commit would; deleting the document
+under the ClickHouse authority then clears the refusal. A legal hold that keeps the document
+refuses its delete and an exclusion of its address, and a retirement that a source's or a
+repository's change or removal starts waits for the hold's release, so the pass refuses at
+its scope until then. The delete forgets the catalog rows of the version it retires, and the
 copy skips a deleted head whose text is over the bound and counts it. The Postgres authority
 serves such a document as ClickHouse serves it, an address with no head, deleted, and, as
 for a head a ledger request may cover, `loom reconcile` does not reassert its delete after a
