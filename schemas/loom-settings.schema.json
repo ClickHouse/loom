@@ -3004,7 +3004,7 @@
             }
           ],
           "default": null,
-          "description": "Estimated price of one ClickHouse CPU second, USD (as above)."
+          "description": "Estimated price of one ClickHouse CPU second, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
         },
         "cost_unit_price_index_memory_gib_month": {
           "anyOf": [
@@ -3017,7 +3017,7 @@
             }
           ],
           "default": null,
-          "description": "Estimated price of one GiB-month of loaded vector index memory, USD (as above)."
+          "description": "Estimated price of one GiB-month of loaded vector index memory, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
         },
         "cost_unit_price_storage_gib_month": {
           "anyOf": [
