@@ -1951,14 +1951,16 @@ def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path
 
 @pytest.mark.parametrize("mode", ["worker", "upload"])
 @pytest.mark.parametrize("member", [False, True], ids=["root project", "member"])
+@pytest.mark.parametrize("edited", [True, False], ids=["view.tsx edited", "view.tsx unchanged"])
 def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
-    tmp_path: Path, member: bool, mode: str
+    tmp_path: Path, member: bool, mode: str, edited: bool
 ) -> None:
     """The project's `include` reads `src`, which holds view.tsx and util.ts. The window
-    edits view.tsx and adds view.ts beside it, with no config changed: tsc 5.9.3
-    `--showConfig` then lists view.ts and util.ts, since a wildcard keeps one file of a
-    name, the first of its extension's group. The index holds no document for view.tsx,
-    and the delta lists it as deleted: its rows describe bytes no build compiles.
+    adds view.ts beside view.tsx, editing view.tsx or not, with no config changed: tsc
+    5.9.3 `--showConfig` then lists view.ts and util.ts, since a wildcard keeps one file of
+    a name, the first of its extension's group. The index holds no document for view.tsx,
+    and the delta lists it as deleted: its rows describe bytes no build compiles. An
+    added file's same-name siblings are in the window for that, as a deleted file's are.
     tool.ts, outside the `include` and unchanged, is in no index either and keeps what it
     holds: the window lists only its own files. The next window deletes view.ts alone,
     and tsc lists view.tsx again: the delta holds its document beside the deletion, as a
@@ -1981,7 +1983,8 @@ def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
         assert proc.returncode == 0, proc.stderr
         return json.loads((tmp_path / "uploaded.json").read_text())
 
-    (repo / f"{prefix}src/view.tsx").write_text("export const v = 2;\n")
+    if edited:
+        (repo / f"{prefix}src/view.tsx").write_text("export const v = 2;\n")
     (repo / f"{prefix}src/view.ts").write_text("export const v = 3;\n")
     head = _commit(repo, "a view.ts beside view.tsx")
     delta = window(base, head)

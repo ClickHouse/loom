@@ -634,11 +634,12 @@ def test_the_filter_reads_which_members_the_tree_holds(tmp_path: Path) -> None:
     assert out.stdout == b"app\0app/worker/build.json\0"
 
 
-def test_a_deleted_file_names_the_files_of_its_name_beside_it(tmp_path: Path) -> None:
+def test_a_deleted_or_added_file_names_the_files_of_its_name_beside_it(tmp_path: Path) -> None:
     """tsc 5.9.3 `--showConfig` over `src` with `allowJs` leaves view.d.ts and view.js out
-    beside view.ts and lists them once view.ts is deleted. Every TypeScript file of the
-    name in that directory is listed, of any suffix, and none in another directory or of
-    another name; `same-name` leaves out the ones the window changed."""
+    beside view.ts and lists them once view.ts is deleted, and adding `lib/view.ts` drops
+    `lib/view.tsx`. Every TypeScript file of the name in that directory is listed, of any
+    suffix, and none in another directory or of another name; `same-name` reads the added
+    and the deleted files and leaves out the ones the window changed."""
     tracked = [
         "src/view.tsx",
         "src/view.d.ts",
@@ -657,13 +658,18 @@ def test_a_deleted_file_names_the_files_of_its_name_beside_it(tmp_path: Path) ->
         "src/view.MTS",
     ]
     assert _MOD.same_name_files(["src/view.d.ts"], ["src/view.ts"]) == ["src/view.ts"]
-    lists = {"changed": ["src/view.js"], "deleted": ["src/view.ts"], "tracked": tracked}
+    lists = {
+        "changed": ["src/view.js", "lib/view.ts"],
+        "added": ["lib/view.ts"],
+        "deleted": ["src/view.ts"],
+        "tracked": tracked,
+    }
     argv = [sys.executable, str(_SCRIPT), "same-name"]
     for name, paths in lists.items():
         (tmp_path / name).write_bytes(b"".join(p.encode() + b"\0" for p in paths))
         argv += [f"--{name}-file-list", str(tmp_path / name)]
     out = subprocess.run(argv, check=True, capture_output=True)
-    assert out.stdout == b"src/view.tsx\0src/view.d.ts\0src/view.MTS\0"
+    assert out.stdout == b"src/view.tsx\0src/view.d.ts\0src/view.MTS\0lib/view.tsx\0"
 
 
 def test_filter_drops_names_that_are_not_utf8_and_prints_members_verbatim(

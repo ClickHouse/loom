@@ -22,8 +22,9 @@ without them, and lists for the merge which members' walks reached each run.
 A referenced project whose documents the merge would drop for every member
 that reaches it does not run.
 
-`same-name` lists the tracked files a window's deletions give back to an
-`include` wildcard: those of a deleted file's name beside it.
+`same-name` lists the tracked files a window's additions and deletions can take
+from or give back to an `include` wildcard: those of an added or deleted file's name
+beside it.
 """
 
 from __future__ import annotations
@@ -1169,14 +1170,15 @@ def is_typescript_path(relpath: str) -> bool:
     return posix_path(relpath).lower().endswith(TS_SUFFIXES)
 
 
-def same_name_files(deleted: Iterable[str], tracked: Iterable[str]) -> list[str]:
+def same_name_files(paths: Iterable[str], tracked: Iterable[str]) -> list[str]:
     """The TypeScript files of `tracked` that share a directory and a name with a
-    TypeScript file of `deleted`. An `include` wildcard keeps one file of a name, the
-    first of its extension's group, so deleting `view.ts` gives the project back
-    `view.tsx`, and `view.d.ts` and `view.js` beside it (tsc 5.9.3 `--showConfig`). A file
-    of another group, or one the project still leaves out, is in the list too: its
-    rebuild converts it again, or retires it as a changed file its index lacks."""
-    names = {_TS_NAME.sub("", posix_path(path)) for path in deleted if is_typescript_path(path)}
+    TypeScript file of `paths`, the files a window added or deleted. An `include` wildcard
+    keeps one file of a name, the first of its extension's group, so deleting `view.ts`
+    gives the project back `view.tsx`, and `view.d.ts` and `view.js` beside it, and adding
+    it takes them out (tsc 5.9.3 `--showConfig`). A file of another group, or one the
+    project still leaves out, is in the list too: its rebuild converts it again, or
+    retires it as a changed file its index lacks."""
+    names = {_TS_NAME.sub("", posix_path(path)) for path in paths if is_typescript_path(path)}
     return [
         path
         for path in tracked
@@ -1575,10 +1577,11 @@ def main(argv: list[str] | None = None) -> int:
 
     same = sub.add_parser(
         "same-name",
-        help="print the tracked files that share a directory and a name with a deleted "
-        "TypeScript file (`same_name_files`), but those the window changed",
+        help="print the tracked files that share a directory and a name with an added or "
+        "deleted TypeScript file (`same_name_files`), but those the window changed",
     )
     same.add_argument("--changed-file-list", type=Path)
+    same.add_argument("--added-file-list", type=Path)
     same.add_argument("--deleted-file-list", type=Path)
     same.add_argument("--tracked-file-list", type=Path)
 
@@ -1631,7 +1634,8 @@ def main(argv: list[str] | None = None) -> int:
         changed = set(_read_lines(args.changed_file_list))
         tracked = [path for path in _read_lines(args.tracked_file_list) if path not in changed]
         # NUL-terminated, as `git_paths` writes the window's lists the output joins
-        for path in same_name_files(_read_lines(args.deleted_file_list), tracked):
+        moved = _read_lines(args.added_file_list) + _read_lines(args.deleted_file_list)
+        for path in same_name_files(moved, tracked):
             sys.stdout.buffer.write(path.encode("utf-8") + b"\0")
         return 0
     elif args.cmd == "has-config":
