@@ -20,7 +20,7 @@ from server.auth import keyring, pg_keyring
 from server.cli import doctor, signing_keys
 from server.cli import secrets as secrets_cli
 from server.cli.app import main
-from server.core import leases, mode_steps, pg
+from server.core import leases, mode_steps, pg, pg_code_repos
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import problems
 from server.observability.problems import HealthState
@@ -419,6 +419,8 @@ async def test_reseal_all_skips_the_clickhouse_signing_keys_under_postgres(
         return None
 
     monkeypatch.setattr(secrets_cli, "_refuse_pending_model_change", no_pending)
+    # The repository registry's head was copied, as a boot leaves it.
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
     ch = _Recorder(strict=False)
     counts, lost, _ = await secrets_cli.reseal_all(ch, dry_run=True)
     assert counts == {} and lost == {}

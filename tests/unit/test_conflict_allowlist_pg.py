@@ -238,9 +238,16 @@ async def test_a_key_postgres_cannot_store_reads_as_no_pair(store: Store) -> Non
     assert store.statements == []
 
 
-async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(store: Store) -> None:
+async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from server.cli import instance_export
+    from server.core import pg_code_repos
 
+    async def no_repos(*_: Any) -> list[dict[str, Any]]:
+        return []  # the repository registry's head, read apart from these counts
+
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_repos)
     store.rows = [{"org": "o", "namespace": "n", "n": 3}]
 
     class Counts:

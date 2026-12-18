@@ -945,6 +945,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    command that reads or writes them refuses and names `loom migrate`, rather than miss a
    row not yet copied.
 
+   The one-time step that copies the repository registry into Postgres
+   (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
+   fetch tokens, which only step 5's ClickHouse backup holds afterwards.
+
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
    the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) and
