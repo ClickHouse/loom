@@ -27,7 +27,15 @@ from datetime import UTC
 from functools import partial
 from typing import Any
 
-from server.core import content_deliveries, governance_journal, lease_writes, leases, pg, retention_stamps, rmt_carry
+from server.core import (
+    content_deliveries,
+    governance_journal,
+    lease_writes,
+    leases,
+    pg,
+    retention_stamps,
+    rmt_carry,
+)
 from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
