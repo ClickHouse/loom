@@ -676,9 +676,10 @@ FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 """
 
 
-# The suffixes of the roots a cell writes under, as `object_store.ROOT_SUFFIXES` names them
-# (the prefix itself, the compiler-tier upload parts and the context offloads), kept here
-# so the router loads no object store client; a unit test holds the two equal.
+# The suffix a cell's prefix takes for each root it writes under, as
+# `object_store.ROOT_SUFFIXES` names them (none for the originals, then the compiler-tier
+# upload parts and the context offloads), kept here so the router loads no object store
+# client; a unit test holds the two equal.
 _ROOT_SUFFIXES = ("", "-scip", "-offloads")
 
 
@@ -709,7 +710,7 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     root-secret fingerprint differ from the row's, or its hash is neither the row's current
     nor next (`_rerun_refusal`); it runs none of the checks below.
 
-    Refused: stores holding tenancy or state rows, a later cell whose bucket prefix holds
+    Refused: stores holding tenancy or state rows, a later cell whose bucket roots hold
     objects or whose processes run without its LOOM_CELL, a second first cell, a later cell
     before the first is `serving`, a first cell with no upstream to copy, a credential hash
     any cell holds as current or next, a deployment id or host another cell holds, a bucket
@@ -896,8 +897,9 @@ def _held_refusal(reg: Registration) -> str:
         )
     if reg.prefix_objects and not reg.is_first:
         return (
-            "a later cell's bucket prefix must hold no object but prepare's probe, and it "
-            "holds others: another deployment's documents"
+            "a later cell's bucket prefix and the roots beside it (`<prefix>-scip/`, "
+            "`<prefix>-offloads/`) must hold no object but prepare's probe, and they hold "
+            "others: another deployment's objects"
         )
     if reg.processes_without_cell and not reg.is_first:
         return (

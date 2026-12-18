@@ -1207,8 +1207,8 @@ things, in order:
    prepare sends: a cell the directory has no row for may hold no tenancy, `first`, mode
    or own row, and a later one no object under its prefix or the roots beside it but
    prepare's probe and no live process without its `LOOM_CELL`. A rerun counts the tenancy
-   and state rows and the prefix's objects as its own; a later cell's processes run with its
-   `LOOM_CELL` on every run, which prepare checks itself.
+   and state rows and the objects under its roots as its own; a later cell's processes run
+   with its `LOOM_CELL` on every run, which prepare checks itself.
 2. **It registers the cell** in the directory as `attaching`, under the directory lock: its
    host, the deployment id read from the cell, the SHA-256 of the credential it calls the
    router with, and its bucket name and prefix, checked against every other cell's, prepared
@@ -2222,11 +2222,10 @@ and refuses on any failure, naming it:
   opaque string, needing only to be unique; prepare checks the same;
 - its configured orgs collide with no org placed in another cell or configured on one;
 - its stores are not another cell's: a probe key written to a reserved name of its
-  `loom._migration_lock` KeeperMap is visible to no other cell and every other cell's
-  probe is invisible to it (a ClickHouse without a Keeper refuses); its bucket prefix shares
-  no object with another cell's in a bucket of the same name, on any endpoint, each counted
-  with the roots beside it, as registration checks, and probe objects are listed in neither
-  direction;
+  `loom._migration_lock` KeeperMap is visible to no other cell and every other cell's probe
+  is invisible to it (a ClickHouse without a Keeper refuses); its bucket and prefix are the
+  ones registration checked against every other cell's, on any endpoint, each prefix counted
+  with the roots beside it, and probe objects are listed in neither direction;
 - every live process of every cell runs a build whose predecessor also runs the tenancy
   check (below), and a heartbeat that reports its tenancy mode, fingerprint and the
   `LOOM_CELL` it runs with;
@@ -3159,8 +3158,9 @@ An integration test with two cells and a router in CI's Postgres job:
   refused by the authority check; the first cell's existing tokens, refresh tokens and OAuth
   clients keep working through the cutover, a logout through the shared host revokes its
   refresh token;
-- attach refuses a shared issuer, root secret, Keeper path, nested bucket prefix or
-  configured org, a second cell that holds data, and a second attach while one runs;
+- attach refuses a shared issuer, root secret, Keeper path or configured org, a second cell
+  that holds data, and a second attach while one runs; registration refuses a bucket prefix
+  that shares objects with another cell's, each counted with the roots beside it;
 - an OIDC sign-in, an MCP client's authorization and a device flow for an org in the
   second cell complete at that cell's host after a lookup; `loom login --org` keeps its
   host on `NO_CELL` and on a deployment with no router, retries after a 429's

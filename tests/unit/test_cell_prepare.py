@@ -273,7 +273,7 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
     keys = [
         "eu-2/_cell_probe",
         "eu-2/acme/ns/doc",
-        "eu-2-scip/acme/" + "0" * 32 + "/1-" + "1" * 32,
+        "eu-2-scip/acme/ns/" + "0" * 32 + "/1-" + "1" * 32,
         "eu-2-offloads/acme/ns/u/" + "0" * 32,
     ]
 

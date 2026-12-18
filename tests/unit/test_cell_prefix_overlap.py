@@ -6,8 +6,11 @@ originals), its compiler-tier parts' root and its context offloads' root
 
 from __future__ import annotations
 
+import ast
 import inspect
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -45,22 +48,65 @@ def test_two_prefixes_share_objects_when_a_root_of_one_holds_a_root_of_the_other
     assert directory._overlaps(other, prefix) is shared
 
 
+# Where `document_s3_prefix` is read, by (module, function): the object store's root
+# builders, and the cell identity checks that pass the prefix whole to the router.
+_PREFIX_READERS = {
+    ("server/core/object_store.py", "roots"),
+    ("server/core/object_store.py", "root_prefix"),
+    ("server/core/object_store.py", "scip_root"),
+    ("server/core/object_store.py", "offload_root"),
+    ("server/cli/cell_control.py", "paired"),
+    ("server/cli/cell_prepare.py", "_prepare_locked"),
+    ("server/cli/cell_restore_stores.py", "check_descriptor"),
+    ("server/core/cell.py", "fingerprint_for"),
+    ("server/core/cell_probe.py", "_bucket_served"),
+}
+
+# The object store's builders of a whole key.
+_LOCATION_BUILDERS = {
+    "new_location",
+    "offload_location",
+    "new_scip_placement",
+    "scip_part_location",
+}
+
+
+def _scopes_reading_the_prefix(node: ast.AST, scope: str) -> Iterator[str]:
+    """The innermost function (or `<module>`) of each place under `node` that names
+    `document_s3_prefix`."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield from _scopes_reading_the_prefix(child, child.name)
+            continue
+        if (isinstance(child, ast.Attribute) and child.attr == "document_s3_prefix") or (
+            isinstance(child, ast.Constant) and child.value == "document_s3_prefix"
+        ):
+            yield scope
+        yield from _scopes_reading_the_prefix(child, scope)
+
+
+def _prefix_reads(root: Path) -> set[tuple[str, str]]:
+    """Each (module, function) under `server/`, the settings aside, that names
+    `document_s3_prefix`."""
+    found: set[tuple[str, str]] = set()
+    for path in sorted((root / "server").rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text()
+        if rel.startswith("server/settings/") or "document_s3_prefix" not in text:
+            continue
+        found |= {(rel, scope) for scope in _scopes_reading_the_prefix(ast.parse(text), "<module>")}
+    return found
+
+
 def test_the_router_counts_the_roots_the_object_store_writes_under(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The router keeps its own copy of the roots' suffixes, so it loads no object store
-    client: it fails here when the two differ, and when a function of the object store
-    reads `document_s3_prefix` other than the root builders, which is how a new root
-    would be added without its suffix."""
+    client: it fails here when the two differ, and when code under `server/` other than the
+    root builders and the identity checks reads `document_s3_prefix`, which is how a new
+    root would be added without its suffix."""
     assert directory._ROOT_SUFFIXES == object_store.ROOT_SUFFIXES
-    readers = {
-        name
-        for name, fn in vars(object_store).items()
-        if inspect.isfunction(fn)
-        and fn.__module__ == object_store.__name__
-        and "document_s3_prefix" in inspect.getsource(fn)
-    }
-    assert readers == {"roots", "root_prefix", "scip_root", "offload_root"}
+    assert _prefix_reads(Path(__file__).resolve().parents[2]) == _PREFIX_READERS
     monkeypatch.setattr(settings, "document_s3_prefix", "cells/a")
     expected = [object_store.root_prefix(), object_store.scip_root(), object_store.offload_root()]
     assert object_store.roots() == expected
@@ -70,10 +116,20 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each key prefix the object store builds (its roots, and the prefixes of an org, a
-    namespace or an original under them) and each key it writes (an original, an offload, a
-    compiler-tier part) lies inside one of the roots the router counts, not above them,
-    where a cell the check admits could share its objects."""
+    namespace or an original under them) and each key its builders of a whole key make (an
+    original, an offload, a compiler-tier job's placement and its part) lies inside one of
+    the roots the router counts, not above them, where a cell the check admits could share
+    its objects. A new builder of a whole key fails here until the test builds its key."""
     monkeypatch.setattr(settings, "document_s3_prefix", "cells/a")
+    builders = {
+        name
+        for name, fn in vars(object_store).items()
+        if inspect.isfunction(fn)
+        and fn.__module__ == object_store.__name__
+        and not name.startswith("_")
+        and inspect.signature(fn).return_annotation in ("Location", object_store.Location)
+    }
+    assert builders == _LOCATION_BUILDERS
     built = {}
     for name, fn in vars(object_store).items():
         if not (inspect.isfunction(fn) and fn.__module__ == object_store.__name__):
@@ -84,10 +140,10 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
         args = ["x"] * sum(p.kind is p.POSITIONAL_OR_KEYWORD for p in params)
         built[name] = fn(*args)
     assert {"root_prefix", "scip_root", "offload_root", "offload_prefix"} <= set(built)
-    # The whole keys the store writes: an original, an offload and a compiler-tier part.
     placement = object_store.new_scip_placement("x", "x", 1)
     built["new_location"] = object_store.new_location("x", "x", "0" * 64).key
     built["offload_location"] = object_store.offload_location("x", "x", "x", "0" * 32).key
+    built["new_scip_placement"] = placement.key
     built["scip_part_location"] = object_store.scip_part_location(placement, 1, uuid.uuid4()).key
     roots = tuple(f"cells/a{suffix}/" for suffix in directory._ROOT_SUFFIXES)
     assert [name for name, key in built.items() if not key.startswith(roots)] == []
