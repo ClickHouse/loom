@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import lease_writes, pg
+from server.core import lease_writes, pg, pg_code_repos
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
@@ -336,7 +336,11 @@ async def test_an_export_counts_the_blocks_it_leaves_behind_in_postgres(
         asked.append((table, orgs, keys))
         return [{"org": "o", "namespace": "n", "n": 2}] if table == "loom.working_memory" else []
 
+    async def no_repos(*_: Any) -> list[dict[str, Any]]:
+        return []  # the repository registry's head, read apart from these counts
+
     monkeypatch.setattr(instance_export, "_pg_counts", counts)
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_repos)
 
     class Counts:
         def __init__(self) -> None:

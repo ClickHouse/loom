@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from server.cli.sql_access import _login_check
-from server.core import ch, pg, pg_lease
+from server.core import ch, mode_steps, pg, pg_code_repos, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.schema import mode_views
 from server.erasure.store import mutations, steps_ledgers, steps_pg
@@ -64,6 +64,9 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as dsn:
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        # The repository registry's head was copied, as a boot leaves it: a SQL grant
+        # reads it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
         monkeypatch.setattr(loop, "_partitions", {})
         monkeypatch.setattr(loop, "_after", {})
         client = ch.get_client()

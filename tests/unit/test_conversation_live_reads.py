@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from server.cli import instance_export
-from server.core import pg
+from server.core import pg, pg_code_repos
 from server.erasure.store import exports
 from server.knowledge.domain import turn_liveness
 from server.knowledge.store import conversation_batches as batches
@@ -265,8 +265,10 @@ async def _sent(name: str, monkeypatch: pytest.MonkeyPatch, *, heads: bool) -> l
     async def no_rows(*_: Any) -> list[Any]:
         return []
 
-    # Postgres answers no row: no org owes a delivery and no moved kind holds a row.
+    # Postgres answers no row: no org owes a delivery, no moved kind holds a row and the
+    # repository registry holds no repository.
     monkeypatch.setattr(pg, "fetch", no_rows)
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_rows)
     call, rows = CALLS[name]
     ch = Recorder(rows)
     await call(ch)
