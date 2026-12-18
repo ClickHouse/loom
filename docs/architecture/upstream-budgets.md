@@ -60,6 +60,10 @@ A budget lives in the store the deployment's storage authority names
 Every decision is judged on the clock the store returned with the read, never on a
 process clock, so processes whose clocks disagree draw from one timeline. A decision
 written late used an earlier time than the write's, so a slow write can only grant less.
+Under the ClickHouse authority the clock is that of the ClickHouse server answering the
+read, so with several replicas behind one endpoint the timeline carries their clock skew,
+and a budget can grant about the skew times the rate past its `rate × L + burst` bound
+(below).
 
 What a draw costs:
 
@@ -73,13 +77,9 @@ What a draw costs:
   statements tagged `upstream_budget.acquire` in `system.query_log`, divided by the
   grants, while `tests/integration/test_upstream_budget_stores.py` runs. Draws on one key
   serialize on those two statements, three Keeper requests (the read, and the update's
-  own read and write), and concurrent draws retry their conflicts, so a key's grants a
-  second follow Keeper's request latency: on one loaded test machine whose Keeper
-  answered in 32 ms on average, one drawer was granted about 5 calls a second and two to
-  eight drawers about 7.5 together, against about 85 and 250 to 300 a second from
-  Postgres. A Keeper that answers in a few milliseconds admits tens of calls a second on
-  a key, and a budget whose rate is above its key's ceiling grants less than its rate,
-  never more.
+  own read and write), and concurrent draws retry their conflicts, so a key admits at
+  most about one grant per three Keeper round trips. A budget whose rate is above its
+  key's ceiling grants less than its rate, never more.
 
 ## The decision
 
@@ -162,8 +162,10 @@ stay unread until their org's deletion.
 The rows hold ids, rates and times, never memory content
 ([storage layout](storage-layout.md)). An org deletion deletes the org's Postgres rows by
 key prefix and its KeeperMap keys by their `org` column. A budget names each principal
-by the first 16 hex digits of its SHA-256 (`share_key`), never by the token subject, and
-every write of the key drops a principal idle for two leases. A removed source's budgets
+by a pseudonymous digest, the first 16 hex digits of its unsalted SHA-256 (`share_key`):
+neither store holds a principal in clear, but whoever guesses one can confirm the guess by
+hashing it. Every write of the key drops a principal idle for two leases, and a key nobody
+writes again keeps its principals until the org's deletion. A removed source's budgets
 stay until the org is deleted; a credential used again reads them as its state.
 
 ## Settings

@@ -2635,9 +2635,9 @@ versions.
   under the ClickHouse authority. A write is an `ALTER … UPDATE` of the key under strict
   mode whose `throwIf` raises unless the key still holds the fencing token the writer
   read, so the statement answers whether it landed: a Keeper operation, not a MergeTree
-  mutation. An org's deletion drops the org's keys. Under the Postgres authority the
-  budgets are `loom.upstream_budgets` rows, and no statement reaches the KeeperMap
-  ([upstream budgets](upstream-budgets.md)).
+  mutation. Under the Postgres authority the budgets are `loom.upstream_budgets` rows
+  and no request reaches the KeeperMap; under either authority an org's deletion drops
+  the org's keys ([upstream budgets](upstream-budgets.md)).
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of

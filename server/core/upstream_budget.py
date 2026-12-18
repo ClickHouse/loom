@@ -281,7 +281,7 @@ class _PgBudgets:
         ]
 
 
-_BOUNDED = "max_execution_time = 1"
+_BOUNDED = f"max_execution_time = {STORE_WAIT_S:g}"
 # One row always: an empty array marks a missing key.
 _KM_READ = (
     "SELECT toUnixTimestamp64Micro(now64(6)) AS now_us, "
@@ -344,8 +344,6 @@ class _KeeperBudgets:
 
     async def read(self, key: BudgetKey) -> tuple[gcra.State, float]:
         row = await self.ch.query_one(_KM_READ, {"k": key.keeper_key})
-        if row is None:
-            raise RuntimeError("the budget read returned no row")
         now = int(row["now_us"]) / 1e6
         if not row["found"]:
             return gcra.EMPTY, now
@@ -414,7 +412,8 @@ def policy(declared: Declared | None) -> gcra.Policy:
 
 def share_key(principal: str) -> str:
     """How a budget's state names `principal`, as its share's key and its holds'
-    principal: a digest, so a budget never stores a token subject."""
+    principal: a pseudonymous digest. Unsalted, so it hides no principal from whoever
+    guesses it, but neither store holds one in clear."""
     return hashlib.sha256(principal.encode()).hexdigest()[:SHARE_KEY_HEX]
 
 
@@ -628,26 +627,26 @@ async def states_for(
     if not keys:
         return found
     store = _store()
+    lease_s = float(settings.upstream_budget_lease_seconds)
     try:
         with ch.query_tag("upstream_budget.states_for"):
             async with asyncio.timeout(STORE_WAIT_S):
                 rows = await store.scan(org, keys)
-    except Exception as e:  # a store failure is no answer: fails closed
-        raise _unavailable("states_for", store, "*", "*", e) from e
-    lease_s = float(settings.upstream_budget_lease_seconds)
-    for key, state, now in rows:
-        pol = replace(policy(None), declared_rps=state.declared_rps)
-        found[(key.credential_id, key.upstream)].append(
-            BudgetState(
-                key=key,
-                rate_rps=gcra.rate(state, pol),
-                declared_rps=state.declared_rps,
-                learned_rps=state.learned_rps,
-                paused_until=_paused(state, now),
-                throttled_24h=gcra.throttled_24h(state, now),
-                principals=gcra.active_principals(state, now, lease_s),
+        for key, state, now in rows:
+            pol = replace(policy(None), declared_rps=state.declared_rps)
+            found[(key.credential_id, key.upstream)].append(
+                BudgetState(
+                    key=key,
+                    rate_rps=gcra.rate(state, pol),
+                    declared_rps=state.declared_rps,
+                    learned_rps=state.learned_rps,
+                    paused_until=_paused(state, now),
+                    throttled_24h=gcra.throttled_24h(state, now),
+                    principals=gcra.active_principals(state, now, lease_s),
+                )
             )
-        )
+    except Exception as e:  # a store failure or an unreadable row is no answer: fails closed
+        raise _unavailable("states_for", store, "*", "*", e) from e
     for states in found.values():
         states.sort(key=lambda s: s.key.method_class)
     return found

@@ -402,6 +402,13 @@ async def test_states_for_reads_what_the_surfaces_show(budgets: FakeBudgets) -> 
     assert paused.throttled_24h == 3 and paused.principals == 2
 
 
+async def test_states_for_refuses_a_pause_no_datetime_holds(budgets: FakeBudgets) -> None:
+    budgets.rows[KEY] = replace(gcra.EMPTY, fencing_token=1, paused_until=1e12)  # past year 9999
+    with pytest.raises(Unavailable):
+        await upstream_budget.states_for("acme", [("cred-1", "docs", "search")])
+    assert _stats()["unavailable"] == 1
+
+
 async def test_states_for_refuses_too_many_budgets(budgets: FakeBudgets) -> None:
     named = [(f"cred-{i}", "docs", "default") for i in range(upstream_budget.MAX_BUDGETS + 1)]
     with pytest.raises(ValueError):

@@ -1,7 +1,8 @@
 """The upstream budget on both of its stores: Postgres rows under the Postgres authority, in a
 database of each test's own (LOOM_PG_DSN), and KeeperMap keys under the ClickHouse authority
-(LOOM_CH_HOST). A budget outlives the process that wrote it, method classes draw apart, a
-pause refuses every draw and the learned rate climbs back a step a clean window, two
+(LOOM_CH_HOST). Every field of a state reads back as written, a write on a moved token lands
+nothing, a reservation holds its share until released, a budget outlives the process that
+wrote it, method classes draw apart, a pause refuses every draw and the learned rate climbs back a step a clean window, two
 principals share the rate, and processes drawing at three times the rate together draw it
 and never pass it (server/core/upstream_budget.py, docs/architecture/upstream-budgets.md).
 The KeeperMap cases run in the ClickHouse integration job alone: the Postgres job's run
@@ -10,6 +11,7 @@ The KeeperMap cases run in the ClickHouse integration job alone: the Postgres jo
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 from collections.abc import AsyncIterator
@@ -83,6 +85,73 @@ async def test_budget_survives_restart(store_env: dict[str, str]) -> None:
     assert read["learned_rps"] == written["learned_rps"]
     assert read["paused_until"] == pytest.approx(written["paused_until"], abs=0.001)
     assert read["rate_rps"] == 5.0 and read["throttled_24h"] == 1
+
+
+async def test_every_field_round_trips(store_env: dict[str, str]) -> None:
+    key, store = _key(), upstream_budget._store()
+    _, now = await store.read(key)
+    t = float(int(now))  # whole seconds plus binary fractions: exact as timestamptz and JSON
+    a, b = upstream_budget.share_key("live:a"), upstream_budget.share_key("sync")
+    hour = int(t // 3600)
+    full = gcra.State(
+        fencing_token=0,
+        tat=t + 0.5,
+        declared_rps=10.0,
+        header_rps=8.0,
+        learned_rps=4.0,
+        clean_since=t - 30.25,
+        last_decrease=t - 5.5,
+        paused_until=t + 120.125,
+        shares={a: gcra.Share(1.0, "live", t - 1.5, t + 0.25), b: gcra.Share(2.5, "sync", t, t)},
+        holds={"turn-1": gcra.Hold(b, 3.5, t + 5.0)},
+        throttled=((hour - 1, 2), (hour, 7)),
+    )
+    assert await store.write(key, gcra.EMPTY, full, durable=True)
+    assert not await store.write(key, gcra.EMPTY, full, durable=True)  # the key exists
+    read, _ = await store.read(key)
+    assert read == replace(full, fencing_token=1)
+    # An update on the token read, as a refusal's seen mark writes it: every field changed.
+    update = replace(
+        read,
+        tat=t + 1.0,
+        declared_rps=None,
+        header_rps=6.0,
+        learned_rps=None,
+        clean_since=t - 2.0,
+        last_decrease=t - 1.25,
+        paused_until=-math.inf,
+        shares={b: gcra.Share(1.0, "sync", t + 0.5, t + 0.75)},
+        holds={},
+        throttled=((hour, 8),),
+    )
+    assert await store.write(key, read, update, durable=False)
+    assert not await store.write(key, read, update, durable=True)  # its token moved on
+    assert (await store.read(key))[0] == replace(update, fencing_token=2)
+
+
+async def test_reserve_then_release(
+    store_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "upstream_budget_lease_seconds", 60)  # no hold ends mid-test
+    key, limit, store = _key(), Declared(10.0), upstream_budget._store()
+    sync = await upstream_budget.reserve(
+        key, "sync", principal="sync", holder="turn-1", want_rps=4.0, declared=limit
+    )
+    live = await upstream_budget.reserve(
+        key, "live", principal="live:a", holder="turn-2", want_rps=10.0, declared=limit
+    )
+    assert (sync.rps, live.rps) == (4.0, 5.0)  # the second principal is held to its half
+    assert (await _state(key)).principals == 2
+    state, _ = await store.read(key)
+    held = {k: (h.principal, h.rps) for k, h in state.holds.items()}
+    assert held == {
+        "turn-1": (upstream_budget.share_key("sync"), 4.0),
+        "turn-2": (upstream_budget.share_key("live:a"), 5.0),
+    }
+    assert state.holds["turn-1"].until == pytest.approx(sync.until.timestamp(), abs=1e-5)
+    await upstream_budget.release(key, holder="turn-1")
+    state, _ = await store.read(key)
+    assert set(state.holds) == {"turn-2"} and state.fencing_token == 3
 
 
 async def test_method_classes_separate(store_env: dict[str, str]) -> None:
