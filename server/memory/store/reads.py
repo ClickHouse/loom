@@ -69,7 +69,9 @@ from server.observability import degradations
 # The order a read under the wildcard agent picks a key's row by (`get_by_key`,
 # `get_many_by_keys`; Postgres: `pg_memory.WILDCARD_KEY_ORDER`): a served row before
 # any other, then the newest.
-WILDCARD_KEY_ORDER = f"({served_status_sql()}) DESC, version DESC, created_at DESC"
+WILDCARD_KEY_ORDER = (
+    f"(tombstoned_at IS NULL AND {served_status_sql()}) DESC, version DESC, created_at DESC"
+)
 
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
@@ -131,11 +133,12 @@ async def get_by_key(
 ) -> MemoryRow | None:
     """Return the active memory at this identity + key, or None.
 
-    Under the wildcard agent several agents may hold the key: a served row (`active`,
-    `conflicted`) answers before a retired, proposed or duplicate one, the newest
-    first within each, so every op that names a key and no agent (memory.get, delete,
-    unpin, lock) acts on the row a read serves, not on a namesake a resolve retired
-    after it.
+    Under the wildcard agent several agents may hold the key: a live served row
+    (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
+    one, the newest first within each, so every op that names a key and no agent
+    (memory.get, delete, unpin, touch, lock, copy_to, promote, outcome, link, and
+    skill.check's `from_memories`) acts on the row a read serves, not on a namesake a
+    resolve retired after it.
 
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most

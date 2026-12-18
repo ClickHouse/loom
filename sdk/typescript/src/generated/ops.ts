@@ -12619,7 +12619,7 @@ export interface MemoryCopyToInput {
   from_namespace: string;
   /** Source memory_key to copy. */
   memory_key: string;
-  /** Which agent's row to copy; '*' resolves to the most recently written row for the key under any agent, of from_user_id and from_session_id when named. */
+  /** Which agent's row to copy; '*' resolves to the row a read of the key under any agent serves (a live active or conflicted row before a retired one, the newest fi */
   from_agent?: string;
   from_user_id?: string;
   from_session_id?: string;

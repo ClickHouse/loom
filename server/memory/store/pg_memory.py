@@ -881,10 +881,11 @@ USING (org, namespace, memory_id)
 WHERE e.erased_at > now() - make_interval(hours => $4))
 """
 
-# `memory_repo.WILDCARD_KEY_ORDER` over the heads: the head a read under the wildcard
-# agent answers a key with, a served head before any other, then the newest.
+# `reads.WILDCARD_KEY_ORDER` over the heads: the head a read under the wildcard agent
+# answers a key with, a live served head before any other, then the newest.
 WILDCARD_KEY_ORDER = (
-    f"(coalesce(row->>'status', 'active') IN ({', '.join(map(repr, SERVED_STATUSES))})) DESC, "
+    "(row->>'tombstoned_at' IS NULL AND coalesce(row->>'status', 'active') IN "
+    f"({', '.join(map(repr, SERVED_STATUSES))})) DESC, "
     "version DESC, row->>'created_at' DESC"
 )
 

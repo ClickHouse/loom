@@ -4,14 +4,16 @@ retired one.
 Two agents hold one key. A resolve retires the second agent's row behind a third
 memory, which gives the retired row the newest version of the key. A get under no
 agent misses its exact identity and reads the key under any agent: it answers the
-first agent's live row, field for field as that agent's own read answers it, and a
-delete under no agent tombstones that row, the one the get served.
+first agent's live row, field for field as that agent's own read answers it, and so
+does a read of the key as it stood at a time field, and a delete under no agent
+tombstones that row, the one the get served.
 """
 
 from __future__ import annotations
 
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -108,6 +110,18 @@ async def test_a_get_under_no_agent_serves_the_live_row_over_a_newer_retired_one
         assert in_bulk.pop("conflict_verdict") == ""
         assert in_bulk == {f: v for f, v in live.items() if f in in_bulk}
         assert set(live) - set(in_bulk) <= {"conflict_verdict", "code"}
+
+        # Read at a time field, the key's history answers the same row: at the record
+        # time and at the world time, by memory.get and by memory.bulk_get.
+        now = datetime.now(UTC).isoformat()
+        for field in ("known_as_of", "as_of"):
+            at = await _post(a, "memory.get", {**scope, "memory_key": "style", field: now})
+            assert (at["agent"], at["value"]) == ("agent-1", live["value"]), (field, at)
+            bulk_at = await _post(
+                a, "memory.bulk_get", {**scope, "agent": "*", "memory_keys": ["style"], field: now}
+            )
+            row = bulk_at["results"]["style"]
+            assert (row["agent"], row["value"]) == ("agent-1", live["value"]), (field, row)
 
         # A delete under no agent ('-') removes the row the get served, and leaves the
         # retired row as it was: the key's one row left, which a get then falls back to.

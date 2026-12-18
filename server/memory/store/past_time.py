@@ -41,6 +41,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -895,10 +896,13 @@ async def holders_at(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> dict[str, KeyId]:
-    """For each key, the identity in the namespace that holds its newest version at or
-    below `record_ns`: the lookup a read by key widens to when the exact identity holds
-    none. `user_id` and `session_id` keep it to one user's and one session's rows; None
-    reads every one in scope."""
+    """For each key, the identity in the namespace whose version at or below `record_ns`
+    a read by key serves: the lookup a read by key widens to when the exact identity holds
+    none. Each identity counts its newest version by the bound, and one that is live and
+    served (`active`, `conflicted`) answers before one that is not, the newest first within
+    each, as a read with no time field picks (`reads.WILDCARD_KEY_ORDER`). `user_id` and
+    `session_id` keep it to one user's and one session's rows; None reads every one in
+    scope."""
     if not memory_keys:
         return {}
     ch = ch or _default_client()
@@ -918,11 +922,17 @@ async def holders_at(
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT memory_key, argMax((agent, user_id, session_id), version) AS holder
-        FROM loom.memory_versions
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}}{identity_clause}{scope_and(scope, params)}
-          AND version <= {{k:UInt64}}
+        SELECT memory_key, argMax(identity, (served, newest)) AS holder
+        FROM (
+            SELECT memory_key, (agent, user_id, session_id) AS identity,
+                   max(version) AS newest,
+                   argMax(tombstoned_at IS NULL AND {served_status_sql()}, version) AS served
+            FROM loom.memory_versions
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND memory_key IN {{keys:Array(String)}}{identity_clause}{scope_and(scope, params)}
+              AND version <= {{k:UInt64}}
+            GROUP BY memory_key, agent, user_id, session_id
+        )
         GROUP BY memory_key
         """,
         params,

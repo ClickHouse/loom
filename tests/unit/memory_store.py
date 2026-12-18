@@ -71,8 +71,9 @@ def _in_scope(row: dict[str, Any], scope: ReadFilters) -> bool:
 
 
 def _wildcard_order(row: dict[str, Any]) -> tuple[bool, int]:
-    """`reads.WILDCARD_KEY_ORDER` as a `max` key: a served row first, then the newest."""
-    return (row["status"] or "active") in SERVED_STATUSES, int(row["version"])
+    """`reads.WILDCARD_KEY_ORDER` as a `max` key: a live served row first, then the newest."""
+    served = row.get("tombstoned_at") is None and (row["status"] or "active") in SERVED_STATUSES
+    return served, int(row["version"])
 
 
 def sort_key(row: dict[str, Any]) -> SortKey:

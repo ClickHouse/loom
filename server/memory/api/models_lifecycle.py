@@ -391,8 +391,9 @@ class MemoryCopyToInput(BaseModel):
     memory_key: str = Field(..., description="Source memory_key to copy.")
     from_agent: str = Field(
         default="*",
-        description="Which agent's row to copy; '*' resolves to the most recently written "
-        "row for the key under any agent, of from_user_id and from_session_id when named.",
+        description="Which agent's row to copy; '*' resolves to the row a read of the key "
+        "under any agent serves (a live active or conflicted row before a retired one, the "
+        "newest first), of from_user_id and from_session_id when named.",
     )
     # The source row's user id, part of the identity the key is looked up under.
     from_user_id: IdentityName = Field(default="-")

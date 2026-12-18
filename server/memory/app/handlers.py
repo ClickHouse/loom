@@ -176,9 +176,9 @@ async def nearest_existing_rows(
 ) -> list[Any]:
     """The rows read back for the fact hits of `identity`'s agent and user, in any
     session, nearest `query_text` (`query_vec` when the caller has its vector), nearest
-    first: each hit's key as its newest row in any session, which may be a retired one.
-    With `tags`, only hits and rows that carry one of them. Never a row that is or reads
-    'high': the callers show these rows to an LLM provider."""
+    first: each hit's key as the row a read of it in any session serves, a live row before
+    a retired one. With `tags`, only hits and rows that carry one of them. Never a row that
+    is or reads 'high': the callers show these rows to an LLM provider."""
     import server.memory.store as memory_repo
     from server.memory.app import retrieval as memory_search
 
@@ -236,8 +236,8 @@ async def nearest_existing_rows(
     )
     by_key = {r.memory_key: r for r in rows}
     found = [by_key.get(h.memory_key) for h in hits]
-    # The read takes a key's newest row in any session, which may carry none of `tags`
-    # where the hit did. A row whose value reads as high, whatever its label, is not
+    # The read takes the row of a key it serves in any session, which may carry none of
+    # `tags` where the hit did. A row whose value reads as high, whatever its label, is not
     # shown to the model.
     return [
         r

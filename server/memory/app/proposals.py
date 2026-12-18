@@ -659,8 +659,8 @@ async def _picked(
 
     One strong read locates every head of the keys in `status` under every identity with
     no value; only the picked rows are read whole. A key with no such row, or whose
-    located version another write replaced before the whole read, is answered from the
-    row a read of it serves (`_not_pending`)."""
+    located version another write replaced before the whole read, is answered by
+    `_not_pending`."""
     import server.memory.store as memory_repo
 
     cap = settings.memory_proposals_scan_cap
@@ -693,38 +693,53 @@ async def _picked(
             out[key] = row
     missing = [k for k in keys if k not in out]
     if missing:
-        out.update(await _not_pending(org, namespace, missing, want=status, ch=ch))
+        replaced = [k for k in missing if k in chosen]
+        out.update(
+            await _not_pending(org, namespace, missing, want=status, ch=ch, replaced=replaced)
+        )
     return out
 
 
 async def _not_pending(
-    org: str, namespace: str, keys: list[str], *, want: str, ch: Any
+    org: str, namespace: str, keys: list[str], *, want: str, ch: Any, replaced: list[str]
 ) -> dict[str, Any]:
     """The result for each key that held no row in `want` when the heads were located, or
-    whose located version another write replaced before the whole read, from the row a
-    read of the key under any agent serves (a served row first, then the newest):
-    `not_found` without one, `changed` for a row in `want`, else `not_proposed`
+    whose located version another write replaced before the whole read (`replaced`).
+    A replaced key that still holds a row in `want`, its text rewritten or another
+    identity's, answers `changed`: nobody read that text. Every other key answers from
+    the row a read of it under any agent serves (a live served row first, then the
+    newest): `not_found` without one, `changed` for a row in `want`, else `not_proposed`
     (`not_rejected` for a reopen), each with that row's status and id."""
     import server.memory.store as memory_repo
 
+    held: dict[str, str] = {}
+    if replaced:
+        # Read again: the served row ranks a live row of another identity first.
+        pending = await memory_repo.pending_heads_by_keys(
+            org, namespace, replaced, cap=settings.memory_proposals_scan_cap, status=want, ch=ch
+        )
+        held = {str(h["memory_key"]): str(h["memory_id"]) for h in pending}
     ident = memory_repo.Identity(
         org=org, namespace=namespace, agent="*", user_id="-", session_id="-"
     )
     rows = await memory_repo.get_many_by_keys(
-        ident, keys, ch=ch, strong=True, scope=WHOLE_NAMESPACE
+        ident, [k for k in keys if k not in held], ch=ch, strong=True, scope=WHOLE_NAMESPACE
     )
     served = {r.memory_key: r for r in rows}
     out: dict[str, Any] = {}
     for key in keys:
         row = served.get(key)
         status = "" if row is None else str(getattr(row, "status", "") or "")
-        if row is None:
+        if key in held:
+            out[key] = DecideResult(
+                key, False, want, triage.REASONS[triage.CHANGED], triage.CHANGED, held[key]
+            )
+        elif row is None:
             out[key] = DecideResult(
                 key, False, "", triage.REASONS[triage.NOT_FOUND], triage.NOT_FOUND
             )
         elif status == want:
-            # In `want` since the heads were located, or rewritten since and still in it:
-            # nobody read this text.
+            # Written in `want` since the heads were located: nobody read this text.
             out[key] = _undecided(key, triage.CHANGED, row, status=want)
         elif want == REJECTED:
             out[key] = DecideResult(

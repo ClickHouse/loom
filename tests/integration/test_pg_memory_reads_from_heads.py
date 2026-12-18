@@ -261,3 +261,11 @@ async def test_a_wildcard_key_read_answers_a_served_head_under_a_newer_retired_o
     # A read of one agent's row is unchanged: that agent's retired head answers.
     theirs = await pg_memory.head_by_key(("o", "n", "b", "u1", "s1", "k"), scope=WHOLE_NAMESPACE)
     assert picked(theirs) == (str(retired), "b", 8, "superseded")
+    # A deleted head keeps its status and is no served one: a read that keeps deleted heads
+    # answers another agent's newer live retired head over an older deleted active one.
+    await _head(conn, "d", 5, memory_id=uuid.uuid4(), agent="c", tombstoned_at=UPDATED)
+    await _head(conn, "d", 6, memory_id=retired, agent="b", status="superseded")
+    d = await pg_memory.head_by_key(
+        ("o", "n", "*", "u1", "*", "d"), scope=WHOLE_NAMESPACE, include_tombstoned=True
+    )
+    assert picked(d) == (str(retired), "b", 6, "superseded")
