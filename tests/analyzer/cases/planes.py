@@ -855,6 +855,7 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement on the index table's state and every index insert made inside
     ClickHouse."""
+    from server.core.schema import preflight
     from server.core.vectors.index import state as S
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
     from server.knowledge.store import vector_index as V
@@ -884,7 +885,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
     await S.other_graph_bytes((DOCS,), DOCS, ORG, NS, ch=ch)
-    await V.oldest_clickhouse_version(ch=ch)
+    await preflight.oldest_replica_version(ch)
 
 
 # The index build's reads find one partition, one index row and one process below the

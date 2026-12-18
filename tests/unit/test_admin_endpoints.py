@@ -880,6 +880,40 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     assert tenant_slots.inflight_cap("acme-ro") == formula
 
 
+def test_the_settings_list_reports_clickhouse_against_the_floor(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list leaves out the oldest replica's version and the floor, reads
+    the version under another tag, or fails when the version cannot be read."""
+    from server.core.schema import preflight
+
+    answers: list[str | Exception] = ["26.9.18.11"]
+    tags: list[str] = []
+
+    async def oldest(ch: Any) -> str:
+        tags.append(current_query_tag())
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(preflight, "oldest_replica_version", oldest)
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["clickhouse"] == {"version": "26.9.18.11", "floor": "26.8.66.20", "admitted": True}
+    assert body["settings"] and tags == ["admin.settings_list"]
+    answers.append("26.8.12.3")
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["clickhouse"] == {"version": "26.8.12.3", "floor": "26.8.66.20", "admitted": False}
+    answers.append(ConnectionError("a replica did not answer"))
+    response = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"})
+    assert response.status_code == 200
+    assert response.json()["clickhouse"] == {
+        "version": None,
+        "floor": "26.8.66.20",
+        "admitted": None,
+    }
+
+
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:
     body = {"namespace": "ns-x", "op_class": "memory", "capacity": 3, "rate": 1}
     assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 200

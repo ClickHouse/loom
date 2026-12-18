@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import authority_copy, ch_params, object_store, pg
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
 from server.erasure.store import steps_held
@@ -1641,21 +1641,23 @@ async def residue_census(
     the user id among them, lower-cased: what a step keyed by spelling deletes under.
     Bucket objects are not counted here: see `object_residue`, which a namespace scope's
     verify and `evidence_census` add. Of a session, Postgres holds the thread head and the
-    extraction jobs alone, and a pre-copy nothing."""
-    out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-    held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
-    out.update(
-        await pg_residue(
-            org,
-            scope_type,
-            scope_value,
-            spellings=spellings or (),
-            held_documents=held,
-            held_namespaces=held_ns,
+    extraction jobs alone, and a pre-copy nothing. Decision statements: a short count
+    passes an erasure with rows live."""
+    with decision_reads():
+        out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
+        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        out.update(
+            await pg_residue(
+                org,
+                scope_type,
+                scope_value,
+                spellings=spellings or (),
+                held_documents=held,
+                held_namespaces=held_ns,
+            )
         )
-    )
-    if scope_type != "session":
-        out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+        if scope_type != "session":
+            out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
 

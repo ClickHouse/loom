@@ -71,14 +71,15 @@ async def _facts(org: str, namespace: str, *, chunks_live: int, memory_bytes: in
     retention = settings.retention_chunks_days > 0 or (
         await namespace_retention_days(org, namespace) > 0
     )
-    version = await _read("ClickHouse version", repo.oldest_clickhouse_version())
+    version = await _read("ClickHouse version", preflight.oldest_replica_version(get_client()))
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
         max_namespaces=settings.knowledge_vector_index_max_namespaces_per_org,
         min_chunks=settings.knowledge_vector_index_min_chunks,
         fleet_ready=await fleet_at(get_client(), DOCUMENT_INDEX.migration),
         clickhouse_version=version,
-        clickhouse_release=preflight.version_key(version or "")[:2],
+        clickhouse_admitted=version is not None and preflight.admitted(version),
+        clickhouse_floor=preflight.floor_of(version or ""),
         chunks_live=chunks_live,
         retention=retention,
         indexed_elsewhere=None if rows is None else len(vi.indexed_namespaces(rows) - {namespace}),

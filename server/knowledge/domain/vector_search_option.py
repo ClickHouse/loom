@@ -34,10 +34,6 @@ Reason = Literal[
     "disabled",
 ]
 
-# Loom's own ClickHouse floor (preflight.MIN_VERSION): a replica below it may have
-# joined since the server started.
-CLICKHOUSE_FLOOR: Final = (26, 4)
-
 REASON_ERASURE: Final = "erasure"
 REASON_FLEET: Final = "fleet_upgrading"
 REASON_DISABLED: Final = "disabled"
@@ -108,10 +104,12 @@ class Facts(NamedTuple):
     min_chunks: int
     # Every live process reports the state table's migration.
     fleet_ready: bool
-    # The oldest version among ClickHouse's replicas, and its release: the version's
-    # first two numbers.
+    # The oldest version among ClickHouse's replicas; whether Loom's floor admits it,
+    # and the floor that applies to it. A replica below the floor may have joined since
+    # the server started.
     clickhouse_version: str | None
-    clickhouse_release: tuple[int, ...]
+    clickhouse_admitted: bool
+    clickhouse_floor: str
     chunks_live: int
     # A chunk retention applies to the namespace: the deployment's or its own.
     retention: bool
@@ -145,11 +143,10 @@ def refusal(facts: Facts) -> str:
         return FLEET
     if facts.clickhouse_version is None:
         return VERSION_UNREAD
-    if facts.clickhouse_release < CLICKHOUSE_FLOOR:
-        floor = ".".join(map(str, CLICKHOUSE_FLOOR))
+    if not facts.clickhouse_admitted:
         return (
-            f"ClickHouse {facts.clickhouse_version} is older than {floor}, the oldest "
-            "release Loom runs on."
+            f"ClickHouse {facts.clickhouse_version} is older than {facts.clickhouse_floor}, "
+            "the oldest release Loom runs on."
         )
     if facts.namespace_is_reserved:
         return RESERVED

@@ -125,7 +125,8 @@ when boot migrations are off. A server that does not migrate warns without `SELE
 `loom_telemetry.*`: `/v1/admin/schema.status` then reports the rollup missing, the view
 refresh gauges leave its refresh out, and `loom.sli.rollup_lag_s` and
 `loom.sli.rollup_missed_rows` are never reported, so `LoomSliRollupMissedRows` cannot fire.
-`loom doctor` reports the checks as `clickhouse_preflight`.
+`loom doctor` reports the checks as `clickhouse_preflight`, and the oldest replica's
+version against Loom's floor as `clickhouse_version`.
 
 ### Local stack from a clone
 
@@ -400,13 +401,13 @@ out of `.env`.
 Loom sets the table settings it relies on in `032_table_settings.sql`. By default,
 `loom ch-setup` creates the database and the reader user with SQL.
 
-| Requirement               | Why                                                                                                                                                                                                                                                                        | ClickHouse Cloud                                                                            | Self-managed                                                                                                                                                                                            |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Version 26.4 or later     | the oldest server that applies every migration (26.3 still gates `stem()`); boot refuses an older one                                                                                                                                                                      | the service's version; the oldest replica counts                                            | upgrade the server. CI tests the latest release and the release-dependent integration cases on this one (`dev/clickhouse_release.sh`); a release bundle names the one that was latest when it was built |
-| Grants                    | everything on `loom.*` and `loom_telemetry.*` (`GRANT ALL`, or `GRANT CURRENT GRANTS` on Cloud): the migrations create, alter and drop tables and views, and Loom rebuilds tables and refreshes views at runtime; `SELECT` on the system tables it reads; `READ ON REMOTE` | the user `ch-setup --print-sql` grants                                                      | an admin, or the same SQL                                                                                                                                                                               |
-| Keeper                    | required: it holds Loom's KeeperMap tables, the migration lock among them, and under ClickHouse-only the workers lease and every lease and claim ([leases](../architecture/storage-layout.md#leases)); Loom refuses to start without one                                   | present                                                                                     | the bundled stack runs an embedded Keeper (`deploy/clickhouse-config/keeper.xml`); for your own server, add that file to its `config.d/` (or a `<zookeeper>` section naming your Keeper) and restart it |
-| `Quantized` codec (26.8+) | codes-first vector search: a fresh install creates its vector columns coded when `LOOM_EMBEDDING_DIM` is a multiple of 8                                                                                                                                                   | with `enable_quantized_codec` on ([recommended settings](#recommended-clickhouse-settings)) | nothing to configure; an older server gets plain vectors and full-precision scans                                                                                                                       |
-| `aiEmbed` (26.7+)         | only `loom reembed --in-database`                                                                                                                                                                                                                                          | where the service version has it                                                            | needs a named collection (`named_collections.xml.template`)                                                                                                                                             |
+| Requirement                 | Why                                                                                                                                                                                                                                                                                                                                                 | ClickHouse Cloud                                                                                                              | Self-managed                                                                                                                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Version 26.8.66.20 or later | the oldest release Loom runs on: the first 26.8 patch with verified per-shard vector plans; a later line is admitted from its first patch. Boot, `loom ch-setup` and `loom migrate` refuse an older one, `loom doctor` fails its `clickhouse_version` line, and `/v1/health/ready` turns `clickhouse_floor` unready while a replica below it serves | the service's version; the oldest replica counts. A service on line 26.8 below that patch is refused: move it to a later line | upgrade the server. CI tests the latest release and the release-dependent integration cases on the newest 26.8 patch (`dev/clickhouse_release.sh`); a release bundle names the one that was latest when it was built |
+| Grants                      | everything on `loom.*` and `loom_telemetry.*` (`GRANT ALL`, or `GRANT CURRENT GRANTS` on Cloud): the migrations create, alter and drop tables and views, and Loom rebuilds tables and refreshes views at runtime; `SELECT` on the system tables it reads; `READ ON REMOTE`                                                                          | the user `ch-setup --print-sql` grants                                                                                        | an admin, or the same SQL                                                                                                                                                                                            |
+| Keeper                      | required: it holds Loom's KeeperMap tables, the migration lock among them, and under ClickHouse-only the workers lease and every lease and claim ([leases](../architecture/storage-layout.md#leases)); Loom refuses to start without one                                                                                                            | present                                                                                                                       | the bundled stack runs an embedded Keeper (`deploy/clickhouse-config/keeper.xml`); for your own server, add that file to its `config.d/` (or a `<zookeeper>` section naming your Keeper) and restart it              |
+| `Quantized` codec           | codes-first vector search: a fresh install creates its vector columns coded when `LOOM_EMBEDDING_DIM` is a multiple of 8                                                                                                                                                                                                                            | with `enable_quantized_codec` on ([recommended settings](#recommended-clickhouse-settings))                                   | nothing to configure                                                                                                                                                                                                 |
+| `aiEmbed` (26.7+)           | only `loom reembed --in-database`                                                                                                                                                                                                                                                                                                                   | where the service version has it                                                                                              | needs a named collection (`named_collections.xml.template`)                                                                                                                                                          |
 
 - **Memory.** ClickHouse needs at least 4 GiB of memory, with or without the Postgres
   authority. A smaller server runs fewer merge threads (2 at 2 GiB, 3 at 3 GiB, 16 from
@@ -414,12 +415,13 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   change through them, so below 4 GiB an erasure takes several times as long.
   [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's merge
   pool to a server's 16 and needs a machine with 4 GiB as well.
-- **Newer servers.** Features past the floor are probed where they are used: the
-  `Quantized` codec, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation where
-  it is off). Before 26.12 a read can return too few rows after another statement leaves
-  wrong entries in the query condition cache: a `JOIN`, or a filter above `LIMIT` or
-  `LIMIT BY` on a join side, and before 26.8 a vector read as well. Every Loom connection
-  to an older server turns the cache off when it connects.
+- **Newer servers.** Features a server may hold off are probed where they are used:
+  `enable_quantized_codec`, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation
+  where it is off). Before 26.12 a read can return too few rows after another statement
+  leaves wrong entries in the query condition cache: a `JOIN`, or a filter above `LIMIT`
+  or `LIMIT BY` on a join side. Every Loom connection to an older server turns the cache
+  off when it connects, and on every release a statement that decides access, erasure or
+  existence runs with it off ([decision statements](../architecture/clickhouse.md#decision-statements)).
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.
@@ -513,11 +515,9 @@ WHERE name IN ('enable_quantized_codec', 'allow_suspicious_codecs')
 
 A setting is fine at `value = 1`, read-only or not, and blocked at `value = 0` when this
 user may not set it to 1 (the rules are in
-[gated settings](../architecture/clickhouse.md#gated-clickhouse-settings)). No row for
-`enable_quantized_codec` means the server is older than 26.8: migrations create plain
-tables there and `vector_codec_rebuild.py` refuses to run.
+[gated settings](../architecture/clickhouse.md#gated-clickhouse-settings)).
 
-- **Self-managed ClickHouse 26.8 or later.** Both settings are user-settable by default
+- **Self-managed ClickHouse.** Both settings are user-settable by default
   and Loom sends them with each `CREATE` that needs them, so a fresh install needs
   nothing. Check that no settings profile or constraint blocks them.
 - **ClickHouse Cloud.** A service holds both read-only at 0. `enable_quantized_codec` is
@@ -528,6 +528,13 @@ tables there and `vector_codec_rebuild.py` refuses to run.
 With `LOOM_VECTOR_CODEC_REQUIRED` on, `loom migrate` and the boot migration refuse while
 new vector tables would be created plain, so a deployment can require the coded layout
 ([vector codes on a multi-org deployment](clickhouse-cloud.md#vector-codes-on-a-multi-org-deployment)).
+
+Leave the query cache (`use_query_cache`) and the query condition cache
+(`use_query_condition_cache`) at their server defaults, in Loom's user profile and in
+`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`: the query cache can answer a read with a result
+stored before a write, and Loom turns the condition cache off itself where an answer
+decides access, erasure or existence
+([decision statements](../architecture/clickhouse.md#decision-statements)).
 
 If Loom was installed before the settings were on, or before the server ran 26.8, its
 vector tables are plain (or `entity_vectors` lacks its chain). Turning the settings on or
@@ -736,8 +743,8 @@ one org, and `0` turns the index off for the deployment: no server writes or rea
 index and the index build drops every index's storage.
 `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
 its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
-and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
-oldest release Loom runs on.
+and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
+the oldest release Loom runs on.
 
 ### Check the vector indexes at cell scale
 
@@ -1636,7 +1643,7 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 
 | Step            | Do                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.4 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                              |
+| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                        |
 | Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                             |
 | Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                              |
 | Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                         |

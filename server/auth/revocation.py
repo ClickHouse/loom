@@ -240,8 +240,12 @@ async def revoked_outright(jti: str) -> bool:
 async def refresh() -> None:
     """Re-read the revocation set from its store and replace the in-memory copy."""
     global _revoked_jtis, _revoked_folded, _revoked_before, _cut_off, _loaded, _loaded_at
+    from server.core.ch import decision_reads
+
     try:
-        rows = await _read_snapshot()
+        # A decision statement: a short read admits a revoked token.
+        with decision_reads():
+            rows = await _read_snapshot()
         full: set[str] = set()
         before: dict[str, int] = {}
         operator: dict[str, int] = {}
@@ -629,13 +633,13 @@ async def _read_revocations(keys: list[str]) -> list[dict[str, Any]]:
     """The unexpired revocation rows for `keys`, read as of every write that
     landed, on whichever replica the read reaches (Postgres's primary under the
     Postgres authority)."""
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import decision_reads, get_client, own_write_reads
 
     if pg.enabled():
         from server.auth import pg_revocation
 
         return await pg_revocation.rows_of(keys)
-    with own_write_reads():
+    with own_write_reads(), decision_reads():
         return await get_client().query_all(
             """
             SELECT jti, issued_before, revoked_by, revoked_at, expires_at

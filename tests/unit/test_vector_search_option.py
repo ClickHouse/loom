@@ -148,7 +148,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(index_state, "declared_width", declared_width)
     monkeypatch.setattr(repo, "live_chunks", lambda *a, **k: value(w.chunks))
     monkeypatch.setattr(repo, "parts", lambda *a, **k: value(w.parts))
-    monkeypatch.setattr(repo, "oldest_clickhouse_version", lambda: value(w.version))
+    monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: value(w.version))
     monkeypatch.setattr(index_state, "other_graph_bytes", lambda *a: value(w.other_graphs))
     monkeypatch.setattr(index_build, "index_cache_bytes", lambda: value(w.cache))
     monkeypatch.setattr(index_state, "state_rows", state_rows)
@@ -225,14 +225,16 @@ async def test_a_live_process_below_the_migration_refuses_hnsw(world: _World) ->
     await _refused(world, "Every server must run this release before an index can be built.")
 
 
-async def test_a_clickhouse_replica_older_than_looms_floor_refuses_hnsw(world: _World) -> None:
+@pytest.mark.parametrize("version", ["26.8.12.3", "26.4.3.1"])
+async def test_a_clickhouse_replica_below_looms_floor_refuses_hnsw(
+    world: _World, version: str
+) -> None:
     """The floor is the one a server refuses to start below: a replica below it joined
-    after the start."""
-    assert rules.CLICKHOUSE_FLOOR == preflight.MIN_VERSION
-    world.version = "26.3.9.8"
+    after the start. A patch below its line's floor is refused as a line below the floor
+    is."""
+    world.version = version
     await _refused(
-        world,
-        "ClickHouse 26.3.9.8 is older than 26.4, the oldest release Loom runs on.",
+        world, f"ClickHouse {version} is older than 26.8.66.20, the oldest release Loom runs on."
     )
 
 

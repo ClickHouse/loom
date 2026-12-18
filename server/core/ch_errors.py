@@ -69,17 +69,6 @@ _KEEPER_ANSWERS: tuple[str, ...] = ("Node exists", "Bad version")
 _KEEPER_MAP_RACE: tuple[str, ...] = ("Transaction failed (No node)", "/data/")
 
 
-# A query-level setting one replica does not know. ClickHouse
-# Cloud upgrades a service replica by replica, so for a while `system.settings`
-# on one node lists `vector_search_use_quantized_codes` (26.7+) while another
-# node still rejects it with code 115 ("neither a builtin setting nor started
-# with the prefix 'custom_'"). The boot probe asks one replica
-# once; a process whose pooled connection later lands on the older replica
-# then fails every vector read.
-QUANTIZED_SETTING = "vector_search_use_quantized_codes"
-_QUANTIZED_FRAGMENT_RE = re.compile(r",\s*vector_search_use_quantized_codes\s*=\s*1")
-
-
 # Server states that clear on their own; the same insert lands once they do.
 # 202 TOO_MANY_SIMULTANEOUS_QUERIES, 225 NO_ZOOKEEPER, 242 TABLE_IS_READ_ONLY,
 # 252 TOO_MANY_PARTS (a merge backlog), 319 UNKNOWN_STATUS_OF_INSERT, 999 KEEPER_EXCEPTION
@@ -169,19 +158,6 @@ async def refused_nothing(error: BaseException, *, probe: bool) -> bool:
     return not probe or not await clickhouse_answers()
 
 
-def is_unknown_quantized_setting(e: BaseException) -> bool:
-    if not isinstance(e, DatabaseError):
-        return False
-    msg = str(e)
-    return "Code: 115." in msg and QUANTIZED_SETTING in msg
-
-
-def strip_quantized_setting(sql: str) -> str:
-    """The same query without the `vector_search_use_quantized_codes = 1`
-    fragment `vector_search_settings()` appended; unchanged when absent."""
-    return _QUANTIZED_FRAGMENT_RE.sub("", sql)
-
-
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
@@ -247,7 +223,6 @@ def is_replica_bound_error(e: BaseException) -> bool:
 
 
 __all__ = [
-    "QUANTIZED_SETTING",
     "error_code",
     "error_name",
     "is_connection_failure",
@@ -257,7 +232,5 @@ __all__ = [
     "is_throw_if_refusal",
     "is_too_many_queries",
     "is_transient_network_error",
-    "is_unknown_quantized_setting",
     "no_answer",
-    "strip_quantized_setting",
 ]

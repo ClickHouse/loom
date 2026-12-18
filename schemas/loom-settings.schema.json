@@ -8851,7 +8851,7 @@
         "vector_search_quantized_codes": {
           "default": true,
           "type": "boolean",
-          "description": "Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore. A replica that rejects the setting (code 115) drops the fragment and retries."
+          "description": "Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore."
         },
         "vector_search_quantized_fetch_multiplier": {
           "default": 3.0,

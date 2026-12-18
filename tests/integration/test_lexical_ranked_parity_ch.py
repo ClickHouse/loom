@@ -10,7 +10,7 @@ import math
 import os
 import secrets
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -44,29 +44,22 @@ async def ch() -> AsyncIterator[Any]:
 
 
 @pytest.fixture
-def exact_group_order() -> Iterator[None]:
-    """The statement that orders a tie group runs as a plain scan, as on a server whose
-    ClickHouse has no compact-code read: its order is exact, so a page has one right
-    answer whatever the group's size."""
-    from server.core.vectors import quantized_setting
+def exact_group_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The statement that orders a tie group runs as a plain scan, as on a deployment
+    with the compact-code read off: its order is exact, so a page has one right answer
+    whatever the group's size."""
+    from server.settings import settings
 
-    before = quantized_setting.quantized_codes_state()
-    quantized_setting.set_quantized_codes_supported(False)
-    yield
-    quantized_setting.set_quantized_codes_supported(before)
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
 
 
 @pytest.fixture
-async def server_group_order(ch: Any) -> AsyncIterator[None]:
+async def server_group_order(ch: Any) -> None:
     """The statement that orders a tie group runs as a started server sends it: with
-    the compact-code read where this ClickHouse has one and the vector column is coded."""
-    from server.core.vectors import codes_state, quantized_setting
+    the compact-code read where the vector column is coded."""
+    from server.core.vectors import codes_state
 
-    before = quantized_setting.quantized_codes_state()
-    await quantized_setting.probe_vector_search_settings(ch)
     await codes_state.probe(ch)
-    yield
-    quantized_setting.set_quantized_codes_supported(before)
 
 
 @pytest.fixture

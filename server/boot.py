@@ -10,7 +10,7 @@ import asyncio
 import gc
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -1530,6 +1530,35 @@ async def _disconnect(ch: Any) -> None:
     await ch.disconnect()
 
 
+def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `clickhouse_floor` readiness check: unready while a replica below the floor
+    serves, one downgraded or one that joined after boot. A read that fails or is slow
+    keeps the last verdict, which starts as boot's preflight left it (admitted): an
+    outage is the `clickhouse` gate's to report, and must not take every replica out
+    of rotation at once."""
+    from server.core import readiness
+    from server.core.ch_errors import error_line
+    from server.core.schema import preflight
+
+    floor = readiness.CheckResult(True)
+
+    async def check() -> readiness.CheckResult:
+        nonlocal floor
+        try:
+            async with asyncio.timeout(settings.readiness_check_timeout_s / 2):
+                version = await preflight.oldest_replica_version(ch)
+        except Exception as e:  # noqa: BLE001 — an unread version keeps the last verdict
+            logging.getLogger(__name__).info(
+                "clickhouse floor check: version unread (%s)", error_line(e, 120)
+            )
+            return floor
+        refusal = preflight.floor_refusal(version)
+        floor = readiness.result(not refusal, refusal)
+        return floor
+
+    return check
+
+
 def register_readiness_checks(ch: Any) -> None:
     """The checks `/v1/health/ready` runs (server/core/readiness.py). Each
     module that keeps a piece of warm-up state owns its check; ClickHouse and
@@ -1567,6 +1596,7 @@ def register_readiness_checks(ch: Any) -> None:
 
     readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
     readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
+    readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
