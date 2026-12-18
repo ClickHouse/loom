@@ -6793,7 +6793,7 @@ class RuntimeSettings(BaseModel):
     # Idle connections each shared outbound HTTP client keeps for reuse.
     http_client_max_keepalive_connections: int = Field(default=20, ge=0)
     # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
-    # .suffix (a domain and its subdomains) or a CIDR; every setting's URL host is listed too.
+    # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too.
     outbound_hosts_allowlist: Annotated[str, LIVE] = ""
     # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
     # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check.

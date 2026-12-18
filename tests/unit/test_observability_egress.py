@@ -217,6 +217,7 @@ async def test_the_health_read_is_kept_a_minute_and_a_failure_is_not(
             return [{"host": "a.example.com", "component": "web", "mode": "report", "last_ts": NOW}]
 
     egress._health.clear()
+    monkeypatch.setattr(egress, "_newest", egress._Newest())
     monkeypatch.setattr(egress, "get_client", lambda: _Client(fail=True))
     assert await egress.refusals_for_health() == ()
     monkeypatch.setattr(egress, "get_client", lambda: _Client(fail=False))
@@ -240,6 +241,7 @@ async def test_the_egress_state_follows_the_mode_and_the_fleet(
 
     monkeypatch.setattr(egress.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(egress, "get_client", lambda: object())
+    monkeypatch.setattr(egress, "_newest", egress._Newest())
     egress._fleet.clear()
     for mode in ("off", "report"):
         monkeypatch.setattr(settings, "outbound_hosts_mode", mode)

@@ -23,17 +23,15 @@ from server.settings import OUTBOUND_HOSTS_MODE_SETTING
 @dataclass(frozen=True)
 class Gate:
     migration: int
-    # A value accepted while a live process runs a release below `migration`.
+    # Whether a value, as its setting's check spells it, is accepted while a live process
+    # runs a release below `migration`: a predicate, so a bound can gate a number too.
     allowed_before: Callable[[Any], bool]
 
 
 FLEET_GATED: dict[str, Gate] = {
     # A process without the outbound host check keeps sending to unlisted hosts; report
     # refuses nothing, so an older process only leaves its calls unreported.
-    OUTBOUND_HOSTS_MODE_SETTING: Gate(
-        hosts.EGRESS_MIGRATION,
-        lambda v: settings_overrides.check_field(OUTBOUND_HOSTS_MODE_SETTING, v) != "enforce",
-    ),
+    OUTBOUND_HOSTS_MODE_SETTING: Gate(hosts.EGRESS_MIGRATION, lambda mode: mode != "enforce"),
 }
 
 
@@ -43,7 +41,10 @@ async def refuse_early(name: str, value: Any, *, clear: bool, ch: _CHClient | No
     refuses when it cannot). A clear and an allowed value pass without a read; an invalid
     value is refused by its own check (422) before any read."""
     gate = FLEET_GATED.get(name)
-    if gate is None or clear or gate.allowed_before(value):
+    if gate is None or clear:
+        return
+    value = settings_overrides.check_field(name, value)
+    if gate.allowed_before(value):
         return
     if not await machines.fleet_at(ch or get_client(), gate.migration):
         raise PreconditionFailedError(

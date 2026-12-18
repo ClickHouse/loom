@@ -2,7 +2,8 @@
 commands under server/cli/ run on an operator's machine, not in a server process).
 
 - An httpx client is built only by `server/clients/_http.py` and `server/core/hosts.py`,
-  whose clients run `hosts.egress_hook` first.
+  whose clients run `hosts.egress_hook` first. Nothing calls httpx's module-level helpers
+  (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - A pinned send (the `sni_hostname` extension), which the hook does not check again, is
   made only where the same function vetted its host (`pinned_target` or `vet_host`).
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
@@ -22,6 +23,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 _FACTORIES = {"server/clients/_http.py", "server/core/hosts.py"}
 _CLIENTS = {"AsyncClient", "Client"}
+# httpx's module-level senders, each through a client without the hook.
+_HELPERS = {"get", "post", "put", "patch", "delete", "head", "options", "stream", "request"}
+_SENDERS = _CLIENTS | _HELPERS
 _PINNED = {"server/auth/issuer_keys.py", "server/memory/app/classify.py", "server/core/webhooks.py"}
 _VETTERS = {"pinned_target", "vet_host"}
 _BOTO_GUARDED = {"server/core/object_store.py", "server/insights/app/analytics_export.py"}
@@ -43,8 +47,9 @@ def _modules() -> tuple[tuple[str, ast.Module], ...]:
 
 
 def _httpx_names(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """(names bound to the httpx module, names bound to one of its client classes)."""
-    modules, classes = set(), set()
+    """(names bound to the httpx module, names bound to one of its client classes or
+    module-level helpers)."""
+    modules, senders = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -52,27 +57,27 @@ def _httpx_names(tree: ast.Module) -> tuple[set[str], set[str]]:
                     modules.add(alias.asname or "httpx")
         elif isinstance(node, ast.ImportFrom) and node.module == "httpx":
             for alias in node.names:
-                if alias.name in _CLIENTS:
-                    classes.add(alias.asname or alias.name)
-    return modules, classes
+                if alias.name in _SENDERS:
+                    senders.add(alias.asname or alias.name)
+    return modules, senders
 
 
-def _is_client(node: ast.expr, modules: set[str], classes: set[str]) -> bool:
+def _is_client(node: ast.expr, modules: set[str], senders: set[str]) -> bool:
     if isinstance(node, ast.Attribute):
         return (
-            node.attr in _CLIENTS and isinstance(node.value, ast.Name) and node.value.id in modules
+            node.attr in _SENDERS and isinstance(node.value, ast.Name) and node.value.id in modules
         )
-    return isinstance(node, ast.Name) and node.id in classes
+    return isinstance(node, ast.Name) and node.id in senders
 
 
 def _client_sites(tree: ast.Module) -> list[int]:
-    modules, classes = _httpx_names(tree)
+    modules, senders = _httpx_names(tree)
     sites = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _is_client(node.func, modules, classes):
+        if isinstance(node, ast.Call) and _is_client(node.func, modules, senders):
             sites.append(node.lineno)
         elif isinstance(node, ast.ClassDef) and any(
-            _is_client(b, modules, classes) for b in node.bases
+            _is_client(b, modules, senders) for b in node.bases
         ):
             sites.append(node.lineno)
     return sorted(sites)
@@ -128,8 +133,9 @@ def test_only_the_two_factories_build_an_httpx_client() -> None:
         if name not in _FACTORIES and (sites := _client_sites(tree))
     }
     assert found == {}, (
-        "build the client with server.clients._http.new_client (or server.core.hosts."
-        "egress_client in server/core), so the egress check runs first"
+        "send through a client built by server.clients._http.new_client (or server.core."
+        "hosts.egress_client in server/core), never httpx.get and the like, so the egress "
+        "check runs first"
     )
 
 
@@ -205,9 +211,11 @@ def test_the_senders_of_other_libraries_check_before_they_send() -> None:
 
 def test_the_scan_finds_a_planted_client_and_an_unvetted_pin() -> None:
     planted = ast.parse(
-        "import httpx as h\nfrom httpx import Client\nc = h.AsyncClient()\nclass S(Client): pass\n"
+        "import httpx as h\nfrom httpx import Client, post as send\nc = h.AsyncClient()\n"
+        "class S(Client): pass\nh.get('u')\nwith h.stream('GET', 'u'): pass\nsend('u')\n"
+        "h.Response(200)\n"
     )
-    assert _client_sites(planted) == [3, 4]
+    assert _client_sites(planted) == [3, 4, 5, 6, 7]
     fn = ast.parse("async def send(c):\n    await c.get('u', extensions={'sni_hostname': 'x'})\n")
     (_, node), *_ = _functions(fn)
     assert _sets_sni(node) and not _called(node) & _VETTERS

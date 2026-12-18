@@ -11,8 +11,8 @@ job without the sandbox before it starts (`server/code/app/index/sandbox.py`).
 `outbound_hosts_mode` decides what an unlisted host does: `off` checks nothing, `report`
 tells the refusal observers (a log line, a metric and a ledger row, wired by
 `server/wiring.py`) and sends, `enforce` tells them and refuses (`EgressRefused`). A host
-is listed when `outbound_hosts_allowlist` names it, when a setting's URL names it, or
-when it is loopback.
+is listed when `outbound_hosts_allowlist` names it, when a URL in an endpoint setting
+(`server.settings.ENDPOINT_SETTINGS`) names it, or when it is loopback.
 
 A host `vet_host` accepts must also be public: it resolves, and every address it resolves
 to is globally reachable (`ipaddress.is_global`, not multicast) once an IPv4 address
@@ -45,7 +45,7 @@ import httpx
 from server.core import retirement
 from server.core.errors import EgressRefused, caller_text
 from server.core.ttl_cache import TtlCache
-from server.settings import settings
+from server.settings import ENDPOINT_SETTINGS, settings
 from server.settings._env import decode_json_or_b64
 from server.settings.catalog import ascii_host, url_host
 
@@ -151,14 +151,14 @@ def _setting_urls(name: str, value: str) -> list[str]:
 
 
 def configured_hosts() -> frozenset[str]:
-    """The host of every URL a setting holds (an endpoint, a comma list of them, a JSON
-    object or array naming them, raw or base64-encoded), defaults included, and the
-    inference gateway's hosts: the deployment's own configuration names them. A secret
-    setting is read for its hosts only."""
+    """The host of every URL an endpoint setting holds (`ENDPOINT_SETTINGS`: a URL, a
+    comma list of them, a JSON object or array naming them, raw or base64-encoded),
+    defaults included, and the inference gateway's hosts: the deployment's own
+    configuration names them."""
     found = set(settings.gateway_hosts())
-    for name in type(settings).model_fields:
+    for name in ENDPOINT_SETTINGS:
         value = getattr(settings, name)
-        if isinstance(value, str) and value:
+        if value:
             found.update(url_host(url) for url in _setting_urls(name, value))
     found.discard("")
     return frozenset(found)

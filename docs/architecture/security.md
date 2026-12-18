@@ -3339,36 +3339,40 @@ A host is listed when `outbound_hosts_allowlist` names it: an exact host
 (`api.provider.example`), a suffix entry that covers a domain and its subdomains
 (`.provider.example`), or a CIDR that covers address literals (`198.51.100.0/24`, never a
 name). `*`, a bare top-level domain and an any-address range are refused at save, and so
-is `enforce` with an empty list. The host of every URL a setting holds (a provider's base
-URL, a rerank endpoint, the extractor, the router, an end-user issuer, defaults included,
-in a `*_JSON` setting's base64 form too) and every `LOOM_INFERENCE_GATEWAY_HOSTS` entry
-are listed implicitly. `localhost` and a loopback address are never checked; a name under
-`localhost` is, since a resolver may send it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS`
-and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` are not allowlists: a private host is listed as
-well before `enforce` reaches it.
+is `enforce` with an empty list. The host of every URL an endpoint setting holds is listed
+implicitly, defaults included and in a `*_JSON` setting's base64 form too: the model,
+embedding and rerank providers, the gateway's token endpoint, the extractors, the object
+store's endpoint, the identity providers, the cell router, the repositories, the coverage
+source and Langfuse (`ENDPOINT_SETTINGS` in `server/settings/__init__.py`). So is every
+`LOOM_INFERENCE_GATEWAY_HOSTS` entry. A URL in any other setting, such as a CORS origin,
+the dashboard redirect or `LOOM_PUBLIC_BASE_URL`, lists nothing. `localhost` and a
+loopback address are never checked; a name under `localhost` is, since a resolver may send
+it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS`
+are not allowlists: a private host is listed as well before `enforce` reaches it.
 
 A host that comes from a table and not a setting is not listed implicitly: a webhook
 receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
-cell's address, a remote `code.repo.add` registered. Neither is a host no setting names:
-the model hub a local embedding model downloads from and the file host it redirects to;
-the object store's AWS host
-(`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
-the setting, a request goes to the endpoint's own host); the STS host the analytics
-export's role assumption reaches; or the metadata or token service a cloud provider's
-credential refresh reaches. Run `report` first and list what Health names.
+cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
+names: the model hub a local embedding model downloads from and the file host it redirects
+to; the object store's AWS host (`<bucket>.s3.<region>.amazonaws.com`) while
+`document_s3_endpoint_url` is empty (with the setting, a request goes to the endpoint's
+own host); the STS host the analytics export's role assumption reaches; or the metadata or
+token service a cloud provider's credential refresh reaches. Run `report` first and list
+what Health names.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a
 process logs it and writes a row to `loom.agent_events`: org and namespace `''`, kind
 `egress`, operation `egress.refused`, the host, component and mode in `args`. The row
-names no tenant and holds no content, no per-org read reaches it, the reads across orgs
-that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's `usage`)
-leave kind `egress` out, and it is kept as
-long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads the last
-hour's rows across replicas: the `egress_refused` problem counts the hosts, is `warn`
-when a call was refused and `info` when every one was only reported, and names the hosts
-and components only to a platform admin and `loom doctor`. `loom settings history
-outbound_hosts_allowlist` names who changed the list.
+names no tenant and holds no content, and no per-org read reaches it. The reads across
+orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's
+`usage`) leave kind `egress` out; an older release serving beside this one during a
+rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule 488). The row
+is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0.
+`/v1/health` reads the last hour's rows across replicas: the `egress_refused` problem
+counts the hosts, is `warn` when a call was refused and `info` when every one was only
+reported, and names the hosts and components only to a platform admin and `loom doctor`.
+`loom settings history outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release without the check, which would keep sending to unlisted hosts

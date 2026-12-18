@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.core import hosts, ttl_cache
-from server.settings import Settings, settings
+from server.settings import ENDPOINT_SETTINGS, Settings, settings
 from server.settings.catalog import OUTBOUND_HOSTS_MAX, outbound_entry
 from tests.unit.clock_fake import ManualClock
 
@@ -147,6 +148,49 @@ def test_every_default_endpoint_is_listed() -> None:
         if isinstance(value, str) and value.startswith(("http://", "https://")):
             host = hosts.url_host(value)
             assert host in hosts.configured_hosts(), name
+
+
+def test_a_url_in_a_setting_loom_never_calls_lists_nothing(
+    seen: Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser origin, a redirect target or Loom's own address is no destination: listing
+    its host would let a webhook or a tracker reach it past the operator's list."""
+    monkeypatch.setattr(settings, "cors_origins", "https://app.acme.example")
+    monkeypatch.setattr(settings, "dashboard_redirect_url", "https://portal.acme.example/")
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.acme.example")
+    found = hosts.configured_hosts()
+    assert not {"app.acme.example", "portal.acme.example", "loom.acme.example"} & found
+    _mode(monkeypatch, "enforce", "api.example.com")
+    assert hosts.egress_check("app.acme.example")
+
+
+# Settings whose name says they hold a URL that no checked sender calls.
+_NOT_CALLED = {
+    "cors_origins": "browser origins",
+    "dashboard_redirect_url": "where a browser is redirected",
+    "public_base_url": "Loom's own address",
+    "oauth_issuer": "Loom's own issuer",
+    "jwt_issuer": "the issuer Loom stamps",
+    "jwt_trusted_issuers": "issuer names a token may carry, never fetched",
+    "otel_excluded_urls": "path patterns",
+    "otel_exporter_otlp_endpoint": "the telemetry exporter, left to network rules",
+    "smtp_url": "the mail relay, left to network rules",
+    "code_git_proxy_url": "git's proxy: the check reads the remote behind it",
+}
+_URL_NAMED = re.compile(r"_(url|urls|endpoint|endpoints_json|issuer|issuers|issuers_json|origins)$")
+
+
+def test_every_setting_named_for_a_url_is_an_endpoint_or_never_called() -> None:
+    """A new URL setting is listed implicitly only once `ENDPOINT_SETTINGS` names it."""
+    fields = Settings.model_fields
+    assert ENDPOINT_SETTINGS <= fields.keys() and _NOT_CALLED.keys() <= fields.keys()
+    assert not ENDPOINT_SETTINGS & _NOT_CALLED.keys()
+    unsorted = {
+        name
+        for name in fields
+        if _URL_NAMED.search(name) and name not in ENDPOINT_SETTINGS | _NOT_CALLED.keys()
+    }
+    assert unsorted == set(), "add each to ENDPOINT_SETTINGS or to _NOT_CALLED"
 
 
 def test_a_changed_list_is_seen_at_once(seen: Seen, monkeypatch: pytest.MonkeyPatch) -> None:

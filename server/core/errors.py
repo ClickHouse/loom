@@ -1254,8 +1254,9 @@ class GatewayRequiredError(LoomServerError):
 class EgressRefused(LoomServerError):
     """503 — an outbound call named a host the outbound host allowlist does not list
     while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing
-    was sent to it. A setting to fix, not an outage: never retried. A webhook or tracker
-    host check answers the same sentence through its own refusal."""
+    was sent to it. A setting to fix, not an outage: never retried, and no provider is
+    marked failing for it. A webhook or tracker host check answers the same sentence
+    through its own refusal."""
 
     code = "EGRESS_REFUSED"
     status_code = 503

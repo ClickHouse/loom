@@ -12,7 +12,6 @@ and the mode. It holds no content, and no per-org read reaches it.
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
 from dataclasses import dataclass
@@ -111,11 +110,23 @@ ORDER BY last_ts DESC
 LIMIT {limit:UInt32}
 """
 
-# `fresh`: the last read, for a minute. `last`: the newest read, kept for the metrics
-# gauge, which cannot await one.
+# The last read, for a minute.
 _health: TtlCache[str, tuple[EgressRefusal, ...]] = TtlCache(
-    _HEALTH_TTL_S, name="egress.refusals", maxsize=2
+    _HEALTH_TTL_S, name="egress.refusals", maxsize=1
 )
+# Whether every live process runs the egress check, read at most once a minute.
+_fleet: TtlCache[str, bool] = TtlCache(_HEALTH_TTL_S, name="egress.fleet", maxsize=1)
+
+
+@dataclass
+class _Newest:
+    """The newest of each read, for the metrics gauge, which cannot await one."""
+
+    refusals: tuple[EgressRefusal, ...] = ()
+    fleet_at: bool | None = None  # None before the first read
+
+
+_newest = _Newest()
 
 
 async def refusals_for_health() -> tuple[EgressRefusal, ...]:
@@ -134,18 +145,14 @@ async def refusals_for_health() -> tuple[EgressRefusal, ...]:
         return ()
     rows = tuple(EgressRefusal(r["host"], r["component"], r["mode"], r["last_ts"]) for r in found)
     _health.put("fresh", rows, started=started)
-    _health.put("last", rows, ttl_s=math.inf)
+    _newest.refusals = rows
     return rows
 
 
 def last_refusals() -> tuple[EgressRefusal, ...]:
     """The newest `refusals_for_health` read, without reading."""
-    return _health.get("last", ())
+    return _newest.refusals
 
-
-# Whether every live process runs the egress check: `fresh` read at most once a minute,
-# `last` kept for the metrics gauge.
-_fleet: TtlCache[str, bool] = TtlCache(_HEALTH_TTL_S, name="egress.fleet", maxsize=2)
 
 EgressState = Literal["off", "report", "pending", "enforced"]
 
@@ -162,10 +169,10 @@ async def egress_state() -> EgressState:
         started = time.monotonic()
         at = await machines.fleet_at(get_client(), hosts.EGRESS_MIGRATION)
         _fleet.put("fresh", at, started=started)
-        _fleet.put("last", at, ttl_s=math.inf)
+        _newest.fleet_at = at
     return "enforced" if at else "pending"
 
 
 def last_pending() -> bool:
     """Whether the newest `egress_state` read was `pending`, without reading."""
-    return settings.outbound_hosts_mode == "enforce" and _fleet.get("last") is False
+    return settings.outbound_hosts_mode == "enforce" and _newest.fleet_at is False
