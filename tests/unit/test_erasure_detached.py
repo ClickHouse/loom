@@ -156,7 +156,7 @@ async def test_a_request_answers_the_hold_fields_as_the_status_does(ledger, monk
     from server.erasure.api.erasure import ErasureRequestOutput
     from server.observability import degradations
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed):
+    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, **_):
         return ErasureRequestOutput(
             erasure_id=erasure_id, status="completed", steps=[], requested_at=requested_at
         )

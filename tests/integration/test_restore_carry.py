@@ -896,10 +896,10 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     # A point within the skew of the census, still after the first run: the copy's census
     # counts the turn, which no step deletes.
     near = census.replace(microsecond=0) - timedelta(seconds=2)
-    assert ": not carried: its last census" in await applied(near, rc=3)
+    assert ": not carried: its last run, from its start" in await applied(near, rc=3)
     assert turns() == ["m-between"]
     # A backup that ran until the census.
-    assert ": not carried: its last census" in await applied(point, rc=3, end=census)
+    assert ": not carried: its last run, from its start" in await applied(point, rc=3, end=census)
     assert turns() == ["m-between"]
     assert ": issued, residue 0" in await applied(point)
     assert turns() == []
