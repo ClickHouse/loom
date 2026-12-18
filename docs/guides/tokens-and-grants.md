@@ -235,6 +235,12 @@ An account becomes an org admin, from its next sign-in, when:
   `org.admin.add` with `org` and `subject`;
 - a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
 
+On a deployment where nobody signs in, the operator mints an org admin's token with
+`loom mint-token --org <org> --subject <account> --roles org_admin`, which refuses a
+subject that is not an org admin of that org, and a token of org `*`, which administers no
+org. A token with `admin` on every namespace (`--namespaces '*' --roles admin`) is not an
+org admin: an org's own ops refuse it and say how to make one.
+
 The account must already exist in the org. Removing one (**Remove org admin**,
 `org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends its
 tokens that carry the role: at once on the server process that made the change, and on the

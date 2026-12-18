@@ -10,7 +10,9 @@ canonical), so every reader that already understands duplicates understands a mo
 
 The upstream notes (`server.memory.app.upstream`) read across a move. The watched edges
 out of the old key, what the moved row rests on, are copied to the new key with their
-write times and declaring authors, and leave the old key only with its last live row. The
+write times and declaring authors, every author's row of an edge, and leave the old key
+only with its last live row. An edge into the new key itself is not copied, since a key
+never links to itself, and still leaves the old key with the others. The
 edges into the old key belong to the rows resting on it and stay: the rule follows the
 source's `duplicate_of` to the destination. When either kind of edge exists, or a marked
 move wrote the source (a later version of it no longer carries the marker), the
@@ -288,37 +290,40 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
 def _copies(
     out: list[dict[str, Any]], stored: list[dict[str, Any]], to_key: str
 ) -> tuple[tuple[dict[str, Any], ...], tuple[CarriedEdge, ...], tuple[CarriedEdge, ...]]:
-    """The old key's edge rows `out` copied to `to_key`, each with its write time and
-    author; every watched edge as the answer lists it; and those of them written later
-    than their own write time. An edge live at the new key is left as it is. Where the new
-    key stores a newer row of the edge (a removal), the copy is written one second after
-    it, or the removal would outrank it."""
-    at_new = {(str(r["to_key"]), str(r["relation"])): r for r in stored}
-    copies, carried, refreshed = [], [], []
+    """The old key's edge rows `out`, every author's, copied to `to_key`, each with its
+    write time and author; every watched edge as the answer lists it, once; and those of
+    them written later than their own write time. An edge any author holds live at the new
+    key is left as it is. One into `to_key` is neither copied nor listed: a key never
+    links to itself. Where the new key stores a newer row of the same author (a removal),
+    the copy is written one second after it, or the removal would outrank it."""
+    at_new = {(str(r["to_key"]), str(r["relation"]), str(r["author"])): r for r in stored}
+    live_at_new = {(t, rel) for (t, rel, _), r in at_new.items() if r["tombstoned_at"] is None}
+    copies = []
+    carried: dict[tuple[str, str], CarriedEdge] = {}
+    refreshed: dict[tuple[str, str], CarriedEdge] = {}
     for r in out:
-        there = at_new.get((str(r["to_key"]), str(r["relation"])))
-        present = there is not None and there["tombstoned_at"] is None
-        edge = (
-            CarriedEdge(
-                from_key=to_key,
-                to_key=str(r["to_key"]),
-                relation=r["relation"],
-                already_present=present,
+        edge = (str(r["to_key"]), str(r["relation"]))
+        if edge[0] == to_key:
+            continue
+        present = edge in live_at_new
+        listed = None
+        if r["relation"] in WATCHED:
+            listed = carried.setdefault(
+                edge,
+                CarriedEdge(
+                    from_key=to_key, to_key=edge[0], relation=r["relation"], already_present=present
+                ),
             )
-            if r["relation"] in WATCHED
-            else None
-        )
-        if edge is not None:
-            carried.append(edge)
         if present:
             continue
         written = r["created_at"]
+        there = at_new.get((*edge, str(r["author"])))
         if there is not None and there["created_at"] >= written:
             written = there["created_at"] + _SECOND
-            if edge is not None:
-                refreshed.append(edge)
+            if listed is not None:
+                refreshed.setdefault(edge, listed)
         copies.append({**r, "from_key": to_key, "created_at": written})
-    return tuple(copies), tuple(carried), tuple(refreshed)
+    return tuple(copies), tuple(carried.values()), tuple(refreshed.values())
 
 
 async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any) -> None:

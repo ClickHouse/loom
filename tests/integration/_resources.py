@@ -16,7 +16,9 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
-namespace registry rows where the server keeps them.
+namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
+sync test seeding an org no server has read. `in_postgres` runs a Postgres call from a
+sync helper.
 """
 
 from __future__ import annotations
@@ -222,17 +224,74 @@ def ch_client_from_env(**kwargs: Any) -> Any:
 
 async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Namespace registry rows as a server stores them: under the Postgres authority in
-    the head, with one pass of the mirror's sender in this process, since a test's own
-    database has no sender process; else in `loom.namespaces` through `ch`, a
-    `server.core.ch` client."""
+    the head, landed in the mirror before this returns, by one pass of the mirror's sender
+    in this process (a test's own database has no sender process) or by the server's or
+    the suite's sender, which may claim the deliveries first; else in `loom.namespaces`
+    through `ch`, a `server.core.ch` client."""
     from server.core import grant_cache, pg, pg_mirrors, pg_registry
 
     if pg.enabled():
         async with grant_cache.writing() as w:  # a write that does not wait for its sender
-            await pg_registry.put(w, rows)
+            owed = await pg_registry.put(w, rows)
         await pg_mirrors.send_pass(pg_registry.TABLE)
+        await pg_registry.land(owed)
     else:
         await ch.insert("loom.namespaces", rows)
+
+
+def seed_namespaces(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Namespace registry rows (one set of columns) where the server keeps them, from a
+    sync or an async test: in `loom.namespaces` through the sync client `ch_client`, its
+    defaults filling the columns the rows leave out, and under the Postgres authority each
+    stored row copied whole to the head. A seed names an org no server has read, so no
+    cache holds it and no generation moves; the mirror already holds the same row."""
+    ch_client.insert(
+        "loom.namespaces", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    _copy_to_heads(ch_client, {(r["org"], r["namespace"]) for r in rows})
+
+
+def _copy_to_heads(ch_client: Any, keys: set[tuple[str, str]]) -> None:
+    """Under the Postgres authority, the `loom.namespaces` row of each (org, namespace) of
+    `keys` as ClickHouse stores it, copied whole to the registry's head over any row it
+    holds there."""
+    from server.core import pg, pg_registry
+
+    if not pg.enabled():
+        return
+    stored = ch_client.query(
+        f"SELECT {', '.join(pg_registry.NAMES)} FROM loom.namespaces FINAL"
+        " WHERE (org, namespace) IN {keys:Array(Tuple(String, String))}",
+        parameters={"keys": sorted(keys)},
+    ).named_results()
+    heads = [list(pg_registry.head_values(r).values()) for r in stored]
+    sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in pg_registry.NAMES[2:])
+    sql = (
+        f"INSERT INTO {pg_registry.TABLE} ({', '.join(pg_registry.NAMES)}) VALUES "
+        f"({', '.join(f'${i}' for i in range(1, len(pg_registry.NAMES) + 1))}) "
+        f"ON CONFLICT (org, namespace) DO UPDATE SET {sets}"
+    )
+    in_postgres(lambda conn: conn.executemany(sql, heads))
+
+
+def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
+    """`work(conn)` on a Postgres connection and a loop of its own, so a sync helper runs
+    it from a sync or an async test alike and leaves the pool of the test's loop alone."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    async def run() -> T:
+        import asyncpg
+
+        from server.settings import settings
+
+        conn = await asyncpg.connect(settings.pg_dsn)
+        try:
+            return await work(conn)
+        finally:
+            await conn.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, run()).result()
 
 
 def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
@@ -456,7 +515,9 @@ def require_independent_review(client: Any, org: str, namespace: str) -> None:
     """Store `review_policy = 'independent'` for a namespace, as a person's turn-on stores
     it on a server that requires sign-in; a server without sign-in, as CI's main pass
     runs, refuses the turn-on itself. A namespace with no record gets one that holds the
-    rule and nothing else, so no grant is made. `client` is the sync `ch_client`."""
+    rule and nothing else, so no grant is made. Under the Postgres authority the stored
+    row goes to the registry's head too, which the review gate reads uncached
+    (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
     params = {"org": org, "ns": namespace}
     where = "WHERE org = {org:String} AND namespace = {ns:String}"
     [(registered,)] = client.query(
@@ -478,3 +539,4 @@ def require_independent_review(client: Any, org: str, namespace: str) -> None:
         f"SELECT toString(review_policy) FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
     assert stored == [("independent",)], stored
+    _copy_to_heads(client, {(org, namespace)})

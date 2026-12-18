@@ -395,6 +395,23 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 120.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 15.0,
+   "max_pass_seconds": 120.0,
+   "name": "link_suggestions",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.link_suggestions:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": {
@@ -1744,6 +1761,23 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 120.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 15.0,
+   "max_pass_seconds": 120.0,
+   "name": "link_suggestions",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.link_suggestions:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": {
@@ -3067,6 +3101,23 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.conflict_resolver:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 120.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 15.0,
+   "max_pass_seconds": 120.0,
+   "name": "link_suggestions",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.link_suggestions:run_pass"
    },
    "sharded": false
   },
@@ -4450,6 +4501,23 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.conflict_resolver:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 120.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 15.0,
+   "max_pass_seconds": 120.0,
+   "name": "link_suggestions",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.link_suggestions:run_pass"
    },
    "sharded": false
   },

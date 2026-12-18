@@ -84,8 +84,8 @@ that user id. A row is filed under the `user_id` its capture named, as an eviden
 under its author: a capture that named no user (`-`) is reached by the erasure of its
 namespace.
 
-A link or kind suggestion (`loom.memory_suggestions`) is a model's proposal about a row a
-coding capture wrote: that it is a requirement, hypothesis, experiment or decision, or that
+A [link or kind suggestion](link-suggestions.md) (`loom.memory_suggestions`) is a model's
+proposal about a row a coding capture wrote: that it is a requirement, hypothesis, experiment or decision, or that
 it links to another row. It holds the model's reason and a quote, and once decided the
 decider and their note. A pending suggestion expires 14 days after it was made and is
 stored 7 days past that; a decided one is stored 30 days past its decision, which blanks

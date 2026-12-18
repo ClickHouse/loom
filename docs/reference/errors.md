@@ -1252,6 +1252,10 @@ Raised in `server/memory/app/profile.py`.
 
 Raised in `server/memory/app/profile.py`.
 
+#### `SELF_LINK`
+
+HTTP 422, raised as `server.core.errors.SelfLinkError`. 422 — `memory.link` names one key at both ends of an edge, or as its own successor: a key never links to itself, and nothing was written. Category `input`, retryable: no.
+
 #### `SELF_SERVICE_OFF`
 
 Raised in `server/code/app/repo_admin.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.

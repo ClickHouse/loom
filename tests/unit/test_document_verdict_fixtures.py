@@ -10,12 +10,13 @@ import json
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Literal
 
 import pytest
 
 from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
-from server.knowledge.app import hold_release, removal_audit
+from server.knowledge.app import hold_release, removal_audit, speaker_documents
 from server.knowledge.app.source_exclusions import exclude_audit_subject
 from server.knowledge.domain.removals import Removal
 
@@ -57,6 +58,7 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]
 
     monkeypatch.setattr(removal_audit.audit, "emit_many", emit_many)
     monkeypatch.setattr(hold_release.audit, "emit", emit)
+    monkeypatch.setattr(speaker_documents.audit, "emit_many", emit_many)
     return out
 
 
@@ -102,3 +104,23 @@ async def test_release_leg_rows_carry_the_fixture_keys(
     ((event_type, subject),) = emitted
     assert event_type == "knowledge.delete"
     assert _key_sets(event_type, reason="legal_hold_released") == {frozenset(subject)}
+
+
+@pytest.mark.parametrize("cause", ["erasure", "retention"])
+async def test_rewritten_rows_carry_the_fixture_keys(
+    emitted: list[tuple[str, dict[str, Any]]], cause: Literal["erasure", "retention"]
+) -> None:
+    d = SimpleNamespace(source_uri=ADDRESS)
+    r = SimpleNamespace(turns_removed=2, participants_removed=0, retitled=False)
+    await speaker_documents.audit_rewritten(
+        "acme",
+        "legal",
+        d,  # type: ignore[arg-type]
+        r,  # type: ignore[arg-type]
+        cause=cause,
+        run_id="p_1",
+        actor="w",
+    )
+    ((event_type, subject),) = emitted
+    assert event_type == speaker_documents.REWRITTEN_EVENT
+    assert _key_sets(event_type, cause=cause) == {frozenset(subject)}

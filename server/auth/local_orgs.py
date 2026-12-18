@@ -78,6 +78,12 @@ _LIST = (
     "AND claimed_at IS NULL AND owner_claim_expires_at < {before:DateTime64(3)})) "
     "ORDER BY org LIMIT {limit:UInt32}"
 )
+# The orgs holding a namespace registry row, live or not, with no row here: an org with no
+# row serves as its tokens' claim, so it is in use and unlisted until org.create registers it.
+_UNREGISTERED = (
+    f"SELECT DISTINCT org FROM loom.namespaces WHERE org NOT IN (SELECT org FROM {TABLE}) "
+    "ORDER BY org LIMIT {limit:UInt32}"
+)
 
 
 def _now() -> datetime:
@@ -390,6 +396,12 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
             "version": row["version"] + 1,
         }
         return await _write(new, "-", "claimed")
+
+
+async def unregistered(limit: int = _LIST_MAX) -> list[str]:
+    """The orgs in use with no row here (`_UNREGISTERED`), in name order, at most `limit`."""
+    rows = await get_client().query_all(_UNREGISTERED, params={"limit": limit})
+    return [str(r["org"]) for r in rows]
 
 
 async def list_rows(

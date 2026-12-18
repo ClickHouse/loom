@@ -4456,6 +4456,8 @@ export interface CostSummaryRow {
   latency_p99_ms: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  response_tokens?: number | null;
+  response_tokens_basis?: "estimated_bytes_by_class";
 }
 
 export interface CostSummaryOutput {
@@ -9252,6 +9254,8 @@ export interface KnowledgeSearchInput {
   cursor?: string | null;
   match?: "any" | "all";
   contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
   lexical_weight?: number;
   narrow_spans?: boolean;
   include_turns?: boolean;
@@ -9816,7 +9820,7 @@ export interface KnowledgeSourceInspectOutput {
   effective_retention?: EffectiveRetention | null;
   /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
   retention_unknown_time?: number;
-  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass */
   retention_pending?: number;
   /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
   pending_changes?: PendingChange[];
@@ -9893,7 +9897,7 @@ export interface KnowledgeSourceEntry {
   effective_retention?: EffectiveRetention | null;
   /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
   retention_unknown_time?: number;
-  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass */
   retention_pending?: number;
   /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
   pending_changes?: PendingChange[];
@@ -10108,7 +10112,7 @@ export interface KnowledgeSourceSetRetentionInput {
   cancel_pending?: string;
   /** Answer would_delete and a preview_sha256, and write nothing. */
   dry_run?: boolean;
-  /** The source's name; needed when the change deletes at least one document. */
+  /** The source's name; needed when the change deletes at least one document or older messages of a chat thread. */
   confirm?: string;
   /** The hash of an unexpired dry run of the same values. */
   preview_sha256?: string;
@@ -10135,6 +10139,10 @@ export interface WouldDelete {
   documents_on_hold?: number | null;
   /** Documents in scope with no item time, which retention never deletes. */
   unknown_time: number;
+  /** Chat threads kept with their newer messages that lose those past retention when the change applies, every earlier version included; held threads are counted in  */
+  shortened?: number;
+  /** Chat threads under a legal hold that lose their messages past retention when the hold is released; namespace admins only. */
+  shortened_on_hold?: number | null;
   /** The moment the counts describe, UTC. */
   as_of: string; // date-time
   /** When the preview's hash stops confirming the change, UTC. */
@@ -11335,6 +11343,12 @@ export interface VectorSearchReference {
   p95_brute_force_ms: number;
 }
 
+export interface VectorClassDefault {
+  vector_class: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
+  method: "exact" | "codes_first" | "hnsw" | "ivf";
+  exact_tables?: string[];
+}
+
 export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
@@ -11356,6 +11370,7 @@ export interface KnowledgeVectorSearchSetOutput {
   reference?: VectorSearchReference | null;
   eligible: boolean;
   refusal?: string;
+  class_defaults?: VectorClassDefault[];
   changed?: boolean;
 }
 
@@ -11385,6 +11400,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   reference?: VectorSearchReference | null;
   eligible: boolean;
   refusal?: string;
+  class_defaults?: VectorClassDefault[];
 }
 
 export interface LearningsListInput {
@@ -14023,6 +14039,7 @@ export interface MemoryLinkOutput {
   kept_old_edge?: KeptOldEdge | null;
   status_set?: StatusSet[];
   status_deferred?: boolean;
+  other_authors?: number;
 }
 
 export interface MemoryListInput {
@@ -15400,6 +15417,7 @@ export interface MemorySuggestionsOutput {
   total?: number;
   next_cursor?: string;
   hidden?: number;
+  paused_reason?: string | null;
 }
 
 export interface MemorySweepExpiredInput {
@@ -17443,6 +17461,8 @@ export interface OrgListOutput {
   orgs: Org[];
   /** Pass as `cursor` for the next page; empty at the end. */
   next_cursor: string;
+  /** With no router: orgs that hold namespaces and have no directory row, since such an org serves as its tokens' claim. On the first page with no filter, in name or */
+  unregistered?: string[];
 }
 
 export interface OrgModelCallsInput {
@@ -22020,7 +22040,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"include_hidden": "", "include_turns": ""} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "include_hidden": "", "include_turns": ""} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },

@@ -2896,6 +2896,31 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
+    # Reported only: a search reads the namespace's `method` row, brute force with none.
+    vector_method_default_documents: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "hnsw"
+    )
+    # The default vector search method of memories: `exact` or `codes_first` (exact on a
+    # table without a codec). No search reads it.
+    vector_method_default_memory: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of a code branch's chunks, summaries and answers:
+    # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
+    vector_method_default_code: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of conversations and session summaries: `exact` or
+    # `codes_first` (exact on a table without a codec). No search reads it.
+    vector_method_default_conversations: Annotated[Literal["exact", "codes_first"], LIVE] = (
+        "codes_first"
+    )
+    # The default vector search method of entities: `exact` or `codes_first` (exact on a
+    # table without a codec). No search reads it.
+    vector_method_default_entities: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of tracker items: `exact` or `codes_first` (exact on
+    # a table without a codec). No search reads it.
+    vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of categories, query nodes and events: `exact` or
+    # `codes_first` (exact on a table without a codec). No search reads it.
+    vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -3649,6 +3674,23 @@ class MemorySettings(BaseModel):
     memory_conflict_resolver_recheck_idle_seconds: Annotated[float, LIVE] = Field(
         default=300.0, ge=0
     )
+    # Suggest kinds and links for the rows coding captures write, for a person to accept or
+    # reject; off (the default) writes no job, runs no pass, and the suggestion list says off.
+    memory_link_suggestions_enabled: Annotated[bool, LIVE] = False
+    # Seconds the suggestion worker waits after a pass; at least 1.
+    memory_link_suggestions_interval_seconds: float = Field(default=15.0, ge=1.0)
+    # Seconds a suggestion pass may run before the supervisor abandons it; under the
+    # 180 s lease a job is claimed for, so no other pass takes a job this one still runs.
+    memory_link_suggestions_max_pass_seconds: float = Field(default=120.0, gt=0, lt=180)
+    # Model calls a suggestion pass makes at once.
+    memory_link_suggestions_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the
+    # share it leaves to every other caller: it also stops once the namespace has spent all
+    # but this share. Above half, that stop would come before the suggestion pass's own share.
+    memory_link_suggestions_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=0.5)
+    # USD a day the suggestion pass may spend in a namespace with no daily cost cap;
+    # 0 leaves it unbounded.
+    memory_link_suggestions_fallback_cap_usd: Annotated[float, LIVE] = Field(default=0.25, ge=0.0)
     # Entries per bulk call that get the conflict check; later entries are written unchecked
     # and counted. 0 = none are checked. memory.import checks every entry whatever this says.
     bulk_conflict_check_max_entries: int = 200
@@ -5080,6 +5122,10 @@ class ModelSettings(BaseModel):
     # The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence
     # thresholds were set on this model; a cheaper one is only safe for clears.
     conflict_resolver_model: str = "gpt-6.1-sol"
+    # Chat model of the link and kind suggestion pass over coding captures. Its recorded
+    # precision was measured on this model at a pinned reasoning effort; "" = `llm_model`.
+    # Without this model's provider key the pass is off.
+    memory_link_suggestions_model: str = "gpt-6.1-sol"
     # Model of the profile fold, which consolidates an identity's memories into its
     # profile; "" = `llm_model`.
     profile_consolidation_model: str = ""

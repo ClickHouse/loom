@@ -215,9 +215,9 @@ The route's own 403, 413 and 200 have an empty body, so a refused delivery learn
 nothing about the setup. The 422 before the handler lists the failed checks in
 `detail`. The coded 409 and 422 answers, and other refusals such as a 503 while a
 store the handler reads does not answer, carry their code in the
-[error envelope](./errors.md#the-error-envelope-over-http). A delivery the handler has
-not answered within 4 seconds fails with 500 and no error code, including one still
-waiting for the lease that serializes writes to the namespace's sources.
+[error envelope](./errors.md#the-error-envelope-over-http). If the callback's
+4-second deadline expires, the route returns 503 `OVERLOADED` with `Retry-After: 1`,
+including when it is still waiting for the namespace's sources lease.
 
 ## Request
 

@@ -41,6 +41,8 @@ export interface OrgClaimed extends Org {
 export interface OrgPage {
   orgs: Org[];
   next_cursor: string;
+  /** With no router: orgs in use with no directory row, on the first page with no filter. */
+  unregistered?: string[];
 }
 
 export interface OrgFilters {

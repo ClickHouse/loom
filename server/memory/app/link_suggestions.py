@@ -27,6 +27,14 @@ since an edge has no user axis. Every decided version blanks the reason and the 
 A held row's suggestions follow it: dropped when it is rejected in review, listed to
 every member once it is kept. A redaction drops the suggestions bound to the redacted
 text and deletes every older version that still holds it.
+
+The pass makes them. A coding capture that wrote or adopted rows writes a job naming their
+ids (`enqueue_after_capture`), and the worker runs each job (`run_job`) as the writer who
+captured it, under that writer's stored read scope: it reads the new rows by id, finds the
+stored kind rows nearest each on the capture's line that every reader of every new row may
+read, asks the suggestion model once, and stores what survives the validator and the
+filters as pending. The model is pinned with its reasoning effort, since the recorded
+precision holds for that model alone; with no key for it the pass is off.
 """
 
 from __future__ import annotations
@@ -40,17 +48,31 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched, chain, groupby
 from operator import itemgetter
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
+from uuid import uuid4
 
-from server.core.ch import own_write_reads
+from server.core import tenant_slots
+from server.core.background import bounded_gather
+from server.core.ch import get_client, own_write_reads
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
-from server.core.errors import ValidationError
+from server.core.errors import AuthInsufficientError, IdentityIncompleteError, ValidationError
 from server.core.hashing import hash_text
+from server.core.instances import every_live_replica_at
 from server.core.secrets_at_rest import open_sealed, seal
+from server.embedding.embedder import get_embedder
+from server.identity.app.capture_switches import LINK_SUGGESTIONS
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
+from server.identity.domain.read_scope import (
+    ReadFilters,
+    read_filters_bound,
+    replayed_read_scope,
+    row_in_read_scope,
+    stored_read_scope,
+)
+from server.llm import customer, json_text
+from server.llm.fake import FakeLLMClient
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_suggestions import (
     MemorySuggestionDecideInput,
@@ -60,17 +82,44 @@ from server.memory.api.models_suggestions import (
     SuggestionDecided,
     SuggestionEdge,
 )
-from server.memory.app import capture_review, kind_records, kind_status
-from server.memory.app.provenance import deciding_actor, session_owner, writer_actor
+from server.memory.app import (
+    blacklist_guard,
+    capture_review,
+    extraction_policy,
+    kind_records,
+    kind_status,
+)
+from server.memory.app.drops import record_drop
+from server.memory.app.extract.line_isolation import capture_line, in_line_rows
+from server.memory.app.pipeline_state import WorkflowState
+from server.memory.app.provenance import (
+    capture_origin,
+    deciding_actor,
+    session_owner,
+    writer_actor,
+)
+from server.memory.domain import fact_scope, memory_stage, record_kinds, trust
 from server.memory.domain import link_suggestions as domain
-from server.memory.domain import record_kinds, trust
+from server.memory.domain import provenance as _prov
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.link_suggestions import JobState
+from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.prompt_fence import new_nonce
+from server.memory.domain.search_types import SearchHit
+from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
+from server.memory.domain.workstream import WORK_TAG_PREFIX, workstream_of
 from server.memory.store import link_suggestions as store
-from server.memory.store import operator_edges, reads
+from server.memory.store import operator_edges, reads, refusals
+from server.memory.store.link_suggestions import Job
 from server.memory.store.rows import Identity, MemoryRow
 from server.observability import degradations, metrics
+from server.observability.genai import llm_stage
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.llm.client import LLMClient, LLMResult
 
 log = logging.getLogger(__name__)
 
@@ -191,8 +240,8 @@ def _lacking_kinds(s: _Shown) -> list[tuple[MemoryRow, str]]:
 
 def _said_by(r: Mapping[str, Any], me: str | None) -> tuple[str, bool]:
     """Who said the rows a suggestion rests on, and whether it was the caller: the caller
-    when the caller's session captured them, else the first capture's writer; nobody when
-    the assistant alone said them."""
+    when the caller's session captured them, else, of the capture writers it keeps, the
+    one who asked for it least recently; nobody when the assistant alone said them."""
     owners = list(r["owners"])
     if r["said_by"] == "assistant" or not owners:
         return "", False
@@ -311,7 +360,8 @@ async def list_page(
     """One page of the pending suggestions the filters match, newest first, with their
     whole count; or the count alone. The page scans at most `LIST_SCAN` stored
     suggestions, and its cursor reads on after the last one it examined, so a caller who
-    cannot read most ends still moves through the list."""
+    cannot read most ends still moves through the list. Every answer says why the pass
+    makes no new suggestions, if it makes none (`paused_reason`)."""
     now = naive_utc_now()
     scope = request_scope()
     me = _me()
@@ -321,7 +371,7 @@ async def list_page(
         # A key the caller cannot read counts nothing, as a missing one does.
         keys = await _readable_keys(org, namespace, sorted(set(input.memory_keys)), scope)
         if not keys:
-            return MemorySuggestionsOutput()
+            return MemorySuggestionsOutput(paused_reason=await paused_reason(org, namespace))
     filters: dict[str, Any] = {
         "now": now,
         "owner": me if input.mine else None,
@@ -332,14 +382,18 @@ async def list_page(
         "include_held": held_seen is None,
     }
     if input.count_only:
-        return MemorySuggestionsOutput(total=await store.pending_count(org, namespace, **filters))
+        total, paused = await asyncio.gather(
+            store.pending_count(org, namespace, **filters), paused_reason(org, namespace)
+        )
+        return MemorySuggestionsOutput(total=total, paused_reason=paused)
     bound = _cursor_scope(org, namespace, scope)
     rows = await store.pending_page(
         org, namespace, **filters, after=_after(input.cursor, bound), scan=domain.LIST_SCAN
     )
-    total, ends = await asyncio.gather(
+    total, ends, paused = await asyncio.gather(
         store.pending_count(org, namespace, **filters),
         heads_in_scope(org, namespace, _end_ids(rows), scope),
+        paused_reason(org, namespace),
     )
     shown, examined = _visible(rows, ends, held_seen, input.limit)
     more = examined < len(rows) or len(rows) == domain.LIST_SCAN
@@ -349,6 +403,7 @@ async def list_page(
         total=total,
         next_cursor="" if last is None else _cursor(bound, last),
         hidden=examined - len(shown),
+        paused_reason=paused,
     )
 
 
@@ -840,3 +895,504 @@ async def scrub_redacted(
     await store.purge_redacted_text(org, namespace, memory_key, memory_id, sha256)
     _counted(dropped)
     return len(dropped)
+
+
+# The suggestion pass: a coding capture's job (`enqueue_after_capture`), then one model call
+# per job in the worker (`run_job`, server/memory/workers/link_suggestions.py).
+
+# The cost events' operation of the pass, whose spend its cap reads.
+OPERATION: Final = "worker.link_suggestions"
+
+
+@dataclass(frozen=True, slots=True)
+class JobOutcome:
+    """How a job ended, why ("" when nothing needs saying), and what its calls made and
+    cost."""
+
+    state: JobState
+    reason: str = ""
+    n: int = 0
+    model: str = ""
+    tokens_in: int = 0
+    tokens_out: int = 0
+
+
+class JobFailed(Exception):
+    """A job that fails at once, whatever attempts it has left: `parse` (no reply it can
+    use) or `scope` (its writer's read scope does not replay)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _model() -> str:
+    return settings.memory_link_suggestions_model or settings.llm_model
+
+
+def _client() -> LLMClient:
+    """The suggestion model alone, at the effort its recorded cases were measured at:
+    never the fallback model, and never the deployment's effort pin."""
+    from server.llm.client import get_llm_client_without_fallback
+
+    return get_llm_client_without_fallback(_model(), reasoning_effort=domain.REASONING_EFFORT)
+
+
+def model_missing() -> str | None:
+    """Why no call can be made, known before any read: no key for the model (the client is
+    the fake stand-in). None when a call can be made."""
+    if isinstance(_client(), FakeLLMClient):
+        return f"no key for {_model()}"
+    return None
+
+
+def cap_args() -> dict[str, Any]:
+    """The cost cap every check of the pass reads (`server.observability.budget`): its own
+    spend against `memory_link_suggestions_cap_share` of the namespace's daily cap, the
+    namespace's whole spend against the rest of the cap, which the pass leaves to every
+    other caller, and, with no cap, its own spend against
+    `memory_link_suggestions_fallback_cap_usd`."""
+    share = float(settings.memory_link_suggestions_cap_share)
+    return {
+        "operation": OPERATION,
+        "share": share,
+        "reserve": share,
+        "fallback_cap": float(settings.memory_link_suggestions_fallback_cap_usd),
+    }
+
+
+async def paused_reason(org: str, namespace: str) -> str | None:
+    """Why the pass makes no suggestions in the namespace: `off` (the setting off, no key
+    for the model, the namespace's switch off, or the org's model calls off) or `cost_cap`
+    (the pass's cap reached); None when it makes them. A failed cost read reads as not
+    capped, and an unread model-call switch as on, so the notice does not flap with either
+    read; a failed namespace switch read reads off, as the capture's gate does."""
+    from server.observability.budget import namespace_over_cap
+
+    if not settings.memory_link_suggestions_enabled or model_missing():
+        return "off"
+    if not await LINK_SUGGESTIONS.on(org, namespace):
+        return "off"
+    try:
+        if await customer.switched_off(org):
+            return "off"
+    except customer.SwitchUnread:
+        pass  # the pass waits for the read; its jobs stay owed
+    if await namespace_over_cap(org, namespace, **cap_args()):
+        return "cost_cap"
+    return None
+
+
+def _capture_ids(state: WorkflowState) -> list[str]:
+    """The ids of the rows the capture wrote, then of those it adopted, each once."""
+    written = [str(w["memory_id"]) for w in state.written if w.get("memory_id")]
+    adopted = [str(mid) for _key, mid, _fact in state.adopted_links if mid]
+    return list(dict.fromkeys([*written, *adopted]))
+
+
+async def _gate(state: WorkflowState) -> str | ReadFilters:
+    """Why the capture writes no job, the cheapest check first, or, past every check, the
+    writer's read scope the job stores. A capture from no coding session stops at
+    `not_coding`, before the reasons the drop ledger counts, whatever its source class or
+    session."""
+    if not settings.memory_link_suggestions_enabled:
+        return "off"
+    if not memory_stage.is_coding_capture(state.extra_tags):
+        return "not_coding"
+    if state.source_class is not None:
+        return "imported"
+    if state.session_id in ("", "-"):
+        return "no_session"
+    if not _capture_ids(state):
+        return "no_rows"
+    if not every_live_replica_at(domain.MIGRATION):
+        return "fleet"
+    if model_missing():
+        return "no_model"
+    if not await LINK_SUGGESTIONS.on(state.org, state.namespace):
+        return "switched_off"
+    try:
+        return request_scope()
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return "scope_refused"
+
+
+async def enqueue_after_capture(state: WorkflowState) -> None:
+    """Write the job a coding capture that wrote or adopted rows owes the suggestion pass,
+    or count why it writes none. The job holds the rows' ids, the capture's line tags and
+    its writer's principals and read scope, never text. Never raises: a capture never
+    fails for its job."""
+    try:
+        scope = await _gate(state)
+        if isinstance(scope, str):  # why the capture writes no job
+            if scope in domain.QUIET:
+                metrics.record_memory_drop(stage=domain.DROP_STAGE, reason=scope)
+            else:
+                record_drop(state.org, state.namespace, domain.DROP_STAGE, scope)
+            return
+        job = store.job_row(
+            org=state.org,
+            namespace=state.namespace,
+            agent=state.agent or "-",
+            user_id=state.user_id or "-",
+            session_id=state.session_id,
+            run_id=state.run_id or "-",
+            capture_id=uuid4().hex,
+            memory_ids=_capture_ids(state)[: domain.MAX_JOB_KEYS],
+            line_tags=[t for t in state.extra_tags if t.startswith(domain.LINE_PREFIXES)],
+            owner=session_owner(),
+            enqueued_by=writer_actor(),
+            capture_origin=capture_origin(),
+            read_scope=json.dumps(stored_read_scope(scope)),
+            now=naive_utc_now(),
+        )
+        await store.put_jobs([job])
+    except Exception as e:  # noqa: BLE001 — a capture never fails for its suggestion job
+        log.warning("link suggestion job not enqueued: %s", type(e).__name__)
+        degradations.partial("link_suggestions", "job_not_enqueued", type(e).__name__)
+
+
+def _job_scope(job: Job) -> ReadFilters:
+    """The read scope the job's writer stored. JobFailed("scope") when it does not replay:
+    none stored, refused or incomplete. The pass never reads wider than the writer could."""
+    try:
+        return replayed_read_scope(json.loads(job.read_scope))
+    except ValueError:  # json.JSONDecodeError and RefusedReadScope are ValueErrors
+        raise JobFailed("scope") from None
+
+
+def _prompt_row(
+    label: str, row: MemoryRow, chars: int, *, pending: tuple[str, str] = ("", "")
+) -> domain.PromptRow:
+    """`row` as the prompt shows it under `label`; a new row (`N…`) with who said it and
+    whether it is held for review, a stored one with the kind suggested for it."""
+    new = label.startswith("N")
+    state = record_kinds.state_of(row.memory_type, row.tags)
+    return domain.PromptRow(
+        label=label,
+        key=row.memory_key,
+        memory_id=row.memory_id,
+        sha256=row.content_sha256,
+        value=domain.row_text(row.value)[:chars],
+        kind=state.kind if state else "",
+        status=state.status if state else "",
+        pending_kind=pending[0],
+        pending_status=pending[1],
+        said_by=domain.said_by_tag(row.tags) if new else "",
+        user_id=row.user_id,
+        session_id=row.session_id,
+        held=new and row.status == PROPOSED_STATUS,
+    )
+
+
+def _shares_audience(row: MemoryRow, kept: Iterable[MemoryRow]) -> bool:
+    """Whether every reader of each of `kept` reads `row`, and every reader of `row` each
+    of `kept`."""
+    a = (row.user_id, row.session_id)
+    return all(
+        record_kinds.reaches(a, (k.user_id, k.session_id))
+        and record_kinds.reaches((k.user_id, k.session_id), a)
+        for k in kept
+    )
+
+
+async def _new_rows(job: Job, scope: ReadFilters) -> tuple[list[domain.PromptRow], Counter[str]]:
+    """The job's rows a prompt may show, in job order, read by id inside `scope`: served
+    or held for review, neither `high` nor session-scoped, and each with the readers of
+    the first; with how many were left out for their readers (`audience`)."""
+    # In sequence: the job is due as soon as the capture wrote its rows, which a replica
+    # may not have yet, or may serve at an adopted row's earlier revision.
+    heads = await heads_in_scope(job.org, job.namespace, job.memory_ids, scope, strong=True)
+    kept: list[MemoryRow] = []
+    drops: Counter[str] = Counter()
+    for mid in job.memory_ids:
+        row = heads.get(mid)
+        if (
+            row is None
+            or not (row.status in SERVED_STATUSES or row.status == PROPOSED_STATUS)
+            or row.sensitivity == "high"
+            or value_reads_high(row.value)
+            or fact_scope.fact_scope_of(row.tags) == "session"
+        ):
+            continue
+        if not _shares_audience(row, kept):
+            drops["audience"] += 1
+            continue
+        kept.append(row)
+        if len(kept) == domain.NEW_ROWS:
+            break
+    rows = [_prompt_row(f"N{i}", r, domain.NEW_ROW_CHARS) for i, r in enumerate(kept, 1)]
+    return rows, drops
+
+
+async def _search(
+    job: Job, scope: ReadFilters, model: str, vector: list[float], tags: Sequence[str] = ()
+) -> list[SearchHit]:
+    """The kind rows nearest `vector` on the fact plane, inside `scope`, of any agent."""
+    from server.memory.app import retrieval
+
+    query = retrieval.SearchQuery(
+        org=job.org,
+        namespace=job.namespace,
+        scope="private",
+        agent="*",
+        embedding_model=model,
+        query_vec=vector,
+        top_k=domain.SEARCH_TOP_K,
+        memory_types=tuple(sorted(KIND_TYPES)),
+        tags=list(tags),
+        user_id=scope.user_id if scope.narrowed else None,
+        session_id=scope.session_id if scope.scope == "own_session" else None,
+        search_mode="semantic",
+        execution_planes=["fact"],
+        chunk_max_share=0.0,
+    )
+    # Not on a request's vector-scan slot: the pass runs in no request.
+    with tenant_slots.uncounted():
+        return await retrieval.vector_search(query)
+
+
+async def candidates(
+    job: Job, new: Sequence[domain.PromptRow], scope: ReadFilters, line: ServeLine
+) -> list[domain.PromptRow]:
+    """The stored rows a prompt shows beside `new`, labelled `S1…`: the kind rows nearest
+    each new row, those of the capture's workstream nearest all of them, and the rows with
+    a pending kind suggestion; each read again inside `scope` on the capture's line, served,
+    not `high`, and read by every reader of every new row. The workstream's rows first,
+    then the repository's, then the rest, nearest first."""
+    embedder = get_embedder()
+    vectors = await embedder.embed_many([r.value[: domain.CANDIDATE_CHARS] for r in new])
+    workstream = workstream_of(job.line_tags)
+    repo = fact_scope.tag_value(job.line_tags, fact_scope.REPO_PREFIX)
+    searches = [_search(job, scope, embedder.model_name, v) for v in vectors]
+    if workstream:
+        mean = domain.mean_vector(vectors)
+        searches.append(
+            _search(job, scope, embedder.model_name, mean, tags=[WORK_TAG_PREFIX + workstream])
+        )
+    near: dict[str, float] = {}
+    for hits in await bounded_gather(domain.SEARCHES_AT_ONCE, searches):
+        for hit in hits:
+            near[hit.memory_key] = max(near.get(hit.memory_key, 0.0), 1.0 - hit.distance)
+    best = sorted(near, key=lambda k: (-near[k], k))[: 2 * domain.CANDIDATES]
+    new_keys = {r.key for r in new}
+    pending = {
+        key: (kind, status)
+        for key, kind, status in await store.pending_kind_rows(
+            job.org, job.namespace, exclude_keys=sorted(new_keys), now=naive_utc_now()
+        )
+    }
+    keys = sorted((set(best) | pending.keys()) - new_keys)
+    if not keys:
+        return []
+    anyone = Identity(org=job.org, namespace=job.namespace, agent="*", user_id="*", session_id="*")
+    read = await reads.get_many_by_keys(anyone, keys, scope=scope, exclude_high_sensitivity=True)
+    rows = [
+        r
+        for r in in_line_rows(read, line)
+        if r.status in SERVED_STATUSES
+        and not value_reads_high(r.value)
+        and (r.memory_type in KIND_TYPES or r.memory_key in pending)
+        and all(
+            record_kinds.reaches((r.user_id, r.session_id), (n.user_id, n.session_id)) for n in new
+        )
+    ]
+
+    def tier(r: MemoryRow) -> int:
+        if workstream and WORK_TAG_PREFIX + workstream in r.tags:
+            return 1
+        return 2 if repo and fact_scope.REPO_PREFIX + repo in r.tags else 3
+
+    rows.sort(key=lambda r: (tier(r), -near.get(r.memory_key, 0.0), r.memory_key))
+    return [
+        _prompt_row(f"S{i}", r, domain.CANDIDATE_CHARS, pending=pending.get(r.memory_key, ("", "")))
+        for i, r in enumerate(rows[: domain.CANDIDATES], 1)
+    ]
+
+
+async def _ask(llm: LLMClient, system: str, user: str, max_tokens: int) -> LLMResult:
+    return await llm.complete(
+        system, user, max_tokens=max_tokens, response_format=domain.RESPONSE_FORMAT
+    )
+
+
+def _cut(reply: LLMResult) -> bool:
+    """Whether the reply stopped at its output cap; by its text when the provider reports
+    no stop reason."""
+    if reply.stop_reason:
+        return reply.stop_reason in domain.CUT_STOP_REASONS
+    return json_text.looks_truncated(reply.text)
+
+
+def _parsed(reply: LLMResult) -> tuple[domain.Reply, bool]:
+    """The reply's kinds and links, and whether they were salvaged: of a reply cut at its
+    cap, the complete items before the cut. JobFailed("parse") when nothing is usable."""
+    text = json_text.strip_code_fence(reply.text)
+    try:
+        return domain.parse_reply(json.loads(text)), False
+    except ValueError:  # domain.ReplyError and json.JSONDecodeError are ValueErrors
+        if not _cut(reply):
+            raise JobFailed("parse") from None
+    kinds = json_text.salvage_objects(text, "kinds") or []
+    links = json_text.salvage_objects(text, "links") or []
+    if not (kinds or links):
+        raise JobFailed("parse")
+    return domain.parse_reply({"kinds": kinds, "links": links}), True
+
+
+def _fingerprint(job: Job, p: domain.Proposed) -> str:
+    if p.type == "kind":
+        return domain.fingerprint_kind(job.org, job.namespace, p.memory.key, p.kind)
+    return domain.fingerprint_link(job.org, job.namespace, p.from_key, p.relation, p.to_key)
+
+
+async def _filters(
+    job: Job, kept: Sequence[domain.Proposed]
+) -> tuple[list[tuple[domain.Proposed, str]], dict[str, dict[str, Any]], Counter[str]]:
+    """The suggestions the pass may store, each with its fingerprint; the stored
+    suggestions of those fingerprints; and why each other one was left out: a reason the
+    blacklist matches or its writer deleted, a pair rejected or accepted before, or a link
+    whose edge is live."""
+    drops: Counter[str] = Counter()
+    left: list[domain.Proposed] = []
+    for p in kept:
+        if await blacklist_guard.find_match(org=job.org, namespace=job.namespace, value=p.reason):
+            drops["blacklisted"] += 1
+        else:
+            left.append(p)
+    if left:
+        policy = [
+            refusals.content_policy_row(
+                {
+                    "org": job.org,
+                    "namespace": job.namespace,
+                    "agent": job.agent,
+                    "user_id": p.memory.user_id,
+                    "session_id": p.memory.session_id,
+                    "memory_key": p.memory.key,
+                },
+                [t for t in (p.reason, p.quote) if t],
+            )
+            for p in left
+        ]
+        left, gone = await refusals.without_forgotten(get_client(), left, policy)
+        if gone:
+            drops["forgotten"] += len(gone)
+    pairs = [(p, _fingerprint(job, p)) for p in left]
+    fps = [fp for _, fp in pairs]
+    # Read sequentially and last: a decision this replica has not seen yet would be undone.
+    with own_write_reads():
+        refused, states = await asyncio.gather(
+            store.rejected(job.org, job.namespace, fps),
+            store.by_fingerprints(job.org, job.namespace, fps),
+        )
+    fresh: list[tuple[domain.Proposed, str]] = []
+    for p, fp in pairs:
+        if fp in refused:
+            drops["rejected_before"] += 1
+        elif states.get(fp, {}).get("state") == "accepted":
+            drops["accepted_before"] += 1
+        else:
+            fresh.append((p, fp))
+    edges = {
+        fp: _edge({"from_key": p.from_key, "to_key": p.to_key, "relation": p.relation})
+        for p, fp in fresh
+        if p.type == "link"
+    }
+    live = (
+        {
+            (e["from_key"], e["to_key"], e["relation"])
+            for e in await operator_edges.live_between(job.org, job.namespace, list(edges.values()))
+        }
+        if edges
+        else set()
+    )
+    out: list[tuple[domain.Proposed, str]] = []
+    for p, fp in fresh:
+        if fp in edges and edges[fp] in live:
+            drops["edge_exists"] += 1
+        else:
+            out.append((p, fp))
+    return out, states, drops
+
+
+def _record_drops(job: Job, drops: Counter[str]) -> None:
+    for reason, n in drops.items():
+        record_drop(job.org, job.namespace, domain.DROP_STAGE, reason, n=n)
+
+
+async def run_job(job: Job) -> JobOutcome:
+    """One job's suggestions, made as the writer who captured its rows, under the read
+    scope that writer stored, for whom the model call is billed: the new rows, their
+    candidates, one model call, and the suggestions kept of its reply, stored pending.
+    Raises JobFailed for a job no attempt can finish."""
+    scope = _job_scope(job)
+    with (
+        _prov.pipeline_actor(
+            job.enqueued_by or _prov.LINK_SUGGESTIONS_ACTOR,
+            capture_origin=job.capture_origin,
+            session_owner=job.owner,
+        ),
+        read_filters_bound(None, scope),
+        customer.for_org(
+            job.org,
+            namespace=job.namespace,
+            subject=trust.subject_of(job.enqueued_by),
+            user_id=job.user_id,
+        ),
+    ):
+        return await _suggest(job, scope)
+
+
+async def _suggest(job: Job, scope: ReadFilters) -> JobOutcome:
+    # The capture's line reads its owner (`session_owner`), which `run_job` binds.
+    line = capture_line(
+        WorkflowState(
+            org=job.org,
+            namespace=job.namespace,
+            agent=job.agent,
+            user_id=job.user_id,
+            session_id=job.session_id,
+            extra_tags=list(job.line_tags),
+        )
+    )
+    new, drops = await _new_rows(job, scope)
+    if not new:
+        _record_drops(job, drops)
+        return JobOutcome("skipped", "no_rows")
+    cands = await candidates(job, new, scope, line)
+    if not cands and len(new) == 1 and new[0].kind:
+        # A row alone that has its kind: nothing it could be given or linked to.
+        _record_drops(job, drops)
+        return JobOutcome("done", "nothing_to_suggest")
+    nonce = new_nonce("suggest", *(r.value for r in (*new, *cands)))
+    system = domain.system_prompt(await extraction_policy.effective(job.org, job.namespace))
+    user = domain.render_prompt(new, cands, nonce=nonce)
+    llm = _client()
+    with llm_stage("link_suggestions"):
+        replies = [await _ask(llm, system, user, domain.MAX_OUTPUT_TOKENS)]
+        if _cut(replies[0]):
+            replies.append(await _ask(llm, system, user, 2 * domain.MAX_OUTPUT_TOKENS))
+    reply = replies[-1]
+    parsed, salvaged = _parsed(reply)
+    checked = domain.validate(parsed, new, cands)
+    kept, states, filtered = await _filters(job, checked.kept)
+    now = naive_utc_now()
+    rows = [
+        store.pending_row(
+            job, p, fingerprint=fp, previous=states.get(fp), model=reply.model, now=now
+        )
+        for p, fp in kept
+    ]
+    await store.put_suggestions(rows)
+    _record_drops(job, drops + checked.drops + filtered)
+    for (type_, relation), n in Counter((r["type"], r["relation"]) for r in rows).items():
+        metrics.record_link_suggestions("made", type=type_, relation=relation, n=n)
+    return JobOutcome(
+        "done",
+        "salvaged" if salvaged else "",
+        n=len(rows),
+        model=reply.model,
+        tokens_in=sum(r.tokens_in for r in replies),
+        tokens_out=sum(r.tokens_out for r in replies),
+    )

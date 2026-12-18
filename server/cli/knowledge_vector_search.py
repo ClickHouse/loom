@@ -28,8 +28,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     vsub = p.add_subparsers(dest="vector_search_command", required=True)
     p_status = vsub.add_parser(
         "status",
-        help="Print the namespace's method, the state of its index and the measured "
-        "trade between the two methods (knowledge.vector_search_status).",
+        help="Print the namespace's method, the state of its index, the measured "
+        "trade between the two methods and each vector class's default method "
+        "(knowledge.vector_search_status).",
     )
     _common(p_status, "The namespace whose documents are searched")
     p_status.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
@@ -79,6 +80,17 @@ def _trade(out: dict[str, Any]) -> list[str]:
     ]
 
 
+def _class_defaults(out: dict[str, Any]) -> list[str]:
+    """The default method of each vector class, with the tables a `codes_first` default
+    reads exactly; no line from a server that does not report them."""
+    parts = [
+        f"{d['vector_class']} {d['method']}"
+        + (f" (exact: {', '.join(d['exact_tables'])})" if d["exact_tables"] else "")
+        for d in out.get("class_defaults") or []
+    ]
+    return ["Class defaults: " + "; ".join(parts)] if parts else []
+
+
 def _show_status(out: dict[str, Any]) -> None:
     lines = [f"Method: {out['method']} ({_LABELS.get(out['method'], out['method'])})"]
     state = f"State: {out['state']}"
@@ -99,7 +111,7 @@ def _show_status(out: dict[str, Any]) -> None:
                 f"Checked recall@10 on this namespace's own chunks: {out['checked_recall']:.3f} "
                 f"(built {out['built_at'] or 'never'}, verified {out['verified_at'] or 'never'})."
             )
-    print("\n".join(lines + _trade(out)))
+    print("\n".join(lines + _trade(out) + _class_defaults(out)))
 
 
 def _show_set(out: dict[str, Any]) -> None:

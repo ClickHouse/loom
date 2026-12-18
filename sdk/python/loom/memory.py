@@ -3023,8 +3023,12 @@ class MemoryClient:
         it, and `confidence` in the relationship itself. `contradicts`
         between two live memories also opens a conflict (`conflict_opened`
         in the response); `refutes` is evidence against `to_key` and opens
-        none. Pass `tombstone=True` to rescind a prior link. `from` is its
-        own verb, not a synonym of `derived_from`.
+        none. Each author holds its own row of an edge: `tombstone=True`
+        rescinds your row alone, and the response's `other_authors` counts
+        the authors whose rows still hold the edge. A key never links to
+        itself: equal ends, or a `successor_key` equal to the edge's subject,
+        raise `ValidationError` with code `SELF_LINK` and write nothing.
+        `from` is its own verb, not a synonym of `derived_from`.
 
         A `depends_on` or `derived_from` edge raises a note on reads of the
         `from_key` memory when the memory at `to_key` changes. Writing such an

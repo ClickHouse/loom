@@ -167,7 +167,8 @@ async def summary_rows(
         "sum(toUInt64(embedding_tokens))                 AS embed_tokens, "
         "count()                                         AS ops, "
         "countIf(mirror_marked = 0 AND success = false) AS errors, "
-        "quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q"
+        "quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q, "
+        "sum(toUInt64(response_tokens))                  AS response_tokens"
         + (", " + CACHE_SELECT if include_cache else "")
     )
     sql = f"""
@@ -192,7 +193,8 @@ def _model_scan_sql(
     (`MODEL_ENTRY_SQL`): `cost_usd`, `tokens` and `embed_tokens` are that model's own;
     `ops`, `errors` and latency are of the ops that called it, so an op of two models
     counts in both rows. `primary_ops` and `primary_errors` count each op once, under its
-    first entry, the costliest; the cache columns count each op's hits there too."""
+    first entry, the costliest; `response_tokens` and the cache columns count each op's
+    there too."""
     inner_dims = ", ".join("toDate(ts) AS day" if d == "day" else d for d in dims if d != "model")
     outer_dims = ", ".join("tupleElement(e, 'model') AS model" if d == "model" else d for d in dims)
     selected = (
@@ -207,14 +209,15 @@ def _model_scan_sql(
         "countIf(mirror_marked = 0 AND success = false) AS errors, "
         "quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q, "
         "countIf(idx = 1) AS primary_ops, "
-        "countIf(idx = 1 AND mirror_marked = 0 AND success = false) AS primary_errors"
+        "countIf(idx = 1 AND mirror_marked = 0 AND success = false) AS primary_errors, "
+        "sumIf(toUInt64(response_tokens), idx = 1) AS response_tokens"
         + (", " + _cache_select("mirror_marked = 0 AND idx = 1") if include_cache else "")
     )
     return f"""
         SELECT {selected}
         FROM (
             SELECT {inner_dims + ", " if inner_dims else ""}latency_ms, success, mirror_marked,
-                   embedding_tokens, empty(cost_by_model) AS legacy,
+                   embedding_tokens, response_tokens, empty(cost_by_model) AS legacy,
                    {MODEL_ENTRY_SQL} AS entries{", args" if include_cache else ""}
             FROM {ALL_EVENTS}
             WHERE org = {{org:String}}

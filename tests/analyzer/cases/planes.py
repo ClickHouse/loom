@@ -2634,8 +2634,8 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's retention: its controls, change and kept-item rows
     and their versions, the namespace's change counter, the namespace delete of an
     erasure, the governance pass's deployment-wide reads, the plan, count and page reads
-    over a source's documents, and the governance rows' reads and re-reads (of one
-    namespace, and of several for a legal hold page's conflicts)."""
+    over a source's documents and its chat threads, and the governance rows' reads and
+    re-reads (of one namespace, and of several for a legal hold page's conflicts)."""
     from server.knowledge.domain.source_controls import StateDelta
     from server.knowledge.store import source_controls as store
     from server.knowledge.store import source_governance as gov
@@ -2660,10 +2660,17 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, ch=ch)
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, held=["kb://a"], ch=ch)
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, whole_source_held=True, ch=ch)
+    await gov.counts(
+        ORG, NS, tag, types=types, cutoff=_DT, held=["kb://a"], threads=True, held_tags=[tag], ch=ch
+    )
     after = (_DT, "zoom://rec/1")
     await gov.retention_page(
         ORG, NS, tag, "calls", types=types, cutoff=_DT, after=after, limit=500, ch=ch
     )
+    await gov.thread_page(
+        ORG, NS, tag, cutoff=_DT, after=after, limit=50, held=["kb://a"], held_tags=[tag], ch=ch
+    )
+    await gov.plan_threads(ORG, NS, tag, first_before=_DT, last_from=_DT, ch=ch)
     await gov.read_states(ORG, NS, names, ch=ch)
     await gov.read_states_across(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await gov.update_state(ORG, NS, "calls", source_id=_UUID, delta=StateDelta(), ch=ch)
@@ -3223,7 +3230,8 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     query and a literal string: the scan, the exact-key leg, the three statements of
     the ranked lexical leg and the leg ordered by date. Then a search ordered by date
     whose query holds no word, which matches on the literal alone, on a later page with
-    the read of the documents answered before."""
+    the read of the documents answered before, and the same page with the literal matched
+    as a whole identifier."""
     from dataclasses import replace
 
     from server.knowledge.app import lexical_leg
@@ -3234,6 +3242,7 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         keys_search,
         recent_page,
     )
+    from server.knowledge.domain.docset import DocSetFilter
 
     query = HybridSearchQuery(
         org=ORG,
@@ -3242,7 +3251,7 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=SMALL_VEC,
         top_k=4,
         every_token=["refund", "window"],
-        contains="max-insert-threads",
+        docset=DocSetFilter(contains="max-insert-threads"),
         tokens=["refund", "window"],
         idfs=[1.0, 1.0],
         avgdl=10.0,
@@ -3259,12 +3268,14 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         query_vec=[],
         top_k=15,
-        contains="ERR_QUOTA_EXCEEDED",
+        docset=DocSetFilter(contains="ERR_QUOTA_EXCEEDED"),
         recent=True,
         after=(at, NS, "policies/refunds.md", 2),
     )
     await recent_page(literal, ch=ch)
     await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
+    whole = DocSetFilter(contains="ERR_QUOTA_EXCEEDED", contains_whole=True)
+    await recent_page(replace(literal, docset=whole), ch=ch)
 
 
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:

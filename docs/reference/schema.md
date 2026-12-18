@@ -362,7 +362,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `namespaces` | `ReplacingMergeTree(updated_at)` | `(org, namespace)` | `org` |  |  |
 | `oauth_signin_state` | `KeeperMap('/loom/oauth_signin_state', 2000000)` |  |  |  |  |
 | `oauth_state` | `ReplacingMergeTree(version)` | `(record_type, id)` | `record_type` | `created_at + toIntervalDay(90)` |  |
-| `operator_edges` | `ReplacingMergeTree(created_at)` | `(org, namespace, from_key, to_key, relation)` | `toYYYYMM(created_at)` |  | 1 skip index (bloom_filter) |
+| `operator_edges` | `ReplacingMergeTree(created_at)` | `(org, namespace, from_key, to_key, relation, author)` | `toYYYYMM(created_at)` |  | 1 skip index (bloom_filter) |
 | `org_admins` | `ReplacingMergeTree(version)` | `(org, subject)` |  |  |  |
 | `org_deletions` | `ReplacingMergeTree(version)` | `org` |  |  |  |
 | `org_directory` | `ReplacingMergeTree(version)` | `org` |  |  |  |

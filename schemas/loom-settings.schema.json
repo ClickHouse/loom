@@ -5715,6 +5715,48 @@
           "type": "integer",
           "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
         },
+        "memory_link_suggestions_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 0.5,
+          "type": "number",
+          "description": "Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the share it leaves to every other caller: it also stops once the namespace has spent all but this share. Above half, that stop would come before the suggestion pass's own share."
+        },
+        "memory_link_suggestions_concurrency": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Model calls a suggestion pass makes at once."
+        },
+        "memory_link_suggestions_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Suggest kinds and links for the rows coding captures write, for a person to accept or reject; off (the default) writes no job, runs no pass, and the suggestion list says off."
+        },
+        "memory_link_suggestions_fallback_cap_usd": {
+          "default": 0.25,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0 leaves it unbounded."
+        },
+        "memory_link_suggestions_interval_seconds": {
+          "default": 15.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Seconds the suggestion worker waits after a pass; at least 1."
+        },
+        "memory_link_suggestions_max_pass_seconds": {
+          "default": 120.0,
+          "exclusiveMaximum": 180,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s lease a job is claimed for, so no other pass takes a job this one still runs."
+        },
+        "memory_link_suggestions_model": {
+          "default": "gpt-6.1-sol",
+          "type": "string",
+          "description": "Chat model of the link and kind suggestion pass over coding captures. Its recorded precision was measured on this model at a pinned reasoning effort; \"\" = `llm_model`. Without this model's provider key the pass is off."
+        },
         "memory_list_viewer_limit": {
           "default": 100,
           "type": "integer",
@@ -8847,6 +8889,70 @@
           "default": 60,
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
+        },
+        "vector_method_default_code": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_conversations": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_documents": {
+          "default": "hnsw",
+          "enum": [
+            "exact",
+            "codes_first",
+            "hnsw"
+          ],
+          "type": "string",
+          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none."
+        },
+        "vector_method_default_entities": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_memory": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_other": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_tracker": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_search_quantized_codes": {
           "default": true,

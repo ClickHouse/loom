@@ -160,6 +160,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "ask_synthesize_deep",
         # The background conflict resolver's one call per marked row.
         "conflict_resolver",
+        # The suggestion pass: one call per coding capture's job, for its kinds and links.
+        "link_suggestions",
         # The curator's `assist` pass: the namespace's guide and one pending proposal.
         "curator_advice",
         # The curator's `assist` pass: one repeated question and passages of one shared
