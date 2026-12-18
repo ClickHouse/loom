@@ -80,12 +80,18 @@ if [[ -z "${MODULES_FILE:-}${MODULES:-}" || -z "${DELTA_OUT_DIR:-}" ]]; then
     echo "git ls-files of the checkout's go.mod files failed" >&2
     exit 1
   }
-  mapfile -t -d '' TRACKED < <(while IFS= read -r -d '' m; do
+  # `mapfile` from a process substitution succeeds whatever the pipeline exits with, so the
+  # list goes through a file whose pipeline's status is checked.
+  while IFS= read -r -d '' m; do
     case "$m" in
       */*) printf '%s\0' "${m%/*}" ;;
       *) printf '%s\0' . ;;
     esac
-  done <"$WORK/go_mods.txt" | sort -zu)
+  done <"$WORK/go_mods.txt" | sort -zu >"$WORK/modules.txt" || {
+    echo "listing the checkout's modules failed" >&2
+    exit 1
+  }
+  mapfile -t -d '' TRACKED <"$WORK/modules.txt"
 fi
 if [[ -n "${MODULES_FILE:-}" ]]; then
   [[ -r "$MODULES_FILE" ]] || {

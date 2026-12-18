@@ -638,3 +638,25 @@ def test_an_upload_whose_batch_of_files_in_no_module_fails_uploads_no_module(
     assert proc.returncode != 0
     assert uploads == ["upload . deletes a/x.go"]
     assert _indexed_dirs(indexed, repo) == []
+
+
+@pytest.mark.parametrize("mode", ["upload", "worker"])
+def test_a_failed_sort_of_the_module_list_fails_the_run(tmp_path: Path, mode: str) -> None:
+    """The module directories reach the run through `sort`. One that fails leaves the list
+    empty: an upload then sent a batch deleting `main.go`, every Go file reading as in no
+    module, and the worker's run built nothing and exited 0, so the watermark moved past
+    the module. The run fails instead, with no batch and no delta."""
+    repo = _tree(tmp_path, ["go.mod", "main.go"])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sort").write_text("#!/usr/bin/env bash\nexit 1\n")
+    (bin_dir / "sort").chmod(0o755)
+    if mode == "upload":
+        proc, uploads, indexed = _upload(tmp_path, repo)
+        assert uploads == []
+    else:
+        proc, indexed = _run(tmp_path, repo)
+        assert not list((tmp_path / "deltas").glob("*"))
+    assert proc.returncode != 0
+    assert "listing the checkout's modules failed" in proc.stderr, proc.stderr
+    assert _indexed_dirs(indexed, repo) == []
