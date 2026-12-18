@@ -356,6 +356,20 @@ def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
     assert plan["batches"] == ([] if contained else ["f0.py", "f113.py", "f226.py", "f339.py"])
 
 
+def test_a_first_index_the_run_leaves_unfinished_is_pinned_at_its_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker resumes the run's cursor at the commit whose files it counts."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    plan["fail_batch"] = "f113.py"
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert store.state["backfill_head:index"] == "f" * 40
+    plan["fail_batch"] = None
+    assert _backfill() == 0
+    assert store.state["backfill_head:index"] == ""
+
+
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

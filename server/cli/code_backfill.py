@@ -1216,10 +1216,16 @@ async def _first_index_commit(repo: Any, cfg: Any, org: str, ns: str, tip: str) 
     """The commit a run builds a first index the worker began at: the worker's cursor
     counts the files of the commit it pinned, kept while the branch contains it, and
     after a force-push the index starts over at the tip (`bootstrap.first_index_head`).
-    A pin beside a watermark is one a finished index left: it is not read."""
+    A pin beside a watermark is one a finished index left: it is not read. A run that
+    starts the first index pins its own commit, so a worker resumes its cursor there."""
     from server.code.app.index.bootstrap import HEAD_KEY, first_index_head
 
-    if await repo.get_state(org, ns, "git_head") or not await repo.get_state(org, ns, HEAD_KEY):
+    if await repo.get_state(org, ns, "git_head"):
+        return tip
+    pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+    if not pinned:
+        await repo.set_state(org, ns, HEAD_KEY, tip)
+    if pinned in ("", tip):
         return tip
     return await first_index_head(cfg, repo, tip)
 

@@ -491,8 +491,9 @@ def test_a_pass_that_starts_a_first_index_over_counts_its_files_from_the_start(
     assert result.bootstrap_files == result.files_done == result.files_planned == 400
 
 
+@pytest.mark.parametrize("held", [True, False])
 def test_a_first_index_keeps_its_commit_when_git_cannot_answer(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
     """Only a commit the branch no longer holds starts the index over; a mirror git
     could not read for a commit it holds fails the pass, which asks again next time."""
@@ -502,15 +503,21 @@ def test_a_first_index_keeps_its_commit_when_git_cannot_answer(
         return None
 
     async def has_commit(_git_dir: str, _sha: str) -> bool:
-        return True
+        return held
 
     monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
     monkeypatch.setattr(gitrepo, "has_commit", has_commit)
     repo = _Repo()
-    repo.state |= {bs.CURSOR_KEY: "800", bs.HEAD_KEY: "a" * 40}
-    with pytest.raises(RuntimeError, match="cannot tell"):
-        asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40))
-    assert repo.state[bs.CURSOR_KEY] == "800" and repo.state[bs.HEAD_KEY] == "a" * 40
+    owed = "first-index:7:5:0:0:"
+    repo.state |= {bs.CURSOR_KEY: "800", bs.HEAD_KEY: "a" * 40, edge_pass.EDGES_OWED_KEY: owed}
+    if held:
+        with pytest.raises(RuntimeError, match="cannot tell"):
+            asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40))
+    else:  # a re-clone after a history rewrite: the commit is gone
+        assert asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40)) == "b" * 40
+    assert repo.state[bs.HEAD_KEY] == ("a" if held else "b") * 40
+    assert repo.state[bs.CURSOR_KEY] == ("800" if held else "")
+    assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if held else "first-index")
 
 
 def test_a_slice_stores_stubs_while_the_breaker_is_open(monkeypatch: pytest.MonkeyPatch) -> None:
