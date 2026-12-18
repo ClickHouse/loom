@@ -382,9 +382,69 @@ describe("MemoryInspector recheck due", () => {
         row,
         "release/blocker",
         DUE.value,
-        expect.objectContaining({ recheckAt: "2026-12-23 15:00:00", recheckAfterSeconds: 604800 }),
+        expect.objectContaining({
+          recheckAt: "2026-12-23 15:00:00",
+          recheckAfterSeconds: 604800,
+          ifMatchSha256: "abc",
+        }),
       ),
     );
+    // The drawer shows the time the save kept, so the banner goes.
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+  });
+
+  it("refuses a tag or expiry change when the read before it finds other text of the row", async () => {
+    const corrected: MemoryDetail = {
+      ...DUE,
+      tags: ["release"],
+      value: "the release shipped",
+      content_sha256: "def",
+      recheck_at: "2026-12-23 15:00:00",
+      recheck_due: false,
+    };
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(corrected);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(await screen.findByText("the release shipped")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(toast).mockClear();
+
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(corrected);
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+  });
+
+  it("reads the memory again when the text changed after the read before a tag change", async () => {
+    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.setMemory).mockRejectedValueOnce(refused);
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce({ ...DUE, tags: ["release"] })
+      .mockResolvedValue({ ...DUE, tags: ["release"], value: "the release shipped", content_sha256: "def" });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(toastWithId).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+        refused,
+      ),
+    );
+    expect(await screen.findByText("the release shipped")).toBeInTheDocument();
+    expect(screen.queryByText("ops")).toBeNull();
   });
 
   it("refuses a tag change when the read before it finds another row of the key", async () => {

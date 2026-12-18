@@ -180,6 +180,12 @@ describe("setMemory", () => {
     expect(none).not.toHaveProperty("recheck_at");
     expect(none).not.toHaveProperty("recheck_after_seconds");
   });
+
+  // ...with the hash of the text they restate, so a row whose text changed refuses them.
+  it("sends the hash it is given as if_match_sha256, and none when it is given none", async () => {
+    expect((await setBody({ ifMatchSha256: "abc" })).if_match_sha256).toBe("abc");
+    expect(await setBody({})).not.toHaveProperty("if_match_sha256");
+  });
 });
 
 describe("listMemories", () => {

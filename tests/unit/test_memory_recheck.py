@@ -1072,7 +1072,10 @@ def test_the_rollout_gate_names_the_migration_that_adds_the_columns() -> None:
     from pathlib import Path
 
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
-    assert (migrations / f"{recheck.MIGRATION:03d}_memory_recheck.sql").exists()
+    # The only file of its number: a replica at another file of that number would pass
+    # the gate without the columns.
+    numbered = sorted(p.name for p in migrations.glob(f"{recheck.MIGRATION:03d}_*.sql"))
+    assert numbered == [f"{recheck.MIGRATION:03d}_memory_recheck.sql"]
 
 
 class _Fleet:

@@ -251,7 +251,7 @@ const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) =
 
 type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links" | "why";
 // A tag or expiry change refused because the row it would restate is not the one the
-// drawer shows, or could not be read again (`keptRecheck`).
+// drawer shows or holds other text, or could not be read again (`keptRecheck`).
 const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
 
 const SECTIONS_KEY = "loom_inspector_sections_v1";
@@ -1419,15 +1419,29 @@ export function MemoryInspector({
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
   // checked: it sends the row's own time back, which keeps it where it is. The row is read
   // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
-  // that fails or finds another row of the key refuses the change. A cadence always has a
-  // time.
+  // that fails, finds another row of the key or other text of this one refuses the change.
+  // The write carries the text's hash, so text changed after that read refuses it too. A
+  // cadence always has a time.
   const keptRecheck = async (d: MemoryDetail) => {
     const now = await readMemory().catch(() => null);
-    if (!now?.found || now.memory_id !== d.memory_id) throw new Error(CHANGED_SINCE);
+    if (!now?.found || now.memory_id !== d.memory_id || now.content_sha256 !== d.content_sha256)
+      throw new Error(CHANGED_SINCE);
     return {
       recheckAt: now.recheck_at,
       recheckAfterSeconds: now.recheck_at ? now.recheck_after_seconds : undefined,
+      ifMatchSha256: now.content_sha256 || undefined,
     };
+  };
+
+  // A tag or expiry change refused before or by its write because the row holds other text:
+  // said once, and the row is read again to show what it holds.
+  const refusedAsChanged = async (e: unknown) => {
+    if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
+    else if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED")
+      toastWithId(CHANGED_SINCE, "info", e);
+    else return false;
+    await reread();
+    return true;
   };
 
   // Persist a tag list outside Edit mode — each click is its own commit, sent after the one
@@ -1437,31 +1451,30 @@ export function MemoryInspector({
     if (!detail) return;
     const prev = detail.tags || [];
     setDetail({ ...detail, tags: nextTags });
-    const write = tagWrites.current.then(async () =>
-      setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+    let kept: Awaited<ReturnType<typeof keptRecheck>> | undefined;
+    const write = tagWrites.current.then(async () => {
+      kept = await keptRecheck(detail);
+      return setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
         memoryType: detail.memory_type || "semantic",
         tags: nextTags,
         charLimit: detail.char_limit ?? undefined,
-        ...(await keptRecheck(detail)),
-      }),
-    );
+        ...kept,
+      });
+    });
     tagWrites.current = write.catch(() => undefined);
     try {
       await write;
     } catch (e) {
-      if (e instanceof Error && e.message === CHANGED_SINCE) {
-        toast(CHANGED_SINCE, "info");
-        await reread();
-        return;
-      }
+      if (await refusedAsChanged(e)) return;
       if (!committedAnyway("Tag update failed", e)) {
         setDetail((d) => (d ? { ...d, tags: prev } : d));
         return;
       }
     }
-    // The stage and kept_tags follow the tags: read them again before a pin or an edit
-    // writes the kept tags.
-    if (detail.stage) await reread();
+    // The stage and kept_tags follow the tags, and the write kept the recheck time the read
+    // before it found, which a confirmation can have moved: read them again before a pin or
+    // an edit writes the kept tags, and so the drawer shows the time kept.
+    if (detail.stage || detail.recheck_at || kept?.recheckAt) await reread();
     else onChanged();
   };
 
@@ -1494,8 +1507,8 @@ export function MemoryInspector({
       });
       toast(ttlSeconds === null ? "Expiry cleared — never expires" : "Expiry updated", "ok");
     } catch (e) {
-      if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
-      else if (!committedAnyway("Expiry update failed", e)) return;
+      if (await refusedAsChanged(e)) return;
+      if (!committedAnyway("Expiry update failed", e)) return;
     }
     await reread();
   };
