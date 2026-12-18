@@ -9876,8 +9876,86 @@ in ClickHouse as before.
      mixed-version gate checks the searches, the status and the set across both builds
      (`vector_methods_across`).
 
-481. **A session erasure's audit rows around its ledger rows** (migration
-     `272_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+481. **Each author's row of an operator edge is kept** (migration
+     `272_operator_edges_author_key.sql`): the sort key of `loom.operator_edges` gains
+     `author`, a column every build already writes, so nothing is gated. A sort key is
+     CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table, and on a
+     table with rows it stops with `RebuildBlocked` until the operator has run
+     `scripts/ops/table_rebuild.py --table operator_edges`, which N-1 serves through, the
+     columns being unchanged; `loom migrate --dry-run --strict` fails until then. Loom
+     Lite copies the rows at boot. Under the old key a removal replaced every author's row
+     written before it, so the file's statement before the target tombstones, one second
+     before the removal, each author's live row older than its edge's newest tombstone. It
+     is a step on the old key: the tool runs it on the live table before its copy and
+     again before its swap, then reads the old table into the new one with it after the
+     swap, for a removal written in the last seconds before the exchange; a run stopped
+     after its exchange finishes with `--yes`, which runs it that way again. Loom Lite
+     runs it before its copy; the runner skips it after the tool's swap, where N-1 writes
+     on the new key. Its tombstone is never an edge's newest row under the old key, so it
+     changes no read there; a rerun on the old key writes nothing, and a repeat after the
+     swap writes rows the new key collapses. From the post-swap step on, every build reads
+     an edge removed under the old key as removed. N reads an edge's rows as one edge
+     (`operator_edges.collapse`): live while any author's row is live. N's `memory.link`
+     refuses a self link with `SELF_LINK`, and its tombstone rescinds the caller's row
+     alone and answers `other_authors`; its re-point and an experiment outcome it replaces
+     tombstone every author's row. N-1 on the rebuilt table keeps its rows per author too,
+     so a tombstone it writes rescinds its caller's row only. Its reads of the edges out
+     of a key take each edge's newest row, so they read as removed an edge whose newest
+     row is a tombstone while another author's row is live, and its
+     `memory.export_evidence` may list an edge once per author holding it. N-1 still
+     accepts a self link. Every write is a row each build reads, so nothing is left to do
+     once every replica runs N.
+     **Rollback**: N-1 runs on the rebuilt table as above, or the tool's `--rollback` puts
+     the old key back while `loom.operator_edges_pre_rebuild` exists, with the rows
+     written since; that key merges an edge's rows into its newest, as N-1 reads it. The
+     erasure step `curation.tombstone` deletes by org and namespace and does not reach the
+     rollback copy, which holds link explanations and evidence: drop it with
+     `--drop-pre-rebuild` once the result is checked, before an erasure runs.
+     `tests/unit/test_migrations_additive.py` checks the target,
+     `tests/unit/test_operator_edges_authors_sql.py` the step, a link and a removal in one
+     second and a removal written before the exchange included, and the reads,
+     `tests/unit/test_table_rebuild.py` and `tests/unit/test_table_rebuild_tool.py` where
+     the step runs, and `tests/unit/test_memory_link_self.py` and
+     `tests/integration/test_memory_link_authors.py` N's link; the mixed-version gate does
+     not check this rule.
+
+482. **The orgs in use with no directory row** (`unregistered` on `org.list`; no migration,
+     no stored form): with no router, N's first `org.list` page with no filter names the
+     orgs that hold a `loom.namespaces` row and have no `loom.org_directory` row. N-1
+     answers without the field, so N's dashboard against an N-1 replica lists no such org
+     and warns on no create of one, as N-1's dashboard does, until a reload reaches an N
+     replica. `org.create` is unchanged in both builds. N-1's SDKs and dashboard ignore
+     the field. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_org_list_unregistered.py` and `frontend/src/views/admin/Orgs.test.tsx`
+     check N's side; the mixed-version gate does not check this rule.
+
+483. **A chat thread's messages past retention are cut on N only** (no migration; the
+     governance row's `thread_after` and `purge_owed` keys, `would_delete.shortened` and
+     `shortened_on_hold`): N's sync writes a thread whose last message is within
+     retention without its messages past it, and N's governance pass rewrites a stored
+     one so and purges every version below the new revision
+     ([source governance](source-governance.md#retention-and-its-scope)). N-1 does
+     neither: its sync writes such a thread whole, and N's next pass cuts it again. N
+     keeps where the thread leg stopped in `thread_after` and each purge a cut owes, its
+     pass's and its sync's, in `purge_owed`, keys of the governance row that N-1 does not
+     read. N-1's writes of the row keep every key of a row of the same source id as
+     stored, so an owed purge outlives them; N-1's pass neither runs it nor counts it as
+     work, so it waits for N's next pass. Neither key holds a change id: N-1's settle
+     step, which cancels candidates by each id in `unsettled`, never sees them. N asks
+     for the typed confirm and the pending hour for a change that only cuts threads, held
+     ones included. N-1 knows no such change and applies it at once when it answers the
+     save; N's pass then cuts the threads. A dashboard page or an SDK from an earlier
+     release does not read `would_delete.shortened` or `shortened_on_hold`, so it saves
+     such a change without the confirm, and N answers `CONFIRM_REQUIRED` with the counts:
+     N's dashboard and CLI ask for the name, and an earlier CLI sends it with `--confirm`
+     and the dry run's `--preview-sha256`. A rollback leaves the threads already cut as
+     they are and both keys in the rows, which N-1 keeps untouched; an earlier version
+     whose purge is still owed then stays until the thread is removed or N runs again.
+     `tests/unit/test_source_controls.py` checks that a delta that does not name the owed
+     purges keeps them; the mixed-version gate does not check this rule.
+
+484. **A session erasure's audit rows around its ledger rows** (migration
+     `273_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -9910,7 +9988,7 @@ in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 271: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 272: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and

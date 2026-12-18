@@ -1669,7 +1669,7 @@ Author an explicit edge between two memories (or two entities).
 | `confidence` | `float` | `1.0` | Confidence that the RELATIONSHIP holds — not confidence in either memory. |
 | `run_id` | `str` | `'-'` | The run that asserted the edge (run.begin); joins the edge to its ledger. |
 | `weight` | `float` | `1.0` | edge strength; higher = stronger preference at graph-mode rank time |
-| `tombstone` | `bool` | `False` | rescind a prior edge (writes a tombstone row) |
+| `tombstone` | `bool` | `False` | Rescind the caller's own row of the edge (writes a tombstone row); another author's row of it stays live (`other_authors`). |
 | `reaffirm` | `bool` | `False` | Write the live depends_on or derived_from edge (from_key, to_key, relation) again with every stored field and its declaring author and a new write time, which settles its note. |
 | `successor_key` | `str \| None` | `None` | With reaffirm: the key of the row that replaced the upstream, from an `upstream_changes` entry's `successor.key`. |
 
@@ -1690,6 +1690,7 @@ Author an explicit edge between two memories (or two entities).
 | `kept_old_edge` | `KeptOldEdge \| None` | A re-point kept the edge to to_key, re-affirmed; null otherwise. |
 | `status_set` | `list[StatusSet]` | The hypothesis rows whose status this link changed, each with the status it wrote; left out when none changed. |
 | `status_deferred` | `bool` | True when the evidence edge was written but not every replica keeps hypothesis status yet; the next evidence write sets it. |
+| `other_authors` | `int` | On a tombstone, how many other authors' live rows still hold the edge, which stays served while any does; 0 on a link. |
 
 ## `memory.list`
 

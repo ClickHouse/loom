@@ -268,12 +268,8 @@ def emit_agent_event(
     if startup_recall():
         return
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import (
-        bounded_error,
-        project_args,
-        project_result,
-        response_tokens_of,
-    )
+    from server.observability.event_args import bounded_error, project_args, project_result
+    from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
     # A payload-free op's row keeps only its closed outcome status; the error still sets
@@ -371,7 +367,7 @@ def emit_agent_event(
         consumer=attribution["consumer"],
         # What the agent has to read, from the result both
         # transports already hand this function; 0 on failure.
-        response_tokens=(response_tokens_of(result) if success else 0),
+        response_tokens=(estimate_value(result) if success else 0),
         traffic_class=attribution["traffic_class"],
         transport=transport,
         slo_class=slo_class,

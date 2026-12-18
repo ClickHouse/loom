@@ -301,6 +301,10 @@ failing check. `loom serve` runs the control plane under uvicorn for local use
 docker exec loom-server loom mint-token --subject my-bot --org dev \
   --namespaces local --roles writer --ttl-days 30
 
+# An org admin's token, for an account that already is one (Users → Make org admin, org.admin.add)
+docker exec loom-server loom mint-token --subject oz@example.com --org acme \
+  --namespaces '*' --roles org_admin --ttl-days 30
+
 # A scoped token: per-namespace roles, in read-priority order
 loom mint-token --subject triage --org acme \
   --namespace-role priv=admin --namespace-role pub=viewer --json

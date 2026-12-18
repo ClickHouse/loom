@@ -2615,6 +2615,51 @@ def test_a_chain_through_another_users_row_counts_it_and_names_nothing(
     assert canary not in hidden.text
 
 
+def test_a_tombstone_counts_other_authors_of_its_own_namespace_only(
+    control_plane_url, mint_test_token
+) -> None:
+    """Namespaces n1 and n2 of one org hold the same edge between the same keys. A writer
+    of n2 who links and then tombstones it there is answered `other_authors` over n2's
+    rows alone, never counting n1's two authors; a tombstone in n1 counts the other n1
+    author, so the count is not vacuous. A self link answers the same refusal whether or
+    not its key holds a row, so it confirms nothing."""
+    org, tag = unique_org("leak-link-authors"), uuid.uuid4().hex[:6]
+    n1, n2 = f"links-a-{tag}", f"links-b-{tag}"
+    alice, ana = (
+        mint_test_token(org=org, namespaces=[n1], roles=["writer"], subject=who)
+        for who in ("alice", "ana")
+    )
+    bo = mint_test_token(org=org, namespaces=[n2], roles=["writer"], subject="bo")
+    edge = {"org": org, "from_key": f"plan:{tag}", "to_key": f"note:{tag}", "relation": "supports"}
+
+    def link(token: str, ns: str, **over: Any) -> dict[str, Any]:
+        r = _post(control_plane_url, token, "memory.link", {**edge, "namespace": ns, **over})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    for token in (alice, ana):
+        link(token, n1)
+    assert link(bo, n2)["other_authors"] == 0
+    assert link(bo, n2, tombstone=True)["other_authors"] == 0
+    assert link(alice, n1, tombstone=True)["other_authors"] == 1
+
+    body = {"org": org, "namespace": n2, "relation": "supports"}
+    wrote = _post(
+        control_plane_url,
+        bo,
+        "memory.set",
+        {"org": org, "namespace": n2, "agent": "a", "memory_key": f"held:{tag}", "value": "x"},
+    )
+    assert wrote.status_code == 200, wrote.text
+    held, absent = f"held:{tag}", f"never:{tag}"
+    known = _post(control_plane_url, bo, "memory.link", {**body, "from_key": held, "to_key": held})
+    unknown = _post(
+        control_plane_url, bo, "memory.link", {**body, "from_key": absent, "to_key": absent}
+    )
+    assert known.json()["detail"]["code"] == "SELF_LINK", known.text
+    assert _missing(known, held) == _missing(unknown, absent)
+
+
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
     """A refusal's status and body with the id it names and its request id blanked: what
     two answers for two ids must share when neither confirms the id exists."""

@@ -127,8 +127,9 @@ class MemoryMoveOutput(BaseModel):
     # Dry run only: the source's sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
     # The `depends_on` and `derived_from` edges out of the old key, each copied to the new
-    # key with its write time and declaring author, or found there already. Empty when the
-    # write merged into a row the store already held.
+    # key with its write time and declaring author, or found there already. An edge into the
+    # new key itself is neither copied nor listed: a key never links to itself. Empty when
+    # the write merged into a row the store already held.
     edges_carried: list[CarriedEdge] = Field(default_factory=list)
     # The carried edges the new key had removed at or after their own write time: each is
     # written one second after that removal, so it reads as a fresh re-link that settles

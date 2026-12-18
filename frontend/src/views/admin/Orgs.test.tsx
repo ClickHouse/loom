@@ -169,6 +169,33 @@ describe("Orgs", () => {
     expect(screen.getByText(/signs up for one/)).toBeInTheDocument();
   });
 
+  // With no router an org serves as its tokens' claim: one holding data may have no row.
+  it("lists the orgs in use with no directory row and registers one", async () => {
+    api.listOrgs.mockResolvedValueOnce({ orgs: [], next_cursor: "", unregistered: ["acme", "oth"] });
+    render(<Orgs />);
+    expect(await screen.findByText("2 orgs hold data with no directory row")).toBeInTheDocument();
+    expect(screen.getByText(/whoever redeems it becomes its org admin/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Register oth" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create org" });
+    const name = within(dialog).getByLabelText(/^Name/);
+    expect(name).toHaveValue("oth");
+    expect(within(dialog).getByText(/oth already holds data/)).toBeInTheDocument();
+    // A name nobody uses is created with no warning; one in use, typed, warns too.
+    fireEvent.change(name, { target: { value: "new-org" } });
+    expect(within(dialog).queryByText(/already holds data/)).toBeNull();
+    fireEvent.change(name, { target: { value: "acme" } });
+    expect(within(dialog).getByText(/acme already holds data/)).toBeInTheDocument();
+  });
+
+  it("keeps the orgs in use past Load more", async () => {
+    api.listOrgs.mockResolvedValueOnce({ orgs: [ROWS[0]], next_cursor: "acme", unregistered: ["oth"] });
+    render(<Orgs />);
+    api.listOrgs.mockResolvedValueOnce({ orgs: [ROWS[1]], next_cursor: "" });
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await screen.findByText("beta");
+    expect(screen.getByRole("button", { name: "Register oth" })).toBeInTheDocument();
+  });
+
   it("says no org matches the filters, and Clear filters drops both", async () => {
     render(<Orgs />);
     await screen.findByRole("table", { name: "Orgs" });

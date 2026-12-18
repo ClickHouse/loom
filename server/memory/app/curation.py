@@ -334,18 +334,19 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         "AND has(derived_from, {k:String}) ORDER BY d DESC LIMIT {lim:UInt32}",
         {**base, "lim": lim},
     )
+    # Each link once, at its newest live author row's write.
     links_in = await ch.query_all(
-        "SELECT from_key AS memory_key, relation, toString(created_at) AS created_at "
+        "SELECT from_key AS memory_key, relation, toString(max(created_at)) AS created_at "
         "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
         "AND to_key = {k:String} AND tombstoned_at IS NULL "
-        "ORDER BY created_at DESC LIMIT {lim:UInt32}",
+        "GROUP BY from_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
         {**base, "lim": lim},
     )
     links_out = await ch.query_all(
-        "SELECT to_key AS memory_key, relation, toString(created_at) AS created_at "
+        "SELECT to_key AS memory_key, relation, toString(max(created_at)) AS created_at "
         "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
         "AND from_key = {k:String} AND tombstoned_at IS NULL "
-        "ORDER BY created_at DESC LIMIT {lim:UInt32}",
+        "GROUP BY to_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
         {**base, "lim": lim},
     )
     # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer

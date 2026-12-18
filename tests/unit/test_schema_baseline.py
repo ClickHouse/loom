@@ -332,7 +332,8 @@ def test_the_journal_files() -> None:
         "269_upstream_budgets_km.sql",
         "270_tracker_source_removed_passwords.sql",
         "271_vector_state_class.sql",
-        "272_session_erasure_receipts.sql",
+        "272_operator_edges_author_key.sql",
+        "273_session_erasure_receipts.sql",
     ]
 
 

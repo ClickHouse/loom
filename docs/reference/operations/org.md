@@ -266,6 +266,7 @@ Register or change one of the org's own end-user token issuers.
 | --- | --- | --- |
 | `orgs` | `list[Org]` | The page, in name order. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty at the end. |
+| `unregistered` | `list[str]` | With no router: orgs that hold namespaces and have no directory row, since such an org serves as its tokens' claim. |
 
 ## `org.model_calls`
 
