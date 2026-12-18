@@ -9207,13 +9207,19 @@ in ClickHouse as before.
      (`decision_schema_across`).
 
 450. **The Review queue's badge and tab counts read one `namespace.worklist` answer** (no
-     migration): N's dashboard counts the rail's badge and each Review queue tab from one
-     `count_only` `namespace.worklist` answer, where N-1's read a count per tab. N takes
-     a new input, `fresh`, which reads the count with sequential consistency; the
-     dashboard sends it on the first count it reads after a decision taken in the Review
-     queue, a draft review or a skill's page. While both builds serve:
+     migration): N's dashboard counts the rail's badge and each Review queue tab but
+     Suggestions from one `count_only` `namespace.worklist` answer, where N-1's read a
+     count per tab. N takes a new input, `fresh`, which reads the count with sequential
+     consistency; the dashboard sends it on the first count it reads after a decision
+     taken in the Review queue, a draft review or a skill's page. The worklist does not
+     count suggestions: the page counts them with `memory.suggestions` and `count_only`
+     each time a worklist answer arrives, sending that op's `fresh` on the first count
+     after a decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
+     - N-1 does not serve `memory.suggestions` (rule 358) and answers its count 404, which
+       N's page reads as 0: the Suggestions tab shows only when its address names it, and
+       then says the server does not serve suggestions.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
      - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
        Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
@@ -9230,8 +9236,9 @@ in ClickHouse as before.
        lists.
 
      A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts`,
-     `frontend/src/lib/sharedReads.test.ts` and `tests/unit/test_namespace_worklist.py`
-     check N's side. The mixed-version gate does not check this rule.
+     `frontend/src/lib/sharedReads.test.ts`, `frontend/src/api/suggestions.test.ts` and
+     `tests/unit/test_namespace_worklist.py` check N's side. The mixed-version gate does
+     not check this rule.
 
 451. **`memory.suggestion_decide` is served by N only** (no migration): N-1 answers it
      as an unknown operation, 404 on `/v1/memory.suggestion_decide` and through
@@ -10245,6 +10252,156 @@ in ClickHouse as before.
      `tests/integration/test_upstream_draw_fleet.py` check N's side; the mixed-version
      gate does not check this rule.
 
+500. **A coding-agent token refused for its session says so**
+     (`reason: sign_in_required` on `/v1/me/personal_tokens.create`'s
+     `AUTH_INSUFFICIENT`; no migration): N's refusal of a session that is no password
+     or SSO sign-in carries the reason, and N's dashboard words it as the token's
+     refusal, not the role's. N-1's
+     refusal carries no reason, so a dashboard on N whose request an N-1 replica answered
+     words it as a role refusal, as N-1's own does; N-1's dashboard ignores the reason.
+     The code, the status and the message are unchanged. Nothing is stored, so a rollback
+     leaves nothing behind. `tests/unit/test_mirror_reader_identity.py` and
+     `frontend/src/lib/errorWords.test.ts` check N's side; the mixed-version gate does not
+     check this rule.
+
+501. **`admin.users` says who is a person, and how many org admins the org has**
+     (`UserSummary.is_service_account`, `AdminUsersOutput.org_admin_count`; no
+     migration): without `include_service_accounts`, N leaves out, by form, the service
+     accounts Loom makes (`sa:…`) and the grant principals of collections (`user:`,
+     `group:`, `agent:`, `everyone`), and lists every other subject. N-1 lists only a
+     subject with a contact email or a password on a namespace it owns. So N lists, by
+     default, a person granted before their first call or signing in with a user token,
+     and a custom subject `loom mint-token` gave a service-account token (such as
+     `ci-bot`), whom N-1 lists only with `include_service_accounts`. N marks each listed
+     user with `is_service_account`: true for the `sa:` form, false with evidence of a
+     person (a contact email or a password on a namespace it owns, the namespace Loom
+     provisions for a person's token, `personal-…`, or a `human:` audit row), null
+     without evidence either way, which N's dashboard words "token / SA". N also answers
+     `org_admin_count`, the org's live org admins, where org admins are kept and the page
+     lists a user. N-1 answers neither field. While both builds serve, the same call lists
+     such a subject or not, by the replica that answered. On an N-1 answer N's dashboard
+     words every account that signs in without a password "token / SA", as N-1's does,
+     and leaves "Remove org admin" enabled for the only org admin, which
+     `org.admin.remove` refuses on either build. N-1's dashboard and SDKs ignore both
+     fields. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_admin_users_restricted_namespace.py`,
+     `tests/unit/test_admin_users_platform_list.py`, `tests/unit/test_list_ops_page.py`,
+     `tests/integration/test_grants.py` and `frontend/src/views/admin/Users.test.tsx`
+     check N's side; the mixed-version gate does not check this rule.
+
+502. **A page load of an unknown address answers the dashboard** (no migration): N
+     answers a browser's page load (a GET or HEAD that accepts HTML) of a path no route
+     serves, outside `/v1`, `/mcp` and `/.well-known`, with the dashboard and status
+     404, also where `dashboard_redirect_url` sends other page loads elsewhere, and the
+     dashboard says no page is at that address, with a button that opens Memories. A
+     path under a page's first segment (`/admin/nonexistent`) is served by that page's
+     route, so it answers 200 and shows the same page. Any other request keeps the JSON
+     404, as does such a page load where no bundle is built. N-1 answers the JSON 404, and
+     its dashboard opens the landing page for an unknown `/admin/…` address. While both
+     builds serve, a reload of such an address answers either way. Nothing is stored, so
+     a rollback leaves nothing behind. `tests/unit/test_dashboard_routes.py`,
+     `frontend/src/lib/state.test.ts`, `frontend/src/App.boot.test.tsx` and
+     `frontend/src/layout/Sidebar.test.tsx` check N's side; the mixed-version gate does
+     not check this rule.
+
+503. **The excerpt columns' text indexes, and a conflict check bounded to its candidates**
+     (migration `275_memory_excerpt_text_indexes.sql`; setting
+     `memory_conflict_candidates_max`): the migration adds three `text` indexes to
+     `loom.memory_embeddings`, metadata only, so nothing is gated. N-1's lexical pool
+     names no index; on N's schema ClickHouse reads them for its `hasAnyTokens` match,
+     under `FINAL` in exact mode by default, and its statement keeps the index's direct
+     read off, so it returns the rows it returned before. N's pool ranks through the
+     indexes, reads the distances of its page's rows above the cut by key and ranks the
+     rows at the cut's score by distance; a part written before the migration has no
+     index, and both builds read it whole until `scripts/ops/materialize_partitions.py`
+     builds them ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)). N's
+     conflict check reads at most the setting's nearest vectors and their rows, where N-1
+     widens its candidate read and then scans the scope, so while both serve a write whose
+     nearest vectors are all of dead rows may weigh peers on N-1 and fewer on N; a close
+     pinned row refuses it on both. N-1 does not know the setting and ignores an override
+     of it. Nothing is written by either read, and a rollback leaves the indexes, which
+     N-1 reads as above. `tests/unit/test_memory_lexical_pool.py` runs N's statements on
+     the table with and without the indexes, `tests/unit/test_conflict_peer_two_stage.py`
+     checks the bounded read, and the mixed-version gate does not check this rule.
+
+504. **Principal groups and the collection tree in Postgres** (`loom.principal_groups`,
+     `loom.principal_group_members` and `loom.collections`, Postgres migration
+     `116_principal_groups_collections.sql`): under the Postgres authority N reads and
+     writes every group, with one member row a member, and every tree row in their Postgres
+     heads. Each group write, and each tree write but a user erasure's blanking of a
+     creator, which changes no access, runs in the transaction that moves the org's groups
+     or collections generation (rule 348). The first boot of N copies ClickHouse's rows into
+     the heads once, deleted ones too; a member Postgres cannot store is left out and
+     logged, which closes the access it gave, and an owner or parent it cannot store is
+     blanked. The ClickHouse rows stay, frozen: no group or tree read or write reaches them
+     but the copy and a user erasure; a statement over every table with an `org` column
+     (org deletion, the org name probe, the held-bytes count) still sees them. A Postgres
+     restored to a point before a copy ended has no record of it, and `loom reconcile` (or
+     the next boot) copies the frozen rows again; a ClickHouse restore needs nothing more,
+     since no group or tree read reaches them. A user erasure takes the user out of the
+     group head in the Postgres step `pg_groups.remove_member`, and blanks the user as a
+     creator in the tree head within `pg_collections.forget_owner` (rule 496), each marking
+     itself in `erasure_ledger.pg_steps`; the ClickHouse steps `groups.remove_member` and
+     `collections.forget_owner` do the same to the frozen rows, so `loom reconcile` runs
+     only the restored store's steps again. N-1 reads and writes the ClickHouse tables; N
+     is part of the full stop after 1.4, so no N-1 process serves beside it. Under the
+     ClickHouse authority N reads and writes the tables as N-1. A rollback is the full
+     stop's restore of both stores. The mixed-version gate does not check this rule.
+
+505. **Who a read served and the private receipt store** (migrations
+     `276_read_receipts_private.sql` and `277_read_receipts_remove_ttl.sql`): N adds `bot`,
+     `person`, `audience`, `source_id`, `leg`, `credential_mode`, `op_digest`, `rows`,
+     `bytes` and `receipt_id` to `loom.read_receipts` and creates
+     `loom.read_receipts_private`, where N files the receipts of a read that touched a
+     mirror, ran as private work or served a reserved name. N-1's erasure saga has no step
+     for the private table and its user step matches neither `person` nor `audience`, so
+     under rule 75's gate N queues no receipt while a live replica's schema is below 276
+     (`read_receipts.MIGRATION_V2`). A person erasure is refused with 503 `OVERLOADED`,
+     reason `rollout_incomplete`, until every live replica of every deployment runs 276: an
+     N-1 resuming the saga would skip `speaker.receipts`. N-1 writes its receipts to the
+     ordinary table without the new columns, which read as their defaults, and its
+     `receipt_id` reads as a hash of the row's identity columns, the same at each read. N-1
+     does not read `X-Loom-Unmapped-Person`, so a call it serves records no person and does
+     not name the header in `ignored_args`. Migration 277 removes the ordinary table's
+     fixed TTL; N's retention pass puts `retention_read_receipts_days` on both tables, and
+     N-1's pass manages neither, so while N-1 holds the workers lease the ordinary table
+     may have no TTL. A rollback follows rule 75 for both tables
+     ([read receipts](read-receipts.md#rolling-upgrades)). `receipt_columns_across` in the
+     mixed-version gate checks the columns and the private table across builds.
+
+506. **`cost.summary` groups by bot, source and identity-provider group, and reads
+     storage, index memory and compute** (no migration; a ledger argument and a request id
+     form): N accepts `bot`, `source` and `idp_group` in `group_by` and the `measures`
+     field, and answers their row and total fields. N writes each registered source's sync
+     turn as one worker row in the source's namespace, operation `worker.<name>.turn`,
+     whatever it spent, with the source in `args['source_id']` and a request id
+     `st_<32 hex>` that the turn's statements carry in `log_comment` after that operation;
+     the mining leg's `worker.knowledge_source_sync` rows carry the source and a leg's own
+     `st_` id the same way, and a source worker's call that proves a turn carries the
+     source too. While both builds serve:
+     - N-1 refuses a `group_by` naming `bot`, `source` or `idp_group` as invalid, and
+       serves a request with `measures` without them, naming `measures` in `ignored_args`,
+       so an SDK that sent it raises `NotAppliedError`. On an N-1 replica the Usage page
+       shows the 422 of a new breakdown as an error, and its measures section says the
+       server does not support measures instead of showing figures.
+     - A turn N-1 runs books its spend to the pass row under org `-`, with no source, and a
+       turn N runs books it to the source's namespace. So a namespace's spend, and its
+       daily cap, count the sync turns N ran and not those N-1 ran, and
+       `group_by=["source"]` reads an N-1 turn under `''`. The mining leg's share of the
+       cap (`knowledge_source_sync_cap_share`) reads `worker.knowledge_source_sync`
+       alone on both builds, so no sync turn counts in it.
+     - N adds `bot` to the ledger columns the analyst views select from. The views still
+       show no `bot` column, but their text changes, so the analyst entity version is 10,
+       and N-1 (version 9) never puts its own views back over N's (rule 108).
+
+     A rollback leaves the rows N wrote: N-1 reads `args['source_id']` as any other
+     argument and an `st_` id as any other request id, and the entities stay at
+     version 10. `tests/unit/test_cost_summary_by_bot_source_group.py`,
+     `tests/unit/test_cost_summary_measures.py`, `tests/unit/test_usage_measures.py` and
+     `tests/unit/test_source_context.py` check N's side; the mixed-version gate checks
+     that N-1 names `measures` in `ignored_args`, that the Python SDK raises
+     `NotAppliedError` for it, and that N-1 refuses `group_by` `bot` with a 422.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -10284,14 +10441,22 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   leave a receipt for the document passage each shows, which `run.reliance` lists on
   either build; the same reads served by a base build that writes no passage receipt
   list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
-  base build without the receipt table this build writes no receipt, so both builds
-  serve the two reads and what a run lists is skipped;
+  base build without the private receipt store this build writes no receipt, so both
+  builds serve the two reads and what this build's runs list is skipped, and without the
+  receipt table what any run lists;
+- while both builds serve, a memory read that this build answers leaves no receipt in
+  either table beside a base build without the private receipt store, and one beside a
+  base build with it; the receipt of one the base build answers keeps the same
+  `receipt_id` at each read, and beside a base build without the store reads the
+  reader, source and leg columns as their defaults; once such a base build stops, the
+  next read this build answers leaves its receipt (`receipt_columns_across`, rule 505);
 - a `run.complete` that carries `used_versions` is served by a base build that does not
   know the field, which stores the keys and names the field in `ignored_args`, from the
   op and from the Python run scope; a run this build closes with the version it was
   served reads `reported_and_served`, and after a grade by such a base build reads
   `reported` with an empty `reported_version` (`reported_versions_across`, rules 216 and
-  217; what the run reads is skipped where the base build has no receipt table);
+  217; what the run reads is skipped where the base build has no private receipt
+  store, since this build writes no receipt beside it);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);

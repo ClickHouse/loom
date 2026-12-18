@@ -882,7 +882,7 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     def _frozen() -> Any:
         raise AssertionError("a read of ClickHouse's frozen copy")
 
-    async def _details(*, limit: int) -> list[str]:
+    async def _details(consumer: str, *, limit: int) -> list[str]:
         times = {
             "slack_changes_reflected_at": "2026-12-14T12:00:00+00:00",
             "slack_reply_edits_reflected_at": "2026-12-15T11:00:00+00:00",

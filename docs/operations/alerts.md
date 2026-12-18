@@ -87,6 +87,23 @@ ledger: back up `loom_telemetry` first or lose the older minutes, and expect the
 minutes to read empty for the 12 hours it runs
 ([the SLI rollup's database](../architecture/clickhouse.md)).
 
+## LoomReadAuditBehind
+
+A process's read batch lost read receipt rows in the last 10 minutes
+(`loom.read_batch.dropped_rows` rose for `loom.read_receipts` or
+`loom.read_receipts_private`), or a receipt row has waited over a minute in a batch that
+sends every half second (`loom.read_batch.queue_age_s`). The reads were answered; the
+record of which revision of which item each one served has a gap. A batch drops rows past
+10,000 queued rows, and an insert that fails is not sent again, so a store that is slow or
+refusing inserts loses rows instead of slowing reads
+([read receipts](../architecture/read-receipts.md#cost)).
+
+First step: the server log's `read_receipts` lines (`rows dropped past the queue bound`,
+`insert failed`) on the alert's processes, then the receipt tables' `INSERT`s in
+`system.query_log` for their errors and durations. A refusing insert names its cause (a
+column a migration has not added, a full disk); a slow one points at the ClickHouse server
+that ran it. Rows already lost do not come back.
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests

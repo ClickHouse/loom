@@ -1404,18 +1404,22 @@ def _require_coverage(
     op_path: str, payload: Mapping[str, Any], body: Mapping[str, Any], request_id: str
 ) -> None:
     """Raise `PastTimeNotAnswered` when the request asked the op for another time and
-    the answer has no coverage block: a server that did not read the time field served
-    today's state. An op whose answer never carries the block is not checked."""
+    the answer has no past-time coverage block, one whose `clock` is set: a server that
+    did not read the time field served today's state. Some ops answer a present-time
+    block on every request, so the block alone proves nothing. An op whose answer never
+    carries the block is not checked."""
     from loom.ops import PAST_TIME_OPS  # generated; imported lazily to keep import time low
 
     fields, block = PAST_TIME_OPS.get(op_path.rsplit("/", 1)[-1], ((), ""))
     sent = tuple(f for f in fields if payload.get(f) is not None)
-    if not sent or body.get(block) is not None:
+    answered = body.get(block)
+    if not sent or (isinstance(answered, Mapping) and answered.get("clock") is not None):
         return
     err = PastTimeNotAnswered(
-        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block}: the "
-        "server that answered did not read the time field and served today's state. "
-        "Send the request again; during a rolling upgrade an older build answers this way.",
+        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block} for that "
+        "time: the server that answered did not read the time field and served today's "
+        "state. Send the request again; during a rolling upgrade an older build answers "
+        "this way.",
         sent,
     )
     err.request_id = request_id

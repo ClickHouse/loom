@@ -87,6 +87,7 @@ from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
+from server.memory.app import read_receipts
 from server.memory.app.copy_rule_audit import readable_sources, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
@@ -181,12 +182,14 @@ async def require_session_rollout() -> None:
 async def require_speaker_rollout() -> None:
     """A `speaker` scope is written only once every live replica runs the migration that
     knows it (rolling-upgrade rule): a build before it reads no speaker scope and would
-    rewrite the row without its counts. Until then a retryable 503."""
-    if not await machines.fleet_at(ch.get_client(), SPEAKER_ERASURE_MIGRATION):
+    rewrite the row without its counts. It also waits for the migration of the read
+    receipts' person columns and private store: a build before it would resume the saga
+    without `speaker.receipts`, and its census would pass with the receipts left. Until
+    then a retryable 503."""
+    gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
+    if not await machines.fleet_at(ch.get_client(), gate):
         raise OverloadedError(
-            "Speaker erasure is not available until every Loom replica runs the same "
-            "version; retry in a minute.",
-            retry_after_s=30,
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
 
 

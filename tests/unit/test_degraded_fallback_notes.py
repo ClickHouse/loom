@@ -113,24 +113,19 @@ async def _spans(mp: pytest.MonkeyPatch) -> Any:
     return await ks._narrow_spans(SimpleNamespace(), [0.1], [SimpleNamespace(content="x")])  # type: ignore[arg-type, list-item]
 
 
-async def _live_search(mp: pytest.MonkeyPatch) -> Any:
-    from server.knowledge.app import live_search as ls
-
-    mp.setattr(ls, "current_auth", lambda: SimpleNamespace(org="o"))
-    mp.setattr(ls.settings, "auth_required", True)
-    mp.setattr(ls.settings, "knowledge_mirrored_sources_enabled", True)
-    mp.setattr(ls, "protected_for", lambda _auth: True)
-    mp.setattr(ls, "is_answer_token", lambda _auth: False)
-    mp.setattr(ls.request_tail, "required_active", lambda: True)
-    mp.setattr(ls.request_work, "mark_mirrored", lambda **_k: True)
-    mp.setattr(ls.connected_accounts, "own_subject", _boom)
-    return await ls.search("o", ["n"], "q", top_k=3)
-
-
 async def _live_publish(mp: pytest.MonkeyPatch) -> Any:
     from server.knowledge.app import live_search as ls
 
-    return await ls.publish(SimpleNamespace(check=_boom, outcomes=None))  # type: ignore[arg-type]
+    # A search of named sources keeps its outcomes and serves none of its hits; an
+    # unnamed one raises, and its leg says why.
+    held = SimpleNamespace(
+        check=_boom,
+        outcomes=(),
+        contributions=(object(),),
+        deadline=float("inf"),
+        drop=lambda *, late: None,
+    )
+    return await ls.publish(held)  # type: ignore[call-overload]
 
 
 async def _repo_docs_renewal(mp: pytest.MonkeyPatch) -> Any:
@@ -190,6 +185,9 @@ async def _tune_artifacts(mp: pytest.MonkeyPatch) -> Any:
         "source_uri": "u",
         "title": "t",
         "description": "",
+        "metadata": "{}",
+        "blob_content_type": "application/pdf",
+        "original_filename": "u.pdf",
         "artifact_sha256": "a" * 64,
         "chars": 0,
         "text": "",
@@ -680,7 +678,6 @@ _CASES: list[tuple[Driver, str]] = [
     (_inspect_heads, "knowledge: listed_heads_unchecked (RuntimeError)"),
     (_rerank, "rerank: input_order_kept (TimeoutError)"),
     (_spans, "knowledge: spans_unnarrowed (RuntimeError)"),
-    (_live_search, "knowledge: live_results_dropped"),
     (_live_publish, "knowledge: live_results_dropped"),
     (_repo_docs_renewal, "knowledge: repo_docs_dropped"),
     (_repo_docs_scope, "knowledge: repo_docs_dropped"),

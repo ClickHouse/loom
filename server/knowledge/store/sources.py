@@ -379,6 +379,25 @@ async def sources_in(
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def names_by_id(
+    org: str, source_ids: list[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """`(source_id, namespace, name)` of each of `source_ids` the registry holds, active
+    or not, as the latest row of its name records it. One statement, the ids bound in as
+    many parameters as they need, each within one form field (`ch_params.one_of`)."""
+    if not source_ids:
+        return []
+    if pg.enabled():
+        return await pg_sources.names_by_id(org, source_ids)
+    ids, bound = ch_params.one_of("toString(source_id)", source_ids, "ids")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT toString(source_id) AS source_id, namespace, name FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {ids}",
+        params={"org": org, **bound},
+    )
+    return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -1307,6 +1326,14 @@ async def slack_team_ids(
         )
         teams = {str(r["team_id"]) for r in rows}
     return tuple(sorted(teams - {""})[:MAX_SLACK_TEAMS])
+
+
+async def slack_follow_details(*, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most, under the
+    Postgres authority (`loom.knowledge.slack_follow_lag_seconds`). On ClickHouse the
+    probe's own statement reads them."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
 
 
 def _team(config: Any) -> str:

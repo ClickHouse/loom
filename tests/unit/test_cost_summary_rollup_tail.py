@@ -137,6 +137,9 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     assert out.total_ops == 7 and out.total_errors == 1 and out.total_cost_usd == 1.25
     assert out.rows[0].unpriced_ops == out.total_unpriced_ops == 2
     assert out.rows[0].latency_p95_ms == 20.0
+    # The roll-up path lists the group_by values too, and its rows carry no turn fields.
+    assert {"operation", "prompt_id", "run_id", "session_id"} <= set(out.group_by_values)
+    assert (out.rows[0].calls, out.rows[0].top_ops, out.rows[0].prompt_id) == (None, None, None)
 
 
 def test_every_filter_reaches_every_leg(monkeypatch) -> None:

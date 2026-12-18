@@ -184,19 +184,19 @@ def _real_rows(
     product's chunker, context, row builder and fake embedder at `dim`. Also every
     heading of the pages."""
     from server.embedding.fake import FakeNGramEmbedder
-    from server.knowledge.domain.chunking import chunk_context, chunk_document, embedding_text
+    from server.knowledge.app.writes import chunk_text
+    from server.knowledge.domain.chunking import TextShape, embedding_text
     from server.knowledge.store.chunks import build_chunk_rows
-    from server.settings import settings
 
     embedder = FakeNGramEmbedder(dim=dim)
     rows: list[dict[str, Any]] = []
     headings: list[str] = []
     for uri, text in _real_pages(pages):
         title = uri.rsplit("/", 1)[-1].removesuffix(".md")
-        chunks = chunk_document(
-            text, size=settings.knowledge_chunk_size, stride=settings.knowledge_chunk_stride
-        )[: max(chunks_kept - len(rows), 0)]
-        contexts = [chunk_context(title, "", c.breadcrumb) for c in chunks]
+        chunks = chunk_text(text, shape=TextShape(title=title, name=uri), counter=embedder)[
+            : max(chunks_kept - len(rows), 0)
+        ]
+        contexts = [c.context for c in chunks]
         headings += [c.section_path[-1] for c in chunks if c.section_path]
         rows += build_chunk_rows(
             org=org,

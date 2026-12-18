@@ -159,10 +159,11 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
 | `hnsw`        | A graph index. Documents only.                                                                                                                                 |
 
-The defaults are reported, and no search reads them: a namespace keeps the method
-its row stores, and one with no row is ranked by brute force. A default is changed by a
-platform administrator (`/v1/admin/settings.set`), and a method this release does not
-serve for the class is refused.
+The defaults are reported, and no search reads them: a namespace keeps the method its
+row stores, and one with no row is ranked by brute force. The memory default sets the
+method of a write's conflict check candidate read in a namespace with no row. A default
+is changed by a platform administrator (`/v1/admin/settings.set`), and a method this
+release does not serve for the class is refused.
 
 A later release can store a method this one does not serve, such as `ivf`, or a method
 for another class or for a part of a namespace. This release ranks a namespace whose

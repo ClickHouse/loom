@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, installApi, isRecord, MIN_TARGET_PX } from "./fixtures";
+import { boxOf, installApi, isRecord, MIN_TARGET_PX, settled } from "./fixtures";
 import { violations } from "./axe";
 
 const DESTINATION = "col-research";
@@ -425,6 +425,7 @@ function sectionOf(page: Page, dialog: Locator, heading: string) {
 }
 
 async function checkLayout(page: Page, dialog: Locator, width: number) {
+  await settled(dialog);
   expect(await violations(page)).toEqual([]);
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

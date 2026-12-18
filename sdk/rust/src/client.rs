@@ -1365,9 +1365,10 @@ impl fmt::Debug for ClientBuilder {
 }
 
 /// The error for a request that asked `op` for another time and got an answer with no
-/// coverage block: a server that did not read the time field served today's state.
-/// `None` for an operation whose answer never carries the block, a request with no
-/// time field, and an answer that carries the block.
+/// past-time coverage block, one whose `clock` is set: a server that did not read the
+/// time field served today's state. Some operations answer a present-time block on every
+/// request, so the block alone proves nothing. `None` for an operation whose answer never
+/// carries the block, a request with no time field, and an answer for that time.
 fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Error> {
     let (_, fields, block) = crate::wire_models::PAST_TIME_OPS
         .iter()
@@ -1381,7 +1382,8 @@ fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Er
         return None;
     }
     let answer: Value = decode_answer(answer).ok()?;
-    if answer.get(block).is_some_and(|value| !value.is_null()) {
+    let clock = answer.get(block).and_then(|value| value.get("clock"));
+    if clock.is_some_and(|value| !value.is_null()) {
         return None;
     }
     Some(Error::PastTimeNotAnswered {

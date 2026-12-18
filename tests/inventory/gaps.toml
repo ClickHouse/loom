@@ -194,6 +194,7 @@
 "setting:memory_extract_value_updates_min_cosine" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_extract_verify_timeout_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_facts_traverse_ttl_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
+"setting:memory_link_suggestions_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_namespace_retrieval_defaults_ttl_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_pending_disclosure_ttl_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_proposals_policy_ttl_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }

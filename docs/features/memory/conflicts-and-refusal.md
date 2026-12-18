@@ -175,9 +175,11 @@ pinned. A pin is a write-time rule, not a ranking hint:
 - A close write against a pinned peer of its own scope is refused with 409
   `PINNED_CONFLICT` (a `decision`, `definition`, `requirement`, `hypothesis` or
   `experiment` excepted, see above);
-  `pinned_blocker_id` names the row. An override kept for one session or branch beside
-  a pinned rule that applies everywhere is stored; `memory.apply_everywhere` on it is
-  then checked against the rows that apply everywhere and answers 409 `PINNED_CONFLICT`.
+  `pinned_blocker_id` names the row. The check finds a close pinned peer however many
+  nearer rows are retired, of another type or kept for another scope. An override kept
+  for one session or branch beside a pinned rule that applies everywhere is stored;
+  `memory.apply_everywhere` on it is then checked against the rows that apply everywhere
+  and answers 409 `PINNED_CONFLICT`.
   Under a namespace-wide token, a write that names its user and restates another user's
   or a shared pinned value contradicts nothing and is written as that user's row; under a
   token bounded to one user it is refused like any close write, so the answer does not

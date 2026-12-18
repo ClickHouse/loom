@@ -23,11 +23,7 @@ from typing import Any
 from server.auth.context import OrgScopeFilter
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
-from server.identity.domain.read_scope import (
-    WHOLE_NAMESPACE,
-    ReadFilters,
-    scope_and,
-)
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
@@ -436,6 +432,8 @@ def _handler_drive(module: str):
 
 _HANDLER_ROWS = rows_by_substring(
     {
+        # cost.summary's storage measure: one org-keyed table, so its per-table branch renders.
+        "AND engine LIKE '%MergeTree'": [{"name": "agent_events"}],
         "system.columns": [{"name": "consumer", "n": 1}],
         # cost.summary: the rollup's marks, so its rollup read and cache totals render after them.
         "AS this_month": [{"this_month": _DT.date(), "marks": []}],
@@ -1300,7 +1298,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await PL.failure_notes(org=ORG, namespace=NS, memory_key="k1")
     await PL.stats_by_revision(org=ORG, namespace=NS, memory_key="k1")
     await PL.unfolded(org=ORG, namespace=NS, memory_key="k1", since="2026-01-01")
-    # The per-write peer read — stage A, stage B, the join fallback.
+    # The per-write peer read — stage A on each scan method, stage B.
     _peer = {
         "org": ORG,
         "ns": NS,
@@ -1311,21 +1309,20 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "dim": len(SMALL_VEC),
         **fact_scope.peer_params(ew),
     }
-    await ch.query_all(conflict_candidates._peer_candidates_sql(32), params={**_peer, "k": 32})
+    for method in ("exact", "codes_first"):
+        await conflict_candidates.peer_candidates(ch, _peer, "", 50, method=method)
     await ch.query_all(
         conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
     )
-    await CF._peer_rows_joined(ch, dict(_peer))
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
-    scoped = dict(_peer)
-    await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
+    # Its candidates all inside the reach with places left: its pinned rows past them.
+    await CF._pinned_past(ch, dict(_peer), one_user, set())
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
     await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
-    await CF._peer_rows_joined(ch, renamed, conflict_candidates.not_renamed_key(renamed, "m"))
     await CF._foreign_pinned_rows(ch, dict(renamed), one_user, write_scope=ew)
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC

@@ -769,10 +769,17 @@ describe("Skills", () => {
     );
   });
 
-  // Fails if the read's list of the namespaces it left out is dropped, or shown when it is
-  // empty.
+  // Fails if the namespaces the read's coverage leg says it left out are dropped, the
+  // ones the summary view only counted are left out of the count, or the line is shown
+  // when the read left none out.
   it("says how many namespaces are not shown", async () => {
-    listed([...TEAM, ...BUILTINS], { namespaces_skipped: ["team-a", "team-b"] });
+    const partly = (namespaces: string[], namespaces_more?: number) => ({
+      coverage: {
+        legs: [{ leg: "skills", state: "partial", reason: "fanout_limit", namespaces, namespaces_more }],
+        summary: "Searched skills partly.",
+      },
+    });
+    listed([...TEAM, ...BUILTINS], partly(["team-a", "team-b"]));
     const { unmount } = render(<Skills />);
     await screen.findByRole("list", { name: "Skills" });
     expect(screen.getByText("2 of your namespaces are not shown")).toBeInTheDocument();
@@ -780,7 +787,15 @@ describe("Skills", () => {
     expect(screen.queryByText(/team-a/)).toBeNull();
     unmount();
 
-    listed([...TEAM, ...BUILTINS], { namespaces_skipped: [] });
+    listed([...TEAM, ...BUILTINS], partly(["team-a"], 4));
+    const second = render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    expect(screen.getByText("5 of your namespaces are not shown")).toBeInTheDocument();
+    second.unmount();
+
+    listed([...TEAM, ...BUILTINS], {
+      coverage: { legs: [{ leg: "skills", state: "searched", hits: 4 }], summary: "Searched skills." },
+    });
     render(<Skills />);
     await screen.findByRole("list", { name: "Skills" });
     expect(screen.queryByText(/not shown/)).toBeNull();

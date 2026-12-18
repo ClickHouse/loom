@@ -177,6 +177,7 @@ __all__ = [
     "read_time",
     "refuse_late_send",
     "reset_send_by",
+    "row_key",
     "send_by",
     "set_row_stamper",
     "stamp_rows",

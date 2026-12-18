@@ -346,10 +346,13 @@ async def me_personal_tokens_create(
 
 
 def _personal_session_required() -> HTTPException:
+    """`reason: sign_in_required`: the refusal is about how the caller signed in, not a
+    role it lacks, and a client words it so."""
     return HTTPException(
         status_code=403,
         detail={
             "code": "AUTH_INSUFFICIENT",
+            "reason": "sign_in_required",
             "message": (
                 "sign in with your password or SSO to connect your own agent; a token "
                 "opened in the dashboard cannot make one"

@@ -1175,9 +1175,10 @@ async def _narrow_spans(
         async def _embed_many(texts: list[str]) -> list[list[float]]:
             if proofs is not None:
                 await proofs.check()
-            # A window of a chunk sized in characters can pass the embedder's limit.
+            # A sentence window is sized in characters, and a chunk stored under another
+            # embedder or window setting can hold one past this embedder's limit.
             vectors = list(
-                await embedder.embed_many(await fit_inputs(embedder, texts, path="knowledge"))
+                await embedder.embed_many(await fit_inputs(embedder, texts, path="span"))
             )
             if proofs is not None:
                 await proofs.check()

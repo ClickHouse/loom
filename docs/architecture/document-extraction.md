@@ -434,8 +434,8 @@ holds. A table, in either format, is one block, a row per line with its cells jo
 value, or two in XLSX, below; a Parquet file's schema), its columns typed by every value they hold (`string`, `number`,
 `bool`, `date`, `datetime`, `time`, `duration`, or `mixed`; empty cells and errors do not count; a column of dates and
 date-times is `datetime`), and its rows of values. The same rows are blocks, twenty to a block and at most 1,000
-characters (a longer row is a block alone, under a chunk's default 1,500 characters, so a chunk cites the rows it
-holds), each row a line of `column: value` pairs, cited by sheet and rows, so the lexical and vector legs search them
+characters (a longer row is a block alone, so a chunk cut from a block cites the rows it holds), each row a line of
+`column: value` pairs, cited by sheet and rows, so the lexical and vector legs search them
 like any passage; a header with no row of text under it (no rows, or a Parquet file whose every value was left out) is a
 block of its own when it names a column, and a block starts and ends at a row with text. A column's name is at most 500
 characters of its header cells (one cut shorter is a failed unit, `<table> header`). A float's row text is what a sheet
@@ -522,12 +522,15 @@ skipped and leaves them to the rest, and a workbook reads at most 1,000,000 merg
 JSON spells it: each row's values, nulls included, its block line with the column names, escapes included, each block's
 own fields and sheet name, and the failed units; and the text the table blocks hold is at most 12 M characters, each
 block charged 760 more, since a block indexes to at most one chunk (blocks under one heading pack into fewer) and one
-longer than a chunk to one per stride, so an artifact's tables index to at most 15,800 chunks, under the 20,000 a source
-publishes by default; a sheet whose table does not fit leaves no heading behind. These budgets assume the defaults: a
-deployment that raises the extractor's 64 MiB input bound (a CSV is read in time proportional to its size, 34 s for 64
-MiB of blank lines, against the child's 120 s) may see a large CSV run out of CPU time, and one that lowers the
-extractor's answer bound below about 41 MiB, or the server's chunk size, chunk stride (below 760 characters) or chunk
-cap, refuses a large table (`resource_limit`, `too_large`) rather than cutting it. The rows past any of them are a
+longer than a window to one per stride. A stride of the default table window covers about 760 characters of rows of
+words, so such tables index to at most about 15,800 chunks, under the 20,000 a source publishes by default; rows of
+digits or CJK text hold more tokens per character (a window of them holds about 550 or 380 characters by the default
+local model's tokenizer), so a large table of them can pass the chunk cap and is refused `too_large`, as is any source
+over it. A sheet whose table does not fit leaves no heading behind. These budgets assume the defaults: a deployment
+that raises the extractor's 64 MiB input bound (a CSV is read in time proportional to its size, 34 s for 64 MiB of
+blank lines, against the child's 120 s) may see a large CSV run out of CPU time, and one that lowers the extractor's
+answer bound below about 41 MiB, or the server's table window or stride share (to a stride under 760 characters) or
+chunk cap, refuses a large table (`resource_limit`, `too_large`) rather than cutting it. The rows past any of them are a
 failed unit, counted, their cells only checked for a value, and never laid out; a header past the bytes fails its table,
 and once the budget is spent (its cells, bytes or text) the sheets after it are one failed unit, never read; what is
 left of the cells still spreads the merges of the sheet the cut is in, so a merged header names its columns. A
@@ -892,12 +895,13 @@ leg over its section heading.
 
 ## Structural chunks
 
-`chunk_artifact` cuts chunks from blocks instead of fixed windows over flattened text:
+`chunk_artifact` cuts chunks from blocks instead of fixed windows over flattened text, in the window of the document's
+content class counted in the serving embedder's tokens with the chunk's context ([chunking](chunking.md)):
 
 - consecutive blocks under one parent (a heading's section, a TOML table with its keys) pack into one chunk up to the
-  chunk size;
+  window;
 - a SQL statement is a chunk of its own, so a hit cites one statement;
-- a block longer than the chunk size is windowed, and each window keeps its section and, for a block with char
+- a block longer than the window is windowed, and each window keeps its section and, for a block with char
   offsets, its own line and char span (an HTML window, or a valid TOML file's, cites its block's lines);
 - heading text is not repeated in chunk text: the section path travels beside it; a heading with no text and no
   subsection under it is a chunk of its own.

@@ -120,6 +120,7 @@ _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
 _listing_tokens: Any = None
+_knowledge_windows: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -184,6 +185,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
         _init_egress_instruments(meter)
@@ -193,6 +195,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_org_delete_instruments(meter)
         _init_org_identity_instruments(meter)
         _init_task_instruments(meter)
+        _init_read_batch_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -688,6 +691,17 @@ def _init_embed_input_instruments(meter: Any) -> None:
     _embed_inputs_refused = meter.create_counter(
         name="loom.embed.inputs_refused",
         description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
+
+
+def _init_knowledge_window_instruments(meter: Any) -> None:
+    """How documents are cut: the windows of each stored document version, by the content
+    class they were sized by."""
+    global _knowledge_windows
+    _knowledge_windows = meter.create_counter(
+        name="loom.knowledge.windows",
+        description="Document windows of each stored document version, by content class",
         unit="1",
     )
 
@@ -1892,6 +1906,47 @@ def _init_org_usage_instruments(meter: Any) -> None:
     )
 
 
+_read_batch_dropped: Any = None
+# The tables the read batch registered, so the counter starts each one's series at zero
+# when it is created after them.
+_read_batch_tables: set[str] = set()
+
+
+def _init_read_batch_instruments(meter: Any) -> None:
+    """The rows a read leaves after its answer (read receipts, exposures) that the
+    process's batch lost, by table. A table name is one of the few the batch registers;
+    its queue levels are gauges (`metrics_gauges`)."""
+    global _read_batch_dropped
+    _read_batch_dropped = meter.create_counter(
+        name="loom.read_batch.dropped_rows",
+        description="Rows the read batch lost, by table: dropped past its queue bound, or "
+        "in an insert that failed",
+        unit="1",
+    )
+    # A zero per table, so the first loss after a start moves increase().
+    for table in sorted(_read_batch_tables):
+        _read_batch_dropped.add(0, attributes={"table": table})
+
+
+def start_read_batch_series(table: str) -> None:
+    """Start `table`'s series of the counter at zero, now or when the counter is created,
+    so the first loss after a start moves increase()."""
+    _read_batch_tables.add(table)
+    record_read_batch_drop(table, 0)
+
+
+# Not `public_only`: a count of rows lost by table says nothing of what was read, and the
+# loss of a private read's receipts is the audit gap the alert exists for.
+def record_read_batch_drop(table: str, rows: int) -> None:
+    """Count `rows` the read batch lost for `table`. Never raises."""
+    if _read_batch_dropped is None:
+        return
+    try:
+        _read_batch_dropped.add(rows, attributes={"table": table})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 _task_late_commits: Any = None
 
 
@@ -1991,6 +2046,19 @@ def record_embed_input_cut(path: str) -> None:
         return
     try:
         _embed_inputs_cut.add(1, attributes={"path": path})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_knowledge_windows(content_class: str, n: int) -> None:
+    """`n` document windows of one stored document version, by the content class they were
+    sized by (one of `content_class.CONTENT_CLASSES`); nothing for a version that planned
+    none (no class, or no window)."""
+    if _knowledge_windows is None or not (content_class and n):
+        return
+    try:
+        _knowledge_windows.add(n, attributes={"content_class": content_class})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -123,13 +123,16 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     unconverted), for the namespace the call addressed. The arguments it did not
     read are named in `ignored_args` and a text line. An answer that found
     nothing usable ends with the call's request id, as a text line and as a key."""
+    from server.memory.api.models_loom_search import SearchInput
     from server.transport.mcp_tools import search_answer
 
+    asked = call.input_obj
     answer = search_answer(
         result.model_dump(),
         call.arguments,
         call.rl_ns,
         caller_session(call.auth, call.mcp_session_id),
+        reviewed_only=isinstance(asked, SearchInput) and asked.reviewed_only,
     )
     structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
     if notes := structured.get("degraded"):
