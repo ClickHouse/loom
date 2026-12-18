@@ -7,8 +7,10 @@ that authorizes a pair itself, and the admin routes, the saved default, the assi
 chat route, the task watch, the source push hook and the owner claim refuse them where
 they admit a name. The status of an erasure of such a namespace is read with auth off, by
 a platform admin, and by an org-wide admin from whom an org-wide read does not hide the
-namespace. The bound counts length only: it judges no alphabet, and a name within it must
-still encode as UTF-8 and is still subject to the reserved names."""
+namespace, and that of a namespace-list erasure that names one by no caller that reads a
+list only where the gate admits it to every name. The bound counts length only: it judges
+no alphabet, and a name within it must still encode as UTF-8 and is still subject to the
+reserved names."""
 
 from __future__ import annotations
 
@@ -944,6 +946,94 @@ def test_a_hidden_namespace_past_the_bound_keeps_its_erasure_status_from_an_org_
     assert (answered.scope_value, answered.requester) == (
         (scope_value, "someone") if reads else (None, None)
     )
+
+
+_CREATOR = "human:carol"
+
+
+def _claiming(auth: AuthInfo, *namespaces: str) -> AuthInfo:
+    """`auth` with a claim that names `namespaces` and no `*`."""
+    return dataclasses.replace(auth, namespaces=namespaces)
+
+
+# The readers of a namespace-list erasure that names a namespace past the bound and
+# `team`: the caller, the listed name that is restricted with no grant on it, whether
+# `erasure.status` answers that erasure, and whether it answers one of `team` alone. The
+# member's claim names both namespaces and the delegated token's creator holds a grant on
+# both, so the gate admits each to every listed name within the bound.
+_LIST_READERS: dict[str, tuple[AuthInfo | None, str, bool, bool]] = {
+    "auth-off": (None, "", True, True),
+    "org-admin": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), "", True, True),
+    "platform-admin": (_claiming(_token("*", Role.PLATFORM_ADMIN), "personal"), "", True, True),
+    "star-writer": (_token(ORG, Role.WRITER), "", True, True),
+    "member": (_claiming(_token(ORG, Role.WRITER), _PAST, "team"), "", False, True),
+    "delegated-star-writer": (
+        dataclasses.replace(_token(ORG, Role.WRITER), creator=_CREATOR),
+        "",
+        False,
+        True,
+    ),
+    "platform-admin-of-another-org": (_token("other", Role.PLATFORM_ADMIN), "", False, False),
+    "org-admin-hidden": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), _PAST, False, True),
+    "platform-admin-hidden": (_token("*", Role.PLATFORM_ADMIN), "team", False, False),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_LIST_READERS))
+def test_a_list_erasure_naming_a_namespace_past_the_bound_is_read_by_no_caller_admitted_by_name(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """Fails when `erasure.status` answers a namespace-list erasure that names a namespace
+    no call may name to a caller that reads a list by being admitted to each name (a
+    member, a delegated token whatever its claim), to a token of another org, or to a
+    caller from whom an org-wide read hides a listed name; or answers it as an unknown id
+    with auth off, to an org admin, to a platform admin or to a `*` claim that is not
+    delegated. The list of `team` alone is the control: the member and the delegated token
+    read it."""
+    from server.auth import delegation
+    from server.core import grant_cache
+    from server.erasure.api.erasure import ErasureStatusInput
+    from server.erasure.store import ledger as erasure_ledger
+    from server.identity.app import namespace_classification
+
+    auth, restricted, reads, reads_team = _LIST_READERS[reader]
+
+    async def _grants(_org: str, subject: str) -> grant_cache.GrantMap:
+        held = dict.fromkeys((_PAST, "team"), 1) if subject == _CREATOR else {}
+        return grant_cache.GrantMap(held)
+
+    RecordingCH(strict=False).install(monkeypatch)
+    hidden = AsyncMock(return_value=frozenset({restricted} - {""}))
+    monkeypatch.setattr(namespace_classification, "restricted_set", hidden)
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
+    monkeypatch.setattr(grant_cache, "grant_map", _grants)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
+    monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+
+    async def _status(*listed: str) -> Any:
+        row = {
+            "id": "e1",
+            "org": ORG,
+            "scope_type": "namespace_list",
+            "scope_value": json.dumps(list(listed)),
+            "requester": "someone",
+            "status": "completed",
+            "current_step": 99,
+            "requested_at": None,
+            "completed_at": None,
+            "failure_reason": "",
+        }
+        monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))
+        set_current_auth(auth)
+        return await erasure_handlers.handle_erasure_status(ErasureStatusInput(erasure_id="e1"))
+
+    for listed, answers in (((_PAST, "team"), reads), (("team",), reads_team)):
+        answered = asyncio.run(_status(*listed))
+        assert answered.found is answers, listed[0][:8]
+        assert (answered.scope_value, answered.requester) == (
+            (json.dumps(list(listed)), "someone") if answers else (None, None)
+        )
 
 
 # ------------------------------------------------------------------ guards
