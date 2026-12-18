@@ -481,8 +481,9 @@ def _register_process_gauges(meter: Any) -> None:
             unit="1",
         )
 
-    # The process admission pools (server/core/admission.py): what each holds, and the
-    # requests each refused (cumulative, by reason; too_large is a 413).
+    # The process admission pools (server/core/admission.py): what each holds, the
+    # requests each refused (cumulative, by reason; too_large is a 413), and the request
+    # pool's refusals by the op's class (cumulative, by criticality).
     def _admission_cb(key: str, label: str) -> Callable[[Any], Any]:
         def _cb(_options: Any) -> Any:
             from opentelemetry.metrics import Observation
@@ -507,6 +508,14 @@ def _register_process_gauges(meter: Any) -> None:
         "was full or tenant_reserve when the pool's tenant reserve refused the org, or with "
         "413 for a body larger than its pool less the tenant reserve (too_large); "
         "cumulative",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.admission.shed_total",
+        callbacks=[_admission_cb("shed_total", "criticality")],
+        description="Requests this process's request pool refused with 429 SERVER_BUSY, by "
+        "their op's class: batch and background past their share of the pool, interactive "
+        "when it was full; cumulative",
         unit="1",
     )
 

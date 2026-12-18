@@ -773,6 +773,15 @@ class AuthSettings(BaseModel):
         return "gateway"
 
     @model_validator(mode="after")
+    def _check_shed_order(self) -> AuthSettings:
+        """Batch requests are shed before background ones, never after."""
+        if self.admission_share_background < self.admission_share_batch:
+            raise ValueError(
+                "LOOM_ADMISSION_SHARE_BACKGROUND must be at least LOOM_ADMISSION_SHARE_BATCH"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_gateway_keys(self) -> AuthSettings:
         """A malformed gateway key map fails here, not on the first RS256 token."""
         self.jwt_public_key_map()
@@ -842,6 +851,14 @@ class AuthSettings(BaseModel):
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
     max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
+    # Share of max_in_flight_requests in flight at which a process refuses batch requests
+    # (bulk writes, imports, reindexes) with 429 SERVER_BUSY, so interactive requests keep
+    # room. 0 admits a batch request only while no other request is in flight.
+    admission_share_batch: Annotated[float, LIVE] = Field(default=0.5, ge=0, le=1)
+    # Share of max_in_flight_requests in flight at which a process refuses background
+    # requests (the source worker protocol, work handed off after a session) with 429
+    # SERVER_BUSY; at least admission_share_batch.
+    admission_share_background: Annotated[float, LIVE] = Field(default=0.8, ge=0, le=1)
     # Held calls in flight: task.watch, assistant answers, knowledge.download and
     # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
     # limit.

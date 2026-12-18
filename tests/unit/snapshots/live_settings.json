@@ -1,4 +1,6 @@
 [
+ "admission_share_background",
+ "admission_share_batch",
  "answer_judge_max_input_tokens",
  "answer_judge_model",
  "assistant_model",

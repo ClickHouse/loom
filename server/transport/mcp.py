@@ -540,10 +540,12 @@ async def _parsed_body(request: Request) -> Any:
 async def _admitted_entry(
     req: Any, run: Callable[[Any], Awaitable[dict[str, Any] | None]]
 ) -> dict[str, Any] | None:
-    """One entry with a request slot of its own (`admission.entry`). A full pool answers
-    inside the batch, so the other entries keep their answers."""
+    """One entry with a request slot of its own (`admission.entry`), shed by the class of
+    the op it names (`loom_op`'s `op` included); any other entry is interactive. A refusal
+    answers inside the batch, so the other entries keep their answers."""
+    op, _ = op_of(req)
     try:
-        with admission.entry():
+        with admission.entry(op.criticality if op is not None else "interactive"):
             return await run(req)
     except ServerBusyError as e:
         return _busy_answer(req, e)

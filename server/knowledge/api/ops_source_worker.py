@@ -44,6 +44,7 @@ knowledge_source_worker_claim = Operation(
     required_role=Role.WRITER,
     row_scoped=True,
     retains_no_payload=True,
+    criticality="background",
 )
 # The audit row names the source, the caller, the outcome and how many copies were
 # retired, never the claim, the checkpoint or a document.
@@ -57,6 +58,7 @@ knowledge_source_worker_commit = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=worker_commit_audit_subject,
+    criticality="background",
 )
 
 # A read of ids, revisions and hashes of the caller's own source: no text. Not
@@ -69,6 +71,7 @@ knowledge_source_worker_stored = Operation(
     handler=handle_knowledge_source_worker_stored,
     idempotent=True,
     required_role=Role.WRITER,
+    criticality="background",
 )
 # The body is a document's text: no diagnostic keeps the arguments. Not audited: the
 # turn's commit carries the counts.
@@ -81,6 +84,7 @@ knowledge_source_worker_put = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     retains_no_payload=True,
+    criticality="background",
 )
 
 OPERATIONS: list[Operation] = [
