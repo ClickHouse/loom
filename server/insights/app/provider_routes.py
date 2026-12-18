@@ -106,7 +106,8 @@ def _status_values(saved: ProviderSetupInput | None) -> dict[str, Any]:
         if saved
         else {},
         "verification_models": saved.llm.verification_models if saved else None,
-        # Local models, Bedrock and Vertex do not use provider keys.
+        # Local models, Bedrock and Vertex do not use provider keys, and a compatible
+        # embedding endpoint takes one only if it asks for one.
         "requires_setup": (
             llm_provider not in ("openai", "anthropic", "local", "bedrock", "vertex")
             or embedding_provider not in ("openai", "gemini", "compatible", "local", "bedrock")
@@ -115,7 +116,7 @@ def _status_values(saved: ProviderSetupInput | None) -> dict[str, Any]:
                 and not keys.get(llm_provider, False)
             )
             or (
-                embedding_provider not in ("local", "bedrock")
+                embedding_provider not in ("local", "bedrock", "compatible")
                 and not keys.get(embedding_provider, False)
             )
         ),
