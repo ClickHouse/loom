@@ -253,15 +253,24 @@ class Suppressed:
     """One entry keeping Ana out of `sw.NS`, and what a write did with it: the text it
     stored, the hold reads, the audit rows and the wait rows."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, holds: tuple[int, ...] = ()) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        holds: tuple[int, ...] = (),
+        sources: dict[str, tuple[int, ...]] | None = None,
+    ) -> None:
         from server.erasure.app import hold_waits, speaker_entries
         from server.knowledge.app import legal_holds
+        from server.knowledge.domain.legal_holds import HeldSet
         from server.observability import audit
         from tests.unit import speaker_world as sw
 
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.stored: list[str] = []
+        self.held_sets: list[str] = []
         self.hold_reads: list[str] = []
+        self.hold_namespaces: list[str] = []
         self.audits: list[tuple[str, list[dict[str, Any]]]] = []
         self.waits: list[tuple[str, dict[str, Any]]] = []
         self.entry_reads = 0
@@ -274,10 +283,15 @@ class Suppressed:
             self.stored.append(content)
             return True
 
+        async def held_set(org: str, ns: str) -> HeldSet:
+            self.held_sets.append(ns)
+            return HeldSet(sources or {}, {})
+
         async def held_documents(
             org: str, ns: str, uris: list[str], *, held: Any = None
         ) -> dict[str, tuple[int, ...]]:
             self.hold_reads.extend(uris)
+            self.hold_namespaces.append(ns)
             return {u: holds for u in uris} if holds else {}
 
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
@@ -289,6 +303,7 @@ class Suppressed:
 
         monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
         monkeypatch.setattr(source_sync, "write_document", write_document)
+        monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(audit, "emit_many", emit_many)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
@@ -347,19 +362,19 @@ async def test_an_ungated_write_drops_the_persons_turns_and_audits_them(
     [(namespace, [subject])] = s.audits
     assert namespace == "eng" and subject["entry_id"] == s.entry.entry_id
     assert subject["turns"] == 1
-    assert s.hold_reads == [] and s.waits == []
+    assert s.held_sets == ["eng"] and s.hold_reads == [] and s.waits == []
 
 
-async def test_an_ungated_pass_reads_each_sources_suppressor_once(
+async def test_an_ungated_pass_reads_each_sources_suppressor_and_holds_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = Suppressed(monkeypatch)
-    with discussion_writes.pass_suppressors({}):
+    with discussion_writes.pass_reads({}, {}):
         for _ in range(3):
             await discussion_writes.write_item(
                 SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
             )
-    assert s.entry_reads == 1 and len(s.stored) == 3
+    assert s.entry_reads == 1 and s.held_sets == ["eng"] and len(s.stored) == 3
 
 
 async def test_a_gated_write_uses_the_turns_suppressor_and_reads_no_hold_without_one(
@@ -397,20 +412,50 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     assert s.audits == []  # nothing dropped
 
 
-async def test_a_mirrored_write_is_suppressed_unheld_and_audited_under_its_mirror(
+async def test_a_mirrored_write_under_its_sources_hold_keeps_the_turns_and_waits_in_the_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A mirrored source's document lives in its mirror, which no hold of the namespace
-    covers: no hold is read, and the audit row lands where the document is stored."""
-    from server.knowledge.app import source_gate
+    """A mirrored source's turn opens no gate, and its document lives in its mirror,
+    whose held set is its namespace's source targets: a hold on the source keeps the
+    person's turns, and the wait row lands where the document is stored."""
     from tests.unit import speaker_world as sw
 
-    s = Suppressed(monkeypatch, holds=(4,))
-    with source_gate.bound(_gate(MIRRORED_SRC, s.entry, {"zoom://m/1": (4,)})):
+    s = Suppressed(monkeypatch, sources={"calls": (4,)})
+    await discussion_writes.write_item(MIRRORED_SRC, F, _ana_item(), ingested_format="transcript")
+    assert sw.SHIP in s.stored[0]  # the hold on its source wins
+    assert s.held_sets == ["m-ana"] and s.hold_namespaces == ["m-ana"]
+    [(namespace, wait)] = s.waits
+    assert namespace == "m-ana" and wait["turns"] == {"zoom://m/1": 1}
+    assert s.audits == []
+
+
+async def test_a_mirrored_write_no_hold_covers_is_suppressed_and_audited_under_its_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch, sources={"other": (9,)})
+    await discussion_writes.write_item(MIRRORED_SRC, F, _ana_item(), ingested_format="transcript")
+    assert sw.SHIP not in s.stored[0]
+    assert s.held_sets == ["m-ana"] and s.waits == []
+    [(namespace, _subjects)] = s.audits
+    assert namespace == "m-ana"
+
+
+async def test_unread_holds_fail_a_mirrored_write_that_drops_a_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import legal_holds
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    s = Suppressed(monkeypatch)
+
+    async def unread(org: str, ns: str) -> Any:
+        raise HoldsUnreadable("down")
+
+    monkeypatch.setattr(legal_holds, "held_set", unread)
+    with pytest.raises(HoldsUnreadable):
         await discussion_writes.write_item(
             MIRRORED_SRC, F, _ana_item(), ingested_format="transcript"
         )
-    assert sw.SHIP not in s.stored[0]
-    assert s.hold_reads == [] and s.waits == []
-    [(namespace, _subjects)] = s.audits
-    assert namespace == "m-ana"
+    assert s.stored == [] and s.audits == []

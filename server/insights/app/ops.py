@@ -385,8 +385,9 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
             repair = (
                 "merges are failing: read system.part_log for the exception; a skip index the "
                 "server cannot build is excluded with ALTER TABLE … MODIFY SETTING "
-                "exclude_materialize_skip_indexes_on_merge; parts near the "
-                "insert limit refuse writes with TOO_MANY_PARTS"
+                "exclude_materialize_skip_indexes_on_merge (for loom.chunks' content_text or "
+                "context_text, set LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false and run loom "
+                "migrate); parts near the insert limit refuse writes with TOO_MANY_PARTS"
             )
         else:
             status = "ok" if max_parts < PARTS_WARN_AT else "warn"

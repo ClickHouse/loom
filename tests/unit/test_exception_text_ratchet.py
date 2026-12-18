@@ -122,6 +122,9 @@ BASELINE = {
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
+    # compile_caller_regex's refusal of the rule's own pattern, Loom-written around RE2's
+    # fragment of that pattern
+    "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,

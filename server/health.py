@@ -101,6 +101,7 @@ def _health_provider_fields(
     from server.insights.app import provider_runtime
     from server.insights.app.analysis import analysis_state
     from server.knowledge.app import anchor_lag, extractors
+    from server.llm import endpoint_posture
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
     from server.observability import audit, provider_health
@@ -165,6 +166,9 @@ def _health_provider_fields(
             audit_dropped=audit.stats()["by_event_type"],
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
             out_of_date_gaps=event_coverage_gaps.gaps(),
+            model_endpoints_seen=endpoint_posture.observed(),
+            # A host is deployment detail: only a platform admin's answer names it.
+            endpoint_names="hosts" if platform_admin else "none",
         ),
     )
     return {

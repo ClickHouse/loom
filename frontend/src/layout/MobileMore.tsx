@@ -6,20 +6,23 @@ import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRoleRead } from "
 import { openNewDialog } from "../lib/newDialogs";
 import { isMemoryNamespace } from "../lib/namespace";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { loadPath, useStore, type AdminBadges } from "../lib/state";
+import { urlParam, useStore, type AdminBadges } from "../lib/state";
 import {
   adminItems,
   DOCS_LINK,
   groupAdminItems,
   NavBadge,
+  openRailItem,
+  railActive,
   railGroups,
+  railHref,
   reviewEntry,
   SETTINGS_ITEM,
   type NavItem,
   type NavLink,
   type ReviewEntry,
 } from "./Sidebar";
-import { ACTIVE, PRIMARY_IDS } from "./mobileTabs";
+import { ACTIVE, isPrimaryTab } from "./mobileTabs";
 
 // The sheet is generated from the sidebar's own nav arrays rather than a second hand-written
 // list, which drifts. Whatever the sidebar shows, the phone shows, under the same label and
@@ -53,7 +56,7 @@ export function mobileMoreItems(
 ): MoreGroup[] {
   const groups: MoreGroup[] = railGroups(review, badges).map(({ label, items }) => ({
     group: label,
-    items: items.filter(({ id }) => !PRIMARY_IDS.includes(id)),
+    items: items.filter((m) => !isPrimaryTab(m)),
   }));
   const admin = groupAdminItems(adminItems(whoami, mine, namespace, badges, policiesOn));
   groups.push(...admin.map(({ label, items }) => ({ group: label, items })));
@@ -65,7 +68,9 @@ export function mobileMoreItems(
  *  out), then every route the sidebar has, in its groups. */
 export default function MoreSheet({ onClose }: { onClose: () => void }) {
   const view = useStore((s) => s.view);
-  const setView = useStore((s) => s.setView);
+  // Read as the sheet opens: a pick closes it, so the sheet needs no subscription to the
+  // address.
+  const sourcesOpen = urlParam("sources") === "open";
   const whoami = useStore((s) => s.whoami);
   const myNamespaces = useStore((s) => s.myNamespaces);
   const namespace = useStore((s) => s.identity?.namespace ?? "");
@@ -134,15 +139,15 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
           <div className="section-label mb-1.5 px-1">{g.group}</div>
           <div className="grid grid-cols-2 gap-2">
             {g.items.map((m) => {
-              const active = view === m.id || (m.id === "setup" && view === "connected-accounts");
+              const active = railActive(m, view, sourcesOpen) || (m.id === "setup" && view === "connected-accounts");
               return (
                 <a
-                  key={m.id}
-                  href={loadPath(m.id)}
+                  key={m.key ?? m.id}
+                  href={railHref(m)}
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
                     e.preventDefault();
-                    setView(m.id);
+                    openRailItem(m);
                     onClose();
                   }}
                   aria-current={active ? "page" : undefined}

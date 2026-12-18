@@ -189,6 +189,32 @@ describe("MobileNav", () => {
     expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/library");
   });
 
+  // Fails when the bar draws a second Library tab, or the sheet leaves out Document
+  // sources, opens the Library without its Sources panel, or marks it current elsewhere.
+  it("keeps one Library tab and lists Document sources in the sheet", async () => {
+    useStore.setState({ whoami: writer, myNamespaces: [row("writer")], view: "knowledge" });
+    history.replaceState(null, "", "/library?namespace=team-a");
+    render(<MobileNav />);
+    const nav = screen.getByRole("navigation", { name: "Sections" });
+    expect(
+      within(nav)
+        .getAllByRole("link", { name: /^Document/ })
+        .map((a) => a.textContent?.trim()),
+    ).toEqual(["Documents"]);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More" }));
+    const entry = await screen.findByRole("link", { name: "Document sources" });
+    expect(entry).toHaveAttribute("href", "/library?namespace=team-a&sources=open");
+    expect(entry).not.toHaveAttribute("aria-current");
+    await user.click(entry);
+    expect(useStore.getState().view).toBe("knowledge");
+    expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(await screen.findByRole("link", { name: "Document sources" })).toHaveAttribute("aria-current", "page");
+    history.replaceState(null, "", "/");
+  });
+
   // Fails if a route of the Memories section leaves no tab current, or marks More.
   it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
     useStore.setState({ view });

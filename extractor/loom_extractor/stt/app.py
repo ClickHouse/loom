@@ -1,8 +1,9 @@
 """The transcriber's HTTP service, version 1 of the extractor contract
 (docs/reference/extractor-contract.md, "The transcriber"):
 
-- `GET /v1/capabilities`: `audio` and `video`, each with its options and its `media`
-  capabilities, as the startup check left them declared.
+- `GET /v1/capabilities`: the formats the qualification record qualifies
+  (`qualify.declared`), `audio`, `video`, both or none, each with its options and its
+  `media` capabilities.
 - `POST /v1/extract?format=audio|video&name=<file name>[&language=..][&diarize=..]
   [&max_media_seconds=..][&deadline_factor=..]`: the media in the body, the
   transcript artifact back.

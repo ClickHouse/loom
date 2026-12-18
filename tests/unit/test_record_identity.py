@@ -120,7 +120,7 @@ def _write(fields: dict[str, dict[str, Any]], memory_key: str = "") -> tuple[Any
     async def schema_by_name(org, ns, name):
         return {"schema_id": "11111111-1111-1111-1111-111111111111", "status": "active"}
 
-    async def schema_fields(org, ns, sid):
+    async def schema_fields(org, ns, schema):
         return [
             {
                 "field_name": "invoice_number",

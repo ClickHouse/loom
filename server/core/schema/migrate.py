@@ -28,6 +28,11 @@ Invariants:
   files, ends by dropping the code-link queue's view once the link worker's first pass
   has run (`link_queue_view`), outside the lock and with no ledger record; a boot with
   nothing pending runs that step alone (`drop_link_queue_view`).
+- A non-dry run that applied its files, or had none pending, ends by adding or
+  removing `loom.chunks`' two text indexes in its merge exclusion, from
+  `knowledge_text_index_merges` (`chunks_text_index_merges`); a dry run prints the
+  statement it would send. A boot with nothing pending runs no migration and leaves the
+  setting to `loom migrate`.
 
 Connection: the `LOOM_CH_*` settings, read through `server.settings` so `.env`
 applies; port 8443 or `LOOM_CH_SECURE=true` opens TLS.
@@ -55,6 +60,7 @@ from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import (
     block_columns,
+    chunks_text_index_merges,
     link_queue_view,
     mode_views,
     partition_layout,
@@ -1227,18 +1233,7 @@ def main(
     runnable = files if args.target is None else through_target(files, args.target)
     to_apply = [f for f in runnable if f.name not in applied]
     if not to_apply:
-        if not args.dry_run:
-            try:
-                _migration_uses_replicated_mergetree(ch)
-            except (LedgerEngineError, preflight.PreflightError) as e:
-                print("  ✗", e.reason, file=sys.stderr)
-                return 1
-        # nothing pending after a ClickHouse restore, which can bring the view back
-        _drop_link_queue_view(ch, dry=args.dry_run)
-        print(f"  ✓ no pending migrations ({len(applied)} already applied)")
-        if not args.dry_run and _stale_views(ch, report):
-            return _views_under_lease(ch, files)
-        return 0 if (report.clean or not args.strict or not args.dry_run) else 1
+        return _nothing_pending(ch, args, files, len(applied), report)
 
     print(f"  {len(to_apply)} migration(s) to apply" + ("  [dry-run]" if args.dry_run else ""))
     if args.dry_run:
@@ -1250,7 +1245,7 @@ def main(
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
         )
-        if rc != 0:
+        if rc != 0 or (rc := _text_index_merges(ch, dry=True)) != 0:
             return rc
         print(f"  dry-run — {len(to_apply)} pending, nothing applied")
         return 0 if (report.clean or not args.strict) else 1
@@ -1264,6 +1259,42 @@ def main(
     if rc == 0:
         # after the files: one of them may create the view
         _drop_link_queue_view(ch, dry=False)
+        rc = _text_index_merges(ch, dry=False)
+    return rc
+
+
+def _nothing_pending(
+    ch: Client, args: argparse.Namespace, files: list[Path], applied: int, report: LedgerReport
+) -> int:
+    """A run with no file to apply: the ledger engine check of a run that applies, the
+    view steps, and the text-index merge step."""
+    if not args.dry_run:
+        try:
+            _migration_uses_replicated_mergetree(ch)
+        except (LedgerEngineError, preflight.PreflightError) as e:
+            print("  ✗", e.reason, file=sys.stderr)
+            return 1
+    # nothing pending after a ClickHouse restore, which can bring the view back
+    _drop_link_queue_view(ch, dry=args.dry_run)
+    print(f"  ✓ no pending migrations ({applied} already applied)")
+    if args.dry_run:
+        rc = _text_index_merges(ch, dry=True)
+        return rc or (0 if (report.clean or not args.strict) else 1)
+    if _stale_views(ch, report) and (rc := _views_under_lease(ch, files)) != 0:
+        return rc
+    return _text_index_merges(ch, dry=False)
+
+
+def _text_index_merges(ch: Client, *, dry: bool) -> int:
+    """The text-index merge step after the files (`chunks_text_index_merges`), outside
+    the lease: a `MODIFY SETTING` changes metadata only and a rerun sends nothing. A
+    failure names the setting where a boot names the file it stopped on."""
+    global FAILED_MIGRATION
+    rc = chunks_text_index_merges.apply(
+        ch, lambda stmt: sync_policy(ch).settings_for(stmt), dry=dry
+    )
+    if rc:
+        FAILED_MIGRATION = "setting:knowledge_text_index_merges"
     return rc
 
 

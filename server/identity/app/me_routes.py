@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
+from server.core.naming import WILDCARD_REFUSED
 from server.identity.app import me_callers, me_service_accounts
 from server.memory.app import served_reads
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -48,6 +49,10 @@ async def me_set_default_namespace(
         raise HTTPException(
             status_code=422,
             detail={"code": "VALIDATION_FAILED", "message": "namespace required"},
+        )
+    if namespace == "*":
+        raise HTTPException(
+            status_code=422, detail={"code": "VALIDATION_FAILED", "message": WILDCARD_REFUSED}
         )
 
     now = naive_utc_now_seconds()

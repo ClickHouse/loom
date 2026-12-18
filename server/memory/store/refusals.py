@@ -27,7 +27,7 @@ from datetime import UTC
 from functools import partial
 from typing import Any
 
-from server.core import content_deliveries, lease_writes, leases, pg, rmt_carry
+from server.core import content_deliveries, lease_writes, leases, pg, retention_stamps, rmt_carry
 from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
@@ -1747,7 +1747,8 @@ async def publication(
 
             # A durable read must finish before any bytes it returned can be published.
             admitted, sources = await _embedding_sources(ch, rows) if embeddings else (rows, rows)
-            async with pg.transaction() as conn:
+            # The stamps first: the send holds this transaction's connection.
+            async with retention_stamps.read_ahead(ch, rows), pg.transaction() as conn:
                 await lock_postgres(conn, rows)
                 if embeddings:
                     current = await pg_memory.heads_on_connection(

@@ -19,6 +19,7 @@ from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
+from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
@@ -66,6 +67,7 @@ from server.knowledge.domain.search_order import (
     newest_first,
 )
 from server.knowledge.store.documents import PageDocument
+from server.llm import endpoint_posture
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
@@ -194,12 +196,25 @@ class _SearchRenderer:
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
+        if self.lexical.lexical_path() == "capped":
+            output.coverage = _sampled_coverage()
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
             output.next_cursor = next_cursor
         output._query_vec, output._missed = self.query_vec, missed
         return output
+
+
+def _sampled_coverage() -> Coverage:
+    """The coverage of an answer a keyword ranking over a sample of a large namespace's
+    postings served: the documents leg partly searched (`lexical_capped`), so the answer
+    is not complete and its sentence ends with `ABSENCE_SENTENCE` whatever it holds. An
+    answer merged from searches carries it when any of them does."""
+    leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", lexical="capped")
+    return finish_coverage(
+        Coverage(complete=False, legs=[leg], summary=""), empty=False, view="summary"
+    )
 
 
 async def _documented(
@@ -589,6 +604,10 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         else:
             results_per_ns = await _search_private_first(input, namespaces, search)
             ordinary, ordinary_dropped = results_per_ns, dropped.count
+    if lexical.lexical_path() == "capped":
+        # Once a request: its passes record their pages in one report, and the other
+        # searches of its answer (a repository's, a wider one) count nothing more.
+        lexical_leg.count_lexical_capped()
     if checked is not None and recent:
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
@@ -759,8 +778,9 @@ async def _rerank(
     """The first `top` fused hits in the reranker's order, the rest after it, and
     whether the reranker produced the order. Each candidate shows the chunk's context
     (title, description, breadcrumb) before its text. A held or refused model call fails
-    the search; on a timeout, or any other failure (the rerank service hands back its
-    input), the fused order is kept."""
+    the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
+    which keeps the fused order like a timeout or any other failure (the rerank service
+    hands back its input)."""
     from server.memory.app.rerank import RerankCandidate, rerank
 
     chars = settings.knowledge_search_rerank_excerpt_chars
@@ -781,15 +801,17 @@ async def _rerank(
             )
         )
     try:
-        # A slow provider costs the page its rerank, never the search its answer.
+        # A slow provider costs the page its rerank, never the search its answer. The call
+        # is judged by the namespace storing each candidate, a mirror's included.
         async with asyncio.timeout(settings.knowledge_search_rerank_timeout_s):
-            ordered = await rerank(
-                endpoint=endpoint,
-                prompt_template="",
-                query=query,
-                candidates=candidates,
-                excerpt_chars=chars,
-            )
+            with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in head):
+                ordered = await rerank(
+                    endpoint=endpoint,
+                    prompt_template="",
+                    query=query,
+                    candidates=candidates,
+                    excerpt_chars=chars,
+                )
     except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.
         degradations.partial("rerank", "input_order_kept", e)

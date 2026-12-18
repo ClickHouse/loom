@@ -47,9 +47,7 @@ async def require_fleet() -> None:
     an older replica drops a person's choice and publishes a recheck as a new revision."""
     if not await machines.fleet_at(get_client(), hidden_text.HIDDEN_VISIBLE_MIGRATION):
         raise OverloadedError(
-            mark_notes.refusal_text("rollout_incomplete"),
-            retry_after_s=30,
-            reason="rollout_incomplete",
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
 
 

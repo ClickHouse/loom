@@ -82,7 +82,9 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                   |
 | `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                 |
 
-A leg or a source leaves out its null fields.
+A leg or a source leaves out its null fields. The documents leg's `lexical` is `capped`
+when its keyword ranking read a sample of a namespace's chunks
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
 
 | State          | Meaning                                         |
 | -------------- | ----------------------------------------------- |
@@ -112,6 +114,7 @@ A leg or a source leaves out its null fields.
 | `scope_ceiling`           | The scope is past its limit.                                        | no      |
 | `not_configured`          | The leg is not configured.                                          | no      |
 | `sources_unread`          | Source states could not be read.                                    | no      |
+| `lexical_capped`          | Very common words were ranked over a sample of the chunks.          | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
@@ -160,8 +163,10 @@ Sync state unknown: shared-docs. Withheld: 2 unverified copies. Trimmed by reque
 options: 3 held back by a leading answer. An empty result is not evidence of absence.
 ```
 
-A clause of sources lists at most five names per state, then "and N more". The last
-sentence ends every answer that is empty or not complete.
+A block in which no selected leg was searched or partly searched opens with "Searched
+nothing.", and one in which some were partly searched and none whole opens with its
+"Partly searched" clause. A clause of sources lists at most five names per state, then
+"and N more". The last sentence ends every answer that is empty or not complete.
 
 ## Summary view
 

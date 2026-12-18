@@ -42817,6 +42817,8 @@ pub enum HoldTargetOutKind {
     Source,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "repository")]
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42844,6 +42846,8 @@ pub struct HoldTargetOut {
 pub struct TargetCoverage {
     pub target: String,
     pub documents: Integer,
+    #[serde(default = "default_target_coverage_mirrored")]
+    pub mirrored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42928,6 +42932,8 @@ pub enum HoldTargetInputKind {
     Source,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "repository")]
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109144,6 +109150,9 @@ fn default_hold_released_by() -> String {
 }
 fn default_hold_released_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_target_coverage_mirrored() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_hold_deferred_deletions() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")

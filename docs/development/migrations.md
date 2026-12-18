@@ -149,6 +149,14 @@ when files are pending, so with boot migrations on (the default) a boot with non
 step alone. ClickHouse-only keeps the view ([storage
 authority](../architecture/storage-authority.md#the-code-link-workers-cursors)).
 
+Every run but `--status`, with files pending or not, ends by adding or removing
+`loom.chunks`' two text indexes in its `exclude_materialize_skip_indexes_on_merge`, from
+`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (`server/core/schema/chunks_text_index_merges.py`), and
+keeps every other index the setting names. A run that is not dry sends the `ALTER TABLE … MODIFY SETTING` only when
+the value changes, outside the migration lock and with no ledger record; a dry run prints
+it. A boot runs the step only when files are pending
+([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)).
+
 **Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
 `enable_block_offset_column` on its table, which `032_table_settings.sql` and
 `171_retention_stamps.sql` set with `ALTER TABLE … MODIFY SETTING`. ClickHouse 26.11.16

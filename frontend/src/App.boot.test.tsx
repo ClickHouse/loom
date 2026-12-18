@@ -1015,12 +1015,17 @@ describe("a link's namespace", () => {
   });
 
   it("denies the link of an org admin token of org `*`, which the server says reads nothing past its claim", async () => {
+    localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: "*", namespaces: [NS], roles: ["ORG_ADMIN"] }));
     window.history.replaceState(null, "", "/memories?namespace=team-x");
     serve(MINE, ["ORG_ADMIN"], { "team-x": { found: true, active: true, kind: "memory" } }, [NS], {
       whoami: { org: "*", reads_org: false },
     });
     render(<App />);
-    await until(() => screen.queryByRole("heading", { level: 1, name: /team-x$/ }) !== null);
+    await until(() => screen.queryByRole("heading", { level: 1, name: "No access to team-x" }) !== null);
+    // The page is on the token's own space `*`: it names the org as the next step.
+    expect(
+      screen.getByRole("heading", { level: 2, name: "This token is of org *, not of one org" }),
+    ).toBeInTheDocument();
     expect(useStore.getState().deniedNamespace).toBe("team-x");
     expect(calls.some((c) => c.path === "namespace.get")).toBe(false);
     expect(calls.some((c) => c.path === "namespace.list")).toBe(false);

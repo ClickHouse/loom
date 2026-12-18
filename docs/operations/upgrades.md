@@ -276,6 +276,49 @@ marks each namespace when it is done, so a stopped run resumes where it stopped.
 by writing the mark the migration reads; migrate again, and the migration then reads
 nothing and is recorded.
 
+## Text indexes on document chunks through merges
+
+`loom.chunks` carries two text indexes, `content_text` and `context_text`, which a
+`knowledge.search` literal filter (`contains`, `match: "all"`) and its ranked lexical leg
+read. By default merges leave both out, so a merged part has neither and both read all of
+its rows in scope.
+`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=true` keeps both through merges
+([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)). Each
+merge then builds the two indexes, which costs merge CPU and disk writes in proportion to
+the text it merges.
+
+To turn it on:
+
+1. Set `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=true` on every process, the server and the
+   workers alike. A process with the other value flips the table back at its next
+   `loom migrate`.
+2. Run `loom migrate`. After the files it removes the two indexes from the table's
+   `exclude_materialize_skip_indexes_on_merge` with one `ALTER TABLE ... MODIFY SETTING`,
+   keeping any other index the setting names, and prints that merges keep them; a rerun
+   sends nothing. A boot applies it only when it applies migration files, and
+   `loom migrate --dry-run` prints the statement it would send.
+3. Build the indexes into the parts merged before the change, out of band, a partition at
+   a time:
+
+   ```bash
+   python -P -m scripts.ops.materialize_partitions --table chunks --index content_text --yes
+   python -P -m scripts.ops.materialize_partitions --table chunks --index context_text --yes
+   ```
+
+   Each build reads the partition's text once and writes only the index files. Until a
+   part has both indexes, a literal filter reads it by scan.
+
+4. Watch `system.part_log` for failed `MergeParts` events on `chunks`
+   ([merges are failing](troubleshooting.md#writes-fail-with-too_many_parts-or-merges-are-failing)).
+
+To turn it off, set `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false` on every process and run
+`loom migrate`: it adds both indexes back to the exclusion. Parts merged
+from then on carry neither index, and the parts that have them keep them until their next
+merge. This is also the repair when merges on `chunks` fail on one of the two indexes.
+
+Either way the change is a table setting: builds N-1 and N read the same columns whatever
+it is, and a build without the setting never changes it.
+
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
@@ -884,6 +927,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    know, or a namespace list that does not read so, the new build's first boot stops before
    its first copy, its log naming the row's org, and nothing serves until the row is
    corrected: correct it before step 3.
+
+   Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, give the server's
+   credentials `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on
+   `<document_s3_prefix>-offloads/` too, beside `<document_s3_prefix>/`: the new build keeps
+   context offloads' bytes there
+   ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
+   Without them every `context.offload` answers 503, and every user or namespace erasure,
+   org deletion and `loom cell prepare` fails.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.

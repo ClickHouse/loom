@@ -41,6 +41,7 @@ from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
+    WILDCARD_REFUSED,
     is_reserved_name,
     reserved_for_sso,
 )
@@ -638,7 +639,9 @@ def refuse_unwritable_name(namespace: str) -> None:
     """A collection, an end user's personal one included, is reached only through its
     grants; no namespace operation writes its rows. `@me` names one only once the gate
     maps it, so the literal name is refused too. A mirror's or a code store's name is the
-    index's alone."""
+    index's alone. `*` names every namespace a token reaches, never one."""
+    if namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     if is_collection(namespace) or namespace == PERSONAL_ALIAS:
         raise ValidationError("a collection is changed with the collection operations only")
     if is_reserved_name(namespace):

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { useEffect, useState } from "react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeRepoSummary } from "../api";
 import type { LegalHoldList } from "../api/legalHolds";
 import { ConfirmViewport } from "../components/ConfirmDialog";
@@ -14,8 +15,11 @@ import {
   type KnowledgeSource,
   type KnowledgeSourceList,
 } from "../lib/knowledgeSources";
+import { arriveAt } from "../lib/place";
 import { useStore } from "../lib/state";
+import { MAIN, openRailItem } from "../layout/Sidebar";
 import { entry } from "../test/libraryCollections";
+import { must } from "../test/must";
 import { SourcesList } from "./SourcesList";
 
 // A failed read of the document sources shows the error, its request id and a Retry that
@@ -1341,7 +1345,7 @@ describe("SourcesList", () => {
   });
 
   // Fails when a link or a reload with `sources=open` shows the section closed, when
-  // another value opens it, or when the key shows a section its caller is not shown.
+  // another value opens it, or when an open section hides the list's failed state.
   it("the address parameter opens the section", async () => {
     sources.listKnowledgeSources.mockResolvedValue(LISTED);
     history.replaceState(null, "", "/documents?namespace=docs&sources=open");
@@ -1358,13 +1362,22 @@ describe("SourcesList", () => {
     panel.remove();
     cleanup();
 
-    // A failed read hides the section from a reader, whatever the address says.
+    // A failed read hides a reader's toggle; a panel the address opened shows the failure.
     history.replaceState(null, "", "/documents?sources=open");
     sources.listKnowledgeSources.mockRejectedValue(failure());
     panel = section();
-    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+    expect(await within(panel).findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(panel).toHaveTextContent("req-7f3a");
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    panel.remove();
+    cleanup();
+
+    // Closed, the failed read shows nothing at all.
+    history.replaceState(null, "", "/documents");
+    panel = section();
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(4));
     await act(async () => {
-      await sources.listKnowledgeSources.mock.results[2]?.value.catch(() => {});
+      await sources.listKnowledgeSources.mock.results[3]?.value.catch(() => {});
     });
     expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
     expect(panel).toBeEmptyDOMElement();
@@ -1385,6 +1398,135 @@ describe("SourcesList", () => {
     expect(window.location.search).toBe("?collection=c1");
     expect(panel).toBeEmptyDOMElement();
     panel.remove();
+  });
+
+  describe("the Library's Sources panel", () => {
+    const OTHER: KnowledgeSourceList = { enabled: true, sources: [{ ...LISTED.sources[0]!, name: "other-docs" }] };
+    beforeEach(() => {
+      sources.listKnowledgeSources.mockImplementation(async (scope: { namespace: string }) =>
+        scope.namespace === "docs" ? LISTED : OTHER,
+      );
+      useStore.setState({
+        view: "knowledge",
+        identity: { org: "acme", namespace: "docs", agent: "loom-ui" },
+        pendingDocSourceUri: null,
+      });
+    });
+    afterEach(() => {
+      useStore.setState({ identity: null, pendingDocSourceUri: null });
+      history.replaceState(null, "", "/");
+    });
+
+    /** The Library as the app draws it: the page's h1, the section's list for the picked
+     *  namespace, the panel it opens into, and the arrival a navigation makes. */
+    function Library() {
+      const namespace = useStore((s) => s.identity?.namespace ?? "");
+      const navSeq = useStore((s) => s.navSeq);
+      const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+      useEffect(() => {
+        if (navSeq === 0) return;
+        const s = useStore.getState();
+        arriveAt(s.navNote, s.arriveFocus);
+      }, [navSeq]);
+      return (
+        <>
+          <div id="loom-nav-status" role="status" />
+          <main id="main">
+            <h1>Library</h1>
+            <SourcesList
+              org="acme"
+              namespace={namespace}
+              place={place}
+              manageable={false}
+              section="Sources"
+              panel={panel}
+            />
+            <div ref={setPanel} />
+          </main>
+        </>
+      );
+    }
+    const tab = (name: string) => screen.getByRole("tab", { name });
+
+    // Fails when the rail's entry needs a remount to open the panel, or opens it on another
+    // tab than Sources.
+    it("opens from the rail on the Sources tab", async () => {
+      history.replaceState(null, "", "/library?namespace=docs");
+      render(<Library />);
+      await screen.findByRole("button", { name: "Sources (1)" });
+      const railEntry = must(
+        MAIN.find((m) => m.label === "Document sources"),
+        "the Document sources entry",
+      );
+      act(() => openRailItem(railEntry));
+      expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+      expect(tab("Sources")).toHaveAttribute("aria-selected", "true");
+      expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when a namespace switch closes the panel, or leaves the namespace left's
+    // sources in it.
+    it("stays open across a namespace switch and lists the new namespace's sources", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      render(<Library />);
+      expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+      act(() => useStore.getState().setIdentity({ org: "acme", namespace: "other", agent: "loom-ui" }));
+      expect(await screen.findByRole("button", { name: "other-docs" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "design-docs" })).toBeNull();
+      expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
+    });
+
+    // Fails when the toggle drops a key that is not its own, leaves the panel's tab behind
+    // when it closes, moves the focus off itself, or says nothing of what it did.
+    it("navigates on each press, keeps the focus and says what opened or closed", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&collection=c1");
+      const user = userEvent.setup();
+      render(<Library />);
+      const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+      const before = useStore.getState().navSeq;
+      await user.click(toggle);
+      expect(useStore.getState().navSeq).toBe(before + 1);
+      expect(window.location.search).toBe("?namespace=docs&collection=c1&sources=open");
+      await waitFor(() => expect(document.getElementById("loom-nav-status")).toHaveTextContent("Document sources"));
+      expect(toggle).toHaveFocus();
+      await user.click(tab("Live"));
+      expect(window.location.search).toBe("?namespace=docs&collection=c1&sources=open&sources_tab=live");
+      await user.click(toggle);
+      expect(window.location.search).toBe("?namespace=docs&collection=c1");
+      await waitFor(() =>
+        expect(document.getElementById("loom-nav-status")).toHaveTextContent("Document sources closed"),
+      );
+      expect(toggle).toHaveFocus();
+    });
+
+    // Fails when a press reopens the document already open: the Library reads a pending
+    // document again and resets its preview.
+    it("keeps an open document in the address and pending none", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&doc=drive%2Fa.md");
+      const user = userEvent.setup();
+      render(<Library />);
+      await user.click(await screen.findByRole("button", { name: "Sources (1)" }));
+      expect(new URLSearchParams(window.location.search).get("doc")).toBe("drive/a.md");
+      expect(useStore.getState().pendingDocSourceUri).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Sources (1)" }));
+      expect(new URLSearchParams(window.location.search).get("doc")).toBe("drive/a.md");
+      expect(useStore.getState().pendingDocSourceUri).toBeNull();
+    });
+
+    // Fails when a row stops naming what the list's columns say, or a server that sends no
+    // mode or progress shows anything but a dash for them.
+    it("each row shows the list's columns, with a dash for what the server does not send", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      render(<Library />);
+      const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+      const terms = [...row.querySelectorAll("dt")].map((dt) => dt.textContent);
+      expect(terms).toEqual(["Kind", "Mode", "Progress", "Who reads", "Last success"]);
+      const value = (term: string) =>
+        [...row.querySelectorAll("dt")].find((dt) => dt.textContent === term)?.nextElementSibling?.textContent;
+      expect(value("Mode")).toBe("—");
+      expect(value("Progress")).toBe("—");
+      expect(value("Kind")).toBe("Google Drive");
+    });
   });
 
   describe("a person's own worker accounts", () => {
@@ -1507,13 +1649,14 @@ describe("SourcesList", () => {
       panel.remove();
     });
 
-    // Fails when an empty place a reader cannot add to shows a section that holds nothing,
-    // or asks for the accounts while its section is closed.
+    // Fails when an empty place a reader cannot add to offers a toggle that opens nothing,
+    // asks for the accounts while its section is closed, or hides a panel its address
+    // opened.
     it.each([
       ["/documents?namespace=docs&sources=open", 1],
       ["/documents?namespace=docs", 0],
     ])(
-      "an empty place stays hidden when the accounts are refused or its section is closed: %s",
+      "an empty place offers no toggle when the accounts are refused or its section is closed: %s",
       async (address, asked) => {
         useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
         sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
@@ -1529,7 +1672,10 @@ describe("SourcesList", () => {
           await sources.listWorkerAccounts.mock.results[0]?.value;
         });
         expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
-        expect(panel).toBeEmptyDOMElement();
+        // An open panel shows the list's own empty line.
+        if (asked)
+          expect(panel).toHaveTextContent("No document sources. The repository's writers and admins add them.");
+        else expect(panel).toBeEmptyDOMElement();
         panel.remove();
       },
     );
@@ -1581,21 +1727,22 @@ describe("SourcesList", () => {
     );
 
     // Fails when the key leaves the address before its sentence is on the page: a reader
-    // whose list read failed is shown no section, and the reload would say nothing.
+    // whose list read failed is shown no toggle, and the reload would say nothing.
     it("the returned answer stays in the address until its sentence is on the page", async () => {
       sources.listKnowledgeSources.mockRejectedValue(failure());
-      history.replaceState(null, "", "/documents?namespace=docs&sources=open&worker_account=connected");
+      history.replaceState(null, "", "/documents?namespace=docs&worker_account=connected");
       let panel = section();
       await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1));
       await act(async () => {
         await sources.listKnowledgeSources.mock.results[0]?.value.catch(() => {});
       });
       expect(panel).toBeEmptyDOMElement();
-      expect(window.location.search).toBe("?namespace=docs&sources=open&worker_account=connected");
+      expect(window.location.search).toBe("?namespace=docs&worker_account=connected");
       panel.remove();
       cleanup();
 
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open&worker_account=connected");
       panel = section();
       expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
       expect(window.location.search).toBe("?namespace=docs&sources=open");

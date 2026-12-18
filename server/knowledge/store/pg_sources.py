@@ -137,6 +137,16 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def configs(org: str, namespace: str) -> list[str]:
+    """The `config_json` of every row of the namespace, active or removed."""
+    if not _held(org, namespace):
+        return []
+    found = await pg.fetch(
+        f"SELECT config_json FROM {TABLE} WHERE org = $1 AND namespace = $2", org, namespace
+    )
+    return [str(r["config_json"]) for r in found]
+
+
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
     names = _names(namespaces)
     if not names or not _held(org):

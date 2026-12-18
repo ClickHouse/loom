@@ -34,10 +34,10 @@ _MARK = TRUNCATION_MARK.strip()  # a query's whitespace is collapsed before it i
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The estimate count (no tiktoken), one attempt a call, no cache and no health state
-    carried between tests."""
+    """The estimate count (no tiktoken), one attempt a call (retries off), no cache and no
+    health state carried between tests."""
     monkeypatch.setattr(_provider, "_encoder", lambda: None)
-    monkeypatch.setattr(settings, "embedding_retry_attempts", 1)
+    monkeypatch.setattr(settings, "upstream_retry_budget_ratio", 0.0)
     monkeypatch.setattr(settings, "embedding_cache_shared", False)
     emb.reset()
     _cache._cache.clear()

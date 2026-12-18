@@ -34,6 +34,7 @@ from server.knowledge.store import pg_sources
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
+from server.memory.store import pg_record_schemas
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
 _SCIM = SCIM_PREFIX.replace("\x00", "\\0")
@@ -670,10 +671,14 @@ _PG_LEFT_BEHIND = {
     "tasks": "loom.tasks",
     "conflict_allowlist": "loom.conflict_allowlist",
     "shared": "loom.shared_current",
+    "memory_schemas": "loom.record_schemas",
 }
 # The live rows of a `_PG_LEFT_BEHIND` table that holds others: a demote leaves the key's
-# head as a tombstone.
-_PG_LIVE = {"loom.shared_current": "row IS NOT NULL AND row->>'tombstoned_at' IS NULL"}
+# head as a tombstone, and a record schema's row stays once tombstoned.
+_PG_LIVE = {
+    "loom.shared_current": "row IS NOT NULL AND row->>'tombstoned_at' IS NULL",
+    "loom.record_schemas": pg_record_schemas.LIVE,
+}
 
 
 async def _left_behind(

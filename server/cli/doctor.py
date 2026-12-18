@@ -817,6 +817,7 @@ def _doctor_problems() -> list[Any]:
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
+                endpoint_names="hosts",
             ),
         )
         if status == "not_probed" and detail:

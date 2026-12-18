@@ -268,11 +268,14 @@ dashboard. A request that reads the mail limits answers once its emails are sent
 
 A namespace with no live admin grant (registered by a first write, which writes no grant,
 or left by an erased account's revoked grants) has no admin to decide a request. Its
-requests wait on the org's admins, the principals who can already adopt it
-(`/v1/admin/namespace.adopt`). `grants.pending_for_me` reads them in the same statement as
-the requests in the namespaces the caller administers, one pass over the org's grants that
-counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
-too) on a token with no per-namespace roles. The statement leaves out the namespaces the
+requests wait on whoever the gate admits as its admin: the org's admins, the principals
+who can already adopt it (`/v1/admin/namespace.adopt`), and a flat `admin` token whose
+claim covers it, which `grants.approve` admits there as it does on every namespace of
+that claim. `grants.pending_for_me` reads them in the same statement as the requests in
+the namespaces the caller administers, one pass over the org's grants that counts each
+namespace's live admins, when the caller holds `admin` or above (an org admin, a platform
+admin) on a token with no per-namespace roles. The list names every request on such a
+namespace that its reader can decide, so the one who can approve it is told it exists. The statement leaves out the namespaces the
 directory restricts, those whose directory row is inactive or missing and, for a claim
 that names namespaces, those it does not name, except where a platform admin's own
 authority reaches past the claim (a `write_namespaces` claim still holds it); the
