@@ -707,8 +707,18 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
-  lost) is scrubbed in place. What was written after the point is lost, as with any
-  point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
+  lost) is scrubbed in place. A user erasure's replay ends with the Postgres side of the
+  rewrite of the user's name on other writers' documents (`document_people.scrub`),
+  whatever the restored ledger row records: `<erased>` stands in for the name in the
+  restored heads and owed rows, for a name set up to the second the erasure completed
+  in. A name set after that second stays, a document under legal hold keeps the name
+  until its release, ClickHouse is sent no rewrite, and the erasure reads completed
+  only once the rewrite ran. A deployment whose Postgres restore an earlier build
+  reconciled runs
+  `loom erasure-re-verify --completed-since <a time before the restore point> --resume`,
+  which counts those rows and rewrites them ([maintenance](maintenance.md#erasure)).
+  What was written after the point is lost, as with any point-in-time restore;
+  ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
   ([storage authority](../architecture/storage-authority.md#erasure));

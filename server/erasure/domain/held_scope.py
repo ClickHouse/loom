@@ -155,6 +155,17 @@ class HeldScope:
             namespaces=self.namespaces,
         )
 
+    def by_address(self) -> DocFilter:
+        """The `exclude` filter of the held documents by address alone, however many
+        they are, for a Postgres statement: it binds the addresses as two arrays of any
+        length. The filter holds no key, chunk version or original, so a ClickHouse
+        statement under it would skip no held document."""
+        return DocFilter(
+            mode="exclude",
+            docs=tuple((ns, uri) for ns, uri, _ in self.docs),
+            namespaces=self.namespaces,
+        )
+
     def outside(self) -> DocFilter:
         return DocFilter(mode="outside", namespaces=self.namespaces)
 

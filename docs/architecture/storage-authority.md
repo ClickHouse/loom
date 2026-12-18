@@ -2024,7 +2024,12 @@ then the [content key](#content-keys) of each of its memories that no head or re
 holds any more, and reads the latest lease among the deliveries it removed. A user's last
 page marks the saga's step, so a restore to a point between pages runs the step again; a
 namespace's step marks it after the wait below, in the transaction that deletes the
-namespaces' [unconfirmed markers](#confirmed-publication).
+namespaces' [unconfirmed markers](#confirmed-publication). A user erasure's rewrite of
+the user's name on other writers' documents (`document_people.scrub`) marks nothing: the
+replay after a Postgres restore runs its Postgres side whatever the restored row marks,
+on the heads and owed rows that name the user with a name set up to the second the
+erasure completed in, but those of a document under legal hold
+([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 Between pages, a head read can find part of the scope removed and part still served.
 After the last page the step waits until every publisher of a delivery any page removed
 has stopped: a publisher sends nothing past its lease, every insert it sent starts on

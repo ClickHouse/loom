@@ -724,6 +724,146 @@ async def test_a_postgres_restore_is_reconciled(
     assert (await o.set("u1", "k4", later))["memory_id"]
 
 
+async def _protectors(org: str, table: str) -> dict[str, str]:
+    """Who protected each document of the org, as its row of `table` (the Postgres
+    authority's heads, or its owed rows) names them."""
+    from server.core import pg
+
+    rows = await pg.fetch(
+        f"SELECT source_uri, row->>'protected_by' AS by FROM loom.{table} WHERE org = $1", org
+    )
+    return {str(r["source_uri"]): str(r["by"]) for r in rows}
+
+
+async def test_a_postgres_restore_replays_a_users_name_rewrite_on_the_heads_and_owed_rows(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of a user erasure after a Postgres restore puts `<erased>` in place of
+    the user as the protector of other writers' documents, in the restored heads and
+    owed rows, before it reports the erasure completed: the delivery of such an owed row
+    then publishes `<erased>`, which ClickHouse and `knowledge.get` answer. The owed row
+    is parked until the replay ran, so no delivery worker takes it before."""
+    from server.core import pg
+    from server.knowledge.app import pg_delivery
+    from tests.integration.test_erasure_legal_holds import _admin, _protect
+
+    org, tag = unique_org("restorenames"), uuid.uuid4().hex[:6]
+    ns, user = f"rn-{tag}", f"u-{tag}@acme.com"
+    plain, owed = f"doc://plain-{tag}.md", f"doc://owed-{tag}.md"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(plain)
+    api.add(owed)
+    await _protect(org, ns, user, [plain, owed], monkeypatch)
+    await stores.connect()  # `_protect` left this process's stores closed
+    await pg.execute(
+        "INSERT INTO loom.knowledge_deliveries AS d (org, namespace, source_uri, version, "
+        "user_id, row, targets, lease_until, fenced_until) "
+        "SELECT org, namespace, source_uri, version, user_id, row, 1, 'infinity', now() "
+        "FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 AND source_uri = $3 "
+        "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET row = EXCLUDED.row, "
+        "settled = false, attempts = 0, lease_until = 'infinity', fenced_until = now()",
+        org,
+        ns,
+        owed,
+    )
+    name, erased = f"human:{user}", "<erased>"
+    named = ({plain: name, owed: name}, {owed: name})
+    copy = await _copy_authority_rows(org)
+    point = datetime.now(UTC)
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    rewritten = ({plain: erased, owed: erased}, {owed: erased})
+    stored = (
+        await _protectors(org, "knowledge_heads"),
+        await _protectors(org, "knowledge_deliveries"),
+    )
+    assert stored == rewritten
+
+    await _put_back(org, copy)
+    stored = (
+        await _protectors(org, "knowledge_heads"),
+        await _protectors(org, "knowledge_deliveries"),
+    )
+    assert stored == named  # the restore brought the name back
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    stored = (
+        await _protectors(org, "knowledge_heads"),
+        await _protectors(org, "knowledge_deliveries"),
+    )
+    assert stored == rewritten
+
+    # The owed row is due: this process's pass publishes it, or the server's worker.
+    await pg.execute(
+        "UPDATE loom.knowledge_deliveries SET lease_until = now() "
+        "WHERE org = $1 AND lease_until = 'infinity'",
+        org,
+    )
+
+    async def none_owed() -> bool:
+        await pg_delivery.publish_due(100)
+        left = await pg.fetchval(
+            "SELECT count(*) FROM loom.knowledge_deliveries WHERE org = $1 AND NOT settled", org
+        )
+        return int(left) == 0
+
+    await eventually(none_owed, max_wait=30, description="the org's owed document row published")
+    final = ch_client.query(
+        "SELECT protected_by FROM loom.documents FINAL WHERE org = {o:String}"
+        " AND namespace = {n:String} AND source_uri = {u:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns, "u": owed},
+    ).result_rows
+    assert final == [(erased,)]
+    assert api.ok("knowledge.get", source_uri=owed)["protected_by"] == erased
+
+
+@pytest.mark.parametrize("one_filter", [True, False])
+async def test_a_postgres_restore_replay_keeps_a_users_name_on_a_held_document_alone(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    one_filter: bool,
+) -> None:
+    """The replay of a user erasure after a Postgres restore keeps the user's name on a
+    head a legal hold keeps and puts `<erased>` in its place on the head of another
+    document of the held namespace; the held head keeps the name until the release leg
+    ran for it. Without `one_filter` the held documents do not fit one ClickHouse
+    filter: the Postgres rewrite leaves them out by address all the same."""
+    from server.erasure.store import steps_held
+    from tests.integration.test_erasure_legal_holds import _leg, _protected_docs, _release
+
+    api, ns, user, held, free = await _protected_docs(
+        control_plane_url, mint_test_token, monkeypatch, "restoreheld"
+    )
+    await stores.connect()  # `_protected_docs` left this process's stores closed
+    name, erased = f"human:{user}", "<erased>"
+    copy = await _copy_authority_rows(api.org)
+    point = datetime.now(UTC)
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    assert await _protectors(api.org, "knowledge_heads") == {held: name, free: erased}
+
+    await _put_back(api.org, copy)
+    assert await _protectors(api.org, "knowledge_heads") == {held: name, free: name}
+
+    with monkeypatch.context() as patched:
+        if not one_filter:
+            patched.setattr(steps_held, "exclusion", lambda _held: None)
+        assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    assert await _protectors(api.org, "knowledge_heads") == {held: name, free: erased}
+
+    _release(api, "H-1")
+    assert await _leg(api.org, ns) == 1
+    await stores.connect()  # `_leg` left this process's stores closed
+    assert await _protectors(api.org, "knowledge_heads") == {held: erased, free: erased}
+
+
 def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:
     """The org's refusal rows in ClickHouse's twin, each by its Postgres key."""
     rows = ch_sync.query(

@@ -1166,8 +1166,13 @@ and only an admin of the namespace removes the protection. Both predicates read 
 principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any
 of their spellings as a person, as an end user (`human:user:<id>`) and as a service
 account (`names_user`). The census counts a document version that still names the user,
-and `loom erasure-re-verify` rewrites the ones a completed erasure left before its
-census, in the Postgres authority's heads and owed rows first, as the step does.
+and `loom erasure-re-verify` counts the versions, and the Postgres authority's heads and
+owed rows, that name the user from before a completed erasure's census and rewrites
+them, the heads and owed rows first, as the step does. When `loom reconcile` runs a
+completed user erasure again after a Postgres restore, it runs the Postgres side of the
+rewrite alone: `<erased>` stands in for a name set up to the second the erasure
+completed in, in the restored heads and owed rows but those of a document under legal
+hold, and a name set after that second stays.
 
 **What a person reviews.** Every lister reads the effective-open drafts in one
 statement (`document_drafts.open_rows`: no text, oldest first, at most 1,000 a read) for

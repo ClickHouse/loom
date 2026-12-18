@@ -216,7 +216,13 @@ namespace's rows, or the rows of the copies promoted from a user's memories. The
 receipts leave through the saga's `read_receipts.delete` step and the history rows
 through its `shared_versions.delete` step, each bounded to that time; no other step
 runs again, so data written after the erasure stays, even once `memory.delete` has
-tombstoned it. A user saga's receipt count reads every receipt of
+tombstoned it. For a user saga it also counts the documents of other writers that name
+the user as their publisher, protector or hidden-passage reviewer with a name set before
+the census: ClickHouse's versions and, under the Postgres authority, the heads and owed
+rows, in both stores but those of a document under legal hold. With `--resume` it
+rewrites them to `<erased>` under the saga's `document_people.scrub`, the heads and owed
+rows first, when either store counts one; the line's `rewrote` counts ClickHouse's
+versions. A user saga's receipt count reads every receipt of
 the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
 `--resume`, when it finds rows, the step's delete and a recount read them again:
 `--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
@@ -239,7 +245,9 @@ the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a 
 `--resume` deletes them: what the saga hid. A user's rows are deleted by the user steps as
 they find them, limited to those stamps. A row written since, served or stamped later,
 stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
-its steps always deleted. The orphan links and late read receipts are `--completed-since`'s.
+its steps always deleted, but for a user's name on the heads and owed rows of other
+writers' documents, which `--completed-since` counts and rewrites. The orphan links and
+late read receipts are `--completed-since`'s too.
 The ledger keeps a saga for 90 days, so an erasure older than that is not found.
 
 ### ClickStack erasure index

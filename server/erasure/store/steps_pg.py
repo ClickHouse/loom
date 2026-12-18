@@ -1764,6 +1764,33 @@ async def scrub_pg_document_people(
     return ScrubbedHeads(rewritten, [(str(r["namespace"]), str(r["source_uri"])) for r in heads])
 
 
+async def count_pg_document_people(org: str, spellings: Sequence[str], *, before: datetime) -> int:
+    """The document heads and owed rows of any writer that name the user (`spellings`,
+    lower-cased) in one of `PERSON_COLUMNS` with a name set before `before`: the rows
+    `scrub_pg_document_people` rewrites under that bound, left out under a legal-hold
+    filter as it leaves them (`_pg_doc_filter`). 0 without the Postgres authority."""
+    names = [s for s in spellings if not pg.unstorable(s)]
+    if not pg.enabled() or pg.unstorable(org) or not names:
+        return 0
+    kept, held_args = _pg_doc_filter(current_doc_filter(), 4)
+    named = " OR ".join(  # the row keeps its times as ClickHouse's ISO text
+        f"({_pg_names_user(key, '$2')} AND (row->>'{set_at}')::timestamp < $3)"
+        for key, set_at in PERSON_COLUMNS.items()
+    )
+    where = f"WHERE org = $1 AND ({named}){kept}"
+    # A user's documents span the org: its own connection, with no statement timeout.
+    async with pg.dedicated(session_class="long") as conn:
+        found = await conn.fetchval(
+            f"SELECT (SELECT count(*) FROM loom.knowledge_heads {where})"
+            f" + (SELECT count(*) FROM loom.knowledge_deliveries {where})",
+            org,
+            names,
+            to_naive_utc(before),
+            *held_args,
+        )
+    return int(found or 0)
+
+
 # The learnings queue (`pg_learnings.delete`): the most rows a transaction deletes or
 # blanks in one table.
 # not a setting: each page's transaction holds the org's learnings lock, which every writer waits on

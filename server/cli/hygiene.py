@@ -958,22 +958,33 @@ async def _document_people_left(
     """For a user saga, the document versions of any writer that name the user, before
     its census, as the person who published them from a draft, protected them or chose
     their hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no
-    rewrite for them leaves: counted, and with `resume` rewritten under the saga's
-    `document_people.scrub`, in the Postgres authority's heads and owed rows first, as
-    the step does: a head still naming the user would carry the name into the next
-    version written from it. A document under legal hold keeps the name, as the step
-    keeps it. How many are left; 0 for a namespace, whose documents are erased whole."""
-    from server.erasure.app.saga_steps import DOCUMENT_PEOPLE_STEP, beside_holds
+    rewrite for them leaves, and under the Postgres authority the heads and owed rows
+    that name them so: counted, and with `resume` rewritten under the saga's
+    `document_people.scrub`, in the heads and owed rows first, as the step does: a head
+    still naming the user would carry the name into the next version written from it. A
+    document under legal hold keeps the name, as the step keeps it: the Postgres rows
+    leave it out by address, ClickHouse's versions through `beside_holds`. How many are
+    left (the line's `rewrote` counts ClickHouse's versions); 0 for a namespace, whose
+    documents are erased whole."""
+    from server.erasure.app.saga_steps import (
+        DOCUMENT_PEOPLE_STEP,
+        beside_holds,
+        count_restored_document_people,
+        scrub_restored_document_people,
+    )
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_living_documents, steps_pg
+    from server.erasure.store import steps_living_documents
 
     if scope_type == "namespace":
         return 0
-    org = str(row["org"])
+    org, user = str(row["org"]), _held_user(scope_type, scope)
 
     async def count() -> int:
-        return await steps_living_documents.count_document_people_before(
+        versions = await steps_living_documents.count_document_people_before(
             org, spellings, verified_at=cut, ch=ch
+        )
+        return versions + await count_restored_document_people(
+            org, user, spellings, before=cut, ch=ch
         )
 
     found = await count()
@@ -982,16 +993,14 @@ async def _document_people_left(
         return found
 
     async def scrub() -> int:
-        await steps_pg.scrub_pg_document_people(org, spellings, before=cut)
         return await steps_living_documents.scrub_document_people(org, spellings, before=cut, ch=ch)
 
     with (
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope(DOCUMENT_PEOPLE_STEP),
     ):
-        rewritten = await beside_holds(
-            org, scope_type, scope, scrub, user_id=_held_user(scope_type, scope), ch=ch
-        )
+        await scrub_restored_document_people(org, user, before=cut, spellings=spellings, ch=ch)
+        rewritten = await beside_holds(org, scope_type, scope, scrub, user_id=user, ch=ch)
     left = await count()
     print(f"    documents naming the user before the census: rewrote {rewritten}; left {left}")
     return left
