@@ -2227,12 +2227,14 @@ owner of a name that held another identity's data; an operator reviews rows tagg
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
 
 On a free name, the first write's row names a person as owner, or nobody
-(`namespace_autoregister.row_owner`). A person's own token names its subject, and so do a
-trusted caller acting for a subject and an end user's token from its issuer (`user:<id>`). A
-service-account token (`loom mint-token` without `--user-token`, a bot's token), a token
-whose subject is a service account's (`sa:`) whatever its `sa` claim, a trusted caller
-acting for a bot or one of its agents (`sa:`, which `authz.check_acted_for` admits) and a
-minted token pinned to one end user's rows (`--read-user-id`) name nobody. A delegated token
+(`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that
+subject, and an end user's token from its issuer names that end user (`user:<id>`), unless
+the subject is a bot's or one of its agents' (`sa:`, which `authz.check_acted_for` admits).
+A token acting for nobody names its own subject when it is a person's: a sign-in, or a
+`--user-token` token not pinned with `--read-user-id`. A service-account token
+(`loom mint-token` without `--user-token`, a bot's token), a token whose subject is a
+service account's (`sa:`) whatever its `sa` claim, and a minted token pinned to one end
+user's rows (`--read-user-id`) name nobody. A delegated token
 names nobody either: the gate admits its write only through its creator's live grant on the
 name (`authz._check_delegated`), and that grant puts the name in use. An auto-registered row
 written before first writes checked the token may name a service account's subject; an admin

@@ -7,10 +7,11 @@ retention policy and no kind.
 The first write a principal makes into an unregistered namespace inserts the registry row
 `namespace.register` would have written for it, with that op's defaults: owner = the person
 who uses the token (`row_owner`), or none when the name is already in use
-(`IdentityDirectory.in_use`), the token or the subject it acts for is a service account's,
-the token is delegated (it writes only where its creator's grant already puts the name in
-use) or a minted token pinned to one end user's rows (`--read-user-id`), or it is of
-another org (a platform admin's); the description names the token that wrote;
+(`IdentityDirectory.in_use`), the subject a request acts for is a service account's, the
+token acts for nobody and is a service account's, delegated (it writes only where its
+creator's grant already puts the name in use) or a minted token pinned to one end user's
+rows (`--read-user-id`), or it is of another org (a platform admin's); the description
+names the token that wrote;
 `kind = 'bench'` when the name is under one of `namespace_bench_prefixes` (else `memory`);
 `retention_days = 0`. The row is the only write: no TTL clause is touched (a
 per-namespace retention is a clause in eight tables' TTL expressions, and setting one
