@@ -52,8 +52,8 @@ class WorklistKind(BaseModel):
     kind: str
     # Everything of the kind that waits, listed or not.
     total: int
-    # True when the answer lists fewer rows than the kind holds: more than `limit`, or, on
-    # an assistant connection, rows dropped to fit the tool result bound.
+    # True when the kind holds more than `limit`, or, on an assistant connection, when rows
+    # of it were dropped to fit the tool result bound.
     truncated: bool
     # Why a row of this kind waits.
     reason: str

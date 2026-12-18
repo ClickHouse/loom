@@ -73,7 +73,8 @@ class AssistantSettings(BaseModel):
     assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
     # UTF-8 bytes of the complete context, tools and messages included.
     assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)
-    # Characters allowed in one tool result; oversize results refuse.
+    # Characters allowed in one tool result; oversize results refuse, and an assistant
+    # connection's worklist answer drops rows to fit.
     assistant_max_tool_result_chars: int = Field(default=20000, ge=1000, le=100000)
     # Characters of provisional answer text allowed across all model turns.
     assistant_max_output_chars: int = Field(default=20000, ge=1000, le=100000)

@@ -570,6 +570,11 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
     cut = []
     for k in KINDS:
         answer = _widest_worklist_answer(k.kind, limit)
+        # the kind holds exactly the rows listed: only a cut marks it truncated
+        answer["kinds"] = [
+            {**r, "total": limit, "truncated": False} if r["kind"] == k.kind else r
+            for r in answer["kinds"]
+        ]
         rows = answer["items"] or answer["entries"]
         assert len(rows) == limit
         out = fit_worklist(answer, bound)

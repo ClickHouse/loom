@@ -741,6 +741,11 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     def served(on_assistant: bool) -> dict[str, Any]:
         set_assistant_call(on_assistant)
         answer = _widest_worklist_answer("upstream_changed", 5)
+        # a kind of five rows, all listed: only a cut marks it truncated
+        answer["kinds"] = [
+            {**k, "total": 5, "truncated": False} if k["kind"] == "upstream_changed" else k
+            for k in answer["kinds"]
+        ]
         return _served(monkeypatch, "namespace.worklist", arguments, answer)
 
     cut = contextvars.copy_context().run(served, True)
@@ -750,5 +755,7 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     assert 0 < len(structured["entries"]) < 5
     (row,) = (k for k in structured["kinds"] if k["kind"] == "upstream_changed")
     assert row["truncated"] is True
-    whole = contextvars.copy_context().run(served, False)
-    assert len(whole["structuredContent"]["entries"]) == 5
+    whole = contextvars.copy_context().run(served, False)["structuredContent"]
+    assert len(whole["entries"]) == 5
+    (row,) = (k for k in whole["kinds"] if k["kind"] == "upstream_changed")
+    assert row["truncated"] is False
