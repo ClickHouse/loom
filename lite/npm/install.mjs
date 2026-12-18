@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Digests of the standalone archives from the uv release. Verify before extracting.
@@ -57,29 +57,29 @@ export async function ensureLite(home, version) {
   const temp = mkdtempSync(join(release, "install-"));
   try {
     const uv = await downloadUv(temp, platform);
-    run(
-      uv,
-      [
-        "tool",
-        "install",
-        "--quiet",
-        "--no-config",
-        "--no-build",
-        "--managed-python",
-        "--python",
-        "3.13",
-        "clickhouse-loom-lite==" + version,
-      ],
-      {
-        cwd: temp,
-        env: {
-          ...process.env,
-          UV_PYTHON_INSTALL_DIR: join(root, "python"),
-          UV_TOOL_DIR: join(release, "tools"),
-          UV_TOOL_BIN_DIR: bin,
-        },
+    const args = [
+      "tool",
+      "install",
+      "--quiet",
+      "--no-config",
+      "--no-build",
+      "--managed-python",
+      "--python",
+      "3.13",
+      "clickhouse-loom-lite==" + version,
+    ];
+    const options = {
+      cwd: temp,
+      env: {
+        ...process.env,
+        UV_PYTHON_INSTALL_DIR: join(root, "python"),
+        UV_TOOL_DIR: join(release, "tools"),
+        UV_TOOL_BIN_DIR: bin,
       },
-    );
+    };
+    run(uv, args, options);
+    // uv can accept an existing receipt even when the executable link is gone.
+    if (!existsSync(lite)) run(uv, [...args, "--force"], options);
     accessSync(lite, constants.X_OK);
     return lite;
   } finally {

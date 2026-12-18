@@ -262,6 +262,18 @@ Only a push creates a ghcr.io package, and it creates it private. For an image n
 yet, `preflight` warns instead of failing, and that run's `docker-smoke` jobs fail to pull it: set
 the package's visibility to public in its settings, then re-run the failed jobs.
 
+npm requires a package to exist before it accepts a trusted publisher. For the
+first `@clickhouse/loom-lite` release, an npm organization administrator waits
+for `pypi-lite` to publish both wheels, then downloads the `lite-npm` artifact
+from that same successful Lite build on the final tag. Publish the tested
+tarball with `npm publish ./clickhouse-loom-lite-X.Y.Z.tgz --access public --tag latest`
+for the highest final. Use `--tag release-X.Y` for an older line. Re-run the
+failed `npm-lite` job so it can confirm the published version.
+
+Within 48 hours before the next release, register `ClickHouse/loom`, workflow
+`release.yml`, environment `npm`, as the package's trusted publisher with
+direct `npm publish` allowed. An unvalidated registration expires after 48 hours.
+
 Until a release has been signed, make the next tag a release candidate (`vX.Y.Z-rc.1`). Its run
 signs the images and verifies them from outside, and a candidate never moves `:latest`, so a fault
 there costs a candidate number, not a final version.

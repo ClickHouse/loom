@@ -270,6 +270,12 @@ jobs:
         run: |
           set -- ./clickhouse-loom-lite-*.tgz
           npx --yes --offline --package="$1" loom-lite service install --help
+          # Keep uv's receipt but lose the command. A retry must repair the link.
+          if [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = X64 ]; then
+            version=${1#./clickhouse-loom-lite-}
+            mv "$HOME/.loom/runtimes/linux-x64/${version%.tgz}/bin/clickhouse-loom-lite" ./saved-link
+            npx --yes --offline --package="$1" loom-lite --help
+          fi
       # Wheels only, as a user's pipx or uvx install would take them: a package
       # that needs a compiler on a platform fails here.
       - name: Install clickhouse-loom-lite into a clean environment

@@ -77,13 +77,15 @@ clickhouse-loom-lite service logs --follow
 Install waits for readiness and prints the loopback URL and where to find the logs.
 Use `service install --path DIR --port PORT` to change the directory or port.
 Save settings and keys in `loom.env` in that directory and run
-`clickhouse-loom-lite service restart` to read them. The service definition does
-not copy your shell environment.
+`service restart` to read them. The service definition does not copy your shell
+environment.
 
 Use `service stop` and `service start` for a temporary stop.
-`clickhouse-loom-lite service uninstall` stops the service and removes its login
-entry. Your data, settings and key stay in place. On Windows or without a user
-service manager, run `clickhouse-loom-lite` in a terminal.
+`service uninstall` stops the service and removes its login entry. Your data,
+settings and key stay in place. Prefix each command with
+`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`, as above. On Windows or
+without a user service manager, run either command in a terminal without
+`service`.
 
 ## Models
 
