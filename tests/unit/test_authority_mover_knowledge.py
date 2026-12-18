@@ -734,7 +734,8 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
 ) -> None:
     """Fails when Postgres's refusal of a page's 'unmarked' hint, one byte longer than the
     literal it hints, which Postgres held, reaches the operator without the org and the
-    literal."""
+    literal, or names the literal's value and user other than as Python string literals: a
+    quote and a newline escaped."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -746,13 +747,18 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
         )
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
-    literal = _refusal(kind="literal", units=9, scope_value="s" * 1_242, user_id="u" * 1_242)
+    literal = _refusal(
+        kind="literal", units=9, scope_value='"s"\n' + "s" * 1_238, user_id="u\n" + "u" * 1_240
+    )
     ch = LocalCH("USE loom", ddl("memory_refusals"), _insert("memory_refusals", literal))
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
     text = str(refused.value)
     assert text.startswith("org o: index row size 2712"), text
-    named = f"identity {'s' * 100!r} of user {'u' * 100!r} (2,564 bytes of index text)"
+    # As Python string literals: the quote and the newlines escaped.
+    value = '\'"s"\\n' + "s" * 96 + "'"
+    user = "'u\\n" + "u" * 98 + "'"
+    named = f"identity {value} of user {user} (2,564 bytes of index text)"
     key = "a refusal's key is longer than a Postgres index entry holds"
     assert f"; {key}; it is among {named}; the Postgres authority" in text, text
 
