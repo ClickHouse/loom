@@ -174,9 +174,9 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
 }
 
 
-# ASCII letters only, as ClickHouse's `lower` and the harnesses' `[pP][yY]` globs fold a
-# path: `str.lower` folds more (the Kelvin sign to `k`), and a path the store's reads and a
-# harness's window give one tier would read against another's watermark.
+# ASCII letters only, as ClickHouse's `lower` folds a path in the store's reads, and the
+# harnesses' `[pP][yY]` globs in their windows: `str.lower` folds more (the Kelvin sign to
+# `k`), and a file the stale read gave one tier the store's reads would give another.
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 

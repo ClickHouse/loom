@@ -1919,8 +1919,9 @@ settings:
   # code_scip_ts_node_heap_mb: 8192
 
   # Python compiler-tier deltas: scip-python over an entry with `scip_producer`
-  # "python", over the files the window touched (a first run indexes the tree). Needs
-  # node and scip-python. [restart]
+  # "python", over the files the window touched, or the whole index when it changed the
+  # root config scip-python reads (a first run indexes the tree). Needs node and
+  # scip-python. [restart]
   # code_scip_py_delta_enabled: true
 
   # Seconds between Python delta passes. [restart]

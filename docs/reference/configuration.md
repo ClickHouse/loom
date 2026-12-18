@@ -540,7 +540,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_TS_DELTA_TIMEOUT_SECONDS` | `int` | `3600` |  | Seconds the TypeScript delta harness may run before it is killed. |
 | `LOOM_CODE_SCIP_TS_PATHS` | `bool` | `True` |  | Rewrite consumers' tsconfig `paths` from workspace `exports` before indexing an unbuilt checkout; off for a built checkout. |
 | `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | `int` | `8192` |  | Node heap size (MiB) given to scip-typescript. |
-| `LOOM_CODE_SCIP_PY_DELTA_ENABLED` | `bool` | `True` |  | Python compiler-tier deltas: scip-python over an entry with `scip_producer` "python", over the files the window touched (a first run indexes the tree). Needs node and scip-python. |
+| `LOOM_CODE_SCIP_PY_DELTA_ENABLED` | `bool` | `True` |  | Python compiler-tier deltas: scip-python over an entry with `scip_producer` "python", over the files the window touched, or the whole index when it changed the root config scip-python reads (a first run indexes the tree). Needs node and scip-python. |
 | `LOOM_CODE_SCIP_PY_DELTA_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between Python delta passes. |
 | `LOOM_CODE_SCIP_PYTHON_PATH` | `str` | `'scip-python'` |  | The scip-python binary: a name looked up on PATH, or a path. |
 | `LOOM_CODE_SCIP_PY_DELTA_TIMEOUT_SECONDS` | `int` | `3600` |  | Seconds the Python delta harness may run before it is killed. |

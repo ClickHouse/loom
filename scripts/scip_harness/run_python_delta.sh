@@ -159,6 +159,14 @@ if [[ -n "$BASE" ]]; then
   if [[ -s "$WORK/config-window/changed.txt" || -s "$WORK/config-window/deleted.txt" ]]; then
     CONFIG_CHANGED=1
   fi
+  # A root config that is a link reads its target, which a window can change anywhere:
+  # while either name is one, at the base or the head, every window counts as a change.
+  for rev in "$BASE" "$HEAD_SHA"; do
+    links=$(git ls-tree --end-of-options "$rev" -- scip-pyrightconfig.json pyrightconfig.json)
+    if [[ "$links" == 120000\ * || "$links" == *$'\n'120000\ * ]]; then
+      CONFIG_CHANGED=1
+    fi
+  done
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_CHANGED" == 0 ]]; then
     echo ">> no python changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
@@ -170,7 +178,7 @@ if [[ -n "$BASE" ]]; then
   # tracked file it holds no document for.
   CHANGED_ARGS=(--deleted-files "$WORK/deleted.txt")
   if [[ "$CONFIG_CHANGED" == 1 ]]; then
-    echo ">> the python project config changed in $BASE..$HEAD_SHA — converting the whole index"
+    echo ">> the python project config changed in $BASE..$HEAD_SHA, or is a link — converting the whole index"
     git_paths ls-files -z -- '*.[pP][yY]' '*.[pP][yY][iI]' >"$WORK/rebuilt.txt"
     CHANGED_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
   else

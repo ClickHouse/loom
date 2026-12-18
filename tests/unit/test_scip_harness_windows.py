@@ -246,6 +246,26 @@ def test_a_python_config_change_converts_the_whole_index_and_retires_what_it_lef
     assert delta["skipped_files"] == []
 
 
+@pytest.mark.parametrize("config", ["scip-pyrightconfig.json", "pyrightconfig.json"])
+def test_a_python_config_that_is_a_link_converts_the_whole_index_when_its_target_changes(
+    tmp_path: Path, config: str
+) -> None:
+    """The root config links to `configs/pyright.json`, and the window changes only that
+    target, which now excludes a: scip-python reads through the link, so the window
+    converts the whole index and lists a as deleted."""
+    w = _Window(tmp_path, "python")
+    (w.repo / "configs").mkdir()
+    (w.repo / "configs" / "pyright.json").write_text("{}\n")
+    (w.repo / config).symlink_to("configs/pyright.json")
+    w.base = _commit(w.repo, "link the config")
+    (w.repo / "configs" / "pyright.json").write_text('{"exclude": ["src/a.py"]}\n')
+    head = _commit(w.repo, "exclude a through the link")
+    delta = w.run(head, [w.path("b")])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [w.path("b")]
+    assert delta["deleted_files"] == [w.path("a")]
+
+
 @pytest.mark.parametrize("config", ["pyproject.toml", "src/pyrightconfig.json"])
 def test_a_python_config_scip_python_does_not_read_rebuilds_nothing(
     tmp_path: Path, config: str
