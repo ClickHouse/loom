@@ -1804,8 +1804,9 @@ sys.path.insert(0, os.environ["SCIP_VENDOR"])
 import scip_pb2
 
 SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
-# a wildcard keeps one file of a name, the first of these, as tsc does
-FIRST = (".ts", ".tsx", ".js", ".jsx")
+# a wildcard keeps one file of a name, the first of these, as tsc does, though a `.d.ts`
+# file takes no `.js` or `.jsx` one out
+FIRST = (".ts", ".tsx", ".d.ts", ".js", ".jsx")
 args = sys.argv[2:]
 out = args[args.index("--output") + 1]
 targets = [a for a in args[: args.index("--output")] if not a.startswith("-")] or ["."]
@@ -1842,10 +1843,11 @@ def roots(config, data):
             yield from (os.path.join(top, n) for n in sorted(names) if kept(n, set(names)))
 
 def kept(name, names):
-    stem, ext = os.path.splitext(name)
+    ext = ".d.ts" if name.endswith(".d.ts") else os.path.splitext(name)[1]
     if ext not in FIRST:
         return name.endswith(SUFFIXES)
-    return not any(stem + e in names for e in FIRST[: FIRST.index(ext)])
+    higher = [e for e in FIRST[: FIRST.index(ext)] if e != ".d.ts"]
+    return not any(name[: -len(ext)] + e in names for e in higher)
 
 OCCURRENCES = json.load(open(os.environ["SCIP_OCCURRENCES"])) if os.environ.get("SCIP_OCCURRENCES") else {}
 
@@ -1999,6 +2001,43 @@ def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
     assert delta["skipped_files"] == []
     full = _compiled_delta(tmp_path, repo, "--full", after)
     assert f"{prefix}src/view.tsx" in [f["path"] for f in full["files"]]
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_tsx_file_named_like_a_declaration_shares_its_name_with_the_declaration(
+    tmp_path: Path, mode: str
+) -> None:
+    """`src` holds util.ts and view.d.d.ts, and the window adds view.d.tsx: both are named
+    `view.d`, and tsc 5.9.3 `--showConfig` then lists util.ts and view.d.tsx, so the delta
+    lists view.d.d.ts as deleted. The next window deletes view.d.tsx, tsc lists
+    view.d.d.ts again, and the delta holds its document, in an upload as in the worker's
+    delta."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["src"]}),
+            "src/util.ts": "export const u = 1;\n",
+            "src/view.d.d.ts": "export declare const v: number;\n",
+        },
+    )
+
+    def window(base: str, head: str) -> dict[str, Any]:
+        if mode == "worker":
+            return _compiled_delta(tmp_path, repo, base, head)
+        proc = _uploaded_status(tmp_path, repo, base)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads((tmp_path / "uploaded.json").read_text())
+
+    (repo / "src/view.d.tsx").write_text("export const v = 1;\n")
+    head = _commit(repo, "a view.d.tsx beside view.d.d.ts")
+    delta = window(base, head)
+    assert [f["path"] for f in delta["files"]] == ["src/view.d.tsx"]
+    assert delta["deleted_files"] == ["src/view.d.d.ts"]
+    (repo / "src/view.d.tsx").unlink()
+    after = _commit(repo, "view.d.d.ts alone again")
+    delta = window(head, after)
+    assert [f["path"] for f in delta["files"]] == ["src/view.d.d.ts"]
+    assert delta["deleted_files"] == ["src/view.d.tsx"]
 
 
 def _umbrella_with_a_nested_member(tmp_path: Path) -> tuple[Path, str]:

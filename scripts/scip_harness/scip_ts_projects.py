@@ -84,9 +84,13 @@ _UNEXPORTABLE = frozenset({".", "..", "node_modules"})
 # The `imports` targets other than `./` ones that TypeScript resolves nothing for: one that
 # starts with `../` or is rooted (`isRootedDiskPath`). It resolves any other as a module.
 _NO_MODULE = re.compile(r"\.\./|[/\\]|[A-Za-z]:([/\\]|$)")
-# A TypeScript suffix and a declaration file's `.d`: tsc names `view.ts`, `view.tsx` and
-# `view.d.ts` alike when a wildcard keeps one file of a name.
-_TS_NAME = re.compile(r"(\.d)?\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$", re.IGNORECASE)
+# A TypeScript suffix, a declaration's `.d.ts`, `.d.mts` or `.d.cts` whole: tsc names
+# `view.ts`, `view.tsx` and `view.d.ts` alike when a wildcard keeps one file of a name,
+# `view.d.tsx` like `view.d.d.ts`, and `view.D.ts` like `view.D.tsx`, since it reads a
+# declaration's suffix in lower case only.
+_TS_NAME = re.compile(
+    r"((?-i:\.d\.(ts|mts|cts))|\.(ts|tsx|mts|cts|js|jsx|mjs|cjs))$", re.IGNORECASE
+)
 
 
 def strip_jsonc(text: str) -> str:

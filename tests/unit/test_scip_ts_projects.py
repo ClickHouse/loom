@@ -658,6 +658,14 @@ def test_a_deleted_or_added_file_names_the_files_of_its_name_beside_it(tmp_path:
         "src/view.MTS",
     ]
     assert _MOD.same_name_files(["src/view.d.ts"], ["src/view.ts"]) == ["src/view.ts"]
+    # `.d` belongs to a declaration's lower-case suffix alone: each pair is named `view.d`
+    # or `view.D`
+    assert _MOD.same_name_files(["src/view.d.tsx"], ["src/view.d.d.ts", "src/view.ts"]) == [
+        "src/view.d.d.ts"
+    ]
+    assert _MOD.same_name_files(["src/view.D.ts"], ["src/view.D.tsx", "src/view.tsx"]) == [
+        "src/view.D.tsx"
+    ]
     lists = {
         "changed": ["src/view.js", "lib/view.ts"],
         "added": ["lib/view.ts"],
