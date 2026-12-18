@@ -475,7 +475,7 @@ async def _audit_high_rows(
 async def _export_knowledge(
     org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
 ) -> tuple[list[dict[str, object]], int, bool]:
-    """The chunks of one namespace, or every chunk one user wrote."""
+    """The chunks of the scope's namespaces, or every chunk one user wrote."""
     # person-only: an erasure export returns the stored text whole
     rows = await erasure_exports.export_knowledge(
         org, scope_type, scope_value, limit=limit + 1, shown=shown
@@ -541,10 +541,10 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
 
     # The input carries no `namespace`, so the transport bound an org-only check. A
     # namespace export is authorized against the namespace itself (a restricted one needs
-    # the two-factor ADMIN check); a subject export spans every namespace of the org and
-    # needs the org-wide view, less the restricted namespaces, the repositories its reach
-    # does not cover and the collections this caller may not read (an org admin may erase
-    # what it may not read).
+    # the two-factor ADMIN check). A user export spans every namespace of the org, and a
+    # namespace-list export names several: both need the org-wide view, and read less the
+    # restricted namespaces, the repositories its reach does not cover and the collections
+    # this caller may not read (an org admin may erase what it may not read).
     auth = auth_context.current_auth()
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).

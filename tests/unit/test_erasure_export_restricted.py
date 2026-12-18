@@ -147,6 +147,49 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
 
 
 @pytest.mark.asyncio
+async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
+    exports, monkeypatch
+) -> None:
+    """A namespace list is read as a user export is: a restricted name the org admin holds
+    no grant on and a collection it cannot read export no row, and a hidden set that
+    could not be read refuses with a retryable 403 before any read."""
+    import json
+    from unittest.mock import AsyncMock
+
+    from server.auth import sharing
+
+    read: list[Shown] = []
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+        read.append(shown)
+        names = store_exports.scope_namespaces(scope_type, scope_value)
+        kept = [{"namespace": ns, "value": "v"} for ns in names if _visible(shown, ns)][:limit]
+        return kept, len(kept), False
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    export = ErasureExportInput(
+        org=ORG,
+        scope_type="namespace_list",
+        scope_value=json.dumps([STD, PRIV, "col-team", "col-other"]),
+        requester="ops@x",
+    )
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "col-team"]
+    assert read == [Shown(hidden=(PRIV,), collections=("col-team",))]
+
+    async def _unread(org):
+        return ["*"]
+
+    monkeypatch.setattr(h.auth_context, "org_wide_read_hidden", _unread)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await h.handle_erasure_export(export)
+    assert refused.value.to_detail()["retryable"] is True
+    assert len(read) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> None:
     """erasure.request refuses a user_id erasure to a namespace ADMIN; exporting everything
     held about that user across the org is refused to the same caller."""
@@ -830,6 +873,60 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     assert "row->>'tombstoned_at' IS NULL" in sql
     assert "namespace !~ '^(acl|crs)-[0-9a-f]{24}$'" in sql  # no mirror or code store is exported
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
+
+
+def test_under_postgres_a_list_exports_the_conversations_and_thread_heads_of_each_name(
+    monkeypatch,
+) -> None:
+    """Under the Postgres authority a namespace list bounds the turns' tombstone join by its
+    names, as a namespace bounds it, and the thread heads bind the names as one array, less
+    a name Postgres cannot store."""
+    import json
+
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    scope = json.dumps([STD, PRIV, "bad\x00"])
+    sent: list[tuple[str, dict]] = []
+
+    class _Recording:
+        async def query_all(self, sql, params=None, **_k):
+            sent.append((sql, dict(params or {})))
+            return []
+
+    asyncio.run(
+        store_exports.export_conversations(
+            ORG,
+            "namespace_list",
+            scope,
+            include_tombstoned=False,
+            limit=10,
+            max_bytes=1000,
+            as_of=_AS_OF,
+            ch=_Recording(),
+        )
+    )
+    [(sql, params)] = sent
+    bound = "org = {org:String} AND namespace IN {scope_names:Array(String)}"
+    assert f"FROM loom.conversation_states WHERE {bound}" in " ".join(sql.split())
+    assert sql.count("namespace IN {scope_names:Array(String)}") == 2  # the join and the turns
+    assert params["scope_names"] == [STD, PRIV, "bad\x00"]
+
+    fetched: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _fetch(sql, *args):
+        fetched.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    asyncio.run(
+        store_exports.export_conversation_thread_heads(
+            ORG, "namespace_list", scope, include_tombstoned=False, limit=10
+        )
+    )
+    [(sql, args)] = fetched
+    assert "FROM loom.conversation_threads" in sql and "namespace = ANY($2::text[])" in sql
+    assert args[:3] == (ORG, [STD, PRIV], 10)
 
 
 def test_under_postgres_a_scope_postgres_cannot_store_exports_no_memory(monkeypatch) -> None:

@@ -364,6 +364,14 @@ class ErasureExportInput(BaseModel):
         _check_user_scope(self.scope_type, self.scope_value)
         if self.scope_type == "namespace_list":
             _check_namespace_list(self.scope_value)
+            # A name the list's JSON spells as an escape UTF-8 cannot encode is no stored
+            # namespace, and no statement can bind it. A stored saga's scope may hold one,
+            # so the shared check above lets it through and the export refuses it here.
+            if not all(valid_unicode(n) for n in parse_namespace_list(self.scope_value)):
+                raise ValueError(
+                    "namespace_list scope_value names a namespace holding a lone surrogate "
+                    "(half of a UTF-16 pair), which UTF-8 cannot encode"
+                )
         return self
 
 
