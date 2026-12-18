@@ -1,5 +1,5 @@
 """In-memory stores for the per-source governance legs (`source_governance.run_once`):
-sources, controls, change and exclusion rule rows by version, governance rows, sync
+sources, controls, change, exclusion rule and profile rows by version, governance rows, sync
 states, the documents of each source with their heads and turn-map headers, legal holds,
 leases and the removal funnel.
 Every statement a fake answers is logged in `GovWorld.sent`, with the source or
@@ -34,7 +34,8 @@ from server.knowledge.domain import source_controls as domain
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import Change, Controls, Item, StateDelta
-from server.knowledge.domain.source_rules import Rule, TurnHeader, parse_rule
+from server.knowledge.domain.source_profile import is_profile_kind
+from server.knowledge.domain.source_rules import Rule, TurnHeader, parse_rule, rule_number
 from server.knowledge.domain.sources import KnowledgeSource, source_tag
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
@@ -167,13 +168,21 @@ class GovWorld:
     ) -> str:
         """An active rule row of the live source id, as `set_rules` writes it."""
         rule_kind, stored, keys = parse_rule(src.kind, kind, value, note)
-        numbers = [int(r["rule_id"][2:]) for r in self.rules if r["source_name"] == src.name]
+        numbers = [rule_number(r["rule_id"]) for r in self.rules if r["source_name"] == src.name]
         rule_id = rule_id or f"r_{max(numbers, default=0) + 1}"
         rule = Rule(rule_id, rule_kind, stored, keys, note, "", self.now - created_ago)
         self.rules.append(
             store_rules.rule_row(src, rule, actor="human:ana@acme.com", version=self.version())
         )
         return rule_id
+
+    def profile_row(self, src: KnowledgeSource, kind: str, rule_id: str) -> None:
+        """An active profile row of the live source id in the rules table: a JSON value,
+        no match keys."""
+        rule = Rule(rule_id, kind, {"pattern": "ACME-[0-9]+"}, (), "", "", self.now)
+        self.rules.append(
+            store_rules.rule_row(src, rule, actor="human:ana@acme.com", version=self.version())
+        )
 
     def remove_rule(self, rule_id: str) -> None:
         """The rule's row written again removed, as `set_rules` removes it."""
@@ -185,12 +194,15 @@ class GovWorld:
         rows = [*self.controls, *self.changes, *self.rules]
         return max((int(r["version"]) for r in rows), default=0) + 1
 
-    def active_rules(self, org: str, ns: str, name: str) -> list[dict[str, Any]]:
+    def active_rules(
+        self, org: str, ns: str, name: str, *, with_profile: bool = False
+    ) -> list[dict[str, Any]]:
         return sorted(
             (
                 r
                 for (o, n, _), r in self.newest(self.rules, "rule_id").items()
                 if (o, n) == (org, ns) and r["source_name"] == name and r["state"] == "active"
+                if with_profile or not is_profile_kind(r["kind"])
             ),
             key=lambda r: r["rule_id"],
         )
@@ -557,11 +569,17 @@ class GovWorld:
         def record(**kw: Any) -> None:
             w.recorded.append(kw)
 
-        async def read_active(org: str, ns: str, names: Any, **_: Any) -> list[dict[str, Any]]:
+        async def read_active(
+            org: str, ns: str, names: Any, *, with_profile: bool = False, **_: Any
+        ) -> list[dict[str, Any]]:
             w._log("read rules", ns)
             if w.rules_fail:
                 raise RuntimeError("the rules table did not answer")
-            return [dict(r) for n in sorted(set(names)) for r in w.active_rules(org, ns, n)]
+            return [
+                dict(r)
+                for n in sorted(set(names))
+                for r in w.active_rules(org, ns, n, with_profile=with_profile)
+            ]
 
         async def rules_version(org: str, ns: str, name: str, **_: Any) -> int:
             w._log("rules version", name)
@@ -571,6 +589,7 @@ class GovWorld:
                 int(r["version"])
                 for r in w.rules
                 if (r["org"], r["namespace"], r["source_name"]) == (org, ns, name)
+                and not is_profile_kind(r["kind"])
             ]
             return max(own, default=0)
 
@@ -579,13 +598,13 @@ class GovWorld:
             return {
                 (o, n, r["source_name"], str(r["source_id"]))
                 for (o, n, _), r in w.newest(w.rules, "rule_id").items()
-                if r["state"] == "active"
+                if r["state"] == "active" and not is_profile_kind(r["kind"])
             }
 
         async def next_rule_no(org: str, ns: str, name: str, **_: Any) -> int:
             w._log("next rule number", name)
             own = [
-                int(r["rule_id"][2:])
+                rule_number(r["rule_id"])
                 for r in w.rules
                 if (r["org"], r["namespace"], r["source_name"]) == (org, ns, name)
             ]

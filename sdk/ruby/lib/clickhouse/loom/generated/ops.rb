@@ -1041,7 +1041,7 @@ module ClickHouse
         end
 
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).
-        # A maintainer sets the trackers this repository reads (records of issues, PRs,
+        # A maintainer sets the trackers this repository reads (the registered records of its
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)

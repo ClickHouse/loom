@@ -13,6 +13,7 @@ from server.code.domain.index.repo_documents import BodyMarks
 from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
+from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -278,7 +279,9 @@ class CodeRepoAddInput(BaseModel):
     # `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
-        "", description="Token for a private HTTPS remote; stored encrypted, never returned."
+        "",
+        description="Token for a private HTTPS remote; stored encrypted, never returned.",
+        json_schema_extra=CREDENTIAL,
     )
     git_proxy_identity: str = Field(
         "",
@@ -316,7 +319,9 @@ class CodeRepoRemoteBranchesInput(BaseModel):
 
     org: str = Field(..., description="The org adding the repository.")
     repo: str = Field(..., description="GitHub owner/name or an HTTPS/SSH Git URL.")
-    access_token: str = Field("", description="Token for a private HTTPS remote; used once.")
+    access_token: str = Field(
+        "", description="Token for a private HTTPS remote; used once.", json_schema_extra=CREDENTIAL
+    )
     git_proxy_identity: str = Field(
         "",
         pattern=_GIT_PROXY_IDENTITY_OR_EMPTY,
@@ -435,8 +440,8 @@ class CodeRepoSetAccessOutput(BaseModel):
 
 
 class CodeRepoSetSourceInput(BaseModel):
-    """A maintainer sets the trackers this repository reads (records of issues, PRs,
-    tests and incidents registered with `tracker.source.add`), in order. The FIRST is
+    """A maintainer sets the trackers this repository reads (the registered records of its
+    issues, PRs, tests and incidents), in order. The FIRST is
     the primary — its numbers are the repository's issue and PR numbers, so every lookup
     by number reads it; every linked tracker is searched. `[]` unlinks all."""
 

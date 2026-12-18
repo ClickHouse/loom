@@ -6561,7 +6561,7 @@ before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-eight steps:
+     the start runs them first. N names these thirty-one steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6583,7 +6583,7 @@ before.
      the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
      the namespace registry into its Postgres head and keeps the ClickHouse table as the
      head's mirror (rule 445), `head_copied:code_repos`, which copies the repository
-     registry into its Postgres head and keeps the ClickHouse table as the head's mirror
+     registry into its Postgres head and rebuilds the ClickHouse table as the head's mirror
      without the sealed fetch tokens, `heads_copied:conflict_allowlist`, which copies the
      live conflict allowlist pairs and keeps the ClickHouse table (rule 440),
      `table_copied:revoked_tokens`, which copies every unexpired revocation,
@@ -6595,13 +6595,15 @@ before.
      projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
      webhook events of the last 3 days not yet delivered (rule 432),
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
-     watches (rule 435), and `table_copied:namespace_calibration_result` and
+     watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
-     the ClickHouse tables (rule 446). A step may be added only by a release whose upgrade
-     is a full stop: a process of the build before it would run sagas while the step copies.
-     N is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
-     beside N's first boot. Under the ClickHouse authority N runs no step and reads no
-     record. A rollback is the full stop's restore; N-1 ignores the table.
+     the ClickHouse tables (rule 446), and `heads_copied:knowledge_sources`,
+     `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
+     document-source registry's copies (rule 454). A step may be added only by a release
+     whose upgrade is a full stop: a process of the build before it would run sagas while
+     the step copies. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process runs beside N's first boot. Under the ClickHouse authority N runs no step
+     and reads no record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -9235,7 +9237,33 @@ before.
      `tests/unit/test_sdk_surface_contract.py` checks that N's Python SDK has no
      `decision.chain` method; the mixed-version gate does not check this rule.
 
-454. **A call names a namespace of at most 128 characters and an org of at most 2,048
+454. **The document-source registry, its push setup and the mirrors live in Postgres under
+     the Postgres authority** (`loom.knowledge_sources`, `loom.knowledge_source_push` and
+     `loom.knowledge_mirrors`, Postgres migration `102_knowledge_sources.sql`): N keeps one
+     Postgres row per source name, per source's push setup and per mirror, rewritten in
+     place, and reads them there; an `add` that would replace an active source with another
+     answers `SOURCE_EXISTS` from its upsert. A namespace erasure retires the Postgres rows
+     in `pg_knowledge_sources.retire`, deletes the push setup in `pg_source_push.delete` and
+     forgets the mirrors in `pg_knowledge_mirrors.forget`. N's first boot runs the steps
+     `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     `heads_copied:knowledge_mirrors`, which copy each key's newest ClickHouse row into
+     Postgres, except the rows of an org whose deletion has passed its Postgres batches, and
+     leave the ClickHouse rows in place, read by no request and still reached by the
+     ClickHouse erasure steps, an owner's deletion and `loom secrets reseal`. A Postgres
+     restore takes the registry back with it, so `loom reconcile --restored postgres` runs
+     the three steps again when the restore took back their records, deletes again the
+     worker source rows of each deleted owner whose accounts it deletes again, and sets the
+     mirror latch again while ClickHouse holds a document under a mirror's name. N-1 writes
+     these tables in ClickHouse alone, where N does not read them: N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under the
+     ClickHouse authority N sends the statements N-1 sends. A rollback is the full stop's
+     restore: N-1 ignores the Postgres tables, so a source added on N is not seen by N-1.
+     `tests/unit/test_knowledge_sources_pg.py`,
+     `tests/unit/test_knowledge_sources_ch_path.py` and
+     `tests/integration/test_knowledge_sources_pg.py` check the paths; the mixed-version
+     gate does not check this rule.
+
+455. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and

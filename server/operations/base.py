@@ -64,6 +64,11 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
+# An input field that carries an upstream credential: a password, token or secret. No op
+# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py).
+# The marker changes neither validation nor what the HTTP schema means.
+CREDENTIAL: JsonDict = {"x-loom-credential": True}
+
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an

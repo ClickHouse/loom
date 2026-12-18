@@ -243,6 +243,7 @@ async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone
     monkeypatch.setattr(
         "server.knowledge.app.query_history_sources.reseal_registry", _nothing_resealed
     )
+    monkeypatch.setattr(cli, "_reseal_pg_table", _nothing_resealed)  # the source registry
     counts, _, _ = await cli.reseal_all(Ch(), dry_run=True)
     assert "loom.code_repos.github_token_enc" not in counts
     assert sent and not [s for s in sent if "code_repos" in s]

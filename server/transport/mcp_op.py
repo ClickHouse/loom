@@ -291,6 +291,24 @@ def catalog(
 
 _NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
 
+# The opening of the refusal of an op whose input can carry an upstream credential: no
+# route takes a secret from a chat. Each op's row goes on with where the user sets it.
+_CREDENTIAL_INPUT = (
+    "this operation takes a credential (a password, token or secret), and a credential "
+    "never passes through a chat"
+)
+
+
+def _credential_instead(where: str) -> str:
+    """The refusal of a credential op: the shared opening, then who sets it and where."""
+    return f"{_CREDENTIAL_INPUT}; {where}. Tell the user. {_NO_WORKAROUND}"
+
+
+# One text for the three tracker ops: the Trackers list takes the credential.
+_TRACKER_CREDENTIAL = _credential_instead(
+    "the user enters it under Trackers on the dashboard's Repositories page"
+)
+
 # What an agent does instead of an op hidden from MCP. A model that reaches
 # for one ("write two facts in one call", a locked key) would otherwise read
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
@@ -351,6 +369,34 @@ _INSTEAD: dict[str, str] = {
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
         "remove`: tell the user"
+    ),
+    # Where the user sets each credential: no row names an op an agent could try instead.
+    "knowledge.source.add": _credential_instead(
+        "the user adds the source with Add a source under Sources on the dashboard's "
+        "Documents page, or with `loom knowledge source add --credential-file`, which reads "
+        "the credential from a file or standard input"
+    ),
+    "knowledge.source.rotate": _credential_instead(
+        "the user replaces it with Rotate credential on the source's row under Sources on "
+        "the dashboard's Documents page, or with `loom knowledge source rotate "
+        "--credential-file`"
+    ),
+    "knowledge.source.push_confirm": _credential_instead(
+        "the user confirms the setup in the source's Push notifications under Sources on the "
+        "dashboard's Documents page, or with `loom knowledge source push confirm`, which "
+        "reads a signing secret from --signing-secret-file"
+    ),
+    "knowledge.query_history.add": _credential_instead(
+        "the user connects the source under Query history on the dashboard's Documents "
+        "page, or with `loom knowledge query-history add`, which reads the password from "
+        "standard input or from the variable --password-env names"
+    ),
+    "tracker.source.add": _TRACKER_CREDENTIAL,
+    "tracker.source.inspect": _TRACKER_CREDENTIAL,
+    "tracker.source.rotate": _TRACKER_CREDENTIAL,
+    # The dashboard sets no sign-in connection.
+    "org.sso.set": _credential_instead(
+        "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
@@ -423,8 +469,8 @@ _READ_ONLY_CONNECTION = (
 _PERSON_FIELD_INSTEAD = {
     "members_notified": (
         "A person confirms that channel members were told, in the dashboard or with "
-        "`loom knowledge source add --members-notified`. Show the person the notice from a "
-        f"dry run (members_notified false) and ask them. {_NO_WORKAROUND}"
+        "`loom knowledge source update --members-notified`. Show the person the notice the "
+        f"same update answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
