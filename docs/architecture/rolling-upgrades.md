@@ -9496,7 +9496,9 @@ before.
 
 463. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
-     `267_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
+     `267_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
+     column on the repository registry's head, Postgres migration
+     `104_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
      `code.repo.add_branch` writes the source entry's list into the branch's row, and N
      reads it back into the branch's entry. N-1 ignores the key and never reads the column.
      For an entry that names a producer, N-1 runs that tier and its
@@ -9510,8 +9512,19 @@ before.
      branch's tree calls for until it is added again through N. A row N-1 copies whole
      keeps the value N wrote. After a rollback N-1 runs every tier the tree calls for on
      each entry that names no producer, the excluded ones included, and the list and the
-     column stay, unread, until N runs again. The mixed-version gate does not check this
-     rule.
+     column stay, unread, until N runs again.
+
+     Under the Postgres authority N writes the list to the registry's head with the
+     branch's row and reads it from there, and the mirror sender carries it to the
+     ClickHouse table. N's first boot copies each ClickHouse row's list into the head with
+     the row (`head_copied:code_repos`), `[]` for a row written before either file. 1.4
+     has no registry head, and N is the first release after 1.4, whose upgrade is a full
+     stop, so no N-1 process writes or reads the head beside N. A rollback under that
+     authority is the full stop's restore. `tests/unit/test_pg_code_repos.py` and
+     `tests/integration/test_code_repos_head_pg.py` check the head's column, a branch
+     add's list, the registry read and the copy; the mixed-version gate does not check
+     this rule.
+
 464. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
      `code_index_state`; no migration): where N's ingest pass finds the slice cursor of a
      commit it will not resume (the branch moved back to the watermark or past the
