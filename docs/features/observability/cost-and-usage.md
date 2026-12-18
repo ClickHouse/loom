@@ -77,21 +77,29 @@ flowchart LR
 | `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                     |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
-`cost_usd` and `latency_p50_ms` / `p95` / `p99`. The output adds `total_ops`,
+`cost_usd`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
+`response_tokens_basis`. `response_tokens` is what the row's ops handed back to the
+agent, in estimated tokens: UTF-8 bytes divided by four, by content class
+([telemetry](telemetry.md#the-ledger)). `response_tokens_basis` names that basis,
+`estimated_bytes_by_class`; the figure is never a provider's count. Rows an older build
+wrote count JSON characters divided by four, so a window that spans an upgrade mixes
+the two (`build_commit` tells them apart). The output adds `total_ops`,
 `total_errors`, `total_cost_usd`, and `cache_hits` / `cache_saved_usd`: LLM calls served
 from the response cache and their estimated price-table savings. `total_cost_usd`
 sums recorded cost estimates, excluding those cache savings.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
-same shape, more reads. Per-row `cache_hits` are filled only on the scan path.
+same shape, more reads. Per-row `cache_hits` and `response_tokens` are filled only on
+the scan path; a roll-up row reads `response_tokens` as `null`.
 
 Grouped by `model`, each model an op called gets its own spend and tokens, read from the
 ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
 stronger one books each model's share under that model, and its embedding calls under
 the embedding model, whose `embed_tokens` they fill. An op of two models counts in both
 rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
-model, which also carries its `cache_hits`. An op that called no model reads under `''`.
+model, which also carries its `cache_hits` and `response_tokens`. An op that called no
+model reads under `''`.
 A row without `cost_by_model` (written by a build that does not fill it) books its whole
 spend, embedding included, under the row's `model`, the LLM model it spent most on.
 

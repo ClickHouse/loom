@@ -4456,6 +4456,8 @@ export interface CostSummaryRow {
   latency_p99_ms: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  response_tokens?: number | null;
+  response_tokens_basis?: "estimated_bytes_by_class";
 }
 
 export interface CostSummaryOutput {

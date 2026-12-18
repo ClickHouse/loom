@@ -14184,6 +14184,8 @@ class CostSummaryRow(TypedDict, total=False):
     latency_p99_ms: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    response_tokens: NotRequired[Optional[int]]
+    response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
 
 
 class CuratorOpinionsRequestInput(TypedDict, total=False):

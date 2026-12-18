@@ -130,7 +130,7 @@ from server.transport.mcp_refusals import (
     refusal_result,
     with_error_detail,
 )
-from server.transport.mcp_schemas import plugin_profile
+from server.transport.mcp_schemas import plugin_profile, resolve_schema_profile
 from server.transport.mcp_tools import (
     _tools_descriptor,
     assistant_connection,
@@ -415,9 +415,9 @@ async def _list_result(
     )
     scope = "private" if private else "public"
     if method == "tools/list":
-        listed: dict[str, Any] = {
-            "tools": await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
-        }
+        tools = await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
+        _record_listing_size(tools, toolset, schema_profile)
+        listed: dict[str, Any] = {"tools": tools}
     elif code_only_listing(toolset, schema_profile) or (
         method == "resources/list" and plugin_listing(toolset, schema_profile)
     ):
@@ -427,6 +427,24 @@ async def _list_result(
     else:
         listed = {"resources": _resources_descriptor(toolset)}
     return {**listed, **cache_hints(LIST_TTL_MS, scope)}
+
+
+def _record_listing_size(
+    tools: list[dict[str, Any]], toolset: str | None, schema_profile: str | None
+) -> None:
+    """Record the estimated size of a listing a client receives, labelled as the listing
+    resolves its URL: `resolve_toolset` admits only a roster or a union of curated
+    rosters, so the label set stays closed whatever the query string holds."""
+    from server.observability.metrics import record_listing_tokens
+    from server.observability.token_estimate import estimate_value
+    from server.settings import settings
+
+    resolved = resolve_toolset(toolset, settings.mcp_toolset)
+    record_listing_tokens(
+        toolset="+".join(sorted(toolset_parts(resolved))),
+        profile=resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
+        tokens=estimate_value(tools, item_kind="tool_definition"),
+    )
 
 
 async def _discover_result(

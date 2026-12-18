@@ -30204,6 +30204,13 @@ impl CostRecordTurnsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CostSummaryRowResponseTokensBasis {
+    #[serde(rename = "estimated_bytes_by_class")]
+    EstimatedBytesByClass,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CostSummaryRow {
@@ -30239,6 +30246,10 @@ pub struct CostSummaryRow {
     pub cache_hits: Integer,
     #[serde(default = "default_cost_summary_row_cache_saved_usd")]
     pub cache_saved_usd: f64,
+    #[serde(default = "default_cost_summary_row_response_tokens")]
+    pub response_tokens: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_response_tokens_basis")]
+    pub response_tokens_basis: CostSummaryRowResponseTokensBasis,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106569,6 +106580,12 @@ fn default_cost_summary_row_cache_hits() -> Integer {
 }
 fn default_cost_summary_row_cache_saved_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_cost_summary_row_response_tokens() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_response_tokens_basis() -> CostSummaryRowResponseTokensBasis {
+    serde_json::from_str("\"estimated_bytes_by_class\"").expect("schema default")
 }
 fn default_cost_summary_output_cache_hits() -> Integer {
     serde_json::from_str("0").expect("schema default")
