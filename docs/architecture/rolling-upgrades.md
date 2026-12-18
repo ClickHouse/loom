@@ -8479,24 +8479,29 @@ tokens made. ClickHouse-only reads and writes those tables in ClickHouse as befo
      deployment's SCIM token still makes. `erasure.status` and `erasure.list` show such a
      token on N the sagas of its claim alone. A retry that lands on N-1 is admitted there.
      `ops.health` with a `namespace` reads it on N only where the gate admits the caller
-     at viewer, so N refuses a restricted namespace or a repository that N-1 reads for any
-     org admin; with none, N counts the org only for a caller that reads it whole, as
+     at viewer, so N refuses a restricted namespace or a repository that N-1 reads for
+     any org admin; with none, N counts the org only for a caller that reads it whole, as
      `ops.incidents` does, and answers each count as a `warn` check with `data.read`
-     otherwise, where N-1 counts it for any org admin. N refuses an org admin's namespace
-     or session erasure of a restricted namespace it holds no grant for, or of a
-     repository its reach does not cover, with 404 `NAMESPACE_NOT_FOUND`, which N-1
-     admits; a platform admin and the namespace's admins erase it on both. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
-     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
-     names `add_org_admin` in `ignored_args` and refuses that update as one that makes no
-     change, and lists no `is_org_admin`, so the dashboard offers no org admin change on
-     an answer from N-1. Both builds read and write the same `loom.org_admins` rows, so an
-     org admin N made carries `org_admin` from a sign-in on either; after a rollback it
-     reaches what N-1 gives the role. No fleet gate. `tests/unit/test_org_admin_reach.py`,
+     otherwise, where N-1 counts it for any org admin. N refuses an org admin's
+     namespace, session or namespace-list erasure that names a restricted namespace it
+     holds no grant and claim for, or a repository its reach does not cover, with 404
+     `NAMESPACE_NOT_FOUND`, any such erasure with 403 while the restricted set or the
+     repository registry cannot be read, and with a retryable 503 while a grant on a
+     restricted namespace cannot be read; N-1 admits each. A platform admin and the
+     namespace's admins erase it on both builds. N also serves `org.admin.add`,
+     `org.admin.remove`, `org.update`'s `add_org_admin` and `admin.users`'
+     `is_org_admin`: N-1 answers the two ops as unknown, names `add_org_admin` in
+     `ignored_args` and refuses that update as one that makes no change, and lists no
+     `is_org_admin`, so the dashboard offers no org admin change on an answer from N-1.
+     Both builds read and write the same `loom.org_admins` rows, so an org admin N made
+     carries `org_admin` from a sign-in on either; after a rollback it reaches what N-1
+     gives the role. No fleet gate. `tests/unit/test_org_admin_reach.py`,
      `tests/unit/test_org_scope_binding.py`, `tests/unit/test_erasure_authz_matrix.py`,
-     `tests/unit/test_erasure_list_authz.py`, `tests/unit/test_erasure_export_restricted.py`,
-     `tests/unit/test_speaker_authz.py`, `tests/unit/test_speaker_preview.py`,
-     `tests/unit/test_ops_incidents.py` and `tests/unit/test_org_owner_claims.py` check
-     N's side, and the mixed-version gate does not check this rule.
+     `tests/unit/test_erasure_list_authz.py`,
+     `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,
+     `tests/unit/test_speaker_preview.py`, `tests/unit/test_ops_incidents.py` and
+     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 431. **A run takes one close from its client, and `run.get` answers a run's writes in
      its row** (no migration): N's `run.get` answers the live list of what a run wrote

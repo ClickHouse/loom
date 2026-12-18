@@ -527,14 +527,19 @@ of them and an erasure must be complete. The request's answer says what it found
 speaker saga that names such a repository then stays hidden from the org admin in
 `erasure.status` and `erasure.list`, as every read of the repository does.
 
-A namespace or session erasure by the org-wide view needs the namespace to be one an
-org-wide read shows the caller (`handlers._refuse_hidden_namespace`): a restricted
-namespace it holds no grant and claim for, or a repository its reach does not cover, is
-refused at the request with the 404 `NAMESPACE_NOT_FOUND` that
-`/v1/admin/namespace.adopt` gives an unknown name, which tells no such name and leaves no
-saga its requester cannot read. A platform admin and the namespace's own admins erase
-it. A collection the org admin's grants do not open is erased, and its saga's status is
-the org admin's to read.
+A namespace, session or namespace-list erasure by an org admin's org-wide view needs
+every namespace it names to be one an org-wide read shows the caller
+(`handlers._refuse_hidden_namespace`). One that names a restricted namespace the caller
+holds no grant and claim for, or a repository its reach does not cover, is refused whole
+at the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
+`/v1/admin/namespace.adopt` gives an unknown name. The 404 names no reason, but an
+unknown name's erasure is admitted, so it does tell a hidden name from a missing one. A
+grant that could not be read answers a retryable 503, and a restricted set or registry
+that could not be read a 403. No namespace saga is left that its requester cannot read;
+a session saga's status still asks admin of the namespace of anyone but the session's
+owner. A platform admin and the namespace's own admins erase it. A collection the org
+admin's grants do not open is erased, and its saga's status is the org admin's to
+read.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,

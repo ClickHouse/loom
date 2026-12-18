@@ -511,7 +511,10 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     caller there, so a restricted namespace or a repository needs its own grant. With
     none, they are the whole org's, counted only for a caller that reads the org whole
     (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
-    it reads. Any other caller gets each as not counted (`_not_counted`)."""
+    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
+    leaves out when the caller may not read the org (`not_permitted`), since its own reach
+    is no health problem, and counts as a warning when its reach could not be told
+    (`unread`), a read that failed."""
     import asyncio
 
     from server.auth.authz import check_authorized
@@ -688,9 +691,11 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         )
     )
 
-    if any(c.status == "fail" for c in checks):
+    # A caller's own reach is no health problem: a count it may not read stays out.
+    graded = [c for c in checks if c.data.get("read") != "not_permitted"]
+    if any(c.status == "fail" for c in graded):
         overall: Literal["ok", "warn", "fail"] = "fail"
-    elif any(c.status == "warn" for c in checks):
+    elif any(c.status == "warn" for c in graded):
         overall = "warn"
     else:
         overall = "ok"

@@ -889,7 +889,7 @@ Raised in `server/transport/mcp_auth.py`. Category `auth`, retryable: no; when t
 
 #### `NAMESPACE_NOT_FOUND`
 
-HTTP 404, raised as `server.core.errors.NamespaceNotFoundError`. 404 — the namespace is not one the caller may name: a missing one, or one an org-wide read hides from it, answered alike so the refusal tells no such name. Category `input`, retryable: no.
+HTTP 404, raised as `server.core.errors.NamespaceNotFoundError`. 404 — the namespace is not one the caller may name here: a missing one, or one an org-wide read hides from it, answered alike, with no reason. Category `input`, retryable: no.
 
 #### `NAMESPACE_TAKEN`
 

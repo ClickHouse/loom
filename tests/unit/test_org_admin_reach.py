@@ -227,18 +227,15 @@ class _Admitted(Exception):
     """Raised past erasure.request's authorization, so no saga runs."""
 
 
-async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(org, monkeypatch):
-    """A namespace or session erasure of a restricted namespace or a repository its reach
-    does not cover answers as an unknown namespace, so no saga is left that it cannot
-    read and the refusal says nothing of why; a standard namespace and a collection are
-    erased, and a platform admin erases the restricted namespace."""
+@pytest.fixture
+def erase(org, monkeypatch):
+    """erasure.request of a scope in ORG, which raises `_Admitted` once it is authorized,
+    so a refusal is answered before any saga."""
     import json
 
-    from server.core.errors import NamespaceNotFoundError
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import handlers, hold_waits
     from tests.unit.ch_fake import RecordingCH
-    from tests.unit.principals import acting_as
 
     async def admitted(*args, **kwargs):
         raise _Admitted
@@ -248,25 +245,84 @@ async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(o
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
     RecordingCH(strict=False).install(monkeypatch)
 
-    def erase(scope_type, namespace):
-        value = namespace
+    def call(scope_type, named):
+        value = named
         if scope_type == "session":
-            value = json.dumps({"namespace": namespace, "session_id": "s-1"})
+            value = json.dumps({"namespace": named, "session_id": "s-1"})
+        elif scope_type == "namespace_list":
+            value = json.dumps(named)
         body = ErasureRequestInput(
             org=ORG, scope_type=scope_type, scope_value=value, requester="human:admin"
         )
         return handlers.handle_erasure_request(body)
 
+    return call
+
+
+async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(erase):
+    """A namespace, session or namespace-list erasure naming a restricted namespace or a
+    repository its reach does not cover answers as an unknown namespace, before any saga,
+    so none is left that it cannot read and the refusal says nothing of why; a standard
+    namespace and a collection are erased, and a platform admin erases the restricted
+    namespace."""
+    from server.core.errors import NamespaceNotFoundError
+    from tests.unit.principals import acting_as
+
     with acting_as(_org_admin()):
-        for scope_type in ("namespace", "session"):
-            for namespace in (SECRET, REPO):
-                with pytest.raises(NamespaceNotFoundError) as refused:
-                    await erase(scope_type, namespace)
-                assert str(refused.value) == f"{namespace!r} is not a namespace of org {ORG!r}"
-        for namespace in (STANDARD, "col-team"):
+        refusals = [(t, ns) for t in ("namespace", "session") for ns in (SECRET, REPO)]
+        refusals += [("namespace_list", [STANDARD, SECRET]), ("namespace_list", [REPO])]
+        for scope_type, named in refusals:
+            with pytest.raises(NamespaceNotFoundError) as refused:
+                await erase(scope_type, named)
+            hidden = named if isinstance(named, str) else named[-1]
+            assert str(refused.value) == f"{hidden!r} is not a namespace of org {ORG!r}"
+        for scope_type, named in [("namespace", STANDARD), ("namespace", "col-team")]:
             with pytest.raises(_Admitted):
-                await erase("namespace", namespace)
+                await erase(scope_type, named)
+        with pytest.raises(_Admitted):
+            await erase("namespace_list", [STANDARD, "col-team"])
     with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+        for scope_type, named in [("namespace", SECRET), ("namespace_list", [SECRET, REPO])]:
+            with pytest.raises(_Admitted):
+                await erase(scope_type, named)
+
+
+async def test_an_org_admin_erasure_that_cannot_tell_what_is_hidden_is_refused(erase, monkeypatch):
+    """An unread restricted set or repository registry refuses with a 403 and an unread
+    grant with a retryable 503, before any saga; a platform admin reads neither."""
+    from server.core.errors import AuthInsufficientError, BackendUnavailableError
+    from tests.unit.principals import acting_as
+
+    unread = AsyncMock(return_value=(["*"], False))
+    monkeypatch.setattr(context, "restricted_hidden", unread)
+    with acting_as(_org_admin()):
+        for scope_type, named in [("namespace", SECRET), ("namespace_list", [STANDARD])]:
+            with pytest.raises(AuthInsufficientError, match="could not tell"):
+                await erase(scope_type, named)
+    unread.return_value = ([SECRET], True)
+    with acting_as(_org_admin()):
+        with pytest.raises(BackendUnavailableError):
+            await erase("namespace", SECRET)
+        with pytest.raises(_Admitted):  # its reach admits a standard namespace first
+            await erase("namespace", STANDARD)
+    unread.reset_mock()
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+        with pytest.raises(_Admitted):
+            await erase("namespace", SECRET)
+    unread.assert_not_awaited()
+
+
+async def test_an_admin_of_a_restricted_namespace_erases_it(erase, monkeypatch):
+    """An org admin that holds the restricted namespace's grant and names it in its claim
+    is that namespace's admin, and erases it."""
+    from tests.unit.principals import acting_as
+
+    async def granted(org, namespace, subject):
+        return Role.ADMIN if namespace == SECRET else None
+
+    monkeypatch.setattr(authz, "grant_role_for", granted)
+    monkeypatch.setattr(authz, "_lookup_grant", granted)
+    with acting_as(_org_admin(namespaces=("personal", SECRET))):
         with pytest.raises(_Admitted):
             await erase("namespace", SECRET)
 

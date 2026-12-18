@@ -169,7 +169,9 @@ it, read only where the caller may read that namespace. With no namespace they c
 whole org, and only for a caller that reads it whole, as `ops.incidents` reads its
 request counts: a caller that reads part of it could subtract the namespaces it reads.
 Any other caller gets each of the three as `warn`, with `data.read` `not_permitted` or
-`unread` and nothing counted.
+`unread` and nothing counted. `overall` leaves a `not_permitted` check out, since the
+caller's own reach is no health problem, and counts an `unread` one, a read that failed,
+as a warning.
 
 ### ops.incidents
 

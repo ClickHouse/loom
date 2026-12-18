@@ -433,9 +433,10 @@ namespace only ([delete is not erase](#delete-is-not-erase)).
 
 The org-wide view is an org admin signed in itself, or a platform admin. The op is
 callable with a writer token, but the handler refuses anyone else with 403
-`AUTH_INSUFFICIENT`. An org admin's `namespace` or `session` erasure of a namespace an
-org-wide read hides from it, a restricted namespace without its grant or a repository its
-reach does not cover, answers 404 `NAMESPACE_NOT_FOUND`, as an unknown name does
+`AUTH_INSUFFICIENT`. An org admin's `namespace`, `session` or `namespace_list` erasure
+that names a namespace an org-wide read hides from it, a restricted namespace without its
+grant and claim or a repository its reach does not cover, answers 404
+`NAMESPACE_NOT_FOUND` and starts nothing, as `namespace.adopt` answers an unknown name
 ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)).
 
 Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure leaves them

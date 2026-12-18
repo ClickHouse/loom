@@ -294,8 +294,8 @@ class NotFoundError(LoomServerError):
 
 
 class NamespaceNotFoundError(LoomServerError):
-    """404 — the namespace is not one the caller may name: a missing one, or one an
-    org-wide read hides from it, answered alike so the refusal tells no such name."""
+    """404 — the namespace is not one the caller may name here: a missing one, or one an
+    org-wide read hides from it, answered alike, with no reason."""
 
     code = "NAMESPACE_NOT_FOUND"
     status_code = 404

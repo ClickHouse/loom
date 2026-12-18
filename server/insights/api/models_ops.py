@@ -33,7 +33,8 @@ class OpsHealthOutput(BaseModel):
     # error's kind (`last_error_kind`), consecutive failures and total runs; empty before
     # any worker has run. The error's text is in `/v1/admin/workers.status`.
     worker_status: dict[str, dict[str, Any]] = {}
-    # `fail` when any check failed, else `warn` when any warned, else `ok`.
+    # `fail` when any check failed, else `warn` when any warned, else `ok`; a count left out
+    # for a caller that does not read the whole org (`data.read` `not_permitted`) is not one.
     overall: Literal["ok", "warn", "fail"]
 
 

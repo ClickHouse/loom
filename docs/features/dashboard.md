@@ -2682,7 +2682,10 @@ on: **Background workers** (for a platform admin), **Writes not fully indexed** 
 projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix, for an
 org admin), **This namespace's memory** and, once the namespace has a consolidation run,
-**Merged memories**. Each section says in a sentence or two what it shows and what to do
+**Merged memories**. The operation mix's **Whole org** choice counts the org only for an
+admin that reads all of it: for one a restricted namespace or a repository is hidden from,
+the org is counted per namespace, so the choice goes away and the namespace's mix shows,
+or, with no namespace picked, the section asks for one. Each section says in a sentence or two what it shows and what to do
 about it. On **Is it working**, a healthy part stays short: with every worker healthy the
 workers' toolbar reads **All systems running** and their table opens from **Workers (n)**,
 with no projection failure open that section is one line saying no write is waiting on a

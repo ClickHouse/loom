@@ -25,6 +25,7 @@ from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     NamespaceNotFoundError,
     OverloadedError,
     ValidationError,
@@ -109,30 +110,48 @@ async def _admin_of_scope_namespace(input: ErasureRequestInput) -> bool:
     return False
 
 
+def _named_namespaces(input: ErasureRequestInput) -> list[str]:
+    """The namespaces a namespace, session or namespace_list scope names; none for another."""
+    if input.scope_type == "namespace":
+        return [input.scope_value]
+    if input.scope_type == "session":
+        return [parse_session_scope(input.scope_value).namespace]
+    if input.scope_type == "namespace_list":
+        return parse_namespace_list(input.scope_value)
+    return []
+
+
 async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -> None:
-    """The org-wide view erases a namespace or a session only where an org-wide read shows
-    the namespace to the caller: one it hides (`auth_context.org_wide_read_hidden`: a
-    restricted namespace without the caller's grant, a repository an org admin's reach
-    does not cover) answers as `namespace.adopt` answers an unknown one, so the refusal
-    tells no such name and no saga is left that its requester cannot read. A platform
-    admin, and an admin of the namespace (`_admin_of_scope_namespace`), erase it. A user
-    erasure reaches every namespace, and a collection is erased though not read."""
-    if authz.is_platform_admin(auth) or input.scope_type not in ("namespace", "session"):
+    """An org admin's org-wide view erases a namespace, a session or a namespace list only
+    where an org-wide read shows every namespace it names. One the read hides (a
+    restricted namespace it holds no grant and claim for, a repository its reach does not
+    cover: `auth_context.org_wide_read_hidden`) refuses the whole request, before any saga,
+    with the 404 `namespace.adopt` answers an unknown name with. That 404 names no reason,
+    though an unknown name's erasure is admitted, so it tells a hidden name from a missing
+    one. No namespace saga is left that its requester cannot read; a session saga's
+    status still asks admin of the namespace of anyone but the session's owner. A grant
+    that could not be read answers a retryable 503, and a restricted set or registry that
+    could not be read a 403. A user erasure reaches every namespace, and a collection is
+    erased though not read."""
+    names = _named_namespaces(input)
+    if not names:
         return
-    namespace = (
-        input.scope_value
-        if input.scope_type == "namespace"
-        else parse_session_scope(input.scope_value).namespace
-    )
-    hidden = await auth_context.org_wide_read_hidden(input.org)
+    hidden, unverified = await auth_context.restricted_hidden(input.org)
+    if hidden != ["*"]:
+        hidden = [*hidden, *await auth_context.repositories_hidden(auth, input.org)]
     if "*" in hidden:
         raise AuthInsufficientError(
             f"cannot erase in {quoted_name(input.org)}: Loom could not tell which namespaces "
             "this caller may read"
         )
-    if namespace in hidden:
+    refused = [ns for ns in names if ns in hidden]
+    if refused and unverified:
+        raise BackendUnavailableError(
+            "a grant on a restricted namespace could not be read; retry", retry_after_s=5
+        )
+    if refused:
         raise NamespaceNotFoundError(
-            f"{quoted_name(namespace)} is not a namespace of org {quoted_name(input.org)}"
+            f"{quoted_name(refused[0])} is not a namespace of org {quoted_name(input.org)}"
         )
 
 
@@ -214,12 +233,12 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
         )
     if auth is not None:
-        allowed = await _admin_of_scope_namespace(input)
+        # A platform admin erases any scope: the role alone decides, reading no gate.
+        allowed = authz.is_platform_admin(auth) or await _admin_of_scope_namespace(input)
         if not allowed and authz.org_wide_admin(auth, input.org):
             await _refuse_hidden_namespace(input, auth)
             allowed = True
         if not allowed:
-            # A platform admin erases any scope (`authz.org_wide_admin`): the role alone decides.
             target = (
                 f"admin on the target {input.scope_value!r}, "
                 if input.scope_type in ("namespace", "session")
