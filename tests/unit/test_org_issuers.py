@@ -533,8 +533,9 @@ async def test_one_orgs_conditions_hold_for_its_issuer_alone(
     await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
     globex = _token("globex", private=_GLOBEX_PRIVATE)
     assert (await authenticate_token(globex)).org == "globex"
-    with pytest.raises(TokenError):
+    with pytest.raises(TokenError) as e:
         await authenticate_token(_token())
+    assert e.value.reason == "authorized_party"
     (i,) = (await handlers.handle_get(OrgIssuersGetInput(org="globex"))).issuers
     assert i.required_claims == {}
 

@@ -241,7 +241,7 @@ Register or change one of the org's own end-user token issuers.
 | `jwks_url` | `str \| None` | `None` | Where its signing keys are published (an https JWKS URL at a public host); required to create. |
 | `audiences` | `list[str] \| None` | `None` | The `aud` values its tokens may carry; empty takes the deployment's audience, the default. |
 | `enabled` | `bool \| None` | `None` | Whether its tokens are accepted; default true. |
-| `required_claims` | `dict[str, str] \| None` | `None` | Claims every token of this issuer must carry, as claim name to the exact value or a prefix ending in `*`; a token that misses one is refused 401 with reason `authorized_party`. |
+| `required_claims` | `dict[str, str] \| None` | `None` | Claims every token of this issuer must carry, as claim name to the exact value or a prefix ending in `*`, at most 16; omit to keep the stored conditions (none on a create), `{}` clears them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

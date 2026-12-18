@@ -68,11 +68,9 @@ class OrgIssuersSetInput(BaseModel):
         max_length=claim_conditions.MAX_CONDITIONS,
         fail_fast=True,
         description=(
-            "Claims every token of this issuer must carry, as claim name to the exact value "
-            "or a prefix ending in `*`; a token that misses one is refused 401 with reason "
-            "`authorized_party`. A list claim meets a condition when one element does, and a "
-            "missing claim fails. At most 16, each name and value up to 256 characters, and a "
-            "bare `*` is refused. Default none; {} clears them."
+            "Claims every token of this issuer must carry, as claim name to the exact value or "
+            f"a prefix ending in `*`, at most {claim_conditions.MAX_CONDITIONS}; omit to keep "
+            "the stored conditions (none on a create), `{}` clears them."
         ),
     )
 

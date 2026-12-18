@@ -1,6 +1,5 @@
-"""Claim conditions (`server.core.claim_conditions`): the exact-or-prefix matcher a workload
-trust and an end-user issuer share, how a claim's value meets a condition, the first unmet
-condition, and the limits `parse` holds a set of conditions to."""
+"""Claim conditions (`server.core.claim_conditions`): how a claim's value meets a condition,
+the first unmet condition, and the limits `parse` holds a set of conditions to."""
 
 from __future__ import annotations
 
@@ -10,24 +9,6 @@ from server.core import claim_conditions as cc
 
 # A value no error text may echo.
 _MARKER = "zq-marker-7f3e"
-
-
-@pytest.mark.parametrize(
-    ("value", "want", "met"),
-    [
-        ("app-1", "app-1", True),
-        ("app-12", "app-1", False),
-        ("app-12", "app-1*", True),
-        ("app-1", "app-1*", True),  # a value equal to the prefix
-        ("ap", "app-1*", False),
-        ("anything", "*", True),  # what `parse` refuses
-        ("", "*", True),
-    ],
-)
-def test_a_condition_is_exact_or_a_prefix_ending_in_a_star(
-    value: str, want: str, met: bool
-) -> None:
-    assert cc.matches(value, want) is met
 
 
 @pytest.mark.parametrize(

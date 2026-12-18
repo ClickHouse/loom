@@ -2143,10 +2143,11 @@ One service often signs tokens for several applications, and the signature alone
 say which one a token was issued to. An issuer's `required_claims`, on an org's row
 (`org.issuers.set`) or on a platform issuer's entry in `LOOM_JWT_END_USER_ISSUERS_JSON`,
 map up to 16 claim names to the value each token must carry: exact, or a prefix when it
-ends in `*` (`server/core/claim_conditions.py`, the matcher a workload trust's claims use too). A
-list claim meets a condition when one of its elements does, a string, boolean or integer is
-compared by its JSON spelling, and a missing claim meets none; a bare `*` is refused, since
-any value would meet it. Each name and value is at most 256 characters.
+ends in `*` (`server/core/star_patterns.py`, the matcher a workload trust's claims use too).
+In `server/core/claim_conditions.py`, a list claim meets a condition when one of its elements
+does, a string, boolean or integer is compared by its JSON spelling, and a missing claim
+meets none; a bare `*` is refused, since any value would meet it. Each name and value is at
+most 256 characters.
 
 The conditions run last in `_verify_end_user`, after the signature, issuer, audience,
 expiry, end-user shape and revocation checks, so a token refused for any of those reasons

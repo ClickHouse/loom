@@ -76,7 +76,7 @@ async def _require_enforced() -> None:
         )
 
 
-def set_audit_subject(input: OrgIssuersSetInput, _output: Any) -> dict[str, Any]:
+def set_audit_subject(input: OrgIssuersSetInput, _response: Any) -> dict[str, Any]:
     """What org.issuers.set's audit row records: the input as every op's is shaped, with
     the names of its required claims and never their values."""
     names = None if input.required_claims is None else sorted(input.required_claims)

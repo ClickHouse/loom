@@ -17359,7 +17359,7 @@ export interface OrgIssuersSetInput {
   audiences?: string[] | null;
   /** Whether its tokens are accepted; default true. */
   enabled?: boolean | null;
-  /** Claims every token of this issuer must carry, as claim name to the exact value or a prefix ending in `*`; a token that misses one is refused 401 with reason `au */
+  /** Claims every token of this issuer must carry, as claim name to the exact value or a prefix ending in `*`, at most 16; omit to keep the stored conditions (none o */
   required_claims?: Record<string, string> | null;
 }
 

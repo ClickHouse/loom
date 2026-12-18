@@ -38,7 +38,7 @@ import jwt
 
 from server.auth import pg_machines
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import claim_conditions, mode_steps, pg, pg_registry
+from server.core import mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError
 from server.core.repo_base import _CHClient
@@ -478,7 +478,7 @@ def _meets(m: Machine, claims: dict[str, Any]) -> None:
     if int(claims["exp"]) - int(claims["iat"]) > m["max_token_s"]:
         raise Refused("invalid_grant", f"the subject token may live at most {m['max_token_s']} s")
     for claim, want in m["claims"].items():
-        if not claim_conditions.matches(str(claims.get(claim, "")), want):
+        if not star_patterns.matches(want, str(claims.get(claim, ""))):
             raise Refused("invalid_grant", f"claim {claim!r} does not match the trust")
 
 

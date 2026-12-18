@@ -1,8 +1,8 @@
 """Claim conditions: a claim name and the value a token's claim must hold, exactly or as a
-prefix when the value ends in `*`.
+prefix when the value ends in `*` (`star_patterns.matches`, which a workload trust's
+conditions in `server.auth.machines` use too).
 
-A workload trust (`server.auth.machines`) matches its conditions with `matches`. An
-end-user issuer, an org's own or a platform one, names its conditions as
+An end-user issuer, an org's own or a platform one, names its conditions as
 `required_claims`: `parse` reads them from a request, a stored row or the platform
 setting, and `unmet` names the first one a verified token misses.
 """
@@ -14,6 +14,8 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Final
 
+from server.core import star_patterns
+
 # not a setting: org.issuers.set's description and security.md state the number
 MAX_CONDITIONS: Final = 16
 # not a setting: the op's input model states the length of each claim name and value
@@ -21,13 +23,6 @@ MAX_CHARS: Final = 256
 _NAME = re.compile(rf"[!-~]{{1,{MAX_CHARS}}}")  # printable ASCII, no space
 # (claim name, expected value) pairs sorted by name; () holds no condition.
 Conditions = tuple[tuple[str, str], ...]
-
-
-def matches(value: str, want: str) -> bool:
-    """A claim condition: exact, or a prefix when it ends in `*`."""
-    if want.endswith("*"):
-        return value.startswith(want[:-1])
-    return value == want
 
 
 def _spelling(value: object) -> str | None:
@@ -46,9 +41,11 @@ def claim_meets(value: object, want: str) -> bool:
     string, boolean or integer is compared by its JSON spelling; any other value never
     meets one."""
     if isinstance(value, list):
-        return any((s := _spelling(v)) is not None and matches(s, want) for v in value)
+        return any(
+            (s := _spelling(v)) is not None and star_patterns.matches(want, s) for v in value
+        )
     s = _spelling(value)
-    return s is not None and matches(s, want)
+    return s is not None and star_patterns.matches(want, s)
 
 
 def unmet(conditions: Conditions, claims: Mapping[str, object]) -> str | None:

@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from server.auth import bearer, revocation
 from server.auth.jwt import TokenError, verify_token
-from server.core import pg
+from server.core import claim_conditions, pg
 from server.identity.api.models_org_issuers import OrgIssuersSetInput
 from server.observability import metrics
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -71,6 +71,8 @@ def test_conditions_outside_their_limits_are_refused_naming_no_value(
 
 
 def test_sixteen_conditions_and_a_prefix_are_taken() -> None:
+    doc = " ".join(str(OrgIssuersSetInput.__doc__).split())
+    assert f"`required_claims`, at most {claim_conditions.MAX_CONDITIONS}," in doc
     sixteen = {f"c{n}": "app*" for n in range(16)}
     assert OrgIssuersSetInput(org="acme", issuer=ISSUER, required_claims=sixteen).required_claims
     assert OrgIssuersSetInput(org="acme", issuer=ISSUER).required_claims is None
