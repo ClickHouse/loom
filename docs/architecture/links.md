@@ -38,11 +38,11 @@ example), and the match is bare.
 template. Every refusal is a `ValidationError` (422) whose `detail.reason` says why and
 whose `detail.field` names the rule's part:
 
-| `reason`            | When                                                                                                                                                                                                                                                                         |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), a group name starts `loom_`, a group name opens two groups, or the pattern matches empty text. RE2's refusal sets `refused` to the fragment and `position` to where it stands in the rule's pattern |
-| `pattern_too_large` | The pattern compiles to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split it into two rules                                                                                                                                                          |
-| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name, or a placeholder, a `lower` entry or a validator or output capture is neither a group nor a container field                                               |
+| `reason`            | When                                                                                                                                                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), the pattern holds `\C`, a group name opens two groups, or the pattern matches empty text. A refusal that names a fragment sets `refused` to it and `position` to where it first stands in the rule's pattern |
+| `pattern_too_large` | The pattern, a negative pattern or the negative patterns together compile to more than 4,096 RE2 instructions, or a pattern compiles past RE2's 8 MiB memory bound. Split the rule in two, or shorten or drop a negative pattern                                                      |
+| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name, or a placeholder, a `lower` entry or a validator or output capture is neither a group nor a container field                                                        |
 
 The rule's own pattern compiles first, so a refusal is RE2's over the rule's text. With
 `line_start`, the pattern is then wrapped so the reference starts its line, after blanks
@@ -50,7 +50,9 @@ or a list bullet. RE2 reads a `\Q` that no `\E` closes as text to the pattern's 
 such a pattern gets its `\E` before it is wrapped, or joined with the rule's other
 negative patterns, and means what it meant alone. A pattern that matches empty text
 anywhere, such as `x*` or `\b`, is refused: an empty match names nothing, and one at
-every position would spend the item's scan budget.
+every position would spend the item's scan budget. RE2's `\C` matches one byte of a
+character's UTF-8, so a match could split a character; it is refused in every pattern a
+rule holds, and `.` matches one character.
 
 `compile_pattern` is the one entry for any other RE2 pattern a source profile carries.
 `compiled_json` caches compiled rules by their canonical JSON (`canonical_json`), and
@@ -148,20 +150,32 @@ the bound because each decides where the other opens.
 
 ### Linear time
 
-RE2 runs in time linear in the input for any pattern, so no rule can backtrack. Three
-bounds keep the constant small:
+RE2 runs in time linear in the input for any pattern, so no rule can backtrack. The
+constant depends on the pattern. RE2 searches with a DFA it builds as it reads, within
+the pattern's 8 MiB memory bound, at a few steps per character. Where the DFA outgrows
+that bound, RE2 falls back to its NFA, which reads up to the whole program at each
+character: still linear, but slower by up to the program's size. Counted repetitions
+of one class in a row (`[a-z]{1,600}[a-z]{1,600}` over a run of letters) do this and
+take seconds on 1 MiB, and so does a pattern whose DFA needs a state for each run of
+the last 21 characters (`a[ab]{20}X` over random `a` and `b`). These bounds keep the
+constant small:
 
+- A rule's pattern, each of its negative patterns and their alternation compile to at
+  most 4,096 instructions, which bounds the NFA's cost per character. The negation
+  window is literal terms, at most 32 of 32 characters.
 - Candidates are found by the pattern with its groups made non-capturing, which RE2
-  runs by DFA alone; a capturing group would make it read the whole match again.
+  runs by its DFA alone; a capturing group would make it read the whole match again.
 - Groups are read only over a candidate of at most 2,048 characters, at a cost of the
-  candidate's length times the program, and the program is at most 4,096 instructions.
+  candidate's length times the program.
 - Each item has a scan budget of `max(2 × limit, 2,000)` candidates
   (`Budget.for_item`), shared by its rules; every window search reads a bounded slice,
   so a text of one long line costs no more.
 
 `tests/unit/test_reference_rules_linear.py` runs every shipped rule, every profile
-sample's rules and four backtracking-prone patterns over 1 MiB adversarial inputs, and
-each pair finishes within 100 ms.
+sample's rules, four backtracking-prone patterns, counted repetition near the program
+bound, `a[ab]{20}` and a rule whose 16 negative patterns and negation window sit at
+their bounds over 1 MiB adversarial inputs, and each pair finishes within 100 ms. That
+bound is measured for those rules: a rule whose DFA falls back, as above, takes longer.
 
 ### Shipped rules
 
@@ -187,8 +201,10 @@ keyword. A short commit hash names no stored address, so only full hashes match.
   `MatchContext`, `Budget`, `MatchResult`, `REASONS`, `DROPS`, `default_rules`,
   `default_rule`.
 - `server/knowledge/domain/reference_rules_defaults.json`: the shipped rules.
-- `server/core/caller_regex.py` (`compile_caller_regex`): RE2 with the refused fragment
-  and its position on every refusal.
+- `server/core/caller_regex.py` (`compile_caller_regex`): RE2, whose refusal carries
+  the fragment RE2 names, and where it first stands in the pattern, when RE2 names one.
+- `server/core/digit_checks.py`: the Luhn, MOD 97-10 and MOD 11 checks the `checksum`
+  validator runs.
 
 ## Invariants
 

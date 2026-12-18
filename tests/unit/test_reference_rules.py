@@ -248,6 +248,17 @@ def test_spans_count_characters_not_bytes() -> None:
     assert m.text == "Closes #12"
 
 
+@pytest.mark.parametrize(
+    ("pattern", "found"),
+    [(r"(?P<value>.)", "é漢🙂"), (r"(?P<value>[^a])", "é漢🙂"), (r"(?P<value>\pL)", "é漢")],
+)
+def test_a_capture_is_whole_characters_in_any_script(pattern: str, found: str) -> None:
+    res = run(rr.compile(rule(pattern)), "é漢🙂")
+    assert [(m.span, m.address) for m in res.matches] == [
+        ((i, i + 1), f"ref://{ch}") for i, ch in enumerate(found)
+    ]
+
+
 def test_a_reference_in_another_container_is_accepted_with_its_range_unchecked() -> None:
     ctx = rr.MatchContext(container={"owner": "o", "repo": "r"}, highest_known=100)
     res = run(closing(), "- fixes other/repo#900", ctx)
@@ -653,6 +664,10 @@ def test_a_pattern_that_matches_empty_text_is_refused(pattern: str) -> None:
 def test_a_pattern_past_the_memory_bound_is_too_large() -> None:
     detail = refusal(rule(r"\pL{1000}", "ref://x"))
     assert detail["reason"] == "pattern_too_large"
+    assert detail["message"] == (
+        "extractor 'sample' pattern: compiles past RE2's memory bound of 8 MiB; "
+        "shorten it or split it in two"
+    )
     assert "position" not in detail
 
 
@@ -662,11 +677,50 @@ def test_a_pattern_past_the_program_bound_is_too_large() -> None:
     assert f"the most is {rr.PROGRAM_SIZE_MAX}" in detail["message"]
 
 
-@pytest.mark.parametrize("pattern", [r"(?P<loom_ref>\d+)", r"(?<loom_x>\d+)"])
-def test_group_names_starting_loom_are_reserved(pattern: str) -> None:
-    detail = refusal(rule(pattern, "ref://x"))
-    assert detail["reason"] == "pattern_invalid"
-    assert "loom_ are reserved" in detail["message"]
+@pytest.mark.parametrize("line_start", [False, True])
+def test_a_byte_escape_is_refused_at_its_position(line_start: bool) -> None:
+    # `\C` matches one byte of a character's UTF-8: a capture could split the character.
+    detail = refusal(rule(r"(?P<value>\C)+", exclusions={"line_start": line_start}))
+    assert (detail["reason"], detail["refused"], detail["position"]) == (
+        "pattern_invalid",
+        r"\C",
+        10,
+    )
+    assert detail["message"].startswith(r"extractor 'sample' pattern: \C at position 10")
+
+
+@pytest.mark.parametrize("pattern", [r"(?P<value>\\C)", r"(?P<value>\QC\C\E)", r"(?P<value>\pC)"])
+def test_a_literal_c_after_a_backslash_is_no_byte_escape(pattern: str) -> None:
+    assert rr.compile(rule(pattern)).groups == {"value"}
+
+
+def test_a_byte_escape_in_a_negative_pattern_is_refused() -> None:
+    detail = refusal(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": ["ok", r"a\C"]}))
+    assert (detail["field"], detail["refused"], detail["position"]) == (
+        "extractor 'sample' negative pattern 1",
+        r"\C",
+        1,
+    )
+
+
+def test_a_negative_pattern_past_the_program_bound_is_too_large() -> None:
+    detail = refusal(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": [r"\pL{4}"]}))
+    assert (detail["reason"], detail["field"]) == (
+        "pattern_too_large",
+        "extractor 'sample' negative pattern 0",
+    )
+    assert detail["message"].endswith(f"the most is {rr.PROGRAM_SIZE_MAX}; shorten it")
+
+
+def test_negative_patterns_past_the_program_bound_together_are_too_large() -> None:
+    # Each is within the bound alone; their alternation, searched per candidate, is not.
+    r = rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": [r"\pL{2}", r"a\pL{2}"]})
+    detail = refusal(r)
+    assert (detail["reason"], detail["field"]) == (
+        "pattern_too_large",
+        "extractor 'sample' negative patterns",
+    )
+    assert detail["message"].endswith("shorten or drop one of them")
 
 
 def test_a_group_name_used_twice_is_refused() -> None:

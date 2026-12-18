@@ -21,7 +21,7 @@ import re
 import sys
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, NamedTuple
@@ -30,6 +30,7 @@ import re2
 from pydantic import Field
 
 from server.core.caller_regex import compile_caller_regex
+from server.core.digit_checks import luhn, mod11, mod97
 from server.core.errors import ValidationError
 from server.core.html_comments import OPEN, comment_close
 from server.core.input_bounds import ClosedModel
@@ -244,20 +245,49 @@ def _refused(where: str, message: str, reason: str) -> ValidationError:
 def compile_pattern(
     pattern: str, *, where: str, case_sensitive: bool = True, match_only: bool = False
 ) -> Any:
-    """The RE2 program of a pattern a profile carries, or ValidationError (422) that
-    names `where`, RE2's refused fragment and its position in the pattern, with `reason`
-    `pattern_too_large` past the memory bound and `pattern_invalid` otherwise."""
+    r"""The RE2 program of a pattern a profile carries, or ValidationError (422) that
+    names `where`: `pattern_too_large` past the memory bound, else `pattern_invalid` with
+    the fragment refused and its position in the pattern. RE2's `\C` is refused too: it
+    matches one byte of a character's UTF-8, so a match could split a character."""
     try:
-        return compile_caller_regex(
+        regex = compile_caller_regex(
             pattern, case_sensitive=case_sensitive, match_only=match_only, max_mem=PATTERN_MEM_MAX
         )
     except ValidationError as e:
+        if "(pattern too large" in e.message:
+            raise _refused(
+                where,
+                f"compiles past RE2's memory bound of {PATTERN_MEM_MAX >> 20} MiB; "
+                "shorten it or split it in two",
+                "pattern_too_large",
+            ) from None
         extra = {k: e.extra[k] for k in ("refused", "position") if k in e.extra}
         suffix = f" at position {extra['position']}" if "position" in extra else ""
-        reason = "pattern_too_large" if "(pattern too large" in e.message else "pattern_invalid"
         raise ValidationError(
-            f"{where}: {e.message}{suffix}", reason=reason, field=where, **extra
+            f"{where}: {e.message}{suffix}", reason="pattern_invalid", field=where, **extra
         ) from None
+    if (at := next((i for i, letter in _escapes(pattern) if letter == "C"), -1)) >= 0:
+        raise ValidationError(
+            f"{where}: \\C at position {at} matches one byte, which can split a character; "
+            ". matches one character",
+            reason="pattern_invalid",
+            field=where,
+            refused="\\C",
+            position=at,
+        )
+    return regex
+
+
+def _within_program_bound(regex: Any, where: str, advice: str) -> None:
+    """Refuses (422 `pattern_too_large`) a program past `PROGRAM_SIZE_MAX` instructions:
+    RE2 is linear in the text for any program, and where its DFA outgrows the memory
+    bound, its NFA reads up to the whole program at each character."""
+    if (size := regex.programsize) > PROGRAM_SIZE_MAX:
+        raise _refused(
+            where,
+            f"compiles to {size} instructions; the most is {PROGRAM_SIZE_MAX}; {advice}",
+            "pattern_too_large",
+        )
 
 
 def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()) -> Compiled:
@@ -279,10 +309,6 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     )
     index: dict[str, int] = regex.groupindex
     names = frozenset(index)
-    if reserved := sorted(n for n in names if n.startswith("loom_")):
-        raise _refused(
-            where, f"group names starting loom_ are reserved ({reserved[0]})", "pattern_invalid"
-        )
     # RE2 takes a name twice and answers for its first group only, which would lose the
     # captures of every later alternative.
     if twice := sorted(n for n in names if _openers(rule.pattern, n) > 1):
@@ -296,13 +322,7 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
         raise _refused(
             where, "matches empty text; a reference holds at least one character", "pattern_invalid"
         )
-    if regex.programsize > PROGRAM_SIZE_MAX:
-        raise _refused(
-            where,
-            f"compiles to {regex.programsize} instructions; the most is {PROGRAM_SIZE_MAX}; "
-            "split it into two rules",
-            "pattern_too_large",
-        )
+    _within_program_bound(regex, where, "split it into two rules")
     folds = tuple((stem, tuple(index[g] for g in members)) for stem, members in _folds(names))
     groups = frozenset(stem for stem, _ in folds)
     context = context_fields if rule.address.context == "container" else frozenset()
@@ -331,23 +351,23 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
         )
     patterns = rule.exclusions.negative_patterns
     for i, negative_pattern in enumerate(patterns):
-        compile_pattern(
-            negative_pattern,
-            where=f"{name} negative pattern {i}",
-            case_sensitive=rule.case_sensitive,
-            match_only=True,
+        part = f"{name} negative pattern {i}"
+        alone = compile_pattern(
+            negative_pattern, where=part, case_sensitive=rule.case_sensitive, match_only=True
         )
-    # One alternation, so a candidate costs one negative search whatever their number.
-    negative = (
-        compile_pattern(
+        _within_program_bound(alone, part, "shorten it")
+    # One alternation, so a candidate costs one negative search whatever their number;
+    # it is searched once per candidate, so it holds the pattern's program bound.
+    negative = None
+    if patterns:
+        part = f"{name} negative patterns"
+        negative = compile_pattern(
             "|".join(f"(?:{_closed(p)})" for p in patterns),
-            where=f"{name} negative patterns",
+            where=part,
             case_sensitive=rule.case_sensitive,
             match_only=True,
         )
-        if patterns
-        else None
-    )
+        _within_program_bound(negative, part, "shorten or drop one of them")
     field_set = frozenset(fields)
     return Compiled(
         rule=rule,
@@ -372,18 +392,29 @@ def compile(rule: ReferenceRule, *, context_fields: frozenset[str] = frozenset()
     )
 
 
-def _closed(pattern: str) -> str:
-    r"""`pattern` with an `\E` after a `\Q` it leaves open, which RE2 reads as text to the
-    pattern's end: wrapped or joined to other text, the pattern means what it meant
-    alone. Called on a pattern RE2 compiled, so every `\Q` stands outside a class."""
+def _escapes(pattern: str) -> Iterator[tuple[int, str]]:
+    r"""Each backslash escape of `pattern`, as its position and the character after the
+    backslash, skipping the text a `\Q` quotes: to its `\E`, or to the pattern's end,
+    which RE2 reads as text. Called on a pattern RE2 compiled, so every `\Q` stands
+    outside a class."""
     i = pattern.find("\\")
     while i >= 0:
-        if pattern.startswith("Q", i + 1):
+        letter = pattern[i + 1 : i + 2]
+        yield i, letter
+        if letter == "Q":
             if (close := pattern.find("\\E", i + 2)) < 0:
-                return pattern + "\\E"
+                return
             i = pattern.find("\\", close + 2)
         else:
             i = pattern.find("\\", i + 2)
+
+
+def _closed(pattern: str) -> str:
+    r"""`pattern` with an `\E` after a `\Q` it leaves open: wrapped or joined to other
+    text, the pattern means what it meant alone."""
+    for i, letter in _escapes(pattern):
+        if letter == "Q" and pattern.find("\\E", i + 2) < 0:
+            return pattern + "\\E"
     return pattern
 
 
@@ -923,51 +954,10 @@ def _validate(
     return ""
 
 
-def _luhn(value: str) -> bool:
-    if len(value) < 2 or not (value.isascii() and value.isdigit()):
-        return False
-    total = 0
-    for i, ch in enumerate(reversed(value)):
-        d = ord(ch) - 48
-        if i % 2:
-            d = d * 2 - 9 if d > 4 else d * 2
-        total += d
-    return total % 10 == 0
-
-
-def _mod97(value: str) -> bool:
-    """ISO 7064 MOD 97-10: the first four characters moved to the end, letters as 10–35,
-    remainder 1."""
-    if len(value) < 5 or not (value.isascii() and value.isalnum()):
-        return False
-    rest = 0
-    for ch in value[4:] + value[:4]:
-        d = int(ch, 36)
-        rest = (rest * (100 if d > 9 else 10) + d) % 97
-    return rest == 1
-
-
-def _mod11(value: str) -> bool:
-    """Weights n down to 1, `X` as 10 in the last place, sum divisible by 11."""
-    n = len(value)
-    if n < 2 or not value.isascii():
-        return False
-    total = 0
-    for i, ch in enumerate(value):
-        if ch.isdigit():
-            d = ord(ch) - 48
-        elif ch in "Xx" and i == n - 1:
-            d = 10
-        else:
-            return False
-        total += (n - i) * d
-    return total % 11 == 0
-
-
 _CHECKSUMS: Final[Mapping[str, Callable[[str], bool]]] = {
-    "luhn": _luhn,
-    "mod97": _mod97,
-    "mod11": _mod11,
+    "luhn": luhn,
+    "mod97": mod97,
+    "mod11": mod11,
 }
 
 
