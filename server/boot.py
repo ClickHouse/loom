@@ -1070,23 +1070,15 @@ async def calibrate_similarity_gates() -> None:
         log.warning("calibration failed (%s); falling back to scalar settings", e)
 
 
-async def set_cell_fingerprint() -> None:
-    """What the workers child's cell row reports in its fingerprint: the code orgs, and the
-    store identity, which the child has not checked as a server process has."""
+async def start_cell_state() -> list[asyncio.Task[None]]:
+    """The workers child of a cell's process reads its cell's rows before its workers
+    start, then on a timer; a failed read leaves it gated."""
     from server.code.domain.index import repos
-    from server.core import cell, pg_profile
+    from server.core import cell, org_registry, pg_profile
 
     cell.set_code_orgs(repos.operator_orgs)
     if not cell.deployment_id():
         cell.set_deployment_id(await pg_profile.deployment_id())
-
-
-async def start_cell_state() -> list[asyncio.Task[None]]:
-    """The workers child of a cell's process reads its cell's rows before its workers
-    start, then on a timer; a failed read leaves it gated."""
-    from server.core import cell, org_registry
-
-    await set_cell_fingerprint()
     org_registry.hold()  # its workers judge orgs as the parent does
     await cell.refresh()
     _require_cell_scim_settings()

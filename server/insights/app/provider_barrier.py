@@ -421,7 +421,7 @@ async def _retire_dead_row(ch: Any, row: dict[str, Any], *, end: float) -> bool:
     proof = retirement.death_proof(participant, physical, after=int(row["version"]))
     if proof is None:
         return False
-    await record_retirement(proof, ch=ch)
+    await record_retirement(proof, ch=ch, last_beat=row.get("heartbeat_at"))
     return True
 
 

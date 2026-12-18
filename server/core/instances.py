@@ -315,7 +315,7 @@ async def read_cell_rows(ids: list[str], conn: Any = None) -> dict[str, dict[str
 
 
 async def read_carried_participants(
-    conn: Any, *, window_s: float, since: datetime | None = None
+    *, window_s: float, since: datetime | None = None, conn: Any = None
 ) -> set[str]:
     """The participant ids carried by the cell rows whose last beat plus `window_s`
     reaches past `since` (a time read on Postgres's clock), or past now without one, on

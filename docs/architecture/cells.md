@@ -1165,33 +1165,38 @@ then reports `router` as `false` with the unset settings in `router_why`, loggin
 Under the Postgres authority the heartbeats show only the processes that beat into the
 cell's Postgres. A process that writes the cell's ClickHouse while it beats into another
 Postgres (one left on the old endpoint after a restore to a new one), one under the
-ClickHouse authority, and a participant command (`loom provider`, the analytics export,
-maintenance, `loom sql-access`), which writes no heartbeat, are not among them. Each of them
-registers in `loom._provider_participants` before its first write and beats there every 10 s
-until it retires, whatever Postgres it uses, and the cell row of a server process and of a
-workers child carries its participant id (`participant_id`, [the heartbeat's
+ClickHouse authority, and a `loom` command, which writes no heartbeat, are not among them.
+Each of them registers in `loom._provider_participants` before its first write and beats
+there every 10 s until it retires, whatever Postgres it uses: the server, the workers child,
+and every `loom` command connected through `run_connected` or opening a participant of its
+own (the analytics export, maintenance, `loom sql-access`). The cell row of a server process
+and of a workers child carries its participant id (`participant_id`, [the heartbeat's
 keys](#the-heartbeats-keys)).
 
 So `loom cell prepare`, attach and `loom cell restore` also read the participants that are
 not retired and whose last beat is inside the window the command judges, never shorter than
 three participant beats, on ClickHouse's clock (`server/cli/cell_participants.py`). Each
-leaves out its own: prepare and attach register as participants, as every command connected
-through `run_connected` does. A participant is the cell's when a cell row of the cell's
-Postgres carries it and that row's last beat is inside the same window, plus 10 s for the
-skew between the two clocks, on Postgres's clock: a row that a restored Postgres holds from
-before its recovery point carries none.
+leaves out its own, since it registers too. A participant is the cell's when a cell row of
+the cell's Postgres carries it and that row's last beat, on Postgres's clock, is inside the
+same window widened by how far a process's last cell beat can trail its last participant
+beat: one `LOOM_INSTANCE_HEARTBEAT_SECONDS` after a crash, and after a stop the shutdown's
+drains and retirement too, since the stop beat writes no cell row. A row that a restored
+Postgres holds from before its recovery point carries none.
 
 - Prepare refuses while a participant is not the cell's, naming it. A process that has
   registered and not yet beaten is one: rerun once it reports.
 - Attach waits within `--wait` for a live one, as for a booting process, and refuses at the
   deadline naming it; one that stopped beating is judged as a stopped process with no cell
-  row. Step 4's watch refuses one that ran during the rescan and is gone at the end, unless
-  a later read found a cell row that carries it.
+  row. Step 4's watch reads from the rescan's start, so it also reads the participants that
+  retired after it. A retired row keeps the time of the retirement, or, for a death another
+  process proved, the participant's last beat, and stays a day
+  (`provider_participants.PRUNE_AFTER_H`), longer than the watch's period. The watch refuses
+  one that ran during the rescan and is gone at the end, unless any read found a cell row
+  that carries it.
 - Restore refuses while any participant is live, whatever Postgres it beats into.
 
-A process that writes the ClickHouse and never registers is not seen: the server, the
-workers child and the participant commands register before their first write, and the other
-`loom` commands are one-shot and gated by the cell as before.
+A process that writes the ClickHouse and never registers, such as a `loom` command that
+opens no participant, is not seen.
 
 ## The tenancy check and placement
 
@@ -2399,8 +2404,8 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   `LOOM_CELL` unset or another cell during it, or with no cell row and is no longer live
   at the last read (stopped, killed or swept: a process under the ClickHouse authority
   writes no cell row, and one whose `LOOM_PG_DSN` is not this cell's Postgres writes it
-  elsewhere), and any participant seen with no cell row carrying it that no later read found
-  carried and that is gone at the last read;
+  elsewhere), and any participant seen during it (one that retired after its start included)
+  that no read found a cell row carrying and that is gone at the last read;
   every live server process reporting `enforced` after its next mode refresh
   (`LOOM_TENANCY_MODE_CACHE_S`), one still reporting `recording` at the end of the floor
   refusing; `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to

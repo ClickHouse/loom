@@ -2,14 +2,13 @@
 `restore` count them beside the heartbeats (docs/architecture/cells.md, "Processes on
 another Postgres").
 
-Every server process, workers child and participant command (`loom provider`, the
-analytics export, maintenance and `loom sql-access`) registers in
-`loom._provider_participants` before its first write, and beats there until it retires,
-whatever Postgres it uses. Under the Postgres authority the cell row of a server process
+Every server process and workers child, and the `loom` commands (each one connected
+through `run_connected`, and the others that open a participant), register in
+`loom._provider_participants` before their first write and beat there until they retire,
+whatever Postgres they use. Under the Postgres authority the cell row of a server process
 and of a workers child carries its participant id (`instances.cell_row`). A participant
 that no recent cell row of the cell's Postgres carries writes this ClickHouse unseen by the
-heartbeats: it beats into another Postgres, runs under the ClickHouse authority, is still
-booting, or is a participant command.
+heartbeats.
 """
 
 from __future__ import annotations
@@ -22,12 +21,15 @@ from typing import Any
 
 from server.core import instances
 from server.core.provider_process import process_identity
-from server.insights.app.provider_barrier import HEARTBEAT_S
+from server.insights.app.provider_barrier import HEARTBEAT_S, SHUTDOWN_RETIRE_S
 from server.insights.store import provider_participants
+from server.settings import settings
 
-# A cell row carries its participant this much longer than the participant counts, so a
-# skew between the two stores' clocks never leaves a stopped cell process uncounted.
-_SKEW_S = 10.0  # not a setting: a margin for clock skew between ClickHouse and Postgres
+# What a participant no cell row of the cell's Postgres carries can be, for the refusals.
+CAUSES = (
+    "a process beating into another Postgres, one under the ClickHouse authority, one "
+    "still booting, or a `loom` command run on this ClickHouse"
+)
 
 
 @dataclass(frozen=True)
@@ -41,8 +43,10 @@ class Since:
 
 @dataclass(frozen=True)
 class Participant:
-    """A participant not retired: its last beat (ClickHouse's text), whether that beat is
-    inside the live window, and whether a cell row of the cell's Postgres carries it."""
+    """A participant: its last beat (ClickHouse's text; for a retired one, its retirement
+    or, when another process proved its death, its last beat), whether it is not retired and
+    that beat is inside the live window, and whether a cell row of the cell's Postgres
+    carries it."""
 
     participant_id: str
     host: str
@@ -64,10 +68,21 @@ def _window(window_s: float) -> float:
     return max(window_s, 3 * HEARTBEAT_S)
 
 
+def _carried_window(window_s: float) -> float:
+    """How long a cell row carries its participant: the participant's window plus how far
+    the process's last cell beat can trail its last participant beat. The cell row beats
+    every LOOM_INSTANCE_HEARTBEAT_SECONDS until the stop beat, which writes none, and the
+    participant until it retires, after the shutdown's drains: one interval after a crash,
+    the drains and the retirement more after a stop."""
+    tail = instances.SHUTDOWN_DRAIN_BUDGET_S + SHUTDOWN_RETIRE_S
+    return _window(window_s) + float(settings.instance_heartbeat_seconds) + tail
+
+
 async def writing(ch: Any, *, window_s: float, since: str = "") -> list[Participant]:
     """Each participant not retired whose last beat plus `window_s` reaches past `since`
-    (ClickHouse's text) or past now, judged on ClickHouse's clock, but this process's own:
-    a command connected through `run_connected` registers as one."""
+    (ClickHouse's text) or past now, and with `since` each retired after it, judged on
+    ClickHouse's clock, but this process's own: a command connected through `run_connected`
+    registers as one."""
     rows = await provider_participants.recent(
         ch, window_s=_window(window_s), live_s=_window(instances.live_window_s()), since=since
     )
@@ -85,19 +100,29 @@ async def writing(ch: Any, *, window_s: float, since: str = "") -> list[Particip
 
 
 async def counted(
-    ch: Any, conn: Any, *, window_s: float, since: Since | None = None
+    ch: Any,
+    conn: Any = None,
+    *,
+    window_s: float,
+    since: Since | None = None,
+    carried: set[str] | None = None,
 ) -> list[Participant]:
-    """`writing`, each marked `accounted` when a cell row of the cell's Postgres whose
-    last beat is inside the same window carries it (read on `conn`, or else the pool)."""
+    """`writing`, each marked `accounted` when a cell row of the cell's Postgres carries it
+    (read on `conn`, or else the pool) and that row's last beat is inside the carried window
+    (`_carried_window`). `carried` collects across reads (attach's watch): each read adds
+    the ids it finds carried, and one any read found counts as accounted."""
     found = await writing(ch, window_s=window_s, since="" if since is None else since.clickhouse)
-    if not found:
+    if not found and carried is None:
         return []
-    carried = await instances.read_carried_participants(
-        conn,
-        window_s=_window(window_s) + _SKEW_S,
+    ids = await instances.read_carried_participants(
+        window_s=_carried_window(window_s),
         since=None if since is None else since.postgres,
+        conn=conn,
     )
-    return [dataclasses.replace(p, accounted=p.participant_id in carried) for p in found]
+    if carried is not None:
+        carried |= ids
+        ids = carried
+    return [dataclasses.replace(p, accounted=p.participant_id in ids) for p in found]
 
 
 async def unaccounted(ch: Any, conn: Any, *, window_s: float) -> list[Participant]:

@@ -143,9 +143,7 @@ async def _read_beats(ch: Any, conn: Any) -> list[_Beat]:
     if found := await cell_participants.unaccounted(ch, conn, window_s=window_s):
         raise Refused(
             f"{cell_participants.names(found)} write(s) this ClickHouse with no cell row in "
-            "this cell's Postgres: its LOOM_PG_DSN is another Postgres, it runs under the "
-            "ClickHouse authority, it is still booting, or it is a `loom provider`, analytics "
-            "export, maintenance or `loom sql-access` command; rerun once it is gone or "
+            f"this cell's Postgres ({cell_participants.CAUSES}): rerun once it is gone or "
             "reports here"
         )
     live = await instances.read_live(ch, all_deployments=True)

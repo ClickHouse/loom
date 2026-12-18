@@ -3,15 +3,17 @@ with the router and the cell's probe listener served in process: the first cell
 registers, its rows are written from the router's answer and read back, the nonces are
 gone, and a rerun writes nothing; processes that disagree write no cell row (a missing
 heartbeat or another `LOOM_CELL` registers nothing either), nor does a process that writes
-the ClickHouse with no cell row in the cell's Postgres, which restore refuses too. The cell's
-Postgres and the directory are databases of the test's own (a `first` row is never
-deleted); the live processes are narrowed to the test's own, and the provider participants
-read a table of the test's own, since the integration server writes the same ClickHouse.
-Needs LOOM_PG_DSN, LOOM_ROUTER_PG_DSN and LOOM_CH_HOST."""
+the ClickHouse with no cell row in the cell's Postgres, which restore refuses too, and
+attach's rescan watch counts such a process however briefly it ran. The cell's Postgres and
+the directory are databases of the test's own (a `first` row is never deleted); the live
+processes are narrowed to the test's own, and the provider participants read a table of the
+test's own, since the integration server writes the same ClickHouse. Needs LOOM_PG_DSN,
+LOOM_ROUTER_PG_DSN and LOOM_CH_HOST."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -24,8 +26,22 @@ import httpx
 import pytest
 
 from server.cli import cell as cell_cli
-from server.cli import cell_control, cell_prepare, cell_restore_stores
-from server.core import cell, cell_probe, deployment_config, instances, pg
+from server.cli import (
+    cell_attach_beats,
+    cell_control,
+    cell_participants,
+    cell_prepare,
+    cell_restore_stores,
+)
+from server.core import (
+    cell,
+    cell_probe,
+    deployment_config,
+    instances,
+    pg,
+    provider_process,
+    retirement,
+)
 from server.core.ch import get_client
 from server.core.leases import LOCK_TABLE
 from server.core.provider_process import process_identity
@@ -465,3 +481,74 @@ async def test_the_first_cell_prepares_beside_a_workers_child_with_loom_cell_uns
     )
     assert await _prepare(ch, _args(), _router_transport()) == 0
     assert (await _cell_rows())["first"] == (True, "eu-1")
+
+
+async def _carrying(identity: uuid.UUID, *, age_s: float = 0.0) -> None:
+    """A cell row of the cell's Postgres carrying `identity`, its last beat `age_s` ago."""
+    instance = "proc-" + uuid.uuid4().hex
+    await _beat(
+        {
+            **instances.cell_row(),
+            "instance_id": instance,
+            "fingerprint": json.dumps({"participant_id": str(identity)}),
+        }
+    )
+    await pg.execute(
+        "UPDATE loom.cell_heartbeats SET heartbeat_at = now() - make_interval(secs => $2) "
+        "WHERE instance_id = $1",
+        instance,
+        age_s,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("interval", "beat_s", "row_s"), [(10.0, 5.0, 45.0), (30.0, 85.0, 110.0)])
+async def test_a_stopping_process_is_carried_through_its_drains(
+    stores, monkeypatch, interval: float, beat_s: float, row_s: float
+) -> None:
+    """A stop beat writes no cell row, and the participant beats on through the shutdown's
+    drains and retirement: a live participant beside its process's cell row `row_s` old is
+    the cell's (fails while the cell row carries it only for the window plus 10 s)."""
+    monkeypatch.setattr(settings, "instance_heartbeat_seconds", interval)
+    ch, _live_ids = stores
+    stopping = uuid.uuid4()
+    await _participant(ch, stopping, beat=datetime.now(UTC) - timedelta(seconds=beat_s))
+    await _carrying(stopping, age_s=row_s)
+    window_s = instances.live_window_s()
+    (found,) = await cell_participants.writing(ch, window_s=window_s)
+    assert found.participant_id == str(stopping)
+    assert await cell_participants.unaccounted(ch, None, window_s=window_s) == []
+
+
+@pytest.mark.asyncio
+async def test_the_rescan_watch_counts_a_participant_however_briefly_it_ran(stores) -> None:
+    """`quick` registers and retires between two reads of attach's watch, with no cell row:
+    it is refused (fails while the read leaves out every retired row). `booted` is read
+    before its first cell beat, then writes one and retires: it is the cell's. `dead` beat
+    two hours ago and another process proves its death during the rescan: its retired row
+    keeps that beat and is not counted, nor is `before`, which retired before the start."""
+    ch, _live_ids = stores
+    quick, booted, dead, before = (uuid.uuid4() for _ in range(4))
+    last_beat = datetime.now(UTC) - timedelta(hours=2)
+    await _participant(ch, dead, beat=last_beat)
+    await _participant(ch, before)
+    await _participant(ch, before, "retired")
+    await asyncio.sleep(0.01)
+    since = cell_participants.Since(
+        postgres=await pg.fetchval("SELECT clock_timestamp()"),
+        clickhouse=str((await ch.query_one("SELECT toString(now64(3)) AS t"))["t"]),
+    )
+    await asyncio.sleep(0.01)
+    watch = cell_attach_beats.Watch(ch, since, "eu-1")
+    await _participant(ch, booted)
+    await watch.read_once()
+    await _participant(ch, quick)
+    await _participant(ch, quick, "retired")
+    await _carrying(booted)
+    await _participant(ch, booted, "retired")
+    proof = retirement.RetirementProof(
+        dead, provider_process.certified("it-host|boot||ns|7|1"), time.time_ns()
+    )
+    await provider_participants.record_retirement(proof, ch=ch, last_beat=last_beat)
+    await watch.read_once()
+    assert [r.subject for r in watch.refusals()] == [f"participant {quick} on it-host"]
