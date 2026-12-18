@@ -91,11 +91,15 @@ def _worker_event(
     session_id: str = "-",
 ) -> Any:
     from server.observability.events import AgentEvent
+    from server.observability.ledger import turn_identity
 
     cost = float(getattr(snap, "cost_usd", 0.0) or 0.0)
     embed_tokens = int(getattr(snap, "embed_tokens", 0) or 0)
     llm_in = int(getattr(snap, "llm_input_tokens", 0) or 0)
     llm_out = int(getattr(snap, "llm_output_tokens", 0) or 0)
+    # A pass awaited inside a request books to that request's turn; a background pass
+    # has none.
+    turn = turn_identity()
     return AgentEvent(
         ts=datetime.now(UTC),
         org=org,
@@ -103,6 +107,10 @@ def _worker_event(
         agent=agent,
         user_id=user_id,
         session_id=session_id,
+        prompt_id=turn.prompt_id,
+        tool_call_id=turn.tool_call_id,
+        bot=turn.bot,
+        audience=turn.audience,
         operation=operation,
         request_id="",
         latency_ms=int((time.monotonic() - started) * 1000) if latency_ms is None else latency_ms,
@@ -116,6 +124,8 @@ def _worker_event(
         upstream_cost_usd=cost,
         model=snap.dominant_model() if snap is not None else "",
         llm_calls=int(getattr(snap, "llm_calls", 0) or 0),
+        unpriced_calls=int(getattr(snap, "unpriced_calls", 0) or 0),
+        cost_by_model=snap.breakdown() if snap is not None else [],
     )
 
 

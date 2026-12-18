@@ -853,8 +853,13 @@ set `loom.embed.cost_unknown` or `loom.embed.usage_unknown` when price or usage 
 unavailable. Treat those gaps as unknown when comparing total deployment cost.
 
 The op's `loom.agent_events` row carries `upstream_cost_usd`, `embedding_tokens`,
-`input_tokens`, `output_tokens`, `llm_calls` and the dominant model (`emit_agent_event`
-in `server/observability/ledger.py`). Cache savings appear per answer
+`input_tokens`, `output_tokens`, `llm_calls`, the dominant model (`model`, the LLM model
+it spent most on) and `cost_by_model` (`emit_agent_event` in
+`server/observability/ledger.py`). `cost_by_model` holds one entry per model the op
+called, LLM or embedder, costliest first: its calls, its uncached input, cache reads and
+writes, its output and its cost (`_Accumulator.breakdown`). Past eight models the rest
+fold into one `(other)` entry, and the entries' costs sum to `upstream_cost_usd` to the
+micro-dollar. Cache savings appear per answer
 (`llm_cache_saved_usd` on `memory.ask`) and in the event's `args`
 (`out_llm_cache_saved_usd`). See [cost and usage](../features/observability/cost-and-usage.md).
 

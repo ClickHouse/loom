@@ -34,7 +34,7 @@ from server.core.sql_literal import sql_string
 # profile carries it, and a build writes the entities only when its version is
 # at least the stored one, so during a rolling upgrade build N-1 never puts
 # back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 8
+ENTITY_VERSION = 9
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -166,6 +166,8 @@ _EVENT_COLUMNS = (
     *_IDENTITY,
     *_WRITER,
     _c("run_id", "String", "the run the call belonged to"),
+    _c("prompt_id", "String", "the client's prompt id, '' when it declared none"),
+    _c("tool_call_id", "String", "the client's tool-call id, '' when it declared none"),
     _c("operation", "LowCardinality(String)", "the op name, e.g. memory.search"),
     _c("request_id", "String", "the request id"),
     _c("latency_ms", "UInt32", "server time in ms"),
@@ -177,7 +179,7 @@ _EVENT_COLUMNS = (
     _c("input_tokens", "UInt32", "model input tokens the call spent"),
     _c("output_tokens", "UInt32", "model output tokens the call spent"),
     _c("upstream_cost_usd", "Decimal(18, 6)", "model spend in USD"),
-    _c("model", "LowCardinality(String)", "the model the call used most"),
+    _c("model", "LowCardinality(String)", "the model with the largest cost share"),
     _c("consumer", "LowCardinality(String)", "the client the call came from"),
     _c("subject", "LowCardinality(String)", "the token subject that called"),
     _c("transport", "LowCardinality(String)", "http or mcp"),

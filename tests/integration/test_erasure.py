@@ -2,7 +2,7 @@
 
 Verifies:
   - user_id erasure deletes memory + memory_embeddings, leaving no tombstone; scrubs
-    agent_events
+    agent_events, the rows whose audience names the user included
   - user_id erasure deletes the exposure rows of the user's reads
   - other users' data is untouched
   - audit_log gets erasure.started + erasure.completed rows with chain
@@ -177,6 +177,39 @@ async def test_user_id_erasure_scrubs_agent_events(admin_agent, ch_client) -> No
         parameters={"u": target},
     ).result_rows
     assert int(rows[0][0]) == 0, "user_id should have been scrubbed from agent_events"
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
+    admin_agent, ch_client
+) -> None:
+    """A ledger row whose answer reached the user (`audience = user:<id>`) reads
+    `<erased>` there after the user's erasure; a row answered to another user keeps its
+    audience and its user_id."""
+    ns = admin_agent.namespace
+    target, other = f"dana-{uuid.uuid4().hex[:6]}", f"eli-{uuid.uuid4().hex[:6]}"
+    requests = {who: uuid.uuid4().hex for who in (target, other)}
+    for who, request_id in requests.items():
+        ch_client.command(
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, audience) VALUES "
+            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', '-', '-', 'memory.ask', "
+            "{request:String}, 10, true, 'request', {audience:String})",
+            parameters={"ns": ns, "request": request_id, "audience": f"user:{who}"},
+        )
+
+    await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+
+    rows = dict(
+        ch_client.query(
+            "SELECT request_id, (user_id, audience) FROM loom.agent_events "
+            "WHERE org = 'erasure-test-org' AND request_id IN {ids:Array(String)}",
+            parameters={"ids": list(requests.values())},
+        ).result_rows
+    )
+    assert rows[requests[target]] == ("<erased>", "<erased>")
+    assert rows[requests[other]] == ("-", f"user:{other}")
 
 
 @pytest.mark.slow

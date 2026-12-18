@@ -12,6 +12,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from server.core import naming
 from server.observability import genai, invocation
 from server.transport.mcp import _call_outcome
 from tests.unit._mcp_request import handle_request
@@ -197,6 +198,26 @@ def test_optional_ids_are_independent_and_reject_content():
         {"x-loom-conversation-id": "s", "x-loom-prompt-id": "p", "x-loom-call-origin": "hook"}
     )
     assert parsed == {"conversation_id": "s", "prompt_id": "p", "origin": "hook"}
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        ("toolu_01:Ab.c-9", True),
+        ("x" * 128, True),
+        ("x" * 129, False),
+        ("has space", False),
+        ("a/b", False),
+        ("naïve", False),
+        ("", False),
+        (12, False),
+        (None, False),
+    ],
+)
+def test_the_span_and_the_ledger_keep_the_same_declared_ids(value, kept):
+    # The span attributes and the ledger's turn columns read one rule.
+    assert naming.declared_id(value) == (value if kept else "")
+    assert invocation.parse({"prompt_id": value}).get("prompt_id", "") == (value if kept else "")
 
 
 def test_broken_optional_tracer_does_not_prevent_the_call(monkeypatch):

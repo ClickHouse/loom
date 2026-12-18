@@ -639,3 +639,47 @@ async def test_stewardship_steps_bind_the_scope_and_never_format_it() -> None:
     sql, params = ch.execute_calls[0]
     assert "ALTER TABLE loom.stewardship_events" in sql and "DELETE" in sql
     assert "namespace = {ns:String}" in sql and params["ns"] == "team"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_events_scrub_erases_the_audience_that_names_the_user(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ledger row whose answer reached the user (`audience = user:<user_id>`) is scrubbed
+    in both streams, its audience with it; a row answered to someone else, or in another
+    org, keeps every column."""
+    from tests.fixtures.ledger_rows import event_row, insert_sql
+
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(
+        insert_sql(
+            "loom.agent_events",
+            [
+                event_row(org="o", request_id="to-ana", audience="user:ana", memory_key="k1"),
+                event_row(org="o", request_id="to-bo", audience="user:bo", memory_key="k2"),
+                event_row(org="other", request_id="elsewhere", audience="user:ana"),
+            ],
+        ),
+        insert_sql(
+            "loom.agent_events_private",
+            [event_row(org="o", request_id="marked", audience="user:ana", mirror_marked=True)],
+        ),
+    )
+
+    async def no_spend(org: str, user_id: str, ch: Any) -> int:
+        return 0
+
+    # The spend rollup's step needs its refreshable view.
+    monkeypatch.setattr(memory_steps, "_delete_user_spend", no_spend)
+    assert await memory_steps.scrub_events_by_user("o", "ana", ch=kept) == 2  # type: ignore[arg-type]
+    columns = "request_id, user_id, audience, memory_key"
+    rows = await kept.query_all(
+        f"SELECT * FROM (SELECT {columns} FROM loom.agent_events UNION ALL "
+        f"SELECT {columns} FROM loom.agent_events_private) ORDER BY request_id"
+    )
+    assert [tuple(r.values()) for r in rows] == [
+        ("elsewhere", "-", "user:ana", ""),
+        ("marked", "<erased>", "<erased>", ""),
+        ("to-ana", "<erased>", "<erased>", "<erased>"),
+        ("to-bo", "-", "user:bo", "k2"),
+    ]

@@ -484,11 +484,14 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
             "subject",
         ):
             assert f"'{key}'" in sql, key
-        # A gateway's end user is named by its subject too.
+        # A gateway's end user is named by its subject too, and a call answered to the
+        # user by its audience.
         assert (
-            "WHERE (org = {org:String} AND (user_id = {uid:String} OR subject = {p:String}))" in sql
+            "WHERE (org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
+            "OR audience = {p:String}))" in sql
         )
         assert "subject = if(subject = {p:String}, '<erased>', subject)" in sql
+        assert "audience = if(audience = {p:String}, '<erased>', audience)" in sql
         assert (params["uid"], params["p"]) == ("alice", "user:alice")
     # the identity tuple never reaches args (event_args strips it); the scrub list is the rest
     assert not (set(memory_steps.ARGS_SCRUB_KEYS) & IDENTITY_KEYS)

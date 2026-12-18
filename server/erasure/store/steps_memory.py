@@ -226,18 +226,25 @@ async def scrub_events_by_user(
     """Replace user_id with '<erased>' on both physical event streams, and the
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
-    names them (`user:<user_id>`) too. Preserves aggregate cost rollups;
-    removes the identity and what it pointed at. Then the user's rows of the hourly
-    spend rollup (`_delete_user_spend`), which hold the user_id in their sort key."""
+    names them (`user:<user_id>`) too, and on a call answered to them, the `audience`
+    that names them. A row that names them as its subject or its audience is scrubbed
+    whole, as one under their user_id: what it read was read for them. Preserves
+    aggregate cost rollups; removes the identity and what it pointed at. Then the user's
+    rows of the hourly spend rollup (`_delete_user_spend`), which hold the user_id in
+    their sort key."""
     ch = ch or _default_client()
-    where = "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String})"
+    where = (
+        "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
+        "OR audience = {p:String})"
+    )
     total = 0
     for table in ("loom.agent_events", "loom.agent_events_private"):
         total += await count_then_mutate(
             table,
             count_where=where,
             mutation=EVENTS_SCRUB_MUTATION
-            + f", subject = if(subject = {{p:String}}, '{ERASED}', subject)",
+            + f", subject = if(subject = {{p:String}}, '{ERASED}', subject)"
+            + f", audience = if(audience = {{p:String}}, '{ERASED}', audience)",
             mutation_where=where,
             params={"org": org, "uid": user_id, "p": "user:" + user_id},
             final=False,

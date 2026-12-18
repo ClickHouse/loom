@@ -11,15 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import re
 from collections.abc import Iterator, Mapping
 from typing import Any, Literal, NamedTuple, cast
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
-from server.core.naming import org_or_sentinel
+from server.core.naming import declared_id, org_or_sentinel
 
-_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
 Transport = Literal["", "http", "mcp"]
 _declared: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_invocation", default=None
@@ -58,14 +56,10 @@ _REFUSALS = {"input", "auth", "capacity"}
 _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
 
 
-def _identifier(value: Any) -> str:
-    return value if isinstance(value, str) and _ID.fullmatch(value) else ""
-
-
 def parse(value: Any) -> dict[str, str]:
     """The caller metadata a request may declare, dropping anything malformed."""
     source = value if isinstance(value, dict) else {}
-    parsed = {key: _identifier(source.get(key)) for key in _DECLARED}
+    parsed = {key: declared_id(source.get(key)) for key in _DECLARED}
     caller = source.get("caller_type")
     if isinstance(caller, str) and caller in _CALLERS:
         parsed["caller_type"] = caller

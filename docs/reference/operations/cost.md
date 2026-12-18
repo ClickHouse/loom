@@ -103,8 +103,8 @@ Cost rollup over a date window.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first, at most 5,000; empty when the caller can read no namespace in the org. |
-| `total_ops` | `int` | Sum of `ops` over the returned rows. |
-| `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows. |
+| `total_ops` | `int` | Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under its costliest model. |
+| `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows; grouped by `model`, each failed op counts once, as in `total_ops`. |
 | `total_cost_usd` | `float` | Sum of the upstream provider spend (`upstream_cost_usd`) over the returned rows, in USD. |
 | `cache_hits` | `int` | Exact-prompt response cache over the window — LLM calls served from the table and the price-table dollars they did not spend. |
 | `cache_saved_usd` | `float` | USD the response-cache hits did not spend, rounded to 6 places; 0 when `include_cache` is off or the filter excludes `memory.ask`. |

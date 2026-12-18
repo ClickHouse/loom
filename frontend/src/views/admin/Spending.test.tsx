@@ -16,7 +16,7 @@ vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
   return {
     ...actual,
-    listCostRollup: vi.fn(async () => ({ rows: [] })),
+    listCostRollup: vi.fn(async () => ({ rows: [], total_ops: 0 })),
     getOrgBudgetStatus: vi.fn(),
     getBudgetStatus: vi.fn(),
     getNamespace: vi.fn(),
@@ -443,6 +443,7 @@ const cost = (operation: string, cost_usd: number): CostRow => ({
   agent: "claude-code",
   namespace: "team-a",
   user_id: "-",
+  model: null,
   operation,
   ops: 3,
   errors: 0,
@@ -454,15 +455,18 @@ const cost = (operation: string, cost_usd: number): CostRow => ({
   latency_p99_ms: 30,
 });
 
+// A summary answer as the server gives it: `total_ops` counts each op once.
+const read = (rows: CostRow[], total_ops = rows.reduce((n, r) => n + r.ops, 0)) => ({ rows, total_ops });
+
 describe("Spending table count and failure", () => {
   beforeEach(() => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "uncapped"));
   });
 
   it("counts the rows the table shows at the end of the toolbar", async () => {
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce({
-      rows: [cost("memory.set", 0.01), cost("memory.ask", 0.02), cost("memory.list", 0)],
-    });
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(
+      read([cost("memory.set", 0.01), cost("memory.ask", 0.02), cost("memory.list", 0)]),
+    );
     render(<Spending />);
     await screen.findByText("memory.set");
     const bar = document.querySelector<HTMLElement>('[role="group"][aria-label="Usage breakdown"]');
@@ -471,7 +475,7 @@ describe("Spending table count and failure", () => {
 
   it("keeps the toolbar and its Select while another breakdown reads, and draws none of the old rows", async () => {
     vi.mocked(api.listCostRollup)
-      .mockResolvedValueOnce({ rows: [cost("memory.set", 0.01)] })
+      .mockResolvedValueOnce(read([cost("memory.set", 0.01)]))
       .mockReturnValueOnce(new Promise(() => {}));
     render(<Spending />);
     await screen.findByText("memory.set");
@@ -491,25 +495,56 @@ describe("Spending table count and failure", () => {
     expect(await screen.findByText("Couldn't load usage")).toBeInTheDocument();
     expect(screen.getByText(/r-1/)).toBeInTheDocument();
     expect(screen.queryByText("No operations recorded")).toBeNull();
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ rows: [cost("memory.set", 0.01)] });
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.set", 0.01)]));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("memory.set")).toBeInTheDocument();
+  });
+});
+
+describe("Spending by model", () => {
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "uncapped"));
+  });
+
+  it("reads each model's own cost by day and counts an op of two models once", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce(read([cost("memory.ask", 0.3)]))
+      .mockResolvedValueOnce(
+        read(
+          [
+            { ...cost("memory.ask", 0.25), model: "model-large" },
+            { ...cost("memory.ask", 0.05), model: "model-small" },
+          ],
+          3,
+        ),
+      );
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="model"]')).not.toBeNull());
+    fireEvent.click(document.querySelector('[cui-select-item][data-value="model"]') as HTMLElement);
+    expect(await screen.findByText("model-large")).toBeInTheDocument();
+    expect(screen.getByText("model-small")).toBeInTheDocument();
+    expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({ groupBy: ["day", "model"] });
+    // Each row counts the op's 3 calls; the op count is the server's, once per op.
+    expect(screen.getByText("Operations (7d)").parentElement).toHaveTextContent("3");
+    expect(screen.getByText("Operations (7d)").parentElement).not.toHaveTextContent("6");
   });
 });
 
 describe("Spending totals", () => {
   it("says Total cost sums the upstream model and embedding calls on priced models", async () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.25, 5, "namespace"));
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ rows: [cost("memory.ask", 0.25)] });
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.25)]));
     render(<Spending />);
     expect(await screen.findByText("upstream model and embedding calls, on priced models")).toBeInTheDocument();
   });
 
   it("says embed tokens at $0 mean the embedding model has no price", async () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 5, "namespace"));
-    vi.mocked(api.listCostRollup).mockResolvedValueOnce({
-      rows: [{ ...cost("memory.set", 0), tokens: 0, embed_tokens: 1200 }],
-    });
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(
+      read([{ ...cost("memory.set", 0), tokens: 0, embed_tokens: 1200 }]),
+    );
     render(<Spending />);
     expect(
       await screen.findByText(/Embedding calls here were recorded at \$0: the model has no price in Loom's table/),

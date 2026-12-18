@@ -14,8 +14,9 @@ import logging
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import redact_args
@@ -66,6 +67,34 @@ def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
     if raw is None or isinstance(raw, bool) or not isinstance(raw, (str, int)):
         return current_ledger_run()
     return clean_run_id(str(raw)) or current_ledger_run()
+
+
+# What a reader shows for a turn column a caller left '' (the wire keeps '').
+UNDECLARED: Final = "undeclared"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnIdentity:
+    """The turn a call served: the ledger's turn columns."""
+
+    prompt_id: str = ""
+    tool_call_id: str = ""
+    # The bot the call ran as and the principal its answer reached; '' until a writer
+    # records them.
+    bot: str = ""
+    audience: str = ""
+
+
+def turn_identity() -> TurnIdentity:
+    """The turn the call in flight serves, as its caller declared it: the ids
+    `invocation` kept after checking each against `naming.DECLARED_ID`, so a malformed
+    id reads '' and never fails the call. '' outside a call."""
+    from server.observability import invocation
+
+    return TurnIdentity(
+        prompt_id=invocation.declared("prompt_id"),
+        tool_call_id=invocation.declared("tool_call_id"),
+    )
 
 
 def current_trace_id() -> str:
@@ -260,6 +289,8 @@ def emit_agent_event(
         raw_args = result = None
         memory_key = ""
     acc = cost_accumulator.current()
+    # A client's ids, as `run_id` is: a payload-free op's row keeps them.
+    turn = turn_identity()
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)
     run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
@@ -318,6 +349,10 @@ def emit_agent_event(
         user_id=identity["user_id"],
         session_id=identity["session_id"],
         run_id=run_id,
+        prompt_id=turn.prompt_id,
+        tool_call_id=turn.tool_call_id,
+        bot=turn.bot,
+        audience=turn.audience,
         operation=op_name,
         request_id=request_id,
         latency_ms=latency_ms,
@@ -332,8 +367,11 @@ def emit_agent_event(
         embedding_tokens=(acc.embed_tokens if acc else 0),
         input_tokens=(acc.llm_input_tokens if acc else 0),
         output_tokens=(acc.llm_output_tokens if acc else 0),
+        # The model existing readers group by; `cost_by_model` books each one's share.
         model=(acc.dominant_model() if acc else ""),
         llm_calls=(acc.llm_calls if acc else 0),
+        unpriced_calls=(acc.unpriced_calls if acc else 0),
+        cost_by_model=(acc.breakdown() if acc else []),
         consumer=attribution["consumer"],
         # What the agent has to read, from the result both
         # transports already hand this function; 0 on failure.

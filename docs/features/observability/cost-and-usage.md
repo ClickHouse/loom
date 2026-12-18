@@ -85,6 +85,15 @@ Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
 same shape, more reads. Per-row `cache_hits` are filled only on the scan path.
 
+Grouped by `model`, each model an op called gets its own spend and tokens, read from the
+ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
+stronger one books each model's share under that model, and its embedding calls under
+the embedding model, whose `embed_tokens` they fill. An op of two models counts in both
+rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
+model, which also carries its `cache_hits`. An op that called no model reads under `''`.
+A row written before the ledger kept `cost_by_model` books its whole spend, embedding
+included, under the row's `model`, the LLM model it spent most on.
+
 `traffic_class` is a token claim (`production`, `interactive`, `bench`); `instance_label`
 is the process that wrote the row. A bench run with a service-account token is
 `production` by class and a bench by label.

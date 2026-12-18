@@ -227,11 +227,22 @@ builds and retries. Self-hosted reports measure activity after installation.
 `loom.agent_events` has one row per operation: `operation`, the identity columns (`org`,
 `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `request_id`, `trace_id`,
 `latency_ms`, `success`, `error_code`, the token counts, `upstream_cost_usd`, `model`,
-`llm_calls`, `consumer`, `traffic_class`, `subject`, `build_commit`, `instance`,
-`instance_label`, and an `args` map of bounded, redacted request and output fields. Worker
-passes write rows with `kind='worker'`. The startup recall an MCP `initialize` runs writes
-none ([MCP](../../reference/mcp.md)). [Cost and usage](./cost-and-usage.md) is built on
-this table.
+`llm_calls`, `cost_by_model`, `unpriced_calls`, `consumer`, `traffic_class`, `subject`,
+`build_commit`, `instance`, `instance_label`, and an `args` map of bounded, redacted
+request and output fields. Worker passes write rows with `kind='worker'`. The startup
+recall an MCP `initialize` runs writes none ([MCP](../../reference/mcp.md)).
+[Cost and usage](./cost-and-usage.md) is built on this table.
+
+`prompt_id` and `tool_call_id` name the turn a row served, as the caller declared it: the
+`X-Loom-Prompt-Id` and `X-Loom-Tool-Call-Id` headers over HTTP, or `prompt_id` and
+`tool_call_id` in an MCP call's `_meta.loom`. Each is up to 128 characters of letters,
+digits, `_`, `.`, `:` and `-`; a malformed id reads `''` and the call goes on. The worker
+row of a pass awaited inside a request carries that request's ids. `bot` and `audience`
+name the bot a call ran as and the principal its answer reached, `''` when unrecorded.
+`cost_by_model` books each model's share of `upstream_cost_usd`
+([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
+`unpriced_calls`, and each entry's `unpriced`, are for the calls of a model the price
+table does not list; no writer counts them, so both read 0.
 
 A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
 encoded. The same holds for `loom.events`, `loom.memory_usage_events`,
