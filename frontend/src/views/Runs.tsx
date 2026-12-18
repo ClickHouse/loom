@@ -747,6 +747,13 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
       setPage(0);
     };
 
+  // A status asks for its runs, memory activity or none: a failed or cancelled run is not
+  // the hollow work the fold hides.
+  const pickStatus = (next: Filter) => {
+    refilter(setFilter)(next);
+    if (next) setHideConn(false);
+  };
+
   const search = (text: string) => {
     const next = text.trim();
     if (next === q) return;
@@ -1010,6 +1017,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
     setQ("");
     setFilter("");
     setGrade("");
+    setHideConn(false);
     pickAgent("");
     dropServedKey();
   };
@@ -1027,7 +1035,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
       {phone ? (
         <Select
           value={filter || ALL_STATUSES}
-          onSelect={(v) => refilter(setFilter)(v === ALL_STATUSES ? "" : (v as Filter))}
+          onSelect={(v) => pickStatus(v === ALL_STATUSES ? "" : (v as Filter))}
           triggerProps={{ "aria-label": "Filter runs by status" }}
           className="min-w-0 flex-1"
         >
@@ -1041,7 +1049,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
         <ButtonGroup
           aria-label="Filter runs by status"
           selected={filter}
-          onClick={(value) => refilter(setFilter)(value as Filter)}
+          onClick={(value) => pickStatus(value as Filter)}
           options={RUN_FILTERS.map((f) => ({ value: f, label: f ? STATUS_META[f].label : "All" }))}
         />
       )}
