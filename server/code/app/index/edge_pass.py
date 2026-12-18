@@ -175,13 +175,13 @@ class _Resolver:
 
     async def run(self, paths: list[str], *, budget: bool = True) -> int:
         """How many of `paths`, in order, were taken on before the budget (none with
-        `budget` off)."""
+        `budget` off). The files that failed are tried once more whatever the budget, as
+        `loom code backfill` does: the pass moves past them for good."""
         attempted = await self._rounds(paths, budget)
         if again := self.failed:
             self.failed = []
-            tried = await self._rounds(again, budget)
-            untried = len(again) - tried  # the budget ran out before them
-            self.errors += len(self.failed) + untried
+            await self._rounds(again, False)
+            self.errors += len(self.failed)
             self.failed = []
         self.resolved += attempted
         return attempted
@@ -297,13 +297,16 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
             return False
         take = below[:left]
         if past:
-            owed_round, take = False, take[: round_size() or 1]
+            take = take[: round_size() or 1]
+        owed_round = False
         with sequential_reads():
             took = await files.run(take, budget=not past)
         if took < len(below):
+            # cut by the budget or the limit: the next slice walks again
             at = replace(at, stamp=stamp, after=below[took - 1] if took else at.after)
-        else:
-            # A row written behind `after` while the round ran is newer than its stamp.
-            at = replace(at, since=stamp, round=at.round + 1, stamp=0, after="")
+            await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
+            return False
+        # A row written behind `after` while the round ran is newer than its stamp.
+        at = replace(at, since=stamp, round=at.round + 1, stamp=0, after="")
         await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
     return True

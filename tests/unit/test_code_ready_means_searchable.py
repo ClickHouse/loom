@@ -361,7 +361,7 @@ def test_the_budget_stops_the_files_below_rewritten_classes(
     assert repo.state[edge_pass.EDGES_OWED_KEY] == owed and "git_head" not in repo.state
 
 
-def test_a_failed_file_the_budget_leaves_no_time_to_retry_is_counted(
+def test_a_failed_file_is_tried_again_after_the_budget_ran_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.code.app.index import ingest as ing
@@ -382,7 +382,8 @@ def test_a_failed_file_the_budget_leaves_no_time_to_retry_is_counted(
     repo = _Repo()
     repo.state[bs.CURSOR_KEY] = "2"
     progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
-    assert sorted(tried) == ["a.cpp", "b.cpp"]  # no time left to try a.cpp again
+    # the pass moves past it for good, so it gets its second try, as in the backfill
+    assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
     assert progress["edge_errors"] == 1 and progress["edges_done"] == 2
 
 
@@ -502,13 +503,14 @@ def test_a_walk_that_spends_the_budget_still_resolves_a_round_each_slice(
         owed = repo.state[edge_pass.EDGES_OWED_KEY].split(":")
         return ["b.py", "c.py"] if owed[3] == "0" else []
 
-    _python(monkeypatch, repo, paths, below)
+    asked = _python(monkeypatch, repo, paths, below)
     for _ in range(3):
         clock[0] = 0.0  # the next pass
         asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
         if "git_head" in repo.state:
             break
     assert _passes(calls)[1] == ["b.py", "c.py"]  # one round a slice
+    assert len(asked) == 3  # a cut slice walks once; the last walks again to end the round
     assert repo.state["git_head"] == "f" * 40
 
 
