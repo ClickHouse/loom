@@ -16,7 +16,10 @@ absent::
     hits = await agent.published_only(page.hits)
 
 Re-run a publication from the session that started it: its keys replay only a
-body sent again unchanged, and the Agent's identity is part of each body. A
+body sent again unchanged, and the Agent's identity is part of each body. Inside
+a run (`agent.run.scope(...)` or `auto_run`) the Agent writes the run's id into a
+memory-plane write such as `memory.set`, which a re-run under another run would
+send otherwise, so `write()` refuses that part unless its body names `run_id`. A
 changed set takes a new id. The blocking twin is `SyncAgent.publication(...)`.
 """
 
@@ -31,8 +34,10 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar
 
+from loom._address import op_path
 from loom._logging import logger
 from loom.errors import LoomError
+from loom.run import stamps_run
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -195,8 +200,12 @@ class Publication:
         part is named `part`, by default its `source_uri`; `fields` are sent as more
         `knowledge.add` fields. Calling it again with the same arguments resends the
         part, which the server stores once."""
-        body: dict[str, Any] = {"source_uri": source_uri, "content": content, **fields}
-        body["tags"] = tags if isinstance(tags, str) else list(tags)  # a string is refused
+        body: dict[str, Any] = {
+            "source_uri": source_uri,
+            "content": content,
+            "tags": tags,
+            **fields,
+        }
         if title:
             body["title"] = title
         if metadata is not None:
@@ -207,20 +216,28 @@ class Publication:
         """Write one part through `op`, an idempotent op that is not read-only, in the
         publication's namespace. A document op's body gets the tag `publication:<id>`.
 
-        Raises `ValueError` before anything is sent for another op, a part name that is
-        empty or longer than 512 characters, a part past the 256th, a document part at
-        the marker's address or at one another part writes, or a write after
-        `complete()`; `PublicationError` when a document write answered `draft` or
-        `conflict`; `IdempotentConflict` when the part was sent before with another
-        body; any error of the call itself."""
+        Raises `ValueError` before anything is sent for another op, a body the Agent
+        would write an open run's id into (name its `run_id`), a part name that is empty
+        or longer than 512 characters, a part past the 256th, a document part at the
+        marker's address or at one another part writes, or a write after `complete()`;
+        `PublicationError` when a document write answered `draft` or `conflict`;
+        `IdempotentConflict` when the part was sent before with another body; any error
+        of the call itself."""
         from loom.ops import spec  # generated; imported lazily to keep import time low
 
         s = spec(op)
         if s is None or not s.idempotent or s.read_only:
             raise ValueError(f"{op}: a publication part goes through an idempotent write op")
+        if stamps_run(op_path(op), body, ambient=self.agent.ambient_run is not None):
+            raise ValueError(
+                f"{op}: the Agent writes the open run's id into this body, and a re-run gets "
+                "another run, so its resend would conflict: name run_id in the body"
+            )
         sent = dict(body)
         document = op in DOCUMENT_OPS
-        sha256 = self._tagged(sent) if document else body_sha256(sent)
+        if document:
+            self._tag_document(sent)
+        sha256 = content_sha256(sent["content"]) if document else body_sha256(sent)
         self._reserve(part, sent["source_uri"] if document else None)
         key = idempotency_key("part", self.publication_id, self.namespace, part)
         self._in_flight += 1
@@ -329,16 +346,14 @@ class Publication:
                 raise ValueError("another part of the publication writes that address")
         self._names.add(part)
 
-    def _tagged(self, body: dict[str, Any]) -> str:
-        """Tag a document body with the publication, each tag once, and return its
-        content's digest."""
+    def _tag_document(self, body: dict[str, Any]) -> None:
+        """Check a document body and tag it with the publication, each tag once."""
         uri, content, tags = body.get("source_uri"), body.get("content"), body.get("tags", [])
         if not isinstance(uri, str) or not isinstance(content, str):
             raise ValueError("a document part needs a source_uri and a content, each a string")
-        if not isinstance(tags, (list, tuple)):
+        if isinstance(tags, str) or not isinstance(tags, Sequence):
             raise ValueError("a document part's tags are a list of strings")
         body["tags"] = list(dict.fromkeys([*tags, self._tag]))
-        return content_sha256(content)
 
     def _marker_body(self, parts: Sequence[PartResult]) -> dict[str, Any]:
         manifest = {

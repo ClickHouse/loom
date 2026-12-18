@@ -323,8 +323,7 @@ process.
   `derived_from_changes` ([built from](../features/living-documents.md#built-from)).
 - **Proposals and review.** `memory.set` and `memory.pin` take `proposed=True` and
   `citations=[...]`: a citation's `ref` takes a knowledge hit's `source_uri` as `key` and
-  its `revision` as `version`, read from `page.raw["results"][i]["revision"]` of
-  `knowledge.search_page` or from `knowledge.get`
+  its revision as `version`, read from `hit.revision` or from `knowledge.get`
   ([citing a document on a proposal](../features/memory/writing.md#citing-a-document-on-a-proposal)).
   `conflicts.resolve` takes `"confirm"` and, for it and for an allow of two definitions,
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
@@ -579,7 +578,11 @@ hits = await bot.published_only(await bot.knowledge.search("install"))
 
 The bodies must be the same on every retry. The server compares the whole request,
 the Agent's identity included, so re-run a publication from the session that started
-it, and build no part from a clock or a random value. A replay lasts 24 hours: a part
+it, and build no part from a clock or a random value. Inside a run (`bot.run.scope(...)`
+or `auto_run`), the Agent writes the run's id into a memory-plane write such as
+`memory.set`, and a re-run under another run would send another body: `pub.write()`
+raises `ValueError` for such a part unless its body names a `run_id` the re-run sends
+too. A document part carries no run. A replay lasts 24 hours: a part
 sent after that runs again. A changed set takes a new publication id. An op of kind
 `idempotent, no replay` in the [operations reference](operations.md#reading-the-table)
 does not replay its answer and is not a part. Parts written without a marker stay in

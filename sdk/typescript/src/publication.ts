@@ -23,6 +23,7 @@
 
 import type { Agent, Body } from "./agent.js";
 import type { OpInput } from "./client.js";
+import { sha256Hex } from "./digest.js";
 import { classed, LoomError } from "./errors.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import type { RetryOverride } from "./retry.js";
@@ -31,7 +32,7 @@ import type { CallResult } from "./transport.js";
 /** A publication id: a lower-case letter or digit, then up to 99 lower-case letters, digits,
  *  `.`, `_` or `-`, so it is safe in a header and in a tag. */
 export const PUBLICATION_ID = /^[a-z0-9][a-z0-9._-]{0,99}$/;
-/** The longest part name, in characters. */
+/** The longest part name, in characters: code points, as Python counts them. */
 export const PART_NAME_MAX = 512;
 /** The most parts one publication holds, so its manifest stays one small document. */
 export const PARTS_MAX = 256;
@@ -111,11 +112,16 @@ function misuse(message: string): LoomError {
   return classed(new LoomError(message), "input", false);
 }
 
-async function sha256Hex(text: string): Promise<string> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw misuse("a publication needs Web Crypto (globalThis.crypto.subtle) for its keys");
-  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+/** SHA-256 of `text` as UTF-8, in hex: without Web Crypto a publication has no keys. */
+async function textSha256(text: string): Promise<string> {
+  const hex = await sha256Hex(new TextEncoder().encode(text));
+  if (hex === undefined) throw misuse("a publication needs Web Crypto (globalThis.crypto.subtle) for its keys");
+  return hex;
+}
+
+/** A string's length in code points, as Python's `len` counts it. */
+function codePoints(text: string): number {
+  return Array.from(text).length;
 }
 
 /**
@@ -130,13 +136,13 @@ export async function idempotencyKey(
   namespace: string,
   part: string,
 ): Promise<string> {
-  const hex = await sha256Hex(JSON.stringify(["v1", kind, namespace, part]));
+  const hex = await textSha256(JSON.stringify(["v1", kind, namespace, part]));
   return `pub:${publicationId}:${hex.slice(0, 32)}`;
 }
 
 /** A document part's digest: SHA-256 of its content as UTF-8. */
 export function contentSha256(content: string): Promise<string> {
-  return sha256Hex(content);
+  return textSha256(content);
 }
 
 /** Two strings in code point order, as the Python SDK sorts keys. */
@@ -173,7 +179,7 @@ function canonical(value: unknown): string {
  */
 export function bodySha256(body: Record<string, unknown>): Promise<string> {
   const kept = Object.fromEntries(Object.entries(body).filter(([k]) => !IDENTITY.has(k)));
-  return sha256Hex(canonical(kept));
+  return textSha256(canonical(kept));
 }
 
 /** The address of a publication's marker unless its writer names another. */
@@ -301,7 +307,7 @@ export class Publication {
       markerUri: this.markerUri,
       revision,
       parts,
-      replayed: res.replayed,
+      replayed: res.replayed === true,
     };
     this.agent.client.transport.log.info(`publication ${this.publicationId}: complete, ${parts.length} parts`);
     return this.done;
@@ -341,7 +347,7 @@ export class Publication {
    *  one address would leave a manifest no reader can match. */
   private reserve(part: string, uri: string | undefined): void {
     if (this.done || this.sealing) throw misuse("the publication is complete: a changed set takes a new id");
-    if (typeof part !== "string" || part.length < 1 || part.length > PART_NAME_MAX) {
+    if (typeof part !== "string" || part.length === 0 || codePoints(part) > PART_NAME_MAX) {
       throw misuse(`a part name is 1 to ${PART_NAME_MAX} characters`);
     }
     if (!this.names.has(part) && this.names.size >= PARTS_MAX) {
@@ -411,7 +417,7 @@ export async function publishedOnly<H extends object>(
 }
 
 function landed(op: string, part: string, sha256: string, body: Record<string, unknown>, res: Answer): PartResult {
-  const result = { part, op, sha256, sourceUri: "", docId: "", revision: 0, replayed: res.replayed };
+  const result = { part, op, sha256, sourceUri: "", docId: "", revision: 0, replayed: res.replayed === true };
   if (!DOCUMENT_OPS.includes(op)) return result;
   const revision = storedRevision(part, res);
   return { ...result, sourceUri: String(body.source_uri), docId: String(res.data.doc_id ?? ""), revision };

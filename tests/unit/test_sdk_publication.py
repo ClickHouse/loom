@@ -117,9 +117,15 @@ class FakeLoom:
         )
 
 
-async def _agent(fake: FakeLoom, namespace: str = "docs") -> Agent:
+async def _agent(fake: FakeLoom, namespace: str = "docs", **options: Any) -> Agent:
     agent = Agent(
-        "acme", namespace, "writer", base_url="http://x", api_key="k", coalesce_sets=False
+        "acme",
+        namespace,
+        "writer",
+        base_url="http://x",
+        api_key="k",
+        coalesce_sets=False,
+        **options,
     )
     await agent.transport._client.aclose()
     agent.transport._client = httpx.AsyncClient(
@@ -278,6 +284,8 @@ async def test_misuse_is_refused_before_anything_is_sent() -> None:
             await pub.write("assistant.ask", {"question": "q"}, part="ask")
         with pytest.raises(ValueError, match="1 to 512"):
             await pub.add("guide/a", "alpha", part="")
+        with pytest.raises(ValueError, match="1 to 512"):
+            await pub.add("guide/a", "alpha", part="\U0001d11e" * 513)
         with pytest.raises(ValueError, match="list of strings"):
             await pub.add("guide/a", "alpha", tags="guide")
         assert fake.sent == []
@@ -291,8 +299,41 @@ async def test_misuse_is_refused_before_anything_is_sent() -> None:
         with pytest.raises(ValueError, match="new id"):
             await pub.add("guide/z", "zeta")
         assert len(fake.sent) == sent + 2
+        # A name is counted in code points, as the TypeScript SDK counts it.
+        astral = "\U0001d11e" * 512
+        assert (await agent.publication("p2").add("guide/y", "psi", part=astral)).part == astral
     finally:
         await agent.close()
+
+
+async def test_a_part_the_agent_would_stamp_with_its_run_names_the_run() -> None:
+    """Fails when a memory-plane part written inside a run goes out with the run's id the
+    Agent adds, which a re-run under another run would send otherwise, so its resend
+    would conflict."""
+    fake = FakeLoom()
+    agent = await _agent(fake)
+    try:
+        async with agent.run.scope(goal="publish", run_id="r1"):
+            pub = agent.publication("p1")
+            with pytest.raises(ValueError, match="name run_id"):
+                await pub.write("memory.set", {"memory_key": "k", "value": 1}, part="k")
+            assert fake.ops("memory.set") == []
+            await pub.write("memory.set", {"memory_key": "k", "value": 1, "run_id": "r1"}, part="k")
+            await pub.add("guide/a", "alpha")  # a document write takes no run
+            await pub.complete()
+        assert [b["run_id"] for b in fake.ops("memory.set")] == ["r1"]
+        assert {b["run_id"] for b in fake.ops("knowledge.add")} == {"-"}
+    finally:
+        await agent.close()
+    ambient = await _agent(fake, auto_run=True)
+    try:
+        with pytest.raises(ValueError, match="name run_id"):
+            await ambient.publication("p2").write(
+                "memory.set", {"memory_key": "k", "value": 1}, part="k"
+            )
+        assert len(fake.ops("memory.set")) == 1
+    finally:
+        await ambient.close()
 
 
 async def test_complete_refuses_while_a_part_is_in_flight() -> None:

@@ -65,13 +65,17 @@ describe.skipIf(!base || !key)("a publication against a live loom", () => {
 
     const got = await bot.publication("handbook").read();
     expect(got?.parts.map((p) => p.revision)).toEqual([1, 1, 1]);
-    const reply = await bot.call("knowledge.search", {
-      query: "agent",
-      tags: ["publication:handbook"],
-      top_k: 20,
-    } as never);
-    expect(reply.results.length).toBeGreaterThan(0);
-    const kept = await bot.publishedOnly(reply.results);
-    expect(new Set(kept.map((h) => h.source_uri))).toEqual(new Set(reply.results.map((h) => h.source_uri)));
+    const search = () =>
+      bot.call("knowledge.search", { query: "agent", tags: ["publication:handbook"], top_k: 20 } as never);
+    const missing = (r: Awaited<ReturnType<typeof search>>) =>
+      Object.keys(PARTS).filter((uri) => !r.results.some((h) => h.source_uri === uri));
+    // A document is searchable once its embedding lands: wait up to 15 s for every part.
+    let reply = await search();
+    for (let i = 0; i < 60 && missing(reply).length > 0; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      reply = await search();
+    }
+    expect(missing(reply)).toEqual([]);
+    expect(await bot.publishedOnly(reply.results)).toEqual(reply.results);
   });
 });

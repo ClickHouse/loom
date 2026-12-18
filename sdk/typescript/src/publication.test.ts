@@ -251,6 +251,7 @@ describe("writing a publication", () => {
     await refused(pub.write("knowledge.search", { query: "q" }, { part: "read" }), /idempotent write op/);
     await refused(pub.write("assistant.ask", { question: "q" }, { part: "ask" }), /idempotent write op/);
     await refused(pub.add("guide/a", "alpha", { part: "" }), /1 to 512/);
+    await refused(pub.add("guide/a", "alpha", { part: "\u{1D11E}".repeat(513) }), /1 to 512/);
     expect(fake.sent).toEqual([]);
     for (let i = 0; i < PARTS_MAX; i++)
       await pub.write("memory.set", { memory_key: `k${i}`, value: i }, { part: `k${i}` });
@@ -260,6 +261,9 @@ describe("writing a publication", () => {
     await pub.complete();
     await refused(pub.add("guide/z", "zeta"), /new id/);
     expect(fake.sent.length).toBe(sent + 2);
+    // A name is counted in code points, as the Python SDK counts it.
+    const astral = "\u{1D11E}".repeat(512);
+    expect((await bot.publication("p2").add("guide/y", "psi", { part: astral })).part).toBe(astral);
   });
 
   it("refuses to complete while a part is in flight", async () => {

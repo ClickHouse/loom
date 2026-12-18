@@ -318,7 +318,7 @@ export interface CallResult<T> {
   hintCode?: string;
   /** The server answered from its replay of an earlier send of this `Idempotency-Key`
    *  (`X-Idempotent-Replay: true`), not by running the op again. */
-  replayed: boolean;
+  replayed?: boolean;
 }
 
 /** Sleep `ms`, or less when `signal` aborts (the caller's next send then throws). */
