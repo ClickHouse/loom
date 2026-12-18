@@ -298,9 +298,9 @@ _USER_INFO_ELSEWHERE = (
 def _may_hold_user_info(read: str) -> bool:
     """Whether a value `without_user_info` read may still hold user info: after its
     leading scheme with any remote-helper prefixes, or after the prefixes alone when it
-    starts with no scheme, it holds an `@` and holds `://`, or a `:` followed by an `@`
-    with no `/`, `\\` or `:` between them, or, after a scheme other than `file`, starts
-    with a `/`, `?` or `#` (an empty authority). The reader cuts a user info only out
+    starts with no scheme, it holds an `@` and either `://`, a `:` followed by an `@`
+    with no `/`, `\\` or `:` between them, or, after a scheme other than `file`, a `/`,
+    `?` or `#` at its start (an empty authority). The reader cuts a user info only out
     of the authority right after the scheme a value starts with, so one that stands
     anywhere else is still in the value read: after a second scheme, in the path, the
     query or the fragment of a URL, or after an empty authority, where the URL of a
@@ -359,9 +359,9 @@ def _read_reference(value: str | None) -> str | None:
 # the op stores, matches, answers and quotes is the value `without_user_info` reads
 # (tests/unit/test_repo_reference_fields.py walks every op's input for it). The type
 # refuses a value that may still hold user info as read: one that, after its leading
-# scheme and remote-helper prefixes, holds an `@` and holds `://`, or a `:` followed by
-# an `@` with no `/`, `\` or `:` between them, or, after a scheme other than `file`,
-# starts with a `/`, `?` or `#` (an empty authority). A repository whose URL is refused
+# scheme and remote-helper prefixes, holds an `@` and either `://`, a `:` followed by
+# an `@` with no `/`, `\` or `:` between them, or, after a scheme other than `file`, a
+# `/`, `?` or `#` at its start (an empty authority). A repository whose URL is refused
 # is named by its `repo:<id>`, its `owner/name` or its code namespace. The bound a
 # field declares is checked first, on the value as sent: `RepoReference` for
 # `repo: str = Field(...)`, `OptionalRepoReference` for `repo: str | None = Field(...)`,

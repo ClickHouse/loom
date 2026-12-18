@@ -4,9 +4,9 @@ answers and quotes holds no user info of a URL; a bound the field declares is ch
 on the value as sent; a reference over the type's cap is refused unread; one that, as
 read, may still hold user info is refused with a text that holds no part of it (after
 its leading scheme with any remote-helper prefixes, or after the prefixes alone when it
-starts with no scheme, it holds an `@` and holds `://`, or a `:` followed by an `@`
-with no `/`, `\\` or `:` between them, or, after a scheme other than `file`, starts
-with a `/`, `?` or `#`: an empty authority); and every option of a command the server
+starts with no scheme, it holds an `@` and either `://`, a `:` followed by an `@` with
+no `/`, `\\` or `:` between them, or, after a scheme other than `file`, a `/`, `?` or
+`#` at its start: an empty authority); and every option of a command the server
 package adds to the `loom` program that takes one declares how it is read."""
 
 from __future__ import annotations
@@ -74,9 +74,9 @@ REFUSED = [
     "C:ci@work",
 ]
 # Values the type refuses that start with a URL scheme: what follows the scheme and any
-# remote-helper prefixes, as the rule reads the value, holds an `@` and holds `://`, or
-# a `:` followed by an `@` with no `/`, `\` or `:` between them, or, after a scheme
-# other than `file`, starts with a `/`, `?` or `#` (an empty authority).
+# remote-helper prefixes, as the rule reads the value, holds an `@` and either `://`, a
+# `:` followed by an `@` with no `/`, `\` or `:` between them, or, after a scheme other
+# than `file`, a `/`, `?` or `#` at its start (an empty authority).
 REFUSED_PAST_THE_SCHEME = [
     # A second `://` and an `@`: a second URL after a space or in the path.
     "https://git.example/acme/api.git https://ci:made-up@git.example/acme/api.git",
@@ -108,7 +108,7 @@ REFUSED_PAST_THE_SCHEME = [
     "https://#made-up@git.example/acme/api",
 ]
 # Values the type reads as the rule does: with an `@`, without a scheme, or with a second
-# `://` and no `@`.
+# `://` or an empty authority and no `@`.
 KEPT = [
     "git@git.example:acme/api.git",
     "git@git.example:2222/acme/api.git",
@@ -147,6 +147,9 @@ KEPT = [
     "helper::file:///srv/git/team@corp/api.git",
     # A second `://` and no `@`.
     "https://proxy.example/https://git.example/acme/api",
+    # An empty authority under a scheme other than `file` and no `@`: an empty authority
+    # refuses only before an `@`.
+    "https:///srv/git/api.git",
 ]
 # The names a field that takes a repository reference goes by; one ending in `_repo` too.
 _NAMES = {"repo", "repos", "repo_name", "document_repo", "repository", "remote", "git_remote"}

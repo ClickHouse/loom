@@ -683,9 +683,9 @@ before its `:`. A value is read as a URL only when it starts with its scheme (af
 remote-helper prefix), and a user info is cut only right after that scheme. Any other
 text is read as written. A value is refused when, after its leading scheme with any
 remote-helper prefixes, or after the prefixes alone when it starts with no scheme, the
-value read holds an `@` and holds `://`, or a `:` followed by an `@` with no `/`, `\`
-or `:` between them, or, after a scheme other than `file`, starts with a `/`, `?` or
-`#` (an empty authority): the rule cannot tell where a user info in it would end. Write
+value read holds an `@` and either `://`, a `:` followed by an `@` with no `/`, `\` or
+`:` between them, or, after a scheme other than `file`, a `/`, `?` or `#` at its start
+(an empty authority): the rule cannot tell where a user info in it would end. Write
 a refused value that starts with no scheme as a URL that starts with its scheme, or as
 `login@host:path`; a `host:path` whose path starts with a part that holds an `@`
 (`host:name@v2`) is written as a URL (`ssh://host/name@v2`). A URL that starts with its
@@ -694,9 +694,9 @@ and a second `://` (`https://proxy.example/https://git.example/acme/api@v2`); or
 anywhere after the scheme, a `:` followed by an `@` with no `/`, `\` or `:` between
 them, in one part of its path for example (`https://git.example/acme/api:v1@v2`,
 `ssh://git.example/acme:team@corp/api.git`), or from a port to an `@` in the query
-(`https://git.example:8443?ref=a@b`); or an empty authority under a scheme other than
-`file` (`https:///login@git.example/acme/api`), since the URL of a remote names its
-host. A `file` URL names a local path, which can hold an `@`
+(`https://git.example:8443?ref=a@b`); or an `@` after an empty authority under a scheme
+other than `file` (`https:///login@git.example/acme/api`), since the URL of a remote
+names its host. A `file` URL names a local path, which can hold an `@`
 (`file:///srv/git/team@corp/api.git`). A `:` followed by an `@` with a `/` between them
 does not refuse a URL with a host: an `@` in the path of a URL with a port is read
 (`https://git.example:8443/acme/api@v2`), and so is a `:` in one part of a path with an

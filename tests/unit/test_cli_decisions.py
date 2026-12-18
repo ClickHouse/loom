@@ -247,8 +247,8 @@ def test_extract_refuses_a_repo_that_may_hold_user_info(
     """Fails when `loom decisions extract --repo` takes a value the wire type of a
     repository reference refuses (one that, as read, may still hold user info, with no
     scheme at its start, past the scheme it starts with or after an empty authority, or
-    one over the cap), or when what it prints holds a part of the value. The option's type refuses when the
-    arguments are parsed, before any command function runs."""
+    one over the cap), or when what it prints holds a part of the value. The option's
+    type refuses when the arguments are parsed, before any command function runs."""
     parser = argparse.ArgumentParser(prog="loom")
     cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
     scope = ["--org", "made-up-org", "--namespace", "docs", "--source-uri", "handbook/a.md"]
