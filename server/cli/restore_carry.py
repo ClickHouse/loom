@@ -85,8 +85,9 @@ _REFUSALS = (
 # a version of its own: its trace names the delete's (`_entries`). An expiry or
 # supersession tombstone of a value its identity also deleted under another key is read
 # as a delete too, and so is a move's, unless the row it moved to leads to a live head
-# the store still serves (`_moved_live`): `_DELETES` streams those that name no row, and
-# `_NAMED_DELETES` reads the others a page at a time (`_named_deletes`).
+# the store still serves (`_moved_live`): `_DELETES` streams those that name no row, or
+# that a sweep or an apply wrote, and `_NAMED_DELETES` reads the others a page at a time
+# (`_named_deletes`).
 _DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
@@ -126,8 +127,8 @@ _NAMED_DELETES = (
 # restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
 # replaces the value the refusal's hash names, and keeps the empty hash: it is read as a
-# delete whatever its value. Either is not, as in `_DELETES`, when it is a move's own
-# tombstone and the row it moved to (`moved_to`) leads to a live head the store still
+# delete whatever its value. Either is not, as in `_named_deletes`, when it is a move's
+# own tombstone and the row it moved to (`moved_to`) leads to a live head the store still
 # serves (`_moved_live`). An apply removes more than the store did rather than serve what
 # it removed. An apply's tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (

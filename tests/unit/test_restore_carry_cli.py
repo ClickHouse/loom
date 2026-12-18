@@ -4324,7 +4324,8 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     since: the later move's destination is live, and the same holds. k8 moved to a row
     deleted since, and k9 was a duplicate the writer deleted, whose version below names
     the same canonical: their redactions have no head that serves the text, and scrub a
-    copy's."""
+    copy's. So does k10's, which moved to a row the writer deleted as a duplicate of a
+    live row that serves another text."""
     from server.core import ch_stream
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from tests.unit import clickhouse_local
@@ -4368,13 +4369,22 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
         _version_row("ns1", "k8-new", gone, 1, s, tombstoned_at="2026-01-01 00:00:01"),
     ]
     moved = _version_row("ns1", "k6-new", dest, 1, s)
+    m10, dup, other = (str(uuid.UUID(int=i)) for i in (80, 70, 71))
+    versions.append(_version_row("ns1", "k10", m10, 2, s, **mark))
+    tenth = moved_off("k10", m10, dup)
+    deleted_dup = {"tombstoned_at": "2026-01-01 00:00:01", "status": "duplicate"}
+    heads += [
+        tenth,
+        _version_row("ns1", "k10-a", dup, 1, s, **deleted_dup, duplicate_of=other),
+        _version_row("ns1", "k10-x", other, 1, "b" * 64),
+    ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
     refusal |= {"scope_kind": "identity", "scope_value": "ns1", "actor": "human:alice"}
     refusal |= {"kind": "value", "units": 0, "digest": "e" * 64}
     tables = ("memory", "memory_versions", "memory_refusals", "audit_log", "blacklist")
     setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants")]
     setup += [clickhouse_local.ddl(t) for t in ("memory_records", "memory_record_versions")]
-    setup += [_insert("memory_versions", r) for r in (*versions, *heads[1:4], moved)]
+    setup += [_insert("memory_versions", r) for r in (*versions, *heads[1:4], tenth, moved)]
     setup += [_insert("memory", r) for r in (*heads, moved)]
     setup.append(_insert("memory_refusals", json.dumps(refusal)))
 
@@ -4384,14 +4394,14 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
-    assert deleted == ["k8", "k9"]
+    assert deleted == ["k10", "k8", "k9"]
     by = {(e["memory_id"], int(e["version"])): e for e in got if e["kind"] == "redaction"}
     for mid in (_M, m7):
         assert (by[(mid, 2)]["head_keeps"], by[(mid, 2)]["head_value"]) == (1, "")
         assert len(by[(mid, 2)]["head_quotes"]) == len(by[(mid, 2)]["head_terms"]) == 64
         # The tombstone holds a placeholder hash: the live head's value stands for it.
         assert by[(mid, 3)]["head_value"] == restore_carry._value_sha(json.dumps("text a"))
-    for mid in (m8, m9):
+    for mid in (m8, m9, m10):
         assert (by[(mid, 2)]["head_keeps"], by[(mid, 2)]["head_value"]) == (0, "")
         assert by[(mid, 2)]["head_quotes"] == by[(mid, 2)]["head_terms"] == ""
 

@@ -692,7 +692,9 @@ async def trusted_row(
     one), `completed_at`, `verified_at` (its last census's time, to the second), and
     `done`: the steps it names less those whose tables its last census found rows in
     (`census.steps_to_reopen`). None for no such row, which a
-    merge that kept only a later version also leaves: every step then runs again."""
+    merge that kept only a later version also leaves: every step then runs again, but
+    for a session saga whose census is before the point, which a copy that holds a row
+    of the session does not carry (`restore_carry._ledger_unproven`)."""
     from server.erasure.store.census import steps_to_reopen
 
     ch = ch or _default_client()
