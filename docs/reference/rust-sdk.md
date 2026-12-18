@@ -25,7 +25,8 @@ The SDK has its own version in the
 See the [operation reference](operations.md) for the server's current contracts. The
 server does not gate on the SDK's version, but an op it removed answers as unknown:
 `decision.chain` is removed, so an older crate's `decision_chain` fails with a 404 API
-error against a server without it; call `memory_chain` instead.
+error against a server without it; upgrade to a crate that has `memory_chain` and call
+it instead.
 
 ## Save and read memory
 

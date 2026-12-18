@@ -7,7 +7,7 @@ description: Connect a Go service to self-hosted Loom to save, retrieve, search,
 
 The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.26 or later and uses `github.com/google/uuid` to generate request IDs and idempotency keys.
 
-This page describes the SDK in this source checkout. The module selected by `go get` can have fewer methods and retry options. The server does not gate on the module's version, but an op it removed answers as unknown: `decision.chain` is removed, so an older module's `client.Decision.Chain` returns a `*loom.Error` with `Status` 404 against a server without it; call `client.Memory.Chain` instead.
+This page describes the SDK in this source checkout. The module selected by `go get` can have fewer methods and retry options. The server does not gate on the module's version, but an op it removed answers as unknown: `decision.chain` is removed, so an older module's `client.Decision.Chain` returns a `*loom.Error` with `Status` 404 against a server without it; upgrade the module to one that has `client.Memory.Chain` and call it instead.
 
 ## Install
 

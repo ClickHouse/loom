@@ -9207,10 +9207,13 @@ before.
      SDK), get that answer from an N replica. Such a tab shows a question's panel with
      the answer's label alone, and its **Edit and confirm** says "Couldn't read this
      decision's record. Reload to try again."; a reload that loads N's dashboard reads
-     the record. N's dashboard, CLI and SDKs call `memory.chain` (rule 449). An SDK from
-     an earlier release gets the unknown-operation answer from N for good, not only while
-     both builds serve: move its callers to N's SDK and `memory.chain`. Nothing is
-     stored, so a rollback leaves nothing behind, and N-1 serves `decision.chain` again.
+     the record. `loom review correct` from an SDK that reads the record through
+     `decision.chain` prints each current field as `(could not be read)` against N, and
+     sends the correction once the person confirms it. N's dashboard, CLI and SDKs call
+     `memory.chain` (rule 449). An SDK from an earlier release gets the unknown-operation
+     answer from N for good, not only while both builds serve: move its callers to N's
+     SDK and `memory.chain`. Nothing is stored, so a rollback leaves nothing behind, and
+     N-1 serves `decision.chain` again.
      `tests/unit/test_sdk_surface_contract.py` checks that N's Python SDK has no
      `decision.chain` method; the mixed-version gate does not check this rule.
 

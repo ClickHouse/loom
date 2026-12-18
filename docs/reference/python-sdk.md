@@ -780,8 +780,8 @@ it. An older SDK keeps working against a newer server, except for an op the serv
 removed, and a newer SDK works for every op and field the older server serves:
 guard newer ones with `probe` or `capabilities()` rather than on version numbers.
 `decision.chain` is removed: an older SDK's `agent.decision.chain` and
-`agent.client.decision.chain` raise `NotFound` against a server without it; call
-`agent.client.memory.chain` instead. See
+`agent.client.decision.chain` raise `NotFound` against a server without it; upgrade
+the SDK to a release that has `agent.client.memory.chain` and call it instead. See
 [Client and server versions](./http-api.md#client-and-server-versions). Each release's changes are in
 its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
 
