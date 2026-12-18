@@ -80,7 +80,7 @@ from server.memory.app.kind_edges import edge_input, edge_keys, link_structural,
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitivity_level import decoded_text, detect_level, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, count_write
-from server.memory.app.upstream import RowRef, notes_for_rows
+from server.memory.app.upstream import RowRef, key_notes
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.record_kinds import (
@@ -582,12 +582,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     notes = (
         {}
         if input.restore or all(state_value(h.memory_type, h.tags) for h in permitted)
-        else await notes_for_rows(
-            org,
-            [RowRef(namespace, h.agent, h.user_id, h.session_id, key) for h in permitted],
-            scope=scope,
-            op="memory.set_aside",
-        )
+        else await key_notes(org, namespace, key, scope=scope, op="memory.set_aside")
     )
     actor, today = writer_actor(), utc_now().date()
     # Each row the write re-read, by memory id: its type and the tags asked of it.

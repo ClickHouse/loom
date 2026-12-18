@@ -168,7 +168,9 @@ a value. A `<field>_null()` method sends null explicitly.
 
 Public wire structs and `Error` are non-exhaustive. Use constructors for
 requests and `..` when destructuring responses. Unknown response fields are
-ignored; missing required fields return `Error::Protocol`. Projected responses
+ignored; missing required fields return `Error::Protocol`. A response enum
+value the crate does not know returns `Error::Protocol` too, unless the enum has
+an `Unknown` variant, which reads it. Projected responses
 preserve omitted fields as `None`.
 
 The SDK also provides `Client::call<T>` for dotted operation names and JSON

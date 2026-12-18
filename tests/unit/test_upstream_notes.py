@@ -193,6 +193,25 @@ async def test_the_slice_scales_with_the_latency_multiplier(
     assert found[DEP].state == "changed" and degraded == []
 
 
+async def test_what_a_write_settles_is_read_past_the_slice(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the notes `memory.set_aside` answers it settled are read inside the read
+    path's slice, where one slow statement turns every row unknown and the answer lists
+    none."""
+    monkeypatch.setattr(upstream.settings, "latency_budget_multiplier", 1.0)
+    store.delay = upstream.SLICE_S * 2
+    slow = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
+    assert slow[DEP].state == "unknown"
+    degraded.clear()
+    found = await upstream.key_notes(
+        "o", NS, DEP.memory_key, scope=WHOLE_NAMESPACE, op="memory.set_aside"
+    )
+    [note] = found[DEP].notes
+    assert note.edge.to_key == "assumption/pg" and [c.kind for c in note.changes] == ["revised"]
+    assert degraded == []
+
+
 def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]:
     """The waits for a namespace's writes to reach ClickHouse; each runs `published`."""
     from server.memory.app.search import pg_validation

@@ -8285,8 +8285,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # audit row: 26 statements on ClickHouse for a key with a watched edge. Against a
     # local server, timed over HTTP after 20 warm-up calls, three runs of 200 calls, each
     # setting aside a hypothesis of its own that rests on a fact, measured p50 444, 439
-    # and 434 ms, p99 593, 488 and 498 ms, at a statement p99 of 37 to 40 ms.
-    "memory.set_aside": 900,
+    # and 434 ms, p99 593, 488 and 498 ms, at a statement p99 of 37 to 40 ms. Priced as
+    # statements times the statement p99: 26 at 40 ms, about 1,050 ms.
+    "memory.set_aside": 1050,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),

@@ -17,8 +17,8 @@ wait published. The reader's read scope bounds every row counted or named.
 the history still lacks after that wait answers `unknown`, never `changed`, and names
 `upstream_unavailable` in `degraded`.
 
-`edge_notes`, the worklist's read of many rows at once, reads as its caller reads and
-raises a failed read.
+`edge_notes`, the worklist's read of many rows at once, and `key_notes`, what
+`memory.set_aside` settles, read as their caller reads and raise a failed read.
 """
 
 from __future__ import annotations
@@ -79,9 +79,11 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # A row whose upstream changed takes three statements one after another (edges, versions,
-# the values whose hashes differ), about 18 ms on a local ClickHouse; a page with no
-# watched edge pays one, about 3 ms. `latency_budget_multiplier` scales it, as it scales
-# op budgets: a ClickHouse across a WAN needs more than a local round trip.
+# the values whose hashes differ), about 18 ms on a local ClickHouse, four when the
+# versions hold a kind row's state (`version_states`); a page with no watched edge pays
+# one, about 3 ms. `latency_budget_multiplier` scales it, as it scales op budgets: a
+# ClickHouse across a WAN needs more than a local round trip. A write that answers the
+# notes it settles reads them without it (`key_notes`).
 # not a setting: the most one read of the notes takes
 SLICE_S: Final = 0.05
 # not a setting: the changes memory.get lists, newest first
@@ -369,6 +371,19 @@ async def rows_notes(
     if progress.unknown_reason:
         degradations.partial(op, "upstream_unavailable", progress.unknown_reason)
     return found
+
+
+async def key_notes(
+    org: str, namespace: str, key: str, *, scope: ReadFilters, op: str
+) -> dict[RowRef, RowNotes]:
+    """Each live row at `key`, every writer's, with its notes on the counted edges out of
+    `key` (`rows_notes`), read without the read path's slice: a write answers the notes it
+    settled, and one slow statement must not drop them."""
+    edges = [e for e in await operator_edges.counted_edges(org, namespace, [key]) if counted(e)]
+    if not edges:
+        return {}
+    read = await read_keys(org, namespace, [key, *(e.to_key for e in edges)], scope=scope)
+    return await rows_notes(org, namespace, key, edges, read, scope=scope, op=op)
 
 
 async def _read_moves(org: str, namespace: str, read: KeysRead, scope: ReadFilters) -> None:
