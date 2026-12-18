@@ -3081,11 +3081,15 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `org` or `from_org` with 422 `VALIDATION_FAILED` at the same place, so no limiter
   bucket, cache entry, statement, log line or ledger row holds it. The claims check
   (`authz.check_authorized`) refuses the same bounds with auth on and off, before
-  tenancy, a grant or the restricted set is read: a route outside the op registry
-  answers its 403, and a read by id of a row stored under such a name answers as for a
-  missing row. The provisioning check refuses the org bound before its first read, the
-  admin reads under `/v1/admin/` and `POST /v1/me/set-default-namespace` answer 422. The
-  refusal gives the size sent and the bound, never the name, and judges no alphabet.
+  tenancy, a grant or the restricted set is read: a route outside the op registry that
+  authorizes the pair there answers its 403, and a read by id of a row stored under such
+  a name answers as for a missing row. The provisioning check refuses the org bound
+  before its first read, and the routes under `/v1/admin/` that take an org,
+  `audit.summary` and `events.tail` for their namespace filter, `GET /v1/task/watch` and
+  `POST /v1/me/set-default-namespace` answer 422. Of the routes no token reaches, the
+  source push hook answers its 403 and an owner claim answers as for a claim no org
+  has, each before a read is keyed by the name. The refusal gives the size sent and the
+  bound, never the name, and judges no alphabet.
 
 ## Source entry points
 

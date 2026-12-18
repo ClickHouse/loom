@@ -1027,7 +1027,8 @@ A namespace whose name is longer than 128 characters is one no call can name
 `scope_value` from an org admin, a platform admin and any caller of a deployment with
 auth off; an admin of that namespace alone is refused. `erasure.status` answers that
 erasure to the same callers and to nobody whose only reach is the namespace.
-`erasure.export` of such a namespace is refused to every token.
+`erasure.list` lists it, with its name, to those callers and to a token whose namespaces
+claim is `*`. `erasure.export` of such a namespace is refused to every token.
 
 ### Example
 

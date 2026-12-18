@@ -1326,7 +1326,9 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 #            runs the gate's order (check_authorized, admit_org, admits_found_row or
 #            acted_for_and_held) and calls no cell check of its own, or, on a route with
 #            no verified principal (`_NO_PRINCIPAL`), with the cell check alone
-#            (ensure_held with none, or a fail-closed is_held);
+#            (ensure_held with none, or a fail-closed is_held); and it refuses an org
+#            or a namespace name past the bound a call may send through `_BOUND_CHECKS`,
+#            unless it reads by no name its request sends (`_NAME_NOT_SENT`);
 #   "every org": it names no org and reads the rows of every org, keeping to the orgs
 #            in which `admitted_orgs` passes the subject the token acts for, as a
 #            "named" route `_ORG_OPTIONAL` lists as "every org" does when its body
@@ -1455,6 +1457,28 @@ SCIM_USERS = "server.auth.scim_routes"
 # A route that verifies a bearer checks the subject it acts for before the org's cell.
 _GATE_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org", "admits_found_row"}
 _CELL_CHECKS = {"ensure_held", "is_held"}
+# What refuses an org or a namespace name past the bound a call may send
+# (`naming.sent_name_refusal`): the claims check, the admin routes' admission, or the
+# rule itself, called by a route that admits a name another way. `acted_for_and_held`
+# is not one: with no token it asks no bound.
+_BOUND_CHECKS = {"check_authorized", "admit_org", "sent_name_refusal"}
+# The "named" routes that call none of `_BOUND_CHECKS`, and why none of their reads is
+# keyed by a name the request sends.
+_ROW_ORG = "the body names a bot, and the org is the one that bot's row holds"
+_SIGN_UP_ORG = (
+    "the org is `self_signup_org`, a body naming another is refused by comparison, and "
+    "the body model bounds the name"
+)
+_NAME_NOT_SENT = {
+    "/oauth/agent-claim POST": "the form's namespace is refused past 64 characters, and "
+    "the org is the one the claimed namespace's row holds",
+    "/v1/admin/bots.disable POST": _ROW_ORG,
+    "/v1/admin/bots.provision_agent POST": _ROW_ORG,
+    "/v1/auth/agent-signup POST": _SIGN_UP_ORG,
+    "/v1/auth/self-signup POST": _SIGN_UP_ORG,
+    "/v1/connect/{kind}/callback GET": "the org is the one the pending connection's row "
+    "holds, found by the state",
+}
 # The "named" routes with no verified principal, which check the org's cell alone.
 _NO_PRINCIPAL = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
@@ -1608,6 +1632,16 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
         f"these routes name an org but call none of {sorted(_GATE_CHECKS)} (with no "
         f"principal, {sorted(_CELL_CHECKS)}): {missing}"
     )
+    assert not set(_NAME_NOT_SENT) - named, f"not named routes: {set(_NAME_NOT_SENT) - named}"
+    bounded = {key for key in named if _checks(endpoints[key], _BOUND_CHECKS)}
+    unbounded = sorted(named - bounded - set(_NAME_NOT_SENT))
+    assert not unbounded, (
+        f"these routes name an org and call none of {sorted(_BOUND_CHECKS)}, so a name "
+        f"of any length reaches their reads: call `naming.sent_name_refusal` where each "
+        f"admits its name, or say in _NAME_NOT_SENT why it reads by no name sent: {unbounded}"
+    )
+    stale = sorted(bounded & set(_NAME_NOT_SENT))
+    assert not stale, f"these routes ask the bound: take them out of _NAME_NOT_SENT: {stale}"
     optional = {key for key in named if _org_optional(endpoints[key])}
     assert optional == set(_ORG_OPTIONAL), (
         f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "

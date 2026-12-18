@@ -69,6 +69,8 @@ See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 `GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
 `403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
 than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
+`GET /v1/task/watch` answers `422 VALIDATION_FAILED` for such an `org`, with `field`
+naming it and the same message.
 
 ### MCP, sign-in and OAuth
 
@@ -295,7 +297,8 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   than 128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, answers
   `422 VALIDATION_FAILED` with `field` naming it, after the early rate charge and before
   every later gate, with auth on and off. The message gives the size sent and the bound,
-  never the name. A name within the bound is taken whatever its characters.
+  never the name. A name within the bound is taken whatever its characters; the value
+  is measured as sent, so padding counts.
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.

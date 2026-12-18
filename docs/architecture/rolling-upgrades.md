@@ -8702,9 +8702,11 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      admits a call that names a longer one and stores rows under it; N refuses the call
      (422 `VALIDATION_FAILED`), serves no call that names such a namespace or org, and
      answers a read by id of a row stored under one as for a missing row. Nothing is
-     migrated or deleted: the rows stay until an erasure names them, which an org admin
-     or a platform admin requests with the name in `scope_value` on either build. A
-     rollback needs no step. `tests/unit/test_sent_names_bounded.py` and
+     migrated or deleted. Rows under a longer namespace stay until an erasure names it,
+     which an org admin or a platform admin requests with the name in `scope_value` on
+     either build. No call on N names a longer org, `erasure.request` included (it names
+     its org in `org`): rows under one are erased on an N-1 server before the upgrade
+     ends. A rollback needs no step. `tests/unit/test_sent_names_bounded.py` and
      `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version
      gate does not check this rule.
 

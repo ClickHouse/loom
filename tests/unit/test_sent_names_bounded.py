@@ -3,9 +3,10 @@ bytes. A longer one is refused by the field's name and two sizes on `POST /v1/{o
 `/mcp`, with auth on and off, before a gate after the early charge reads the name: no
 handler runs, and no limiter bucket, traffic class entry, statement, log line or ledger
 column holds it. The claims check refuses the same two bounds for every route and handler
-that authorizes a pair itself, the admin reads and the saved default refuse them where
-they admit a name, and the status of an erasure of such a namespace is read by who may
-request it. No alphabet is judged: every name within the bound is admitted as before."""
+that authorizes a pair itself, the admin routes, the saved default, the task watch, the
+source push hook and the owner claim refuse them where they admit a name, and the status
+of an erasure of such a namespace is read by who may request it. No alphabet is judged:
+every name within the bound is admitted, whatever its characters."""
 
 from __future__ import annotations
 
@@ -26,21 +27,23 @@ from pydantic import BaseModel
 import server.auth.authz as authz
 import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
-from server.auth import scim_people, tenancy
+from server.auth import attempts, org_claims, scim_people, tenancy
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import ratelimit
+from server.core import org_admins, ratelimit, tenant_slots
 from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import register_exception_handler
 from server.core.naming import NAMESPACE_MAX_LEN, sent_name_refusal, validate_namespace_name
 from server.erasure.app import handlers as erasure_handlers
 from server.identity.app import me_callers, me_routes, traffic_class_registry
 from server.insights.app import admin_routes
+from server.knowledge.app import source_push_routes
 from server.knowledge.app.download_routes import download_router
 from server.knowledge.app.upload_routes import upload_router
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.settings import settings
+from server.tasks.app import watch_routes
 from server.transport import gates
 from server.transport import mcp as mcp_mod
 from server.transport._common import NAMESPACE_FIELDS
@@ -546,6 +549,92 @@ def test_an_admin_read_refuses_a_name_past_the_bound(
     assert (detail["code"], detail["field"]) == ("VALIDATION_FAILED", field)
     assert detail["message"] == f"`{field}`: {told}"
     assert ch.calls == []
+
+
+@pytest.mark.parametrize("caller", sorted(_CALLERS))
+def test_a_task_watch_naming_an_org_past_the_bound_holds_nothing_by_it(
+    env: _Env, caller: str
+) -> None:
+    """Fails when `GET /v1/task/watch`, which admits its org itself, serves an org of more
+    than 2,048 bytes for any caller, holds a slot or a bucket by it, sends a statement
+    that holds it, or repeats it in the refusal."""
+    env.carry(caller)
+    held: list[Any] = []
+    env.monkeypatch.setattr(tenant_slots, "hold_until_answered", held.append)
+    env.wired.app.include_router(watch_routes.watch_router)
+    watch = {"org": _ORG_PAST, "posted_by_me": 1, "max_seconds": 1, "heartbeat_seconds": 1}
+    refused = env.wired.http.get("/v1/task/watch", params=watch, headers=env._headers())
+    assert refused.status_code == 422, refused.text[:300]
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["field"]) == ("VALIDATION_FAILED", "org")
+    assert detail["message"] == f"`org`: {_ORG_SENTENCE}"
+    assert _ORG_PAST not in held
+    assert env.ch.calls == [] and _holds_no_run_of(env.kept(), _ORG_PAST)
+
+
+_SOURCE = "00000000-0000-0000-0000-000000000001"
+
+
+@pytest.mark.parametrize(
+    ("org", "namespace"), [(_ORG_PAST, "n"), (ORG, _PAST)], ids=["org", "namespace"]
+)
+def test_a_source_push_naming_a_name_past_the_bound_is_refused_unread(
+    monkeypatch: pytest.MonkeyPatch, org: str, namespace: str
+) -> None:
+    """Fails when the push hook, which no token reaches, reads the cell, the registry or a
+    source by an org of more than 2,048 bytes or a namespace of more than 128 characters,
+    or refuses a push whose names are within the bounds."""
+    read = AsyncMock(return_value=True)
+    for owner, name in ((tenancy, "is_held"), (tenancy, "check_registry")):
+        monkeypatch.setattr(owner, name, read)
+    monkeypatch.setattr(source_push_routes, "receive", read)
+    app = FastAPI()
+    source_push_routes.attach(app)
+    client = TestClient(app)
+    refused = client.post(
+        f"/hooks/knowledge/{namespace}/{_SOURCE}/{_SOURCE}", params={"org": org}, content=b"{}"
+    )
+    assert (refused.status_code, refused.content) == (403, b"")
+    assert read.await_count == 0
+    taken = client.post(
+        f"/hooks/knowledge/{'N' * NAMESPACE_MAX_LEN}/{_SOURCE}/{_SOURCE}",
+        params={"org": "g" * ORG_MAX_BYTES},
+        content=b"{}",
+    )
+    assert taken.status_code == 200 and read.await_count == 3
+
+
+@pytest.mark.parametrize("path", ["/org/claim", "/org/claim/redeem"])
+def test_an_owner_claim_naming_an_org_past_the_bound_looks_no_org_up(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when an owner claim, which no token reaches, looks up an org of more than
+    2,048 bytes in the directory, or answers it another way than a claim no org has."""
+    looked_up: list[str] = []
+
+    class _Directory:
+        async def claimable(self, org: str) -> None:
+            looked_up.append(org)
+
+    async def _blocked(_self: Any, _key: str) -> bool:
+        return False
+
+    async def _record(_self: Any, _key: str) -> None:
+        return None
+
+    monkeypatch.setattr(org_claims, "org_directory", lambda: _Directory())
+    monkeypatch.setattr(org_admins, "local", lambda: True)
+    monkeypatch.setattr(attempts.Attempts, "blocked", _blocked)
+    monkeypatch.setattr(attempts.Attempts, "record", _record)
+    app = FastAPI()
+    org_claims.attach(app)
+    client = TestClient(app)
+    claim = {"claim": "0" * 64}
+    refused = client.post(path, data={"org": _ORG_PAST, **claim})
+    assert refused.status_code == 404 and _holds_no_run_of(refused.text, _ORG_PAST)
+    assert looked_up == []
+    assert client.post(path, data={"org": "acme", **claim}).status_code == 404
+    assert looked_up == ["acme"]
 
 
 # ------------------------------------------------------------------ the erasure of such a namespace
