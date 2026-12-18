@@ -173,6 +173,7 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.memory_current",
                 "pg:loom.memory_redactions",
                 "pg:loom.memory_vector_stage",
+                "pg:loom.records",
             }
         )
     ),
@@ -277,6 +278,15 @@ _PATHS: dict[str, PathRule] = {
             "`loom reconcile` once the erasures ran again"
         ),
     ),
+    "context_offload.reconcile": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.context_offloads"}),
+        "cli",
+        reason=(
+            "deletes the offload heads whose bytes a restore left in no store; no reader is "
+            "served them, run by `loom reconcile` once the erasures ran again"
+        ),
+    ),
     "store.superseded": PathRule(
         "replace",
         frozenset({"loom.instance_transfers", "loom.legal_holds"}),
@@ -341,6 +351,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.decision_reviews",
             "loom.entity_edge_rows",
             "loom.entity_triple_rows",
+            "pg:loom.records",
         },
         "worker",
         reason=(

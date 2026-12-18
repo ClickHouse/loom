@@ -666,7 +666,9 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
             # Its "nothing changed" is untrue here: the repository is retired, and a retry
             # would find none to erase.
             logger.warning("code.repo.remove: %s retired, not erased: %s", cfg.label, e)
-            raise BackendUnavailableError(f"{cfg.namespace} was {_RETIRED_NOT_ERASED}") from e
+            raise BackendUnavailableError(
+                f"{quoted_name(cfg.namespace)} was {_RETIRED_NOT_ERASED}"
+            ) from e
         out.mirror_removed = await _remove_mirror(cfg)
     return out
 

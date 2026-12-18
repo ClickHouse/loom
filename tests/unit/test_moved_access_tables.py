@@ -302,6 +302,7 @@ GRANT_SITES = {
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",

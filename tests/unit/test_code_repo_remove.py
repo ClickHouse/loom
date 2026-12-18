@@ -417,7 +417,7 @@ async def test_an_erasure_whose_record_is_refused_answers_the_repository_retired
             CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
         )
     assert not isinstance(ei.value, GovernanceOutboxUnavailable)
-    assert ei.value.to_detail()["message"].startswith("code-widgets was retired, and not erased")
+    assert ei.value.to_detail()["message"].startswith("'code-widgets' was retired, and not erased")
     assert "erasure.request" in ei.value.to_detail()["message"]
     assert not plane.registry_active
 

@@ -739,7 +739,7 @@ async def _context_offloads(ch: Any, store: Restored, *, live: bool, steps: list
     """Under the Postgres authority, the context offload heads whose bytes the restore left
     in no store deleted once the erasures ran again (`offload_restore`): 0, or 1 with its
     failure on one line or when `--allow-live` skips it."""
-    from server.core import pg
+    from server.core import governance_journal, pg
     from server.memory.app import offload_restore
 
     if not pg.enabled():
@@ -751,7 +751,8 @@ async def _context_offloads(ch: Any, store: Restored, *, live: bool, steps: list
         return 1
     with _timed(steps, "context_offloads") as step:
         try:
-            done = await offload_restore.reconcile(store, ch=ch)
+            with governance_journal.not_journalled("context_offload.reconcile"):
+                done = await offload_restore.reconcile(store, ch=ch)
         except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
             print(f"loom reconcile: context offload reconcile failed: {e}", file=sys.stderr)
             return 1
