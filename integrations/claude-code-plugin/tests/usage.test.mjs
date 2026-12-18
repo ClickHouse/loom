@@ -174,12 +174,20 @@ test("a malformed prompt id is not sent", () => {
   ]);
 });
 
-test("sidechain, meta and tool result rows never set the current prompt", () => {
+const SUMMARY = (extra = {}) => ({
+  type: "user",
+  isCompactSummary: true,
+  message: { content: "This session is being continued from an earlier conversation." },
+  ...extra,
+});
+
+test("sidechain, meta, compaction summary and tool result rows never set the current prompt", () => {
   const { turns } = extractTurns(
     [
       PROMPT({ promptId: "p-1" }),
       PROMPT({ promptId: "p-side", isSidechain: true }),
       PROMPT({ promptId: "p-meta", isMeta: true }),
+      SUMMARY({ promptId: "p-summary" }),
       { type: "user", promptId: "p-tool", message: { content: [{ type: "tool_result", content: "ok" }] } },
       TURN("m1"),
     ],
@@ -187,6 +195,14 @@ test("sidechain, meta and tool result rows never set the current prompt", () => 
     { promptId: "p-stop" },
   );
   assert.deepEqual(promptIds(turns), [["m1", "p-1"]]);
+});
+
+test("a compaction summary inside one prompt leaves the turns before it on the Stop payload's id", () => {
+  const { turns } = extractTurns([PROMPT(), TURN("m1"), SUMMARY(), TURN("m2")], new Set(), { promptId: "p-stop" });
+  assert.deepEqual(promptIds(turns), [
+    ["m1", "p-stop"],
+    ["m2", "p-stop"],
+  ]);
 });
 
 test("a turn's own prompt id wins, and a turn already posted is still skipped", () => {

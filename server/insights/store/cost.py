@@ -148,13 +148,11 @@ GROUP_JOIN: Final = """
 """
 
 
-def select_dims(dims: Iterable[str], *, ts: str = "ts") -> str:
+def select_dims(dims: Iterable[str]) -> str:
     """`dims` as a SELECT list, each under its own name: `day` read as the date of `ts`,
     a scan's `source` and `idp_group` as `_SCAN_DIM_SQL` reads them, any other its
     column."""
-    return ", ".join(
-        f"toDate({ts}) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims
-    )
+    return ", ".join("toDate(ts) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims)
 
 
 def scan_source(dims: Sequence[str]) -> str:

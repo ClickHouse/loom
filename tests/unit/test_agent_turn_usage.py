@@ -290,11 +290,16 @@ def test_agent_summary_groups_and_totals_from_the_ledger() -> None:
     assert out.rows[0].cache_write_tokens == 16146 and out.rows[0].namespace is None
 
 
+def test_a_well_formed_prompt_id_is_kept() -> None:
+    from server.insights.api.models_cost import TurnUsage
+
+    assert TurnUsage(message_id="m", model="m", prompt_id="p-1").prompt_id == "p-1"
+
+
 @pytest.mark.parametrize("value", ["x" * 129, "a b", 7, None])
 def test_a_malformed_prompt_id_is_dropped_not_refused(value: Any) -> None:
     from server.insights.api.models_cost import TurnUsage
 
-    assert TurnUsage(message_id="m", model="m", prompt_id="p-1").prompt_id == "p-1"
     assert TurnUsage(message_id="m", model="m", prompt_id=value).prompt_id == ""
 
 

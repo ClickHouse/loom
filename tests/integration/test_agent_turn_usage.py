@@ -114,8 +114,8 @@ async def test_reasoning_above_the_output_is_stored_as_zero(client: Writer) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("store")
 async def test_an_org_wide_summary_counts_only_the_turns_in_reach(
-    store: CHClient,
     monkeypatch: pytest.MonkeyPatch,
     control_plane_url: str,
     mint_test_token: Any,

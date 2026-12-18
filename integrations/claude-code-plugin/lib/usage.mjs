@@ -27,8 +27,10 @@ function n(v) {
 
 // The prompt id the host records on a transcript row, when it records one.
 const rowPromptId = (o) => validId(o.promptId ?? o.prompt_id);
-// The person's prompt: not a subagent's, not text the client injected, not tool results.
-const isPromptRow = (o) => o?.type === "user" && !o.isSidechain && !o.isMeta && promptText(o.message?.content) !== "";
+// The person's prompt: not a subagent's, not text the client injected (a compaction
+// summary included), not tool results.
+const isPromptRow = (o) =>
+  o?.type === "user" && !o.isSidechain && !o.isMeta && !o.isCompactSummary && promptText(o.message?.content) !== "";
 
 /**
  * Assistant turns with usage, deduped by message id, sidechains skipped,
