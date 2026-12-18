@@ -2794,9 +2794,9 @@ The To decide tabs, in order:
   the other memory of the line side A, so either can be kept. Each side shows when the
   memory was first written. **Keep A** retires the memories flagged against A, **Allow
   both** keeps them all, and **Drop A** deletes A after a confirm that names the memory
-  that stays, as side B's card names it. Memories → **Recently deleted** can restore a
-  deleted memory for 14 days, as an active memory beside the one that stayed: the
-  conflict does not come back to the queue. The notice after a decision says what it did,
+  that stays by key, when side B's card shows one. Memories → **Recently deleted** can
+  restore a deleted memory for 14 days. It comes back active, unless a memory then in
+  conflict still names it, which brings it back to the queue. The notice after a decision says what it did,
   such as "Kept region; region.v2 retired".
   Above the queue, a card counts the memories in conflict, not the conflicts, by where
   they stand (waiting for the resolver, judged by the resolver and still open, or flagged

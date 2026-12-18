@@ -2432,7 +2432,7 @@ describe("ReviewQueue", () => {
     expect(confirmAction).toHaveBeenCalledWith({
       title: "Delete cache.ttl?",
       message:
-        "cache.ttl.v2 stays. Memories → Recently deleted can restore cache.ttl for 14 days, as an active memory beside cache.ttl.v2: the conflict does not come back to this queue.",
+        "cache.ttl.v2 stays. Memories → Recently deleted can restore cache.ttl for 14 days. It comes back active, unless a memory then in conflict still names it.",
       confirmLabel: "Delete",
       danger: true,
     });
@@ -2469,9 +2469,63 @@ describe("ReviewQueue", () => {
     await screen.findByText("the far value", {}, WAIT);
     await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
     expect(confirmAction).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringMatching(/^a\/far stays\. .* beside a\/far: /) }),
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /^a\/far stays\. .* restore a\/x for 14 days\. It comes back active, unless a memory then in conflict still names it\./,
+        ),
+      }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Deleted a/x; a/far stays", "ok"), WAIT);
+  });
+
+  // Fails when the key read for one conflict's side B names the memory that stays in the
+  // next conflict's confirm, or when a side B is read more than once.
+  it("names no memory that stays when the next conflict's side B reads nothing", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [
+        { ...conflict("a/x"), version: 2, conflict_with: ["peer-readable"] },
+        { ...conflict("a/y"), conflict_with: ["peer-gone"] },
+      ],
+      next_before_version: null,
+    });
+    vi.mocked(resolveConflict)
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["peer-readable", "id-a/x"] })
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-a/y", "peer-gone"] });
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) =>
+      id === "peer-readable"
+        ? {
+            found: true,
+            memory_id: id,
+            namespace: "ns-a",
+            memory_key: "a/far",
+            value: "the far value",
+            version: 2,
+            pinned: false,
+            created_at: "2026-11-01T10:00:00Z",
+          }
+        : {
+            found: false,
+            memory_id: "",
+            namespace: "",
+            memory_key: "",
+            value: null,
+            version: null,
+            pinned: false,
+            created_at: null,
+          },
+    );
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("the far value", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
+    await screen.findByText("value of a/y", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
+    expect(confirmAction).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/^Memories → Recently deleted can restore a\/y /) }),
+    );
+    const reads = vi.mocked(getMemoryById).mock.calls.map(([, id]) => id);
+    expect(reads.filter((id) => id === "peer-readable")).toHaveLength(1);
+    expect(reads.filter((id) => id === "peer-gone")).toHaveLength(1);
   });
 
   it("a decision's notice counts the memories it wrote, and says 'the other memory' for one it cannot name", () => {
