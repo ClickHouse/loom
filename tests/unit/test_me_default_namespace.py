@@ -120,3 +120,27 @@ def test_the_route_answers_what_mcp_fills_in_for_each_kind_of_token(
         "namespace": defaults["namespace"],
         "readable": defaults.get("readable", []),
     }
+
+
+def test_an_end_user_token_is_refused_403_by_the_bearer_check(monkeypatch, asked) -> None:
+    """Fails when the route serves an end user's token, or refuses it other than 403
+    AUTH_INSUFFICIENT, which the CLI takes as "no default" (`take_identity`). The real
+    `verify_bearer_header` runs: only the signature check below it is replaced."""
+    end_user = _token(
+        subject="user:u-1",
+        namespaces=(),
+        roles=(Role.VIEWER,),
+        impersonated_by="chat-app",
+        read_scope="own_user",
+        read_user_id="u-1",
+    )
+
+    async def verified(token: str, **_: Any) -> AuthInfo:
+        return end_user
+
+    monkeypatch.setattr("server.auth.bearer.verify_bearer", verified)
+    app = FastAPI()
+    me_routes.attach(app)
+    r = TestClient(app).get(PATH, headers={"Authorization": "Bearer t"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert asked == []

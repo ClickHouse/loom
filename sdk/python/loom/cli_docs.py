@@ -754,9 +754,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
     async def go() -> int:
         try:
-            # `from-code` writes to the repository's trunk unless --namespace names one.
-            defaults = args.action != "from-code"
-            async with docs_session(args, base_url, defaults_namespace=defaults) as agent:
+            # `from-code` writes to the repository's trunk unless --namespace names one,
+            # in the code plane's org.
+            code = args.action == "from-code"
+            async with docs_session(
+                args, base_url, defaults_namespace=not code, plane=code
+            ) as agent:
                 return await runner(args, agent)
         except Stop as e:
             return e.code
@@ -776,11 +779,13 @@ async def docs_session(
     consumer: str = "",
     quiet: bool = False,
     defaults_namespace: bool = True,
+    plane: bool = False,
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given (`take_identity`; the namespace only when `defaults_namespace`, and a
-    line on standard error unless `quiet`), labelled `consumer` ('' leaves the label to
-    the token), closed on the way out."""
+    unless given (`take_identity`; the namespace only when `defaults_namespace`, the org
+    the code plane's for a `*` token where `plane`, and a line on standard error unless
+    `quiet`), labelled `consumer` ('' leaves the label to the token), closed on the way
+    out."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -800,6 +805,7 @@ async def docs_session(
             namespace=args.namespace or "",
             defaults=defaults_namespace,
             quiet=quiet,
+            plane=plane,
         )
         yield agent
     finally:

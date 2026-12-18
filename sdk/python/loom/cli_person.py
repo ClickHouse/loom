@@ -123,17 +123,20 @@ async def person_session(
     consumer: str = "",
     quiet: bool = False,
     defaults_namespace: bool = True,
+    plane: bool = False,
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
     unless given (the default namespace said on standard error unless `quiet`; none with
-    no `--namespace` unless `defaults_namespace`), labelled `consumer` ('' leaves the
-    label to the token), closed on the way out."""
+    no `--namespace` unless `defaults_namespace`; the code plane's org for a `*` token
+    where `plane`), labelled `consumer` ('' leaves the label to the token), closed on the
+    way out."""
     async with docs_session(
         args,
         base_url,
         consumer=consumer,
         quiet=quiet,
         defaults_namespace=defaults_namespace,
+        plane=plane,
     ) as agent:
         yield agent
 

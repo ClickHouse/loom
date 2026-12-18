@@ -286,10 +286,10 @@ _SIGNUPS = (200, {"org": "signups", "namespace": "personal-ada", "readable": []}
     [
         ([*SET, "--namespace", "b"], "loom call"),
         (["call", "namespace.list_mine"], "loom call"),
-        (["call", "code.search", "query=x"], "loom call"),
         (["proposals", "show", "ref-1", "--namespace", "b"], "loom proposals show"),
+        (["namespace", "list"], "loom namespace list"),
     ],
-    ids=["named-namespace", "no-namespace-op", "code-op", "proposals-show"],
+    ids=["named-namespace", "no-namespace-op", "proposals-show", "namespace-list"],
 )
 def test_a_star_token_acts_in_the_servers_org_whatever_namespace_the_run_names(
     wire, capsys, monkeypatch, argv: list[str], cmd: str
@@ -306,6 +306,34 @@ def test_a_star_token_acts_in_the_servers_org_whatever_namespace_the_run_names(
     assert len(wire.seen) > 1
     err = capsys.readouterr().err
     assert err.startswith(f"{cmd}: org signups, this token's (--org names another)\n")
+
+
+@pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])
+def test_a_star_tokens_code_call_names_no_org_and_the_server_takes_its_code_org(
+    wire, capsys, monkeypatch, org: str | None
+) -> None:
+    """Fails when a `*` or org-less token's code call is sent in org `*` (which reads
+    nothing and exits 0), in `dev`, or in the org the default route answers: a code op
+    acts in the code plane's org, which the server takes when the call names none, as
+    over MCP and in `loom repo-group`. `loom pointers` and a tracker op whose org is
+    optional do the same; a tracker op that requires its org does not."""
+    claims: dict[str, Any] = {"sub": "ada@example.test", "namespaces": ["*"], "roles": ["admin"]}
+    _signed_in(monkeypatch, **claims, **({"org": org} if org else {}))
+    monkeypatch.setattr("sys.stdin", io.StringIO("where is the retry loop in the uploader?"))
+    cli.main(["call", "code.search", "query=x"])
+    cli.main(["call", "tracker.flaky", "namespace=t", "test_name=x"])
+    cli.main(["pointers", "--namespace", "code-x"])
+    assert [(path, body["org"]) for _, path, body in wire.seen] == [
+        ("/v1/code.search", ""),
+        ("/v1/tracker.flaky", ""),
+        ("/v1/code.search", ""),
+    ]
+    assert capsys.readouterr().err == ""
+    wire.seen.clear()
+    wire.queue = [_SIGNUPS]
+    cli.main(["call", "tracker.source.list"])
+    assert [path for _, path, _ in wire.seen] == [DEFAULT_ROUTE, "/v1/tracker.source.list"]
+    assert wire.seen[1][2]["org"] == "signups"
 
 
 def test_a_run_that_names_its_org_asks_no_org_of_the_server(wire, capsys, monkeypatch) -> None:

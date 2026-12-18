@@ -215,6 +215,19 @@ def test_a_signed_in_token_asks_no_default_namespace(
     assert "namespace" not in server.sent[0]
 
 
+def test_a_star_token_reads_the_code_planes_org(monkeypatch, tmp_path, outside, capsys) -> None:
+    """Fails when a `*` token's catch-up asks the default route (the fake serves none) or
+    names org `*`: `code.catch_up` acts in the code plane's org, which the server takes
+    when the call names none."""
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    claims = {"sub": "ada@example.test", "org": "*", "namespaces": ["*"]}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    code, _, err = _catch_up(capsys, "src/", "--repo", "acme/api")
+    assert (code, err) == (0, "")
+    assert server.sent[0].get("org", "") == ""
+
+
 def test_a_refusal_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:
     refusal = {"detail": {"code": "VALIDATION_FAILED", "message": "code.catch_up: pass a date"}}
     _wired(monkeypatch, tmp_path, _Server((422, refusal)))

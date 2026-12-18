@@ -518,7 +518,10 @@ default, as over MCP: a code op's namespace comes from the code plane, and a tra
 names its tracker index. A token whose org is `*`, or that names none, acts in the org the
 route answers for it unless the call names one, whatever namespace the call names, and the
 command names that org on standard error; so do the commands that share the session of
-`loom proposals` and `loom curator`, and `loom copy-rule`. A token with no default
+`loom proposals` and `loom curator`, and `loom copy-rule`. Such a token's code op, and its
+tracker op whose org is optional, is sent with no org instead, so the server takes the
+code plane's (`LOOM_CODE_ORG`), as over MCP; `loom pointers`, `loom catch-up`, `loom why`,
+`loom docs from-code` and `loom repo-group` do the same. A token with no default
 namespace, a call in an org other than the one the route answers, a server that answers
 the route 404, or a token the route refuses 403 (an end user's) sends no namespace, and
 the command says on standard error to pass `--namespace`; any other refusal of the route

@@ -491,7 +491,8 @@ async def _mine(
 ) -> tuple[str, dict[str, Any], TokenClaims | None]:
     """The org asked about, what `namespace.list_mine` answers for it and the token's
     claims (None without a token)."""
-    # Neither op names a namespace.
+    # Neither op names a namespace. The org is `--org`, else the token's, a `*` token's
+    # the one the server answers (`take_identity`).
     async with _session(argparse.Namespace(**{**vars(args), "namespace": ""}), base_url) as agent:
         answer: dict[str, Any] = await agent.call(OP, {})
         return agent.org, answer, agent.transport.token_claims()

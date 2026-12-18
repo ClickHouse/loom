@@ -414,6 +414,14 @@ def _takes_default_namespace(op: str) -> bool:
     return "namespace" in typing.get_type_hints(getattr(ops, OPS[op].input))
 
 
+def _in_plane_org(op: str) -> bool:
+    """Whether `op` acts in its plane's org when the call names none, as MCP leaves it
+    (`mcp_identity.fills_caller_org`): a code op, and a tracker op whose org is optional."""
+    if op.startswith("code."):
+        return True
+    return op.startswith("tracker.") and "org" not in getattr(ops, OPS[op].input).__required_keys__
+
+
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     """The answer to print and the call's request id, '' when none is known: asked for
     only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
@@ -439,6 +447,7 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
                 org=args.org or str(named.get("org") or ""),
                 namespace=args.namespace or "",
                 defaults="namespace" not in named and _takes_default_namespace(args.target),
+                plane=_in_plane_org(args.target),
             )
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
@@ -556,28 +565,17 @@ shapes replaced by [redacted]; the server keeps that text in its search trace.
 
 
 async def _pointers(args: argparse.Namespace) -> str:
-    """`loom pointers`: the block for the prompt on standard input, or ""."""
-    from loom.agent import Agent
+    """`loom pointers`: the block for the prompt on standard input, or "". The org is the
+    code plane's rule (`cli_repo_groups._agent`): a `*` or org-less token's call names
+    none, and the server takes its code org."""
+    from loom.cli_repo_groups import _agent
 
     prompt = sys.stdin.read()
-    agent = Agent(
-        args.org or "",
-        args.namespace,
-        "loom-cli",
-        base_url=_server(args),
-        profile=args.profile,
-        **agent_options(),
-    )
-    try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
-        return await agent.code.pointer_block(
+    async with _agent(args, _server(args)) as agent:
+        block: str = await agent.code.pointer_block(
             prompt, namespace=args.namespace, top_k=args.top_k, checkout_prefix=args.checkout_prefix
         )
-    finally:
-        await agent.close()
+        return block
 
 
 def _pointers_parser(sub: Any) -> None:

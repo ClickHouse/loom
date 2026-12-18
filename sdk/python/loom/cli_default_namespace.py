@@ -28,13 +28,17 @@ async def take_identity(
     defaults: bool = True,
     quiet: bool = False,
     fallback_org: str = "dev",
+    plane: bool = False,
 ) -> None:
     """Set `agent.org`, and `agent.namespace` where the command `cmd` defaults it, for a
     run that names `org` and `namespace` ('' for none).
 
     The org is `org`, else the token's, else `fallback_org`. A `*` or org-less token
     whose run names no org acts in the org the server answers for it, as MCP does,
-    whatever namespace the run names, so one token never acts in two orgs.
+    whatever namespace the run names, so one token never acts in two orgs. A command
+    whose ops act in their plane's org (`plane`: a code op, or a tracker op whose org is
+    optional) sends such a token's call with no org instead, and the server takes the
+    plane's (`LOOM_CODE_ORG`), as MCP and `loom repo-group` do.
 
     The namespace is `namespace`, else, when the command `defaults` one, the token's
     default: with no token `local`; with one, the namespace the server names for it in
@@ -48,13 +52,16 @@ async def take_identity(
     the server's answer moved the command to."""
     claims = agent.transport.token_claims()
     token_org = (claims.org if claims else None) or ""
-    agent.org = org or token_org or fallback_org
+    if plane:
+        agent.org = org or ("" if token_org in ("", "*") else token_org)
+    else:
+        agent.org = org or token_org or fallback_org
     asks = defaults and not namespace
     if claims is None:
         if asks:
             agent.namespace = NO_TOKEN
         return
-    switches = not org and token_org in ("", "*")
+    switches = not (org or plane) and token_org in ("", "*")
     if not (asks or switches):
         return
     why = ""
