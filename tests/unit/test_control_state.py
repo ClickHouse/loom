@@ -997,6 +997,81 @@ async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes(
     assert keys.sent == 1
 
 
+async def test_a_deferred_predicate_keeps_the_key_and_the_next_sweep_judges_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned(f"f:{k}", 1, f"g{k}", "x", {"dead": True}) for k in "abc"]
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [
+                d for d in docs if d.key not in deleted and (after_key is None or d.key > after_key)
+            ]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    defer = {"b": True}
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if doc.key == "f:b" and defer["b"]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    cs.register_dead("f:", is_dead)
+    assert await cs.sweep_dead(max_docs=10, budget_s=30) == 1
+    assert deleted == ["f:a"]
+    assert cs._sweep_cursor == (0, "f:a"), "the cursor stays at the key before the deferred one"
+    defer["b"] = False
+    assert await cs.sweep_dead(max_docs=10, budget_s=30) == 2
+    assert deleted == ["f:a", "f:b", "f:c"]
+
+
+async def test_a_budget_smaller_than_the_key_count_defers_without_starving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    keys = [f"f:k{i}" for i in range(7)]
+    docs = [cs.Versioned(k, 1, f"g{i}", "x", {"dead": i >= 4}) for i, k in enumerate(keys)]
+    deleted: list[str] = []
+    judged = {"n": 0}
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [
+                d for d in docs if d.key not in deleted and (after_key is None or d.key > after_key)
+            ]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if judged["n"] >= 2:
+            raise cs.SweepDeferred("budget spent")
+        judged["n"] += 1
+        return bool(doc.body["dead"])
+
+    cs.register_dead("f:", is_dead)
+    for _ in range(4):
+        judged["n"] = 0
+        await cs.sweep_dead(max_docs=100, budget_s=30)
+    assert deleted == keys[4:], "every dead key behind the budget was judged on a later sweep"
+    assert cs._sweep_cursor == (0, None)
+
+
 async def test_a_raising_is_dead_does_not_pin_the_sweep_cursor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

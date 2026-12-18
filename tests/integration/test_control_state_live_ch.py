@@ -268,6 +268,65 @@ async def test_a_feature_sweeps_the_keys_it_lets_die(store: ControlStore) -> Non
     assert await store.read(a) is None and await store.read(b) is not None
 
 
+async def test_a_deferred_key_is_kept_and_the_next_sweep_judges_it(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-defer:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    a, b = prefix + "a", prefix + "b"
+    assert await store.create(a, {"dead": True}) == 1
+    assert await store.create(b, {"dead": True}) == 1
+    defer = {"b": True}
+
+    async def is_dead(doc: Versioned) -> bool:
+        if doc.key == b and defer["b"]:
+            raise cs.SweepDeferred("budget spent")
+        return bool(doc.body["dead"])
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    assert await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED) == 1
+    assert await store.read(a) is None
+    assert await store.read(b) is not None, "the deferred key was passed over or deleted"
+    defer["b"] = False
+    assert await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED) == 1
+    assert await store.read(b) is None, "the next sweep did not resume at the deferred key"
+
+
+async def test_a_sweep_budget_defers_without_starving_the_keys_behind_it(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-budget:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    live_keys = [prefix + f"k{i}" for i in range(4)]
+    dead_keys = [prefix + f"k{i}" for i in range(4, 7)]
+    for key in live_keys:
+        assert await store.create(key, {"dead": False}) == 1
+    for key in dead_keys:
+        assert await store.create(key, {"dead": True}) == 1
+    judged = {"n": 0}
+
+    async def is_dead(doc: Versioned) -> bool:
+        if judged["n"] >= 2:
+            raise cs.SweepDeferred("budget spent")
+        judged["n"] += 1
+        return bool(doc.body["dead"])
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    for _ in range(4):
+        judged["n"] = 0
+        await cs.sweep_dead(max_docs=100, budget_s=30.0, term=election_fence.UNFENCED)
+    for key in dead_keys:
+        assert await store.read(key) is None, f"{key} starved behind the budget"
+    for key in live_keys:
+        assert await store.read(key) is not None, f"{key} was wrongly deleted"
+
+
 async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: ControlStore) -> None:
     prefix = f"live-prefix:{unique_org('cs')}:{os.urandom(4).hex()}:"
     a, b, c = prefix + "a", prefix + "b", prefix + "c"

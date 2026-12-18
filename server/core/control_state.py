@@ -630,6 +630,11 @@ async def mutate[T](
     raise OverloadedError("a control key is being changed by other writers; retry", retry_after_s=5)
 
 
+class SweepDeferred(Exception):
+    """A dead-document predicate could not judge this document now (its read budget is
+    spent): the sweep stops at the key before it so the next pass resumes there."""
+
+
 # Keys their feature lets die: per key prefix, whether a document is dead. Registered by the
 # feature when it is imported; the leader's sweep (`server/core/instances.py`) calls them.
 _DEAD: dict[str, Callable[[Versioned], Awaitable[bool]]] = {}
@@ -998,6 +1003,11 @@ async def _process_page(
             )
             if gone:
                 deleted += 1
+        except SweepDeferred:
+            # The predicate spent its budget before judging this key: leave the cursor
+            # at the key before it so the next sweep resumes at this first unchecked key.
+            _sweep_cursor = (i, prev)
+            return deleted, seen, True
         except Exception:  # noqa: BLE001 — one bad document must not starve later keys
             continue
     if len(docs) < remaining:
@@ -1038,7 +1048,9 @@ async def sweep_dead(
     index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
-    predicate or delete raises is skipped and the cursor moves past it; a document `is_dead`
+    predicate or delete raises is skipped and the cursor moves past it; a predicate that
+    defers (`SweepDeferred`) stops the page at the key before it so the next sweep resumes
+    at the first key the budget prevented checking; a document `is_dead`
     confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
     so the next pass examines it again instead of paging past a known-dead key. A timed-out
     prefix's saved position is popped only by the pass that visits that prefix, so an
@@ -1118,6 +1130,7 @@ __all__ = [
     "ControlStore",
     "Done",
     "KeeperControlState",
+    "SweepDeferred",
     "Versioned",
     "control_state",
     "dead_prefixes",
