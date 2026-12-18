@@ -19,6 +19,7 @@ import logging
 import time
 from datetime import UTC, datetime
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -653,7 +654,13 @@ async def _claimed_by(org: str, subject: str, *, password: bool) -> Response:
         subject={"org": org, "namespace": subject},
     )
     if password:
-        done = "<p>Sign in at this address with your account name or email and your password.</p>"
+        # The sign-in names the default org unless told: the link names this one.
+        shown = html.escape(org)
+        done = (
+            f'<p><a href="/?org={html.escape(quote(org, safe=""))}">Sign in to {shown}</a> with '
+            "your account name or email and your password. The link fills in the Org field of "
+            "the sign-in.</p>"
+        )
     else:
         done = '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider.</p>'
     return _page(f"<h2>Org {html.escape(org)} is yours</h2>{done}")

@@ -3779,6 +3779,7 @@ Each implementing pull request lists its own; these pin the model:
 
 - [Knowledge: document sources](../features/knowledge.md#document-sources)
 - [Document extraction](document-extraction.md)
+- [Links and reference rules](links.md)
 - [Security](security.md)
 - [Sharing knowledge](sharing.md)
 - [Identities and namespaces](../concepts/identities-and-namespaces.md)

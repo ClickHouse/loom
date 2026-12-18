@@ -885,6 +885,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    its first copy, its log naming the row's org, and nothing serves until the row is
    corrected: correct it before step 3.
 
+   Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, give the server's
+   credentials `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on
+   `<document_s3_prefix>-offloads/` too, beside `<document_s3_prefix>/`: the new build keeps
+   context offloads' bytes there
+   ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
+   Without them every `context.offload` answers 503, and every user or namespace erasure,
+   org deletion and `loom cell prepare` fails.
+
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
 3. Stop every process of the old build, each with its grace period so it drains:

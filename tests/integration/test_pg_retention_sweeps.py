@@ -117,6 +117,7 @@ async def test_expired_rows_go_across_passes_and_live_ones_stay(
             "swept_content": 0,
             "swept_delete_checks": 0,
             "expired_delete_checks": 0,
+            "expired_offloads": 0,
             "swept_conversation_threads_jobs": 0,
             "swept_conversation_states_jobs": 0,
             "swept_shared_jobs": 0,

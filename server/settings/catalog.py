@@ -3071,7 +3071,8 @@ class KnowledgeSettings(BaseModel):
     # it elsewhere, an http(s) base URL. Empty and unrouted: the format is not extracted.
     document_extractor_url: str = ""
     # JSON {format or media type: http(s) base URL}: per-format extractor services, over
-    # LOOM_DOCUMENT_EXTRACTOR_URL; docs/reference/extractor-contract.md has the routing.
+    # LOOM_DOCUMENT_EXTRACTOR_URL, which `audio` and `video` (a transcriber's formats)
+    # never fall back to; docs/reference/extractor-contract.md has the routing.
     document_extractors_json: Annotated[str, JsonObject] = "{}"
     # The bearer token the server sends an extractor service, which checks it, unless
     # LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON holds one for that service's URL.
@@ -3080,7 +3081,8 @@ class KnowledgeSettings(BaseModel):
     # another's. Each URL must be one an extractor URL setting names.
     document_extractor_tokens_json: Annotated[str, JsonObject] = "{}"
     # Seconds one call to an extractor may take as a whole: reading its capabilities, or
-    # sending the original and reading its artifact.
+    # sending the original and reading its artifact. A call given a deadline of its own
+    # (a transcription's, from the media's length bound) takes that instead.
     document_extractor_timeout_s: float = Field(default=180.0, gt=0)
     # Bytes of an extractor's response the server reads; a larger artifact is refused.
     document_extractor_max_artifact_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
@@ -3353,8 +3355,8 @@ class KnowledgeSettings(BaseModel):
             routed = route_key(key)
             if not routed:  # a typo would leave the format on the default URL
                 raise ValueError(
-                    f"LOOM_DOCUMENT_EXTRACTORS_JSON {key[:64]!r} is neither a document format "
-                    "nor a media type that names one"
+                    f"LOOM_DOCUMENT_EXTRACTORS_JSON {key[:64]!r} is neither a document format, "
+                    "a media format nor a media type that names one"
                 )
             if routed in seen:  # two spellings of one media type: one would be dropped
                 raise ValueError(
@@ -6704,12 +6706,15 @@ class StorageSettings(BaseModel):
     # and re-uploaded documents, and of documents that retention
     # (retention_documents_days, a namespace's retention_days; the ClickHouse authority
     # only) aged out. Their bucket objects go with them; a walk of the bucket deletes
-    # any object left.
+    # any object left. Under the Postgres authority it also switches the walk of the
+    # context offload objects (the context_offload_gc worker).
     document_blob_gc_enabled: bool = True
-    # Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last
-    # stopped: one walk takes a pass per this many thousand keys.
+    # Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads
+    # a pass, from where the last stopped: one walk takes a pass per this many thousand
+    # keys.
     document_blob_gc_object_pages: int = Field(default=20, ge=1)
-    # Seconds between document-original GC sweeps.
+    # Seconds between document-original GC sweeps, and between passes of the context
+    # offload objects' walk.
     document_blob_gc_interval_seconds: int = 3600
     # Seconds an original must have gone unwritten before the sweep may remove
     # it. A write stores its original before the document row that names it, so
@@ -6724,17 +6729,21 @@ class StorageSettings(BaseModel):
     document_blob_min_age_seconds: int = 3600
     # Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an
     # object in document_s3_bucket); an original is read from where its row says. Under
-    # the Postgres authority it also places a new compiler-tier upload's parts.
+    # the Postgres authority it also places a new compiler-tier upload's parts, and a new
+    # context offload's bytes: an object with `s3`, a `loom.context_blobs` row of their own
+    # with `clickhouse`.
     document_object_store: Literal["clickhouse", "s3"] = "clickhouse"
-    # The S3-compatible bucket originals are written to, read from and erased from;
-    # required with document_object_store=s3 and while any object is left under the prefix
-    # or the compiler-tier parts' root: an erasure of a namespace whose originals or parts
-    # lie elsewhere fails.
+    # The S3-compatible bucket originals, and context offloads under the Postgres
+    # authority, are written to, read from and erased from; required with
+    # document_object_store=s3 and while any object is left under the prefix, the
+    # compiler-tier parts' root or the context offloads' root: an erasure of a namespace
+    # whose originals or parts lie elsewhere fails.
     document_s3_bucket: str = ""
-    # Key prefix inside document_s3_bucket; each object is
-    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit
-    # beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days
-    # after they are written.
+    # Key prefix inside document_s3_bucket; each original is
+    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under
+    # the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`.
+    # Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a
+    # lifecycle rule expiring them 7 days after they are written.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""

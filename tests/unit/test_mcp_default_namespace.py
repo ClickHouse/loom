@@ -100,6 +100,15 @@ def test_the_owners_writable_memory_namespace_wins_over_index_claims(_inputs) ->
     assert _pick(["core-tracker", "team-x"], everything, "someone") == "team-x"
 
 
+def test_star_is_never_the_default_a_call_lands_in(_inputs) -> None:
+    """A `*` saved before `set-default-namespace` refused it, a `*` claim and a `*` grant
+    name every namespace, never the one a call that names none writes to."""
+    _inputs["saved"] = "*"
+    _inputs["rows"] = ["*", "team"]
+    assert _pick(["*"], {"*", "team"}, "someone") == "team"
+    assert _pick(["*"], set(), "someone", readable={"*"}) == ""
+
+
 def test_viewer_only_memory_claims_still_pick_a_memory_namespace_and_indexes_never_win(
     _inputs,
 ) -> None:

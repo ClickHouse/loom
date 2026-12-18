@@ -143,7 +143,11 @@ def test_check_refuses_a_plan_the_checkout_no_longer_matches(
     cohorts = ("coding_agent", "framework_agent")
 
     monkeypatch.setattr(rs, "SYSTEM_PROMPT", rs.SYSTEM_PROMPT + " Be brief.")
-    assert _check(plan, inputs) == [_moved("system_prompt_sha256")]
+    # Every arm's system prompt opens with it, so each cohort's arm hashes move too.
+    assert _check(plan, inputs) == [
+        _moved("system_prompt_sha256"),
+        *(_moved(f"cohort {c} arm_system_sha256") for c in cohorts),
+    ]
     monkeypatch.undo()
 
     def describe(data: dict[str, Any]) -> None:

@@ -230,16 +230,16 @@ def refuse_unconfinable_stt(config: Config) -> None:
 
 def _start_stt(config: Config) -> Declared:
     """The transcriber's checks, in order: its confinement, its model files, its working
-    directory, then the bundled clip through every declared capability."""
-    from loom_extractor.stt import models, startup
-    from loom_extractor.stt.profiles import declared_by_profile
+    directory, what its qualification record lets it declare, then the bundled clip
+    through every declared capability."""
+    from loom_extractor.stt import models, qualify, startup
 
     stt = config.stt
     assert stt is not None
     refuse_unconfinable_stt(config)
     models.verify(stt.models_dir, stt.profile)
     startup.sweep(stt.work_dir)
-    declared = declared_by_profile(stt)
+    declared = qualify.declared(qualify.load(stt), stt)
     startup.check_capabilities(config, declared)
     return declared
 

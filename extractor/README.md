@@ -151,17 +151,24 @@ image's health check waits up to 10 minutes. A job wants 2 cores and the memory
 below; run one job per replica (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default), as a
 call while it runs is answered `429 busy`.
 
-| Variable                               | Default      | Meaning                                                                        |
-| -------------------------------------- | ------------ | ------------------------------------------------------------------------------ |
-| `LOOM_EXTRACTOR_STT`                   | `off`        | `on` serves the transcriber instead of the document parsers                    |
-| `LOOM_EXTRACTOR_STT_PROFILE`           | `cpu`        | the models and capabilities it runs; `cpu` is the one profile                  |
-| `LOOM_EXTRACTOR_STT_BACKEND`           | `local`      | where recognition runs; `local` is the one backend                             |
-| `LOOM_EXTRACTOR_STT_MODELS_DIR`        | `/models`    | the pinned model files, read-only to the service                               |
-| `LOOM_EXTRACTOR_STT_WORK_DIR`          | `/work`      | where each job's directory lives for one call; the service's own, writable     |
-| `LOOM_EXTRACTOR_STT_THREADS`           | `4`          | the recognizer's threads in a job's model process, 1 to 64                     |
-| `LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS` | `7200`       | the longest media a job takes, 60 to 10,800                                    |
-| `LOOM_EXTRACTOR_STT_MAX_BYTES`         | `2147483648` | the largest media accepted, 1 MiB to 16 GiB                                    |
-| `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`   | `6144`       | a model process's address space: at least 6,144 up to 7,200 s, 8,192 past that |
+It declares a format, and each of `speakers` and `word_times`, only when its
+profile's qualification record passes the floors in
+[transcriber qualification](../docs/architecture/document-extraction.md#transcriber-qualification).
+With no record it declares no format; `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE`
+names a record to read instead of the image's.
+
+| Variable                                | Default      | Meaning                                                                        |
+| --------------------------------------- | ------------ | ------------------------------------------------------------------------------ |
+| `LOOM_EXTRACTOR_STT`                    | `off`        | `on` serves the transcriber instead of the document parsers                    |
+| `LOOM_EXTRACTOR_STT_PROFILE`            | `cpu`        | the models and capabilities it runs; `cpu` is the one profile                  |
+| `LOOM_EXTRACTOR_STT_BACKEND`            | `local`      | where recognition runs; `local` is the one backend                             |
+| `LOOM_EXTRACTOR_STT_MODELS_DIR`         | `/models`    | the pinned model files, read-only to the service                               |
+| `LOOM_EXTRACTOR_STT_WORK_DIR`           | `/work`      | where each job's directory lives for one call; the service's own, writable     |
+| `LOOM_EXTRACTOR_STT_THREADS`            | `4`          | the recognizer's threads in a job's model process, 1 to 64                     |
+| `LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS`  | `7200`       | the longest media a job takes, 60 to 10,800                                    |
+| `LOOM_EXTRACTOR_STT_MAX_BYTES`          | `2147483648` | the largest media accepted, 1 MiB to 16 GiB                                    |
+| `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`    | `6144`       | a model process's address space: at least 6,144 up to 7,200 s, 8,192 past that |
+| `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE` | unset        | an absolute path to a qualification record read instead of the image's         |
 
 The decode children keep `LOOM_EXTRACTOR_MEMORY_MB` as their address space. The
 work directory may not lie at, above or under the models directory or one

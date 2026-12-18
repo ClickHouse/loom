@@ -82,7 +82,7 @@ from bench.agent_arms import (
     McpDispatcher,
     McpError,
     McpSession,
-    ShippedDispatcher,
+    SearchedDispatcher,
     _loc_fields,
     arm_tools,
     canonical_json,
@@ -2186,7 +2186,7 @@ class ShippedStart:
 
     hooks: dict[str, HookOutput]
     context: dict[str, Any]
-    dispatcher: ShippedDispatcher
+    dispatcher: SearchedDispatcher
     mcp: McpDispatcher
 
 
@@ -2228,7 +2228,7 @@ async def start_shipped(
     return ShippedStart(
         hooks={"SessionStart": primer, "UserPromptSubmit": recall},
         context=context_message(primer=primer.text, listing=listing, recall=recall.text),
-        dispatcher=ShippedDispatcher(mcp, listing),
+        dispatcher=SearchedDispatcher(mcp, listing.deferred()),
         mcp=mcp,
     )
 

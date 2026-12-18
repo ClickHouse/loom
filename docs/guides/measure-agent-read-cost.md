@@ -193,6 +193,22 @@ A question is in scope when its cohort is listed, it started at or after the cut
 no span marks it held back. Calls to a lookup tool, kept for reads before a write, are
 counted apart and are not a fallback. The cutover needs a UTC offset.
 
+## From a decomposition to a proved replay
+
+A decomposition shows where an agent's tokens go on its own traffic. To ask whether the
+same questions cost less, at the same answer quality, through Loom's read tools,
+`bench/read_surface.py` replays them: `plan` pins the items, the arms, the margin and
+each cohort's listings and recordings, and `run` plays each arm against recorded
+per-system answers and a bench server. Before any number prints, `run` proves from the
+requests sent, the calls and the server's ledger that each arm got exactly its planned
+tools and techniques; an arm whose proof fails prints no number. The plan's
+`--time-sd` flag takes the decomposition's spread of time to answer.
+
+A replay's items, cohort files and recordings describe a deployment's own systems: keep
+them outside the repository. A paid run spends model money and runs only on request
+([running it](../benchmarks/running.md#read-surface-against-per-system-tools),
+[method](../benchmarks/methodology.md#read-surface-against-per-system-tools)).
+
 ## Limits
 
 - Region sizes are estimates unless a count endpoint answers; the provider's usage is

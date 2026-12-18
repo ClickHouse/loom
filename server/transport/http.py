@@ -556,7 +556,8 @@ async def _authorize(
     """The authorization target — the validated input's org and namespace,
     which the handler reads, as MCP authorizes them — then (for an
     authenticated request, fail closed) the role + namespace gate — 400
-    IDENTITY_INCOMPLETE / 403 AUTH_INSUFFICIENT — then the traffic class. Fills the
+    IDENTITY_INCOMPLETE / 403 AUTH_INSUFFICIENT — then a write's `*` namespace (422
+    VALIDATION_FAILED, `gates.wildcard_refusal`), then the traffic class. Fills the
     resolved org and namespace into `call.identity`, as the handler will default them."""
     auth, identity = call.auth, call.identity
     try:
@@ -594,6 +595,8 @@ async def _authorize(
             op, call.request_id, call.raw_body, 0, success=False, error_code=e.code, error=e
         )
         raise
+    if (wildcard := gates.wildcard_refusal(op, target)) is not None:
+        raise _refuse(op, call, 422, error_code=wildcard.code, e=wildcard)
     await gates.traffic_class(op, auth, target, call.raw_body)
     response.headers["X-Loom-Traffic-Class"] = header_value()
     return target
