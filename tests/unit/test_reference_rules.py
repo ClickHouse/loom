@@ -1,0 +1,638 @@
+"""Reference rules: compile refusals, structure exclusions, captures and the address
+template, validators, outputs, repeats and the budgets (server/knowledge/domain/
+reference_rules.py). Pure: no ClickHouse."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.errors import ValidationError
+from server.knowledge.domain import reference_rules as rr
+
+SAMPLES = Path(__file__).resolve().parents[1] / "fixtures" / "links" / "profile_samples"
+CONTAINER = rr.MatchContext(container={"owner": "o", "repo": "r"})
+FIELDS = frozenset({"owner", "repo"})
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def rule(pattern: str, template: str = "ref://{value}", **body: Any) -> rr.ReferenceRule:
+    address = {"template": template, "context": "none", **body.pop("address", {})}
+    return rr.ReferenceRule.model_validate(
+        {
+            "id": "sample",
+            "pattern": pattern,
+            "address": address,
+            "output": [{"type": "link", "relation": "references"}],
+            **body,
+        }
+    )
+
+
+def closing(**exclusions: Any) -> rr.Compiled:
+    """The shipped closing-reference rule, with `exclusions` changed."""
+    shipped = rr.default_rule("closing_references")
+    changed = shipped.exclusions.model_copy(update=exclusions)
+    return rr.compile(shipped.model_copy(update={"exclusions": changed}), context_fields=FIELDS)
+
+
+def run(
+    c: rr.Compiled,
+    text: str,
+    ctx: rr.MatchContext = CONTAINER,
+    budget: rr.Budget | None = None,
+) -> rr.MatchResult:
+    return rr.match(c, rr.prepare(text), ctx, budget or rr.Budget(500, 2_000))
+
+
+def addresses(res: rr.MatchResult) -> list[str]:
+    return [m.address for m in res.matches]
+
+
+def refusal(r: rr.ReferenceRule, **kw: Any) -> dict[str, Any]:
+    with pytest.raises(ValidationError) as caught:
+        rr.compile(r, **kw)
+    return caught.value.to_detail()
+
+
+# ---- the shipped closing-reference rule ----
+
+
+def test_a_closing_reference_at_line_start_links_the_containers_issue() -> None:
+    res = run(closing(), "Closes #12")
+    (m,) = res.matches
+    assert (m.address, m.bare, m.container, m.span, m.outcome) == (
+        "github://o/r/issues/12",
+        True,
+        "o/r",
+        (0, 10),
+        "accepted",
+    )
+    assert m.outputs == (rr.OutputHit("link", relation="fixes"),)
+    assert m.captures == {"number": "12"}
+    assert res.counts["matched"] == 1
+
+
+def test_a_bulleted_reference_to_another_container_names_it() -> None:
+    (m,) = run(closing(), "- Fixes Other/Repo#3").matches
+    assert (m.address, m.bare, m.container, m.span) == (
+        "github://other/repo/issues/3",
+        False,
+        "other/repo",
+        (2, 20),
+    )
+    assert m.captures == {"owner": "Other", "repo": "Repo", "number": "3"}
+
+
+def test_a_url_form_gives_the_same_address() -> None:
+    res = run(closing(), "fixes: https://github.com/other/repo/issues/3")
+    assert addresses(res) == ["github://other/repo/issues/3"]
+    assert not res.matches[0].bare
+
+
+@pytest.mark.parametrize(
+    ("text", "counts"),
+    [
+        ("```\ncloses #12\n```", {"excluded_code": 1}),
+        # Line anchoring leaves no candidate in these: the reference does not start its line.
+        ("see `closes #12`", {}),
+        ("> closes #12", {}),
+        ("does not close #12", {}),
+        ("fixture #12", {}),
+    ],
+)
+def test_the_shipped_rule_links_nothing_from_code_quotes_negations_or_other_words(
+    text: str, counts: dict[str, int]
+) -> None:
+    res = run(closing(), text)
+    assert res.matches == []
+    assert dict(res.counts) == counts
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("see `closes #12`", "excluded_code"),
+        ("> closes #12", "excluded_quote"),
+        ("does not close #12", "excluded_negation"),
+        ("it never closes #12", "excluded_negation"),
+        ("this doesn't fix #12", "excluded_negation"),
+    ],
+)
+def test_without_line_anchoring_each_exclusion_counts_its_reason(text: str, reason: str) -> None:
+    res = run(closing(line_start=False), text)
+    assert res.matches == []
+    assert dict(res.counts) == {reason: 1}
+    assert [m.outcome for m in res.sample] == [reason]
+
+
+def test_fixture_is_no_keyword_whatever_the_anchoring() -> None:
+    assert dict(run(closing(line_start=False), "fixture #12").counts) == {}
+
+
+def test_a_negation_term_must_start_a_word() -> None:
+    # "cannot" holds "not" inside a word; "notably" starts with it but is another word.
+    for text in ("this cannot closes #12", "notably closes #12"):
+        assert addresses(run(closing(line_start=False), text)) == ["github://o/r/issues/12"]
+
+
+def test_a_negation_outside_the_window_or_the_line_excludes_nothing() -> None:
+    c = closing(line_start=False)
+    assert addresses(run(c, "not now\ncloses #12")) == ["github://o/r/issues/12"]
+    far = "not " + "x" * 30 + " closes #12"
+    assert addresses(run(c, far)) == ["github://o/r/issues/12"]
+
+
+def test_a_window_cut_inside_a_word_takes_no_term_from_its_tail() -> None:
+    c = closing(line_start=False)
+    # The 24-character window starts at the "n" of "xnot": its "not" follows a letter.
+    assert addresses(run(c, "x" * 10 + "xnot" + " " * 21 + "closes #12")) == [
+        "github://o/r/issues/12"
+    ]
+    # At the same cut, a "not" after a blank starts a word.
+    assert run(c, "x" * 10 + " not" + " " * 21 + "closes #12").matches == []
+
+
+def test_an_unclosed_fence_excludes_to_the_end_of_the_text() -> None:
+    res = run(closing(), "Closes #1\n```\ncode\nCloses #2\n\nCloses #3")
+    assert addresses(res) == ["github://o/r/issues/1"]
+    assert res.counts["excluded_code"] == 2
+
+
+def test_a_fence_closes_only_on_its_own_character_and_length() -> None:
+    text = "~~~~\n```\nCloses #1\n~~~\nCloses #2\n~~~~\nCloses #3"
+    res = run(closing(), text)
+    assert addresses(res) == ["github://o/r/issues/3"]
+    assert res.counts["excluded_code"] == 2
+
+
+def test_spans_count_characters_not_bytes() -> None:
+    text = "🙂 é\nCloses #12"
+    (m,) = run(closing(), text).matches
+    assert text[m.span[0] : m.span[1]] == "Closes #12"
+    assert m.text == "Closes #12"
+
+
+def test_a_reference_in_another_container_is_accepted_with_its_range_unchecked() -> None:
+    ctx = rr.MatchContext(container={"owner": "o", "repo": "r"}, highest_known=100)
+    res = run(closing(), "- fixes other/repo#900", ctx)
+    assert addresses(res) == ["github://other/repo/issues/900"]
+    assert res.counts["range_unchecked"] == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "highest", "outcome"),
+    [
+        ("Closes #12", 100, "accepted"),
+        ("Closes #600", 100, "accepted"),
+        ("Closes #900", 100, "out_of_range"),
+        ("Closes o/R#900", 100, "out_of_range"),  # names the item's own container
+        ("Closes #900", None, "range_unchecked"),
+        ("Closes #0", 100, "invalid"),
+    ],
+)
+def test_the_range_validator(text: str, highest: int | None, outcome: str) -> None:
+    ctx = rr.MatchContext(container={"owner": "o", "repo": "r"}, highest_known=highest)
+    res = run(closing(), text, ctx)
+    if outcome in ("accepted", "range_unchecked"):
+        assert len(res.matches) == 1
+        assert res.counts["range_unchecked"] == (outcome == "range_unchecked")
+    else:
+        assert res.matches == []
+        assert dict(res.counts) == {outcome: 1}
+        assert res.dropped == 1
+
+
+def test_a_range_floor_refuses_numbers_below_it() -> None:
+    r = rule(
+        r"#(?P<value>\d+)",
+        validators=[{"type": "range", "capture": "value", "min": 10}],
+    )
+    res = run(rr.compile(r), "#9 #10")
+    assert addresses(res) == ["ref://10"]
+    assert res.counts["invalid"] == 1
+
+
+# ---- validators ----
+
+
+def test_a_known_set_miss_yields_nothing_and_counts_invalid() -> None:
+    r = rule(
+        r"\b(?P<value>[A-Za-z]+)-\d+",
+        validators=[{"type": "known_set", "capture": "value", "values": ["ACME", "Ops"]}],
+    )
+    res = run(rr.compile(r), "acme-1 OPS-2 other-3")
+    assert addresses(res) == ["ref://acme", "ref://OPS"]
+    assert res.counts["invalid"] == 1
+    assert [m.captures for m in res.sample] == [{"value": "other"}]
+
+
+def test_a_case_sensitive_known_set_compares_the_value_as_written() -> None:
+    r = rule(
+        r"\b(?P<value>[A-Za-z]+)-\d+",
+        validators=[
+            {"type": "known_set", "capture": "value", "values": ["ACME"], "case_sensitive": True}
+        ],
+    )
+    res = run(rr.compile(r), "acme-1 ACME-2")
+    assert addresses(res) == ["ref://ACME"]
+    assert res.counts["invalid"] == 1
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "valid", "invalid"),
+    [
+        ("luhn", "4539578763621486", "4539578763621487"),
+        ("mod97", "GB82WEST12345698765432", "GB82WEST12345698765431"),
+        ("mod11", "0306406152", "0306406153"),
+        ("mod11", "080442957X", "0804429579"),
+    ],
+)
+def test_a_checksum_failure_yields_nothing_and_counts_invalid(
+    algorithm: str, valid: str, invalid: str
+) -> None:
+    r = rule(
+        r"\bid:(?P<value>[0-9A-Z]+)",
+        validators=[{"type": "checksum", "capture": "value", "algorithm": algorithm}],
+    )
+    res = run(rr.compile(r), f"id:{valid} id:{invalid}")
+    assert addresses(res) == [f"ref://{valid}"]
+    assert res.counts["invalid"] == 1
+
+
+def test_validators_run_in_order_and_the_first_failure_wins() -> None:
+    r = rule(
+        r"#(?P<value>\d+)",
+        validators=[
+            {"type": "known_set", "capture": "value", "values": ["1", "2"]},
+            {"type": "checksum", "capture": "value", "algorithm": "luhn"},
+        ],
+    )
+    res = run(rr.compile(r), "#3 #2")
+    assert addresses(res) == []
+    assert res.counts["invalid"] == 2
+
+
+# ---- the address template ----
+
+
+def test_a_missing_field_without_context_is_unknown_container() -> None:
+    r = rule(r"(?:(?P<owner>\w+)/)?#(?P<number>\d+)", "ref://{owner}/{number}")
+    res = run(rr.compile(r), "#5 acme/#6")
+    assert addresses(res) == ["ref://acme/6"]
+    assert res.counts["unknown_container"] == 1
+
+
+def test_a_bare_reference_takes_the_items_container_fields() -> None:
+    r = rule(
+        r"(?:(?P<owner>\w+)/)?#(?P<number>\d+)",
+        "ref://{owner}/{number}",
+        address={"context": "container"},
+    )
+    c = rr.compile(r, context_fields=FIELDS)
+    res = run(c, "#5 acme/#6")
+    assert [(m.address, m.bare, m.container) for m in res.matches] == [
+        ("ref://o/5", True, "o"),
+        ("ref://acme/6", False, "acme"),
+    ]
+    assert dict(run(c, "#5", rr.MatchContext()).counts) == {"unknown_container": 1}
+
+
+@pytest.mark.parametrize("value", ["a b", "a\tb", "a{b", "a}b", "a\u200bb"])
+def test_a_value_with_a_blank_brace_or_control_character_is_template_invalid(
+    value: str,
+) -> None:
+    r = rule(r"name=(?P<value>[^;]+);")
+    res = run(rr.compile(r), f"name={value};")
+    assert res.matches == []
+    assert dict(res.counts) == {"template_invalid": 1}
+
+
+def test_an_address_past_the_stored_bound_is_template_invalid() -> None:
+    r = rule(r"name=(?P<value>[a-z]+);", "ref://" + "x" * 400 + "/{value}/{value}/{value}")
+    res = run(rr.compile(r), "name=" + "a" * 600 + ";")
+    assert dict(res.counts) == {"template_invalid": 1}
+
+
+def test_lower_applies_to_the_named_fields_before_the_template() -> None:
+    r = rule(
+        r"(?P<owner>\w+)/(?P<value>\w+)", "ref://{owner}/{value}", address={"lower": ["owner"]}
+    )
+    assert addresses(run(rr.compile(r), "Acme/Widgets")) == ["ref://acme/Widgets"]
+
+
+def test_a_suffixed_group_fills_its_field_and_the_first_non_empty_wins() -> None:
+    r = rule(r"(?:a:(?P<value>\w+)|b:(?P<value_1>\w+)|c:(?P<value_9>\w+))")
+    res = run(rr.compile(r), "a:x b:y c:z")
+    assert addresses(res) == ["ref://x", "ref://y", "ref://z"]
+    assert [m.captures for m in res.matches] == [{"value": "x"}, {"value": "y"}, {"value": "z"}]
+
+
+# ---- outputs, repeats and budgets ----
+
+
+def test_mention_and_key_values_are_the_capture_casefolded() -> None:
+    r = rr.ReferenceRule.model_validate(
+        {
+            "id": "codes",
+            "pattern": r"\berror (?P<code>E[0-9]+)",
+            "address": {"template": "codes://{code}", "context": "none"},
+            "output": [
+                {"type": "mention", "entity_kind": "error_code", "capture": "code"},
+                {"type": "key", "kind": "error_code", "capture": "code"},
+            ],
+        }
+    )
+    res = run(rr.compile(r), "an error E42 again")
+    (m,) = res.matches
+    assert m.address == "codes://E42"
+    assert m.outputs == (
+        rr.OutputHit("mention", entity_kind="error_code", value="e42"),
+        rr.OutputHit("key", kind="error_code", value="e42"),
+    )
+    assert res.mentions == res.keys == [m]
+    assert res.links == []
+
+
+def test_repeats_of_one_reference_count_once() -> None:
+    res = run(closing(), "Closes #12\nFixes #12\n- resolves o/r#12")
+    assert addresses(res) == ["github://o/r/issues/12"]
+    assert (res.counts["matched"], res.counts["repeated"]) == (1, 2)
+
+
+def test_distinct_references_past_the_limit_are_capped() -> None:
+    text = " ".join(f"#{i}" for i in range(1, 601))
+    budget = rr.Budget(500, 2_000)
+    res = run(rr.compile(rule(r"#(?P<value>\d+)")), text, budget=budget)
+    assert len(res.matches) == 500
+    assert res.counts["capped"] == 100
+    assert res.dropped == 100
+    assert budget.limit == 0
+    assert res.sample[0].outcome == "capped"
+    assert res.sample[0].address == "ref://501"
+    assert not res.saturated
+
+
+def test_the_scan_budget_stops_the_scan_and_marks_it_saturated() -> None:
+    text = " ".join(f"#{i}" for i in range(1, 3_001))
+    budget = rr.Budget(500, 2_000)
+    res = run(rr.compile(rule(r"#(?P<value>\d+)")), text, budget=budget)
+    assert res.saturated
+    assert budget.scan_max == 0
+    assert (res.counts["matched"], res.counts["capped"]) == (500, 1_500)
+
+
+def test_the_rules_of_one_item_share_its_budget() -> None:
+    p = rr.prepare("#1 #2 #3 x1 x2")
+    budget = rr.Budget(3, 2_000)
+    first = rr.match(rr.compile(rule(r"#(?P<value>\d)")), p, CONTAINER, budget)
+    second = rr.match(rr.compile(rule(r"x(?P<value>\d)", "x://{value}")), p, CONTAINER, budget)
+    assert (len(first.matches), len(second.matches), second.counts["capped"]) == (3, 0, 2)
+
+
+def test_budget_for_item_reads_at_least_the_scan_floor() -> None:
+    assert rr.Budget.for_item(500) == rr.Budget(500, 2_000)
+    assert rr.Budget.for_item(5_000) == rr.Budget(5_000, 10_000)
+
+
+def test_a_candidate_longer_than_the_match_bound_is_too_long() -> None:
+    r = rule(r"(?P<value>a+)")
+    res = run(rr.compile(r), "a" * (rr.MATCH_CHARS_MAX + 1) + " " + "a" * 5)
+    assert addresses(res) == ["ref://aaaaa"]
+    assert res.counts["too_long"] == 1
+    assert res.dropped == 1
+
+
+def test_the_sample_keeps_the_first_candidates_not_accepted() -> None:
+    text = "```\n" + "Closes #1\n" * 30 + "```"
+    res = run(closing(), text)
+    assert res.counts["excluded_code"] == 30
+    assert len(res.sample) == rr.SAMPLE_MAX
+    assert {m.outcome for m in res.sample} == {"excluded_code"}
+
+
+def test_a_negative_pattern_on_the_line_excludes_the_match() -> None:
+    r = rule(
+        r"#(?P<value>\d+)",
+        exclusions={"negative_patterns": [r"(?i)\bfixture\b", "do-not-link"]},
+    )
+    res = run(rr.compile(r), "#1 in a Fixture\n#2 do-not-link\n#3 kept")
+    assert addresses(res) == ["ref://3"]
+    assert res.counts["excluded_pattern"] == 2
+
+
+# ---- structure ----
+
+
+def test_past_the_structure_scan_bound_every_candidate_is_excluded() -> None:
+    spans = "`x` " * rr.EXCLUSION_SPANS_MAX
+    res = run(closing(), "Closes #1\n" + spans + "\nCloses #2\n" + "`y`\nCloses #3")
+    assert addresses(res) == ["github://o/r/issues/1", "github://o/r/issues/2"]
+    assert res.counts["excluded_saturated"] == 1
+
+
+def test_past_the_quote_scan_bound_every_candidate_is_excluded() -> None:
+    quotes = "> q\n" * (rr.EXCLUSION_SPANS_MAX + 1)
+    res = run(closing(), "Closes #1\n" + quotes + "Closes #2")
+    assert addresses(res) == ["github://o/r/issues/1"]
+    assert res.counts["excluded_saturated"] == 1
+
+
+def test_a_rule_without_structure_exclusions_reads_past_the_bound() -> None:
+    quotes = "> q\n" * (rr.EXCLUSION_SPANS_MAX + 1)
+    res = run(closing(quotes=False), "Closes #1\n" + quotes + "Closes #2")
+    assert len(res.matches) == 2
+
+
+def test_code_and_quote_spans() -> None:
+    p = rr.prepare("a `b` c\n```\nd\n```\n> e\n`f`")
+    assert rr.code_spans(p) == [(2, 5), (8, 17), (22, 25)]
+    assert rr.quote_spans(p) == [(18, 21)]
+
+
+def test_section_spans_run_to_the_next_heading_of_the_same_or_a_higher_level() -> None:
+    text = (
+        "# Title\nintro\n## Changes ##\nCloses #1\n### Detail\nCloses #2\n"
+        "```\n# not a heading\n```\nCloses #3\n## Notes\nCloses #4\n# changes\nCloses #5"
+    )
+    p = rr.prepare(text)
+    spans = rr.section_spans(p, [" CHANGES "])
+    assert [text[s:e].strip().splitlines()[-1] for s, e in spans] == ["Closes #3", "Closes #5"]
+    res = rr.match(
+        closing(),
+        p,
+        rr.MatchContext(container=CONTAINER.container, within=spans[0]),
+        rr.Budget(500, 2_000),
+    )
+    assert addresses(res) == [f"github://o/r/issues/{n}" for n in (1, 2, 3)]
+    assert rr.section_spans(p, ["missing"]) == []
+
+
+def test_nested_sections_of_one_name_merge() -> None:
+    text = "## Notes\na\n### Notes\nb\n## Other\nc"
+    spans = rr.section_spans(rr.prepare(text), ["notes"])
+    assert len(spans) == 1
+    assert text[spans[0][0] : spans[0][1]].split() == ["a", "###", "Notes", "b"]
+
+
+# ---- compile ----
+
+
+@pytest.mark.parametrize(
+    ("pattern", "position", "refused"),
+    [(r"(a)\1", 3, r"\1"), (r"(?<=a)b", 0, "(?<="), ("ab(?=c)", 2, "(?=")],
+)
+@pytest.mark.parametrize("line_start", [False, True])
+def test_a_construct_re2_lacks_is_refused_at_its_position(
+    pattern: str, position: int, refused: str, line_start: bool
+) -> None:
+    detail = refusal(rule(pattern, "ref://x", exclusions={"line_start": line_start}))
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert (detail["reason"], detail["position"], detail["refused"]) == (
+        "pattern_invalid",
+        position,
+        refused,
+    )
+    assert detail["field"] == "extractor 'sample' pattern"
+    assert detail["message"].startswith("extractor 'sample' pattern: pattern is not a valid RE2")
+    assert detail["message"].endswith(f"at position {position}")
+
+
+def test_a_fragment_the_line_start_prefix_also_holds_is_placed_in_the_callers_pattern() -> None:
+    # The prefix holds a `*` of its own; the position is the caller's.
+    detail = refusal(rule("x|*a", "ref://x", exclusions={"line_start": True}))
+    assert (detail["position"], detail["refused"]) == (2, "*")
+
+
+def test_a_pattern_past_the_memory_bound_is_too_large() -> None:
+    detail = refusal(rule(r"\pL{1000}", "ref://x"))
+    assert detail["reason"] == "pattern_too_large"
+    assert "position" not in detail
+
+
+def test_a_pattern_past_the_program_bound_is_too_large() -> None:
+    detail = refusal(rule(r"\pL{40}\pN{40}", "ref://x"))
+    assert detail["reason"] == "pattern_too_large"
+    assert f"the most is {rr.PROGRAM_SIZE_MAX}" in detail["message"]
+
+
+@pytest.mark.parametrize("pattern", [r"(?P<loom_ref>\d+)", r"(?<loom_x>\d+)"])
+def test_group_names_starting_loom_are_reserved(pattern: str) -> None:
+    detail = refusal(rule(pattern, "ref://x"))
+    assert detail["reason"] == "pattern_invalid"
+    assert "loom_ are reserved" in detail["message"]
+
+
+def test_a_group_name_used_twice_is_refused() -> None:
+    detail = refusal(rule(r"(?P<value>a)|(?P<value>b)"))
+    assert detail["reason"] == "pattern_invalid"
+    assert "value_1" in detail["message"]
+
+
+@pytest.mark.parametrize(
+    ("template", "message"),
+    [
+        ("ref://{owner}", "{owner} is not a group of the pattern"),
+        ("ref://{value", "unmatched brace"),
+        ("ref://value}", "unmatched brace"),
+        ("ref://{{value}}", "unmatched brace"),
+        ("ref://{Value}", "is not a field name"),
+        ("ref://{}", "is not a field name"),
+        (" ref://{value}", "surrounding blanks"),
+        ("ref://\t{value}", "control character"),
+    ],
+)
+def test_a_template_the_pattern_cannot_fill_is_refused(template: str, message: str) -> None:
+    detail = refusal(rule(r"#(?P<value>\d+)", template))
+    assert detail["reason"] == "template_field"
+    assert detail["field"] == "extractor 'sample' address template"
+    assert message in detail["message"]
+
+
+def test_a_container_field_fills_the_template_only_with_container_context() -> None:
+    r = rule(r"#(?P<value>\d+)", "ref://{owner}/{value}", address={"context": "container"})
+    assert rr.compile(r, context_fields=FIELDS).fields == ("owner", "value")
+    assert refusal(r, context_fields=frozenset({"repo"}))["message"].endswith(
+        "{owner} is not a group of the pattern or a container field"
+    )
+    none = r.model_copy(update={"address": r.address.model_copy(update={"context": "none"})})
+    assert refusal(none, context_fields=FIELDS)["message"].endswith(
+        "{owner} is not a group of the pattern"
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "field"),
+    [
+        ({"address": {"lower": ["owner"]}}, "extractor 'sample' address lower"),
+        (
+            {"validators": [{"type": "range", "capture": "number"}]},
+            "extractor 'sample' validator 0",
+        ),
+        (
+            {"output": [{"type": "key", "kind": "number", "capture": "number"}]},
+            "extractor 'sample' output 0",
+        ),
+    ],
+)
+def test_every_named_capture_must_be_a_group_or_a_container_field(
+    body: dict[str, Any], field: str
+) -> None:
+    detail = refusal(rule(r"#(?P<value>\d+)", **body))
+    assert (detail["reason"], detail["field"]) == ("template_field", field)
+
+
+def test_a_negative_pattern_re2_refuses_is_named() -> None:
+    detail = refusal(rule(r"#(?P<value>\d+)", exclusions={"negative_patterns": ["ok", r"(\w)\1"]}))
+    assert detail["field"] == "extractor 'sample' negative pattern 1"
+    assert detail["position"] == 4
+
+
+def test_the_digest_follows_the_rules_canonical_json() -> None:
+    r = rule(r"#(?P<value>\d+)")
+    c = rr.compile(r)
+    assert len(c.digest) == 16
+    assert c.digest == rr.compile(rr.ReferenceRule.model_validate_json(r.model_dump_json())).digest
+    assert c.digest != rr.compile(r.model_copy(update={"version": 2})).digest
+
+
+def test_compiled_json_caches_by_the_canonical_json() -> None:
+    r = rule(r"#(?P<value>\d+)")
+    one = rr.compiled_json(rr.canonical_json(r), frozenset())
+    assert rr.compiled_json(rr.canonical_json(r), frozenset()) is one
+    assert one.digest == rr.compile(r).digest
+
+
+def test_a_named_group_pattern_finds_its_candidates_without_groups() -> None:
+    c = closing()
+    assert c.regex.groups == 6
+    assert c.finder.groups == 0
+
+
+# ---- profile samples ----
+
+
+def _sample_rules(sample: dict[str, Any]) -> list[rr.ReferenceRule]:
+    return [
+        rr.default_rule(e["default"]) if "default" in e else rr.ReferenceRule.model_validate(e)
+        for e in sample["profile"]["extractors"]
+    ]
+
+
+@pytest.mark.parametrize("path", sorted(SAMPLES.glob("*.json")), ids=lambda p: p.stem)
+def test_each_profile_sample_links_what_it_expects(path: Path) -> None:
+    sample = json.loads(path.read_text(encoding="utf-8"))
+    ctx = rr.MatchContext(container=sample["container"], highest_known=sample.get("highest_known"))
+    compiled = [
+        rr.compile(r, context_fields=frozenset(ctx.container)) for r in _sample_rules(sample)
+    ]
+    for case in sample["cases"]:
+        p = rr.prepare(case["text"])
+        budget = rr.Budget.for_item(500)
+        got = [
+            [c.rule.id, m.address] for c in compiled for m in rr.match(c, p, ctx, budget).matches
+        ]
+        assert got == case["expect"], case["text"]

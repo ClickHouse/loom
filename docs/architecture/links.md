@@ -1,0 +1,180 @@
+# Links
+
+A link is an item's statement that it names another item: an issue a change closes, a
+commit a page cites, a ticket a thread mentions. This page covers reference rules, the
+patterns that find such references in stored text: how a rule is written, how it
+compiles, the order a match runs in, what each drop reason means, why a scan is linear
+in the text, and the rules Loom ships.
+
+Reference rules are pure code with no I/O and no settings: a caller hands
+`server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
+No sync or op runs them, so no link is stored from them.
+
+## Reference rules
+
+A reference rule is data, a `ReferenceRule`, so a deployment adds the forms its own
+text uses without a code change, and the code holds no host, template or organisation
+name (`tests/unit/test_extraction_literals.py`).
+
+| Field            | Holds                                                                                                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`, `version`  | The rule's name (lower case, at most 48 characters) and its version                                                                                                  |
+| `pattern`        | An RE2 pattern of at most 1,000 characters, with named groups for the values the address needs                                                                       |
+| `case_sensitive` | Whether the pattern and its negative patterns match case; default `true`                                                                                             |
+| `applies_to`     | The item kinds, fields (`title`, `body`), sections and authors the rule reads; the caller applies it                                                                 |
+| `address`        | `template` with `{field}` placeholders (at most 512 characters), `context` (`container` or `none`) and `lower`, the fields lower-cased before the template is filled |
+| `validators`     | Up to 8 checks of one capture each: `known_set`, `range` or `checksum` (`luhn`, `mod97`, `mod11`)                                                                    |
+| `exclusions`     | `fenced_code`, `quotes`, `negation_window`, `negative_patterns` and `line_start`                                                                                     |
+| `output`         | Up to 4 outputs: `link` (a relation), `mention` (an entity kind and a capture) or `key` (a key kind and a capture)                                                   |
+
+Alternatives that capture one field name their groups `name`, `name_1` … `name_9`; the
+first non-empty one fills `{name}`. With `context: container`, a placeholder the match
+leaves empty takes the item's own container field (its owner and repository, for
+example), and the match is bare.
+
+### Compile
+
+`compile(rule, context_fields=...)` builds the rule's RE2 programs and checks its
+template. Every refusal is a `ValidationError` (422) whose `detail.reason` says why and
+whose `detail.field` names the rule's part:
+
+| `reason`            | When                                                                                                                                                                                                                                         |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), a group name starts `loom_`, or a group name opens two groups. RE2's refusal sets `refused` to the fragment and `position` to where it stands in the rule's pattern |
+| `pattern_too_large` | The pattern compiles to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split it into two rules                                                                                                                          |
+| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name, or a placeholder, a `lower` entry or a validator or output capture is neither a group nor a container field               |
+
+With `line_start`, the pattern is wrapped so the reference starts its line, after blanks
+or a list bullet; a reported position still counts in the rule's own pattern.
+`compile_pattern` is the one entry for any other RE2 pattern a source profile carries.
+`compiled_json` caches compiled rules by their canonical JSON (`canonical_json`), and
+the 16-hex `digest` names that JSON.
+
+### Match order
+
+`prepare(text)` reads a text once for every rule of its item. `match(compiled, prepared,
+context, budget)` then takes each candidate in text order:
+
+1. The candidate spends one of the item's scan budget. With none left, the scan stops
+   and the result is `saturated`.
+2. A candidate longer than 2,048 characters is dropped `too_long` before its groups are
+   read.
+3. Its groups are read over the candidate alone, with one character of context each
+   side, so `^`, `$` and `\b` at its ends hold as they did in the whole text.
+4. Exclusions, the first that applies: past a structure scan's bound
+   (`excluded_saturated`), in fenced or inline code (`excluded_code`), on a line starting
+   with `>` (`excluded_quote`), a negation term in the window before the reference
+   (`excluded_negation`), or a negative pattern on the reference's line, at most 200
+   characters each side (`excluded_pattern`).
+5. Each placeholder takes its capture, else the item's container field; one with
+   neither drops the match as `unknown_container`. The `lower` fields are lower-cased.
+6. Validators run in order and the first failure wins: a value outside the known set or
+   failing its checksum is `invalid`; a `range` value that is not a number or below `min`
+   is `invalid`, and one above the container's highest known number plus `margin` is
+   `out_of_range`.
+7. The template is filled. A value holding a blank, a control character or a brace, or
+   an address past 2,048 characters, is `template_invalid`.
+8. The outputs are built; a mention's or key's value is its capture, casefolded.
+9. A match whose address and outputs repeat an earlier one counts `repeated`. Past the
+   item's limit of distinct matches, a new one is `capped`.
+
+A `range` check abstains, counted `range_unchecked`, unless the reference names the
+item's own container and the caller knows that container's highest number: Loom cannot
+know another container's numbers, and refusing them would drop every cross-container
+reference.
+
+The negation window ends at the reference and starts at its line or `window_chars`
+back (24 by default). A term matches as a whole word, so `cannot` and `notably` hold no
+`not`.
+
+### Drop reasons
+
+| Counter              | Meaning                                                                  | Counts as a drop |
+| -------------------- | ------------------------------------------------------------------------ | ---------------- |
+| `matched`            | A distinct accepted match                                                | no               |
+| `repeated`           | A repeat of an accepted match                                            | no               |
+| `range_unchecked`    | An accepted match whose range check abstained                            | no               |
+| `excluded_*`         | Text the rule is set to skip: code, quotes, negations, negative patterns | no               |
+| `excluded_saturated` | Text past the point a structure scan stopped at its bound                | no               |
+| `too_long`           | A candidate longer than 2,048 characters                                 | yes              |
+| `invalid`            | A validator refused the value                                            | yes              |
+| `out_of_range`       | A number above the container's highest known number plus the margin      | yes              |
+| `unknown_container`  | A placeholder with no capture and no container field                     | yes              |
+| `template_invalid`   | A value the address cannot hold, or an address past the bound            | yes              |
+| `capped`             | A distinct match past the item's limit                                   | yes              |
+
+`MatchResult.dropped` sums the drops; `sample` keeps the first 20 candidates that were
+not accepted, for a preview.
+
+### Structure scans
+
+`prepare` reads each structure on first use and keeps it for every rule of the item:
+
+- Fenced blocks: a fence of three or more backticks or tildes opens a block, and a line
+  of the same character, at least as long, with nothing after it, closes it. An
+  unclosed fence runs to the end of the text.
+- Inline code: a backtick span on one line, outside fenced blocks.
+- Quotes: lines starting with `>`.
+- Sections (`section_spans`): an ATX heading's body runs to the next heading of the same
+  or a higher level. A heading inside a fenced block is none. The caller passes a
+  section's span as the match context's `within`.
+
+Each scan reads at most 10,000 matches. Past that point the text's structure is
+unknown, and every candidate there is `excluded_saturated`: no link comes from text
+whose structure was not read.
+
+### Linear time
+
+RE2 runs in time linear in the input for any pattern, so no rule can backtrack. Three
+bounds keep the constant small:
+
+- Candidates are found by the pattern with its groups made non-capturing, which RE2
+  runs by DFA alone; a capturing group would make it read the whole match again.
+- Groups are read only over a candidate of at most 2,048 characters, at a cost of the
+  candidate's length times the program, and the program is at most 4,096 instructions.
+- Each item has a scan budget of `max(2 × limit, 2,000)` candidates
+  (`Budget.for_item`), shared by its rules; every window search reads a bounded slice,
+  so a text of one long line costs no more.
+
+`tests/unit/test_reference_rules_linear.py` runs every shipped rule, every profile
+sample's rules and four backtracking-prone patterns over 1 MiB adversarial inputs, and
+each pair finishes within 100 ms.
+
+### Shipped rules
+
+Loom's defaults ship as data in `server/knowledge/domain/reference_rules_defaults.json`,
+loaded by `default_rules()` and `default_rule(id)` through the same model:
+
+| Rule                 | Matches                                                                                             | Address                                   | Relation     |
+| -------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------ |
+| `closing_references` | `closes`, `fixes` or `resolves` and an issue (`#12`, `owner/repo#12` or its URL), starting its line | `github://{owner}/{repo}/issues/{number}` | `fixes`      |
+| `url_references`     | An issue URL                                                                                        | `github://{owner}/{repo}/issues/{number}` | `references` |
+| `commit_references`  | A full 40-character commit hash, bare, as `owner/repo@hash` or as its URL                           | `github://{owner}/{repo}/commit/{sha}`    | `references` |
+
+`closing_references` skips code and quotes, and its negation window holds `not`,
+`never`, `no longer` and the negative contractions, so `does not close #12` links
+nothing even in a copy of the rule without line anchoring. `fixture #12` names no
+keyword. A short commit hash names no stored address, so only full hashes match.
+
+## Source entry points
+
+- `server/knowledge/domain/reference_rules.py`: `ReferenceRule` and its parts,
+  `compile`, `compile_pattern`, `compiled_json`, `canonical_json`, `prepare`,
+  `code_spans`, `quote_spans`, `section_spans`, `match`, `MatchContext`, `Budget`,
+  `MatchResult`, `REASONS`, `DROPS`, `default_rules`, `default_rule`.
+- `server/knowledge/domain/reference_rules_defaults.json`: the shipped rules.
+- `server/core/caller_regex.py` (`compile_caller_regex`): RE2 with the refused fragment
+  and its position on every refusal.
+
+## Invariants
+
+- A rule compiles to RE2 or is refused; no construct is emulated.
+- Every candidate the scan reads is accepted, counted as a repeat, or counted under one
+  reason.
+- No link comes from text past a structure scan's bound.
+- A rule's code holds no host, template or organisation name; those are data.
+
+## Related
+
+- [Document sources](document-sources.md)
+- [Source contract](source-contract.md)

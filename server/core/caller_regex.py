@@ -23,10 +23,12 @@ def compile_caller_regex(
     match_only: bool = False,
     max_mem: int | None = None,
 ) -> Any:
-    """The compiled RE2 pattern, or ValidationError (422) naming what RE2 refused.
-    `dot_nl` lets `.` match a newline, as ClickHouse's `match()` compiles;
-    `match_only` keeps no capture groups (a yes/no search); `max_mem` bounds the
-    memory RE2 keeps for the pattern, its DFA cache included."""
+    """The compiled RE2 pattern, or ValidationError (422) naming what RE2 refused,
+    with the fragment RE2 names in `refused` and where it first stands in the
+    pattern in `position`. `dot_nl` lets `.` match a newline, as ClickHouse's
+    `match()` compiles; `match_only` keeps no unnamed capture groups (a yes/no
+    search); `max_mem` bounds the memory RE2 keeps for the pattern, its DFA cache
+    included."""
     options = re2.Options()
     options.case_sensitive = case_sensitive
     options.dot_nl = dot_nl
@@ -40,9 +42,15 @@ def compile_caller_regex(
         reason = e.args[0] if e.args else ""
         if isinstance(reason, bytes):
             reason = reason.decode("utf-8", "replace")
+        # RE2 reads "<what>: <fragment>"; a refusal without a fragment names no place.
+        _, named, fragment = reason.partition(": ")
+        extra: dict[str, Any] = {"refused": fragment} if named and fragment else {}
+        if extra and (position := pattern.find(fragment)) >= 0:
+            extra["position"] = position
         raise ValidationError(
             f"pattern is not a valid RE2 regular expression ({reason}); "
             "escape literal punctuation (for example, \\( matches a literal opening "
             "parenthesis), or correct the regex syntax; "
-            "RE2 has no backreferences or lookaround"
+            "RE2 has no backreferences or lookaround",
+            **extra,
         ) from None

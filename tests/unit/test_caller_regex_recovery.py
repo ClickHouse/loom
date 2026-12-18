@@ -28,3 +28,33 @@ def test_escaped_code_alternatives_keep_regex_semantics() -> None:
     assert pattern.search("for bp in reversed(request.blueprints):")
     assert pattern.search("for bp in chain([None], reversed(request.blueprints)):")
     assert not pattern.search("for bp in request.blueprints:")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "reason", "position", "refused"),
+    [
+        ("(?<=a)b", "invalid perl operator: (?<=", 0, "(?<="),
+        ("a)", "unexpected ): a)", 0, "a)"),
+        (r"x(a)\1", r"invalid escape sequence: \1", 4, r"\1"),
+    ],
+)
+def test_a_refusal_names_the_fragment_and_its_position(
+    pattern: str, reason: str, position: int, refused: str
+) -> None:
+    with pytest.raises(ValidationError) as error:
+        compile_caller_regex(pattern)
+    detail = error.value.to_detail()
+    assert (detail["position"], detail["refused"]) == (position, refused)
+    assert detail["message"] == (
+        f"pattern is not a valid RE2 regular expression ({reason}); escape literal punctuation "
+        r"(for example, \( matches a literal opening parenthesis), or correct the regex "
+        "syntax; RE2 has no backreferences or lookaround"
+    )
+
+
+def test_a_refusal_without_a_fragment_names_no_position() -> None:
+    with pytest.raises(ValidationError) as error:
+        compile_caller_regex(r"\pL{1000}", max_mem=1 << 16)
+    detail = error.value.to_detail()
+    assert "(pattern too large - compile failed)" in detail["message"]
+    assert "position" not in detail and "refused" not in detail
