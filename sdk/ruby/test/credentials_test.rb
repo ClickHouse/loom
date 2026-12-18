@@ -289,7 +289,7 @@ second line
 
   def test_a_token_file_whose_first_line_no_header_carries_builds_no_client
     { "a tab inside" => "tok-EXAMPLE\t0001\nsecond line\n",
-      "a byte order mark first" => "﻿tok-EXAMPLE-0001\n" }.each do |name, text|
+      "a byte order mark first" => "\ufefftok-EXAMPLE-0001\n" }.each do |name, text|
       write_token_file(text)
       assert_key_refused(name) { client }
     end
