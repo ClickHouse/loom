@@ -76,6 +76,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
+        # A namespace admin declares a restricted tracker namespace's audience in the
+        # dashboard's Trackers list on the Repositories page: a person decides what the
+        # namespace reads.
+        "tracker.source.set_audience",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

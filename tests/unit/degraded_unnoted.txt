@@ -659,6 +659,8 @@ server/tracker/app/sources.py::_forget_feed::1                                  
 server/tracker/app/sources.py::_publish::1                                             write  # publishing the view for other processes; this answer is whole
 server/tracker/app/sources.py::_published::1                                           cache_fallback  # a failed read of the published view reads the source live
 server/tracker/app/sources.py::_published::2                                           cache_fallback  # an unparsable published view reads the source live
+server/tracker/app/sources.py::_report_within::1                                       noted_by_caller  # returns None; sources.audience_check notes the containers unchecked
+server/tracker/app/sources.py::audience_check::1                                       answer  # the admin check's notes name the containers it could not read
 server/tracker/app/sources.py::handle_tracker_source_remove::1                         write  # the source is retired either way; namespaces_retired lists what was
 server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
 server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window

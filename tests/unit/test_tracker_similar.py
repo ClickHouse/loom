@@ -252,7 +252,10 @@ async def test_lexical_statement_carries_the_wall_the_predicate_and_bm25f(monkey
     )
     sql, params, cred = up.calls[-1]
     assert cred == "qa" and "FROM qa_intelligence.github_issues FINAL" in sql
-    assert "is_private = 0 AND (hasAnyTokens(title, {variants:Array(String)})" in sql
+    assert (
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND (hasAnyTokens(title, {variants:Array(String)})"
+        in sql
+    )
     assert "created_at < {before:DateTime64(3)}" in sql and params["before"] == before
     assert "source_id != {exclude:String}" in sql and params["exclude"] == f"{REPO}#117352"
     # the index admits every spelling; the score uses the lower-cased terms exactly on the
@@ -271,7 +274,7 @@ async def test_lexical_statement_carries_the_wall_the_predicate_and_bm25f(monkey
         and "countSubstringsCaseInsensitive(substring(body, 1, 6000), t)" in sql
     )
     assert params["wt"] == 3.0 and params["k1"] == 1.2 and params["b"] == 0.75
-    assert "ORDER BY bm25 DESC" in sql and params["repos"] == [REPO] and params["limit"] == 50
+    assert "ORDER BY bm25 DESC" in sql and params["scope_repos"] == [REPO] and params["limit"] == 50
     assert "PREWHERE" not in sql
     # PR kind reads github_prs with the columns it lacks supplied
     await s.similar_lexical(
@@ -317,7 +320,10 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
         before=before,
     )
     sql, params, _ = up.calls[-1]
-    assert "is_private = 0 AND hasAnyTokens(body, {variants:Array(String)})" in sql
+    assert (
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND hasAnyTokens(body, {variants:Array(String)})"
+        in sql
+    )
     assert (
         "multiSearchAllPositionsCaseInsensitive( substring(body, 1, 20000), {toks:Array(String)})"
         in sql
@@ -335,8 +341,16 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     # the item read: issue first, PR beside it, both keyed and predicated
     await s.similar_item(ORG, NS, 117352)
     sqls = [c[0] for c in up.calls[-2:]]
-    assert any("github_issues FINAL WHERE is_private = 0 AND source_id IN" in q for q in sqls)
-    assert any("github_prs FINAL WHERE is_private = 0 AND source_id IN" in q for q in sqls)
+    assert any(
+        "github_issues FINAL WHERE is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND source_id IN"
+        in q
+        for q in sqls
+    )
+    assert any(
+        "github_prs FINAL WHERE is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND source_id IN"
+        in q
+        for q in sqls
+    )
     assert all("arraySum(arrayMap(x -> abs(x), embedding)) > 0 AS has_embedding" in q for q in sqls)
     assert await s.similar_item(ORG, NS, 0) is None
     # the items a report names: keyed, under the wall, the item itself left out
@@ -354,7 +368,11 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     )
     assert "UNION ALL" in sql and params["refs"] == [f"{REPO}#70529", f"{REPO}#81631"]
     assert (
-        sql.count("is_private = 0 AND source_id IN") == 2 and params["exclude"] == f"{REPO}#117352"
+        sql.count(
+            "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND source_id IN"
+        )
+        == 2
+        and params["exclude"] == f"{REPO}#117352"
     )
     assert await s.similar_mentions(ORG, NS, numbers=[1], kinds=["incident"], before=None) == []
     # the vocabulary: one whole read, kept for the IDF TTL, not the row TTL
@@ -363,7 +381,7 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     stats = await s.token_stats(ORG, NS)
     sql, params, _ = up.calls[-2]
     assert "arrayJoin(arrayDistinct(tokens(lower(" in sql and "HAVING df >= 3" in sql
-    assert "is_private = 0 AND splitByChar('#', source_id)[1] IN {repos:Array(String)}" in sql
+    assert "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)}" in sql
     assert stats["df"] == {"avgweighted": 14}
     # past the row TTL and inside the IDF TTL the vocabulary is not read again
     calls = len(up.calls)

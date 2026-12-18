@@ -7,7 +7,7 @@ restricted. Every source — the default one included — is configured the same
 way:
 
     LOOM_TRACKER_SOURCES_JSON      {"sources": {name: {host, port, secure, database}},
-                               "namespaces": {ns: {source, repos, restricted}}}
+                               "namespaces": {ns: {source, repos, restricted, audience?}}}
     LOOM_TRACKER_CREDENTIALS_JSON  {name: {user, password}}        (a secret)
 
 Self-service sources registered through `tracker.source.add` merge under the
@@ -28,7 +28,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from server.settings import settings
+from server.tracker.domain.scope import Audience
 
 log = logging.getLogger("loom.tracker.sources")
 
@@ -89,6 +92,8 @@ class NamespaceEntry:
     source: str
     repos: tuple[str, ...]
     restricted: bool
+    # A restricted namespace's declared audience; None serves nothing there
+    audience: Audience | None = None
 
 
 @dataclass(frozen=True)
@@ -104,7 +109,8 @@ class DbSource:
     database: str
     user: str
     password: str
-    # namespace → {"repos": [...], "restricted": bool, "join_policy": "" | open | approval}
+    # namespace → {"repos": [...], "restricted": bool, "join_policy": "" | open | approval,
+    #              "audience"?: {"containers": [...], "values": [...]}}
     namespaces: dict[str, dict[str, Any]] = field(default_factory=dict)
     created_by: str = ""
     # The tracker's schema mapping as JSON ('' = loom's logical
@@ -180,6 +186,7 @@ def _registry_as_json() -> tuple[dict[str, Any], dict[str, Any]]:
                 "source": s.name,
                 "repos": list(spec.get("repos") or []),
                 "restricted": bool(spec.get("restricted", False)),
+                **({"audience": spec["audience"]} if "audience" in spec else {}),
             }
     return {"sources": sources, "namespaces": namespaces}, creds
 
@@ -357,9 +364,36 @@ def _entry_from_json(ns: str, raw: Any, known_sources: set[str]) -> NamespaceEnt
         return None
     repos_raw = raw.get("repos") or []
     repos = tuple(sorted({str(r).strip() for r in repos_raw if str(r).strip()}))
+    restricted = bool(raw.get("restricted", False))
     return NamespaceEntry(
-        namespace=ns, source=source, repos=repos, restricted=bool(raw.get("restricted", False))
+        namespace=ns,
+        source=source,
+        repos=repos,
+        restricted=restricted,
+        audience=_audience_of(ns, raw.get("audience"), restricted),
     )
+
+
+def _audience_of(ns: str, raw: Any, restricted: bool) -> Audience | None:
+    """A namespace entry's `audience`, or None: none given, a standard namespace's (it
+    reads no restricted row), or one that does not validate, which fails closed. Each
+    case but the first is warned once; a refusal names the field, never a value."""
+    if raw is None:
+        return None
+    if not restricted:
+        _warn_once(f"audience:{ns}", f"namespace {ns} is standard; its audience is ignored")
+        return None
+    try:
+        return Audience.model_validate(raw)
+    except ValidationError as e:
+        first = e.errors()[0]
+        where = ".".join(str(p) for p in first["loc"]) or "audience"
+        _warn_once(
+            f"audience:{ns}",
+            f"namespace {ns}: audience is not valid ({where}: {first['msg']}); "
+            "the namespace serves nothing",
+        )
+        return None
 
 
 def namespace_entries() -> dict[str, NamespaceEntry]:

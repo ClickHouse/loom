@@ -417,6 +417,10 @@ HTTP 504, raised as `server.core.errors.BackendTimeoutError`. 504 — a ClickHou
 
 HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the router's directory or git failed, an `at_commit` read's mirror is not ready, or a session-protection proof was not read. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
+#### `BAD_AUDIENCE`
+
+Raised in `server/tracker/app/sources.py`.
+
 #### `BAD_BRANCH`
 
 Raised in `server/code/app/repo_admin.py`.
@@ -932,6 +936,10 @@ Raised in `server/tracker/app/sources.py`.
 #### `NOTHING_TO_SET`
 
 Raised in `server/code/app/repo_admin.py`.
+
+#### `NOT_A_NAMESPACE`
+
+Raised in `server/tracker/app/sources.py`.
 
 #### `NOT_A_QUESTION_INBOX`
 

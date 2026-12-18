@@ -70,7 +70,7 @@ class ItemReads(SourceBase):
         namespace's predicate (the dashboard's source card):
         `{issues, prs, last_refresh_at}`. Two bounded count reads, cached.
         """
-        priv = self._privacy()
+        priv = self._item_scope()
 
         async def one(table: str) -> dict[str, Any]:
             rows = await self._rows(
@@ -103,7 +103,7 @@ class ItemReads(SourceBase):
         if not nums or not repos:
             return {}
         refs = [f"{repo}#{n}" for repo in repos for n in nums]
-        priv = self._privacy()
+        priv = self._item_scope()
         # two key reads side by side: the issue and PR column lists differ in
         # width, so one UNION ALL is refused (verified live)
         issues, prs = await asyncio.gather(
@@ -141,7 +141,7 @@ class ItemReads(SourceBase):
         sql = f"""
             SELECT title, substring(body, 1, {{chars:UInt32}}) AS body
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}source_id IN {{refs:Array(String)}}
+            WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}
             LIMIT 1
         """
         rows = await self._rows(
@@ -257,7 +257,7 @@ class ItemReads(SourceBase):
         if not repos or int(number) <= 0:
             return []
         refs = [f"{repo}#{int(number)}" for repo in repos]
-        priv = self._privacy()
+        priv = self._item_scope()
         assert self.cfg is not None
         ids = sorted(ids_of(refs, bool(self.cfg.is_private)))
         # `me` is derived, not looked up; `reproduces` edges do
@@ -421,7 +421,7 @@ class ItemReads(SourceBase):
                 "blocker_issues",
                 f"""SELECT source_id, url, title, severity_level, primary_component, assignees
                     FROM {self.db}.github_issues FINAL
-                    WHERE {self._privacy()}source_id IN {{refs:Array(String)}}""",
+                    WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}""",
                 {"refs": sids},
                 cache_key=["blocker_issues", sids],
             ),
@@ -438,7 +438,7 @@ class ItemReads(SourceBase):
             await self._rows(
                 "blocker_prs",
                 f"""SELECT id, source_id, is_merged, minor_version FROM {self.db}.github_prs FINAL
-                WHERE {self._privacy()}id IN {{ids:Array(UUID)}}""",
+                WHERE {self._item_scope()}id IN {{ids:Array(UUID)}}""",
                 {"ids": pr_ids},
                 cache_key=["blocker_prs", pr_ids],
             )
@@ -508,9 +508,8 @@ class ItemReads(SourceBase):
         sql = f"""
             SELECT {ISSUE_COLS}
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}primary_component = {{component:String}}
+            WHERE {self._item_scope()}primary_component = {{component:String}}
               AND closed_at <= toDateTime64(0, 3)
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
               {sev_pred}
             ORDER BY multiIf(severity_level = 'critical', 0, severity_level = 'major', 1,
                              severity_level = 'medium', 2, 3) ASC,
@@ -518,7 +517,7 @@ class ItemReads(SourceBase):
             LIMIT {{limit:UInt32}}
         """
         lim = max(1, min(int(limit), CELL_LIMIT if sevs else 50))
-        params: dict[str, Any] = {"component": component, "repos": repos, "limit": lim}
+        params: dict[str, Any] = {"component": component, "limit": lim}
         if sevs:
             params["sev"] = sevs
         rows = await self._rows(
@@ -555,10 +554,9 @@ class ItemReads(SourceBase):
         comps = sorted({str(c) for c in (components or []) if c})[:64]
         window = int(days or 0)
         conds = [
-            f"{self._privacy()}closed_at <= toDateTime64(0, 3)",
-            "splitByChar('#', source_id)[1] IN {repos:Array(String)}",
+            f"{self._item_scope()}closed_at <= toDateTime64(0, 3)",
         ]
-        params: dict[str, Any] = {"repos": repos}
+        params: dict[str, Any] = {}
         if comps:
             conds.append("primary_component IN {comps:Array(String)}")
             params["comps"] = comps
@@ -607,13 +605,12 @@ class ItemReads(SourceBase):
         if not repos or not toks:
             return []
         lim = max(1, min(int(limit), 50))
-        params: dict[str, Any] = {"repos": repos, "limit": lim}
+        params: dict[str, Any] = {"limit": lim}
         sql = f"""
             SELECT {ISSUE_COLS}
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}is_flaky_test = 1
+            WHERE {self._item_scope()}is_flaky_test = 1
               AND {all_tokens("title", toks, params)}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY created_at DESC
             LIMIT {{limit:UInt32}}
         """
@@ -633,13 +630,12 @@ class ItemReads(SourceBase):
         if not repos or not toks:
             return []
         lim = max(1, min(int(limit), 20))
-        params: dict[str, Any] = {"repos": repos, "limit": lim}
+        params: dict[str, Any] = {"limit": lim}
         sql = f"""
             SELECT {ISSUE_COLS}
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}closed_at <= toDateTime64(0, 3)
+            WHERE {self._item_scope()}closed_at <= toDateTime64(0, 3)
               AND {any_tokens("body", toks, params)}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY multiIf(severity_level = 'critical', 0, severity_level = 'major', 1,
                              severity_level = 'medium', 2, 3) ASC,
                      created_at DESC
@@ -666,8 +662,9 @@ class ItemReads(SourceBase):
         limit: int = 10,
     ) -> list[dict[str, Any]]:
         """Bugs whose title or body carries every token of `text`, across the
-        sources the namespace may see: issues on a standard namespace; issues,
-        incidents and escalations on a restricted one. Component and version
+        sources the namespace may see: its repositories' public issues on a
+        standard namespace; on a restricted one also the private issues,
+        incidents and escalations its audience reaches. Component and version
         narrow it; newest first, then most reacted."""
         toks = text_tokens(text)
         if len(" ".join(toks)) < 4:
@@ -685,19 +682,13 @@ class ItemReads(SourceBase):
                 "(has(affected_versions, {version:String}) OR position(body, {version:String}) > 0)"
             )
             params["version"] = version
-        assert self.cfg is not None
-        sources = (
-            ("github_issue", "github_issue_private", "core_incident", "support_case")
-            if (self.cfg.restricted)
-            else ("github_issue",)
-        )
-        params["sources"] = list(sources)
+        scope = self._bugs_scope()
         sql = f"""
             SELECT source_id, url, title, source, severity_level, primary_component, labels,
                    affected_versions, has_test, reactions_total, created_at, closed_at,
                    error_type, top_function
             FROM {self.db}.qa_bugs
-            WHERE source IN {{sources:Array(String)}} AND {" AND ".join(conds)}
+            WHERE {scope} AND {" AND ".join(conds)}
             ORDER BY {all_tokens("title", toks, params)} DESC, created_at DESC, reactions_total DESC
             LIMIT {{limit:UInt32}}
         """
@@ -720,7 +711,7 @@ class ItemReads(SourceBase):
                    affected_versions, has_test, reactions_total, created_at, closed_at,
                    error_type, top_function, {score} AS matched
             FROM {self.db}.qa_bugs
-            WHERE source IN {{sources:Array(String)}} AND {" AND ".join(conds)}
+            WHERE {scope} AND {" AND ".join(conds)}
               AND {score} >= {{need:UInt32}}
             ORDER BY matched DESC, created_at DESC, reactions_total DESC
             LIMIT {{limit:UInt32}}

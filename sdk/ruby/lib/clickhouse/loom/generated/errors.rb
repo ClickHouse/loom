@@ -75,6 +75,11 @@ module ClickHouse
       CODE = "BACKEND_UNAVAILABLE"
     end
 
+    # `BAD_AUDIENCE`: Server code
+    class BadAudience < Error
+      CODE = "BAD_AUDIENCE"
+    end
+
     # `BAD_BRANCH`: Server code
     class BadBranch < Error
       CODE = "BAD_BRANCH"
@@ -718,6 +723,11 @@ module ClickHouse
     # `NOTHING_TO_SET`: Server code
     class NothingToSet < Error
       CODE = "NOTHING_TO_SET"
+    end
+
+    # `NOT_A_NAMESPACE`: Server code
+    class NotANamespace < Error
+      CODE = "NOT_A_NAMESPACE"
     end
 
     # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
@@ -1396,6 +1406,7 @@ module ClickHouse
       "AUTH_UNAVAILABLE" => AuthUnavailable,
       "BACKEND_TIMEOUT" => BackendTimeout,
       "BACKEND_UNAVAILABLE" => BackendUnavailable,
+      "BAD_AUDIENCE" => BadAudience,
       "BAD_BRANCH" => BadBranch,
       "BAD_BRIEF_KEY" => BadBriefKey,
       "BAD_CLASSIFICATION" => BadClassification,
@@ -1525,6 +1536,7 @@ module ClickHouse
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
       "NOTHING_TO_SET" => NothingToSet,
+      "NOT_A_NAMESPACE" => NotANamespace,
       "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,

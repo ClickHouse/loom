@@ -35,6 +35,8 @@ from server.tracker.store.source.rows import similar_row
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 ORG, NS, REPO = "clickhouse", "tracker-clickhouse", "ClickHouse/ClickHouse"
+# A standard namespace's item clause, before the statement's own predicate
+SCOPE = "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND "
 T0 = datetime(2026, 8, 31, 14, 38, 18)
 
 
@@ -878,16 +880,16 @@ async def test_gold_and_negative_statements_carry_the_predicate_the_period_and_t
     s = src.TrackerSource(ORG, NS)
     assert await s.duplicate_gold(ORG, NS, limit=50) == []
     sql, params = up.calls[-1]
-    assert "is_private = 0 AND state_reason = 'duplicate'" in sql
+    assert f"{SCOPE}state_reason = 'duplicate'" in sql
     assert "rel_type = 'related_to'" in sql and "t.created_at < d.created_at" in sql
-    assert params == {"repos": [REPO], "limit": 50}
+    assert params == {"scope_repos": [REPO], "limit": 50}
     since, until = T0 - timedelta(days=700), T0
     assert await s.duplicate_negatives(ORG, NS, since=since, until=until, limit=7, seed=5) == []
     sql, params = up.calls[-1]
     assert "state_reason IN ('completed', 'not planned')" in sql
     assert sql.count("NOT IN (SELECT") == 2 and "rel_type IN ('related_to', 'duplicate_of')" in sql
     assert "cityHash64(source_id, {seed:UInt64})" in sql and "is_private = 0" in sql
-    assert params == {"repos": [REPO], "since": since, "until": until, "limit": 7, "seed": 5}
+    assert params == {"scope_repos": [REPO], "since": since, "until": until, "limit": 7, "seed": 5}
     # Every candidate reader carries QA's version_affected
     await s.similar_lexical(
         ORG,

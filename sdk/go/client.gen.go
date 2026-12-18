@@ -104,6 +104,12 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
 
+// Audience is a model used by Loom operations.
+type Audience = wire.Audience
+
+// AudienceCheck is a model used by Loom operations.
+type AudienceCheck = wire.AudienceCheck
+
 // AuditListInput is the request to audit.list.
 type AuditListInput = wire.AuditListInput
 
@@ -5524,6 +5530,12 @@ type TrackerSourceRotateInput = wire.TrackerSourceRotateInput
 
 // TrackerSourceRotateOutput is the response from tracker.source.rotate.
 type TrackerSourceRotateOutput = wire.TrackerSourceRotateOutput
+
+// TrackerSourceSetAudienceInput is the request to tracker.source.set_audience.
+type TrackerSourceSetAudienceInput = wire.TrackerSourceSetAudienceInput
+
+// TrackerSourceSetAudienceOutput is the response from tracker.source.set_audience.
+type TrackerSourceSetAudienceOutput = wire.TrackerSourceSetAudienceOutput
 
 // TrackerSourceSetMappingInput is the request to tracker.source.set_mapping.
 type TrackerSourceSetMappingInput = wire.TrackerSourceSetMappingInput
@@ -13361,6 +13373,20 @@ func (s TrackerService) SourceRotate(ctx context.Context, in TrackerSourceRotate
 	return callOperation[TrackerSourceRotateOutput](s.client, ctx, "tracker.source.rotate", in)
 }
 
+// SourceSetAudience calls tracker.source.set_audience.
+// Use WithInput to supply additional request fields.
+func (s TrackerService) SourceSetAudience(ctx context.Context, name string, opts ...Option[TrackerSourceSetAudienceInput]) (*TrackerSourceSetAudienceOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[TrackerSourceSetAudienceOutput](s.client, ctx, "tracker.source.set_audience", in)
+}
+
 // SourceSetMapping calls tracker.source.set_mapping.
 // Use WithInput to supply additional request fields.
 func (s TrackerService) SourceSetMapping(ctx context.Context, name string, opts ...Option[TrackerSourceSetMappingInput]) (*TrackerSourceSetMappingOutput, error) {
@@ -14110,6 +14136,7 @@ var operationPolicies = map[string]operationPolicy{
 	"tracker.source.list":                    {idempotent: true, readOnly: true},
 	"tracker.source.remove":                  {idempotent: true, readOnly: false},
 	"tracker.source.rotate":                  {idempotent: false, readOnly: false},
+	"tracker.source.set_audience":            {idempotent: true, readOnly: false},
 	"tracker.source.set_mapping":             {idempotent: true, readOnly: false},
 	"tracker.test_signal":                    {idempotent: true, readOnly: true},
 	"ui.vitals":                              {idempotent: true, readOnly: false},

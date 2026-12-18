@@ -29,6 +29,7 @@ from server.tracker.api.models import TrackerAnswerInput
 from server.tracker.app import handlers as h
 from server.tracker.app import source as tsrc
 from server.tracker.domain import catalogue as cat
+from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
@@ -36,6 +37,7 @@ from tests.unit._tracker_config import tracker_credentials_json, tracker_sources
 ORG, PUB, PRIV = "clickhouse", "tracker-clickhouse", "tracker-example-private"
 REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
 KC = ("MergeTree", "Keeper", "S3Queue")
+AUDIENCE = {"containers": [PREPO, "acme/core-incidents"], "values": ["acme"]}
 
 
 # ---- the catalogue -------------------------------------------------------------
@@ -153,7 +155,9 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV),
+        tracker_sources_json(
+            f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV, audience=AUDIENCE
+        ),
         raising=False,
     )
     monkeypatch.setattr(
@@ -199,17 +203,21 @@ async def test_restricted_readers_refuse_a_standard_namespace_before_reading(mon
     # public readers on the standard namespace carry the privacy predicate and the repo list
     await s.prs_touching_prefix(ORG, PUB, path_prefix="src/Storages/MergeTree/", days=14)
     sql, params, cred = up.calls[-1]
-    assert cred == "qa" and "is_private = 0 AND is_merged = 1" in sql
+    scope = "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)}"
+    assert cred == "qa" and f"{scope} AND is_merged = 1" in sql
     assert (
         params["prefix"] == "src/Storages/MergeTree/"
         and params["days"] == 14
-        and params["repos"] == [REPO]
+        and params["scope_repos"] == [REPO]
     )
     out = await s.similar_bugs(
         ORG, PUB, text="S3Queue memory leak", component="S3Queue", version="26.4"
     )
     sql, params, _ = up.calls[-2]  # the strict read: every token, title hits first
-    assert params["sources"] == ["github_issue"] and params["t0"] == [
+    # a standard namespace reads the public issues of its repositories only
+    assert "source = 'github_issue' AND" in sql and "core_incident" not in sql
+    assert params["scope_repos"] == [REPO] and "scope_containers" not in params
+    assert params["t0"] == [
         "S3QUEUE",
         "S3Queue",
         "S3queue",
@@ -237,6 +245,9 @@ async def test_restricted_readers_refuse_a_standard_namespace_before_reading(mon
 
 @pytest.mark.asyncio
 async def test_restricted_namespace_reads_the_closed_sources(monkeypatch) -> None:
+    monkeypatch.setattr(
+        settings, "tracker_restricted_repos_json", '{"incident": "acme/core-incidents"}'
+    )
     up = _Upstream([])
     monkeypatch.setattr(qi, "query_rows", up)
     s = src.TrackerSource(ORG, PRIV)
@@ -272,14 +283,13 @@ async def test_restricted_namespace_reads_the_closed_sources(monkeypatch) -> Non
     # escalations carry coarse components upstream: the name is searched as text too
     assert "hasAnyTokens(title, {t0:Array(String)})" in sql and params["t0"][1] == "S3Queue"
     await s.similar_bugs(ORG, PRIV, text="keeper timeout")
-    assert up.calls[-1][1]["sources"] == [
-        "github_issue",
-        "github_issue_private",
-        "core_incident",
-        "support_case",
-    ]
-    await s.customer_state(ORG, PRIV, org_name="Acme Corp", days=365)
-    sqls = [c[0] for c in up.calls[-3:]]
+    sql, params = up.calls[-1][0], up.calls[-1][1]
+    assert "source = 'github_issue_private'" in sql and "'core_incident', 'support_case'" in sql
+    assert params["scope_containers"] == AUDIENCE["containers"]
+    # the instances table has no audience column here: its part is left out, named
+    state = await s.customer_state(ORG, PRIV, org_name="Acme Corp", days=365)
+    assert state["not_provided"] == {"instances": [f"audience:{INSTANCES}"]}
+    sqls = [c[0] for c in up.calls[-2:]]
     assert any(
         "(hasAnyTokens(org_name, {t0:Array(String)}) AND hasAnyTokens(org_name, {t1:Array(String)}))"
         in q
@@ -287,8 +297,9 @@ async def test_restricted_namespace_reads_the_closed_sources(monkeypatch) -> Non
         for q in sqls
     )
     assert any("arrayExists(o -> (hasAnyTokens(o, {t0:Array(String)})" in q for q in sqls)
-    assert up.calls[-3][1]["t0"] == ["ACME", "Acme", "acme"]
-    assert any("cloud_instances" in q for q in sqls) and any("slack_incidents" in q for q in sqls)
+    assert up.calls[-2][1]["t0"] == ["ACME", "Acme", "acme"]
+    assert not any(INSTANCES in q for q in sqls)
+    assert any("slack_incidents" in q for q in sqls)
     assert all(c[2] == "qa" for c in up.calls)
 
 

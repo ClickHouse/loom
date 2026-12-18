@@ -1,16 +1,17 @@
 """Reads only a restricted namespace serves: core incidents, support
 escalations, customers, Slack threads and the cloud instances a release
-runs on.
+runs on. Each statement carries its table's scope clause: the rows the
+namespace's declared audience reaches.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
-from server.settings import settings
-from server.tracker.domain.errors import NotProvided
+from server.tracker.domain.columns import INSTANCES
+from server.tracker.domain.errors import AudienceRequired, NotProvided
+from server.tracker.domain.scope import restricted_repo
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import doc_row, str_list, upstream_dt
 from server.tracker.store.source.sql import KIND_TABLES, all_tokens, text_match, text_tokens
@@ -36,15 +37,27 @@ async def _no_rows() -> list[dict[str, Any]]:
     return []
 
 
-def restricted_repo(kind: str) -> str:
-    """The `Org/repo` whose numbers name `kind` records ("escalation", "incident"),
-    from `tracker_restricted_repos_json`; '' when none is configured."""
-    raw = settings.tracker_restricted_repos_json.strip()
-    try:
-        repos = json.loads(raw) if raw else {}
-    except ValueError:
-        return ""
-    return str(repos.get(kind) or "").strip() if isinstance(repos, dict) else ""
+def _instances_view(inst: dict[str, Any]) -> dict[str, Any]:
+    """A customer's instance counts, versions, tiers and clouds, from one aggregate row."""
+    return {
+        "count": int(inst.get("instances") or 0),
+        "running": int(inst.get("running") or 0),
+        "versions": sorted(v for v in str_list(inst.get("versions")) if v)[-8:],
+        "tiers": sorted(v for v in str_list(inst.get("tiers")) if v),
+        "clouds": sorted(v for v in str_list(inst.get("clouds")) if v),
+        "snapshot": upstream_dt(inst.get("snapshot")),
+    }
+
+
+def _incident_row(r: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "incident_id": str(r.get("incident_id") or ""),
+        "title": str(r.get("title") or "")[:140],
+        "status": str(r.get("status") or ""),
+        "created_at": upstream_dt(r.get("created_at")),
+        "resolved_at": upstream_dt(r.get("resolved_at")),
+        "url": str(r.get("url") or ""),
+    }
 
 
 class RestrictedReads(SourceBase):
@@ -89,6 +102,7 @@ class RestrictedReads(SourceBase):
         conds, params = self._area_conds(component, path_prefix, term, "top_function")
         if not conds:
             return []
+        scope = self._restricted_scope("core_incidents")
         # the area is any of its conditions; the filters below narrow it, so
         # they are AND-ed onto the group, never OR-ed into it
         narrow: list[str] = []
@@ -104,8 +118,8 @@ class RestrictedReads(SourceBase):
                    top_function, primary_component, has_test, created_at, closed_at,
                    time_to_fix_days
             FROM {self.db}.core_incidents FINAL
-            WHERE created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY AND ({" OR ".join(conds)})
-              {"".join(f" AND {c}" for c in narrow)}
+            WHERE {scope} AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
+              AND ({" OR ".join(conds)}){"".join(f" AND {c}" for c in narrow)}
             ORDER BY multiIf(severity_level = 'critical', 0, severity_level = 'major', 1, 2),
                      created_at DESC
             LIMIT {{limit:UInt32}}
@@ -136,12 +150,14 @@ class RestrictedReads(SourceBase):
         conds, params = self._area_conds(component, "", term or component, "")
         if not conds:
             return []
+        scope = self._restricted_scope("support_cases")
         sql = f"""
             SELECT source_id, url, title, severity, severity_level, primary_component, org_name,
                    spoken_name, cloud_provider, cloud_region, cloud_tier, version_affected,
                    error_name, has_test, created_at, closed_at, first_response_days
             FROM {self.db}.support_cases FINAL
-            WHERE created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY AND ({" OR ".join(conds)})
+            WHERE {scope} AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
+              AND ({" OR ".join(conds)})
             ORDER BY multiIf(severity_level = 'critical', 0, severity_level = 'medium', 1, 2),
                      created_at DESC
             LIMIT {{limit:UInt32}}
@@ -169,6 +185,7 @@ class RestrictedReads(SourceBase):
         conds, params = self._area_conds(component, "", term or component, "")
         if not conds:
             return []
+        scope = self._restricted_scope("support_cases")
         sql = f"""
             SELECT org_name, count() AS cases,
                    countIf(severity_level = 'critical') AS critical,
@@ -176,7 +193,8 @@ class RestrictedReads(SourceBase):
                    max(created_at) AS last_case, groupArray(3)(source_id) AS examples,
                    arrayDistinct(groupArray(version_affected)) AS versions
             FROM {self.db}.support_cases FINAL
-            WHERE org_name != '' AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
+            WHERE {scope} AND org_name != ''
+              AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
               AND ({" OR ".join(conds)})
             GROUP BY org_name
             ORDER BY critical DESC, cases DESC, last_case DESC
@@ -217,7 +235,9 @@ class RestrictedReads(SourceBase):
         """One core incident, the PRs that fix it and their backports, its
         lifecycle row when the number is an INC id. Each read runs when the
         source has its table (the incident's also needs an incident repo);
-        with neither the source provides nothing for it. Restricted."""
+        with neither the source provides nothing for it. A lifecycle table the
+        audience does not reach is left out and named under `not_provided`.
+        Restricted."""
         self._require_restricted("incident context")
         repo = restricted_repo("incident")
         lacking = await self.lacking(("core_incidents", "slack_incidents"))
@@ -237,13 +257,21 @@ class RestrictedReads(SourceBase):
             ctx and await self.lacking(("slack_incidents",), unknown_lacks=True)
         ):
             return ctx
+        scope = self._restricted_scope_or_none("slack_incidents")
+        if scope is None:
+            if not head:
+                raise AudienceRequired(
+                    ["audience:slack_incidents"],
+                    f"{self.namespace}'s audience does not reach slack_incidents",
+                )
+            return {**ctx, "not_provided": {"lifecycle": ["audience:slack_incidents"]}}
         rows = await self._rows(
             "slack_incident",
             f"""SELECT channel_name, incident_id, title, status, lifecycle_state, urgency,
                        created_at, resolved_at, mttr_seconds, affected_orgs, affected_instances,
                        rca_status, url
                 FROM {self.db}.slack_incidents FINAL
-                WHERE incident_id = {{inc:String}} LIMIT 1""",
+                WHERE incident_id = {{inc:String}} AND {scope} LIMIT 1""",
             {"inc": f"INC-{int(number)}"},
             cache_key=["inc", number],
             budget_ms=self._text_budget(),
@@ -268,13 +296,24 @@ class RestrictedReads(SourceBase):
     async def _doc_context(self, table: str, source_id: str, limit: int) -> dict[str, Any]:
         from server.tracker.domain.namespaces import doc_id as _doc_id
 
-        # the document's id is derived from its source_id, so
-        # the head row, its edges and its instance mentions read side by side
         kind = next(k for k, t in KIND_TABLES.items() if t == table)
         doc_id = _doc_id(kind, source_id)
         # an incident carries its recorded root cause (the RCA columns, about
         # one incident in five with a confidence): read it with the head
         extra = _RCA_COLS if table == "core_incidents" else ""
+        # The head first, under the audience's clause: the edges and mentions are
+        # read by its id only once the namespace may see it
+        head = await self._rows(
+            "doc_head",
+            f"""SELECT id, source_id, url, title, severity_level, primary_component, created_at,
+                       closed_at, substring(body, 1, 1200) AS excerpt{extra}
+                FROM {self.db}.{table} FINAL WHERE source_id = {{sid:String}}
+                  AND {self._restricted_scope(table)} LIMIT 1""",
+            {"sid": source_id},
+            cache_key=[table, source_id],
+        )
+        if not head:
+            return {}
         # an optional table: a source without it, or not known to have it,
         # names no instance
         has_mentions = not await self.lacking(("rel_instance_mentions",), unknown_lacks=True)
@@ -290,15 +329,7 @@ class RestrictedReads(SourceBase):
             if has_mentions
             else _no_rows()
         )
-        head, linked, mentions = await asyncio.gather(
-            self._rows(
-                "doc_head",
-                f"""SELECT id, source_id, url, title, severity_level, primary_component, created_at,
-                           closed_at, substring(body, 1, 1200) AS excerpt{extra}
-                    FROM {self.db}.{table} FINAL WHERE source_id = {{sid:String}} LIMIT 1""",
-                {"sid": source_id},
-                cache_key=[table, source_id],
-            ),
+        linked, mentions = await asyncio.gather(
             self._rows(
                 "doc_edges",
                 f"""SELECT e.rel_type AS rel_type,
@@ -313,8 +344,6 @@ class RestrictedReads(SourceBase):
             ),
             mentions_read,
         )
-        if not head:
-            return {}
         doc = head[0]
         ids = sorted({str(e.get("other_id")) for e in linked if e.get("other_id")})[:120]
         kinds = {str(e.get("other_type") or "") for e in linked}
@@ -377,29 +406,46 @@ class RestrictedReads(SourceBase):
     ) -> dict[str, Any]:
         """A customer across channels: their escalations (newest, most
         severe first), their cloud instances (count, versions, tiers,
-        states) and the incidents that affected them. Restricted."""
+        states) and the incidents that affected them. A part whose table the
+        audience does not reach is left out and named under `not_provided`;
+        with none reached, `AudienceRequired`. Restricted."""
         self._require_restricted("customer state")
         toks = text_tokens(org_name)
         if not toks:
             return {}
+        parts = {
+            "escalations": "support_cases",
+            "instances": INSTANCES,
+            "incidents": "slack_incidents",
+        }
+        scopes = {part: self._restricted_scope_or_none(t) for part, t in parts.items()}
+        refused = {part: [f"audience:{parts[part]}"] for part, sql in scopes.items() if sql is None}
+        if len(refused) == len(parts):
+            raise AudienceRequired(
+                [need for needs in refused.values() for need in needs],
+                f"{self.namespace}'s audience does not reach the customer's tables",
+            )
         lim = max(1, min(int(limit), 50))
         tp: dict[str, Any] = {}
         org_match = all_tokens("org_name", toks, tp)
         org_any = all_tokens("o", toks, tp)
+        window = {**tp, "days": self._window(days), "limit": lim}
         cases, instances, incidents = await asyncio.gather(
             self._rows(
                 "customer_cases",
                 f"""SELECT source_id, url, title, severity_level, primary_component, spoken_name,
                            version_affected, cloud_provider, created_at, closed_at, org_name
                     FROM {self.db}.support_cases FINAL
-                    WHERE {org_match}
+                    WHERE {scopes["escalations"]} AND {org_match}
                       AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
                     ORDER BY multiIf(severity_level = 'critical', 0,
                                      severity_level = 'medium', 1, 2), created_at DESC
                     LIMIT {{limit:UInt32}}""",
-                {**tp, "days": self._window(days), "limit": lim},
+                window,
                 cache_key=["cases", toks, days, lim],
-            ),
+            )
+            if scopes["escalations"]
+            else _no_rows(),
             self._rows(
                 "customer_instances",
                 f"""SELECT count() AS instances, countIf(state = 'running') AS running,
@@ -407,48 +453,37 @@ class RestrictedReads(SourceBase):
                            arrayDistinct(groupArray(tier)) AS tiers,
                            arrayDistinct(groupArray(cloud)) AS clouds,
                            max(snapshotted_at) AS snapshot
-                    FROM {self.db}.cloud_instances FINAL
-                    WHERE {org_match}""",
+                    FROM {self.db}.{INSTANCES} FINAL
+                    WHERE {scopes["instances"]} AND {org_match}""",
                 dict(tp),
                 cache_key=["instances", toks],
-            ),
+            )
+            if scopes["instances"]
+            else _no_rows(),
             self._rows(
                 "customer_incidents",
                 f"""SELECT incident_id, title, status, created_at, resolved_at, url
                     FROM {self.db}.slack_incidents FINAL
-                    WHERE arrayExists(o -> {org_any}, affected_orgs)
+                    WHERE {scopes["incidents"]} AND arrayExists(o -> {org_any}, affected_orgs)
                       AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
                     ORDER BY created_at DESC LIMIT {{limit:UInt32}}""",
-                {**tp, "days": self._window(days), "limit": lim},
+                window,
                 cache_key=["cust_inc", toks, days, lim],
-            ),
+            )
+            if scopes["incidents"]
+            else _no_rows(),
         )
-        inst = instances[0] if instances else {}
-        return {
+        out: dict[str, Any] = {
             "org_name": org_name,
             "escalations": [doc_row(r, "support_case") for r in cases],
-            "instances": {
-                "count": int(inst.get("instances") or 0),
-                "running": int(inst.get("running") or 0),
-                "versions": sorted(v for v in str_list(inst.get("versions")) if v)[-8:],
-                "tiers": sorted(v for v in str_list(inst.get("tiers")) if v),
-                "clouds": sorted(v for v in str_list(inst.get("clouds")) if v),
-                "snapshot": upstream_dt(inst.get("snapshot")),
-            }
-            if inst
-            else {},
-            "incidents": [
-                {
-                    "incident_id": str(r.get("incident_id") or ""),
-                    "title": str(r.get("title") or "")[:140],
-                    "status": str(r.get("status") or ""),
-                    "created_at": upstream_dt(r.get("created_at")),
-                    "resolved_at": upstream_dt(r.get("resolved_at")),
-                    "url": str(r.get("url") or ""),
-                }
-                for r in incidents
-            ],
+            "instances": _instances_view(instances[0]) if instances else {},
+            "incidents": [_incident_row(r) for r in incidents],
         }
+        # an absent part is never an empty one: "no escalations" is not stated from a
+        # read the audience refused
+        for part in refused:
+            out.pop(part)
+        return {**out, "not_provided": refused} if refused else out
 
     async def slack_threads_matching(
         self,
@@ -475,6 +510,7 @@ class RestrictedReads(SourceBase):
             params["channel"] = channel
         if not matched and not channel:
             return []
+        conds.insert(0, self._restricted_scope("slack_threads"))
         sql = f"""
             SELECT source_id, url, title, channel_name, reply_count, participants, severity_level,
                    created_at, substring(body, 1, 300) AS excerpt
@@ -511,6 +547,7 @@ class RestrictedReads(SourceBase):
         minor = str(version).strip()
         if not minor:
             return {}
+        scope = self._restricted_scope(INSTANCES)
         lim = max(1, min(int(limit), 50))
         totals, tiers, orgs = await asyncio.gather(
             self._rows(
@@ -518,8 +555,8 @@ class RestrictedReads(SourceBase):
                 f"""
                 SELECT count() AS instances, countIf(state = 'running') AS running,
                        uniqExact(org_id) AS orgs, max(snapshotted_at) AS snapshot
-                FROM {self.db}.cloud_instances FINAL
-                WHERE clickhouse_version = {{v:String}}""",
+                FROM {self.db}.{INSTANCES} FINAL
+                WHERE {scope} AND clickhouse_version = {{v:String}}""",
                 {"v": minor},
                 cache_key=["exp_t", minor],
             ),
@@ -527,8 +564,8 @@ class RestrictedReads(SourceBase):
                 "exposure_tiers",
                 f"""
                 SELECT tier, cloud, state, count() AS instances
-                FROM {self.db}.cloud_instances FINAL
-                WHERE clickhouse_version = {{v:String}}
+                FROM {self.db}.{INSTANCES} FINAL
+                WHERE {scope} AND clickhouse_version = {{v:String}}
                 GROUP BY tier, cloud, state ORDER BY instances DESC LIMIT 24""",
                 {"v": minor},
                 cache_key=["exp_tiers", minor],
@@ -537,8 +574,8 @@ class RestrictedReads(SourceBase):
                 "exposure_orgs",
                 f"""
                 SELECT org_name, count() AS instances, arrayDistinct(groupArray(tier)) AS tiers
-                FROM {self.db}.cloud_instances FINAL
-                WHERE clickhouse_version = {{v:String}} AND org_name != ''
+                FROM {self.db}.{INSTANCES} FINAL
+                WHERE {scope} AND clickhouse_version = {{v:String}} AND org_name != ''
                 GROUP BY org_name ORDER BY instances DESC LIMIT {{limit:UInt32}}""",
                 {"v": minor, "limit": lim},
                 cache_key=["exp_orgs", minor, lim],
@@ -577,6 +614,7 @@ class RestrictedReads(SourceBase):
         reason — incident-driven pins a release manager must know about;
         optionally those capped at or below `version`. Restricted."""
         self._require_restricted("version limits")
+        scope = self._restricted_scope(INSTANCES)
         # `version_limit_max` is empty on most capped instances (verified live:
         # the reason text carries the link); a version narrows only where it is set
         cond = (
@@ -587,8 +625,8 @@ class RestrictedReads(SourceBase):
         sql = f"""
             SELECT version_limit_reason, version_limit_max, count() AS instances,
                    uniqExact(org_id) AS orgs, arrayDistinct(groupArray(3)(org_name)) AS examples
-            FROM {self.db}.cloud_instances FINAL
-            WHERE has_version_limit = 1 {cond}
+            FROM {self.db}.{INSTANCES} FINAL
+            WHERE {scope} AND has_version_limit = 1 {cond}
             GROUP BY version_limit_reason, version_limit_max
             ORDER BY instances DESC
             LIMIT {{limit:UInt32}}

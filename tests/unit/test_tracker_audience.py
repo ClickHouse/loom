@@ -1,0 +1,325 @@
+"""A restricted tracker namespace's audience: parsed from the registry and the sources
+JSON (a malformed one fails closed, named by field and never by value), declared by an
+admin of that namespace (`tracker.source.set_audience`), checked against the source, and
+kept by every later write of the registry row."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+
+import pytest
+
+import server.tracker.app.registry_sources as rs
+import server.tracker.app.sources as h
+import server.tracker.domain.sources as qs
+from server.auth.context import current_auth_var
+from server.core.errors import AuthInsufficientError, ValidationError
+from server.tracker.api.models import (
+    TrackerSourceRotateInput,
+    TrackerSourceSetAudienceInput,
+    TrackerSourceSetMappingInput,
+)
+from server.tracker.app.sources import (
+    audience_check,
+    handle_tracker_source_add,
+    handle_tracker_source_rotate,
+    handle_tracker_source_set_audience,
+    handle_tracker_source_set_mapping,
+)
+from server.tracker.domain import contract as rc
+from server.tracker.domain.columns import INSTANCES
+from server.tracker.domain.scope import Audience
+from server.tracker.store.source import source_health
+from tests.unit.test_tracker_source_add import ORG, PRIV, _add_input, _auth, _cfg
+from tests.unit.test_tracker_sources import _full_schema
+
+__all__ = ["_cfg"]  # the registry fakes of the source write tests
+
+SOURCE, STANDARD, PRIVATE = "clickstack", "tracker-clickstack", "tracker-stack-private"
+
+
+def _set(namespace: str = PRIVATE, audience: Any = None, **over: Any) -> Any:
+    raw = {"org": ORG, "name": SOURCE, "namespace": namespace, "audience": audience, **over}
+    return handle_tracker_source_set_audience(TrackerSourceSetAudienceInput(**raw))
+
+
+def _stored(ch: Any) -> dict[str, Any]:
+    return json.loads(ch.inserted["loom.qa_sources"][-1]["namespaces_json"])
+
+
+def _deadline() -> float:
+    return time.monotonic() + 5.0
+
+
+@pytest.fixture()
+def present(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The source carries rows of `acme/a` only; each read is kept."""
+    calls: list[Any] = []
+
+    async def _present(credential, database, report, containers, *, max_execution_s):
+        calls.append(sorted(containers))
+        return {"acme/a"} & set(containers)
+
+    monkeypatch.setattr(source_health, "containers_present", _present)
+    return calls
+
+
+# ---------------------------------------------------------------- parsing
+
+
+def test_the_registry_keeps_a_valid_audience_and_drops_a_malformed_one(caplog) -> None:
+    raw = json.dumps(
+        {
+            "tracker-a": {"repos": ["acme/a"], "restricted": True, "audience": {"values": [" v "]}},
+            "tracker-b": {
+                "repos": ["acme/b"],
+                "restricted": True,
+                "audience": {"containers": ["acme/zz-hidden#1"]},
+            },
+        }
+    )
+    with caplog.at_level(logging.WARNING):
+        out = rs._namespaces_of(raw, org=ORG, name=SOURCE)
+    assert out["tracker-a"]["audience"] == {"containers": [], "values": ["v"]}
+    assert set(out["tracker-b"]) == {"repos", "restricted", "join_policy"}
+    warned = [r.getMessage() for r in caplog.records if "audience" in r.getMessage()]
+    assert len(warned) == 1 and "tracker-b" in warned[0] and "zz-hidden" not in warned[0]
+
+
+def test_the_sources_json_keeps_a_valid_audience_and_ignores_a_standard_ones(caplog) -> None:
+    qs.reset_warnings_for_tests()
+    known = {"qa"}
+    with caplog.at_level(logging.WARNING):
+        ok = qs._entry_from_json(
+            "tracker-a",
+            {
+                "source": "qa",
+                "repos": ["acme/a"],
+                "restricted": True,
+                "audience": {"values": ["v"]},
+            },
+            known,
+        )
+        bad = qs._entry_from_json(
+            "tracker-b",
+            {
+                "source": "qa",
+                "repos": ["acme/b"],
+                "restricted": True,
+                "audience": {"containers": ["acme/zz-hidden#1"]},
+            },
+            known,
+        )
+        std = qs._entry_from_json(
+            "tracker-c", {"source": "qa", "repos": ["acme/c"], "audience": {"values": ["v"]}}, known
+        )
+    assert ok is not None and ok.audience == Audience(values=["v"])
+    assert bad is not None and bad.audience is None and bad.restricted
+    assert std is not None and std.audience is None
+    said = " ".join(r.getMessage() for r in caplog.records)
+    assert "tracker-b: audience is not valid (containers: " in said
+    assert "entry 0 is not a container" in said
+    assert "tracker-c is standard; its audience is ignored" in said and "zz-hidden" not in said
+
+
+def test_a_map_written_before_audiences_serves_nothing_and_keeps_its_types() -> None:
+    """A row an older build wrote names three keys: the restricted namespace reads as
+    declaring no audience."""
+    old = {"tracker-x": {"repos": ["acme/x"], "restricted": True, "join_policy": ""}}
+    (spec,) = rs._namespaces_of(json.dumps(old), org=ORG, name=SOURCE).values()
+    assert spec == old["tracker-x"]
+    entry = qs._entry_from_json("tracker-x", {"source": "qa", **spec}, {"qa"})
+    assert entry is not None and entry.restricted and entry.audience is None
+
+
+# ---------------------------------------------------------------- set_audience
+
+
+async def test_set_audience_refuses_what_it_does_not_apply_to(_cfg) -> None:
+    await handle_tracker_source_add(_add_input())
+    with pytest.raises(ValidationError) as e:
+        await _set(STANDARD, {"containers": ["acme/a"]})
+    assert e.value.to_detail()["code"] == "BAD_AUDIENCE"
+    with pytest.raises(ValidationError) as e:
+        await _set("tracker-missing", {"containers": ["acme/a"]})
+    assert e.value.to_detail()["code"] == "NOT_A_NAMESPACE"
+    with pytest.raises(ValidationError) as e:
+        await handle_tracker_source_set_audience(
+            TrackerSourceSetAudienceInput(org=ORG, name="qa", namespace=PRIV, audience=None)
+        )
+    assert e.value.to_detail()["code"] == "SOURCE_FROM_CONFIG"
+
+
+async def test_an_admin_of_another_namespace_of_the_source_is_refused(_cfg) -> None:
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    rows = len(ch.inserted["loom.qa_sources"])
+    ch.grant_admin("bob", STANDARD)
+    token = current_auth_var.set(_auth("bob"))
+    try:
+        with pytest.raises(AuthInsufficientError, match="does not administer tracker namespace"):
+            await _set(PRIVATE, {"containers": ["acme/a"]})
+    finally:
+        current_auth_var.reset(token)
+    assert len(ch.inserted["loom.qa_sources"]) == rows
+
+
+async def test_a_dry_run_checks_and_writes_nothing(_cfg, present) -> None:
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    rows = len(ch.inserted["loom.qa_sources"])
+    out = await _set(PRIVATE, {"containers": ["acme/a", "acme/gone"]}, dry_run=True)
+    assert out.dry_run and not out.written and len(ch.inserted["loom.qa_sources"]) == rows
+    assert out.check.ok and out.check.unmatched_containers == ["acme/gone"]
+    assert present == [["acme/a", "acme/gone"]]
+
+
+async def test_a_write_stores_the_audience_and_leaves_every_other_namespace_as_it_was(
+    _cfg, present
+) -> None:
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    before = _stored(ch)
+    out = await _set(PRIVATE, {"containers": ["acme/a"], "values": ["billing"]})
+    assert out.written and out.check.declared
+    after = _stored(ch)
+    assert after[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": ["billing"]}
+    assert json.dumps(after[STANDARD], sort_keys=True) == json.dumps(
+        before[STANDARD], sort_keys=True
+    )
+    # what an older build parses keeps its types
+    spec = after[PRIVATE]
+    assert isinstance(spec["repos"], list) and spec["restricted"] is True
+    assert isinstance(spec["join_policy"], str)
+    assert qs.namespace_entries()[PRIVATE].audience == Audience(
+        containers=["acme/a"], values=["billing"]
+    )
+    # null removes it: the namespace then serves nothing
+    out = await _set(PRIVATE, None)
+    assert "audience" not in _stored(ch)[PRIVATE] and not out.check.ok
+    assert qs.namespace_entries()[PRIVATE].audience is None
+
+
+async def test_rotate_and_set_mapping_carry_the_audience_forward(_cfg, present) -> None:
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    await _set(PRIVATE, {"containers": ["acme/a"]})
+    await handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name=SOURCE, user="loom_ro2", password="n3w")
+    )
+    assert _stored(ch)[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
+    await handle_tracker_source_set_mapping(
+        TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    )
+    assert _stored(ch)[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
+
+
+async def test_an_add_stores_a_private_namespaces_audience_and_refuses_a_public_ones(
+    _cfg,
+) -> None:
+    ch = _cfg
+    with pytest.raises(ValidationError) as e:
+        await handle_tracker_source_add(
+            _add_input(
+                namespaces=[
+                    {"namespace": STANDARD, "repos": ["acme/a"], "audience": {"values": ["v"]}}
+                ]
+            )
+        )
+    assert e.value.to_detail()["code"] == "BAD_AUDIENCE"
+    out = await handle_tracker_source_add(
+        _add_input(
+            namespaces=[
+                {"namespace": STANDARD, "repos": ["acme/a"]},
+                {
+                    "namespace": PRIVATE,
+                    "repos": ["acme/b"],
+                    "restricted": True,
+                    "audience": {"containers": ["acme/b"]},
+                },
+            ]
+        )
+    )
+    stored = _stored(ch)
+    assert stored[PRIVATE]["audience"] == {"containers": ["acme/b"], "values": []}
+    assert "audience" not in stored[STANDARD]
+    planned = {n["namespace"]: n for n in out.namespaces}
+    assert planned[PRIVATE]["audience"] == {"containers": ["acme/b"], "values": []}
+
+
+# ---------------------------------------------------------------- the check
+
+
+async def test_without_an_audience_the_check_fails_naming_the_namespace() -> None:
+    out = await audience_check(
+        SOURCE, "db", None, PRIVATE, ["acme/a"], None, admin=True, deadline=_deadline()
+    )
+    assert not out.ok and not out.declared
+    assert out.problem == (
+        f"private namespace {PRIVATE} declares no audience; it serves nothing until a "
+        "namespace admin declares one"
+    )
+
+
+async def test_unmatched_containers_are_named_to_an_admin_and_counted_for_anyone(present) -> None:
+    report = rc.diff(SOURCE, "db", _full_schema())
+    aud = Audience(containers=["acme/a", "acme/gone"], values=["v"])
+    admin = await audience_check(
+        SOURCE, "db", report, PRIVATE, ["acme/a"], aud, admin=True, deadline=_deadline()
+    )
+    assert admin.ok and admin.unmatched_containers == ["acme/gone"] and admin.unmatched_count == 1
+    assert (admin.containers, admin.values) == (2, 1)
+    assert admin.tables["support_cases"] == "containers+values"
+    assert admin.tables[INSTANCES] == "values"
+    viewer = await audience_check(
+        SOURCE, "db", report, PRIVATE, ["acme/a"], aud, admin=False, deadline=_deadline()
+    )
+    assert viewer.unmatched_containers == [] and viewer.unmatched_count == 1
+
+
+async def test_values_on_a_table_without_the_column_are_noted() -> None:
+    described = _full_schema()
+    del described["support_cases"]["audience"]
+    report = rc.diff(SOURCE, "db", described)
+    out = await audience_check(
+        SOURCE, "db", report, PRIVATE, [], Audience(values=["v"]), admin=True, deadline=_deadline()
+    )
+    assert "values match nothing in support_cases: it has no audience column" in out.notes
+    assert out.tables["support_cases"] == "not covered"
+
+
+async def test_a_failed_read_is_a_note_and_the_verdict_follows_the_declaration(
+    monkeypatch,
+) -> None:
+    async def _fails(*a: Any, **k: Any) -> set[str]:
+        raise RuntimeError("upstream text that must not show")
+
+    monkeypatch.setattr(source_health, "containers_present", _fails)
+    report = rc.diff(SOURCE, "db", _full_schema())
+    aud = Audience(containers=["acme/a"])
+    out = await audience_check(
+        SOURCE, "db", report, PRIVATE, [], aud, admin=True, deadline=_deadline()
+    )
+    assert out.ok and out.notes == ["containers unchecked: RuntimeError"]
+    unreachable = await audience_check(
+        SOURCE, "db", None, PRIVATE, [], aud, admin=True, deadline=_deadline()
+    )
+    assert unreachable.ok and unreachable.notes == [
+        "containers unchecked: the source did not answer"
+    ]
+
+
+def test_no_refusal_an_agent_reads_names_the_operation() -> None:
+    """A tracker read's refusal names where a person declares the audience, never an op
+    an agent could try to call."""
+    import inspect
+
+    from server.tracker.store.source import base, restricted
+
+    for module in (base, restricted, h):
+        text = inspect.getsource(module)
+        for chunk in text.split("AudienceRequired(")[1:]:
+            assert "set_audience" not in chunk.split(")", 1)[0]

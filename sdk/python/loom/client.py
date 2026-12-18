@@ -4938,6 +4938,15 @@ class TrackerOps:
             await self._agent.call("tracker.source.rotate", body, **options),
         )
 
+    async def source_set_audience(
+        self, body: _ops.TrackerSourceSetAudienceBody | None = None, /, **options: Any
+    ) -> _ops.TrackerSourceSetAudienceOutput:
+        """`tracker.source.set_audience`."""
+        return cast(
+            "_ops.TrackerSourceSetAudienceOutput",
+            await self._agent.call("tracker.source.set_audience", body, **options),
+        )
+
     async def source_set_mapping(
         self, body: _ops.TrackerSourceSetMappingBody | None = None, /, **options: Any
     ) -> _ops.TrackerSourceSetMappingOutput:

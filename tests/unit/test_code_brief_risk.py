@@ -379,10 +379,13 @@ async def test_tracker_reader_carries_the_privacy_predicate_and_the_label_rule(
         ORG, "tracker-clickhouse", months=12
     )
     sql, params, kw = seen[0]
-    assert "is_private = 0 AND is_merged = 1" in sql and "is_backport_pr = 0" in sql
+    assert (
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} "
+        "AND is_merged = 1"
+    ) in sql and "is_backport_pr = 0" in sql
     assert "rel_type = 'reverts'" in sql and "rel_type = 'caused_by'" in sql
     assert "FINAL" in sql and "PREWHERE" not in sql and "ORDER BY closed_at" in sql
-    assert params == {"months": 12, "repos": ["ClickHouse/ClickHouse"], "limit": 20000}
+    assert params == {"months": 12, "scope_repos": ["ClickHouse/ClickHouse"], "limit": 20000}
     assert kw.get("max_execution_s") == pytest.approx(6.0)  # the scan budget, not the point read's
     assert [(r["pr_number"], r["label"], r["reverted"], r["caused"]) for r in rows] == [
         (1, 1, 1, 0),

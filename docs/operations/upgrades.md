@@ -417,6 +417,20 @@ newer replicas write under `report` or `enforce`
 migration 274 turns the check off on the rolled-back replicas, which ignore the stored
 setting; any replica of the newer release still running raises `egress_pending`.
 
+## Tracker audiences
+
+A restricted tracker namespace reads only the private rows its declared audience reaches,
+and nothing without one ([public and private](../features/tracker/record-contract.md#public-and-private)).
+Before upgrading, add an `audience` to each restricted namespace of
+`LOOM_TRACKER_SOURCES_JSON`; until then the namespace answers every read `not_provided`
+with `lacking: ["audience"]`, and `loom tracker-contract-check` exits 1 naming it. No
+migration is involved. During the rollout an older replica still serves restricted
+namespaces without an audience, and a newer one serves only declared audiences. For a
+registered source, a namespace admin declares the audience (`tracker.source.set_audience`)
+once every replica runs the new release: an older replica that rewrites the source's row
+(a rotate or a mapping change) drops the audience, and the namespace then serves nothing
+until it is declared again.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

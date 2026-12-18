@@ -684,6 +684,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "tracker.source.add",
             "tracker.source.remove",
             "tracker.source.rotate",
+            "tracker.source.set_audience",
             "tracker.source.set_mapping",
             "ui.vitals",
             "webhook.register",

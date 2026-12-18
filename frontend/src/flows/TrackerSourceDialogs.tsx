@@ -25,6 +25,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { Table } from "@clickhouse/click-ui/Table";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   addTrackerSource,
@@ -33,6 +34,7 @@ import {
   inspectTrackerSource,
   removeTrackerSource,
   rotateTrackerSource,
+  setTrackerAudience,
   setTrackerMapping,
 } from "../api";
 import { ApiError } from "../lib/errors";
@@ -40,6 +42,7 @@ import { humanizeError } from "../lib/errorWords";
 import { docsUrl } from "../lib/docsLinks";
 import {
   acceptedRepos,
+  audienceOf,
   CAPABILITY_LABEL,
   contractRows,
   defaultNamespaceFor,
@@ -58,9 +61,11 @@ import {
   type ContractTable,
   type ContractTableRow,
   type TrackerContractCatalogue,
+  type TrackerAudienceCheck,
   type TrackerContractReport,
   type TrackerSourceAddResult,
   type TrackerSourceForm,
+  type TrackerSourceNamespace,
 } from "../lib/trackerSources";
 import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
@@ -107,9 +112,11 @@ const STATE_ICON: Record<ContractTableRow["state"], { icon: IconName; color: str
 export function ContractReportView({
   report,
   templates,
+  audiences,
 }: {
   report: TrackerContractReport;
   templates?: Record<string, string>;
+  audiences?: TrackerAudienceCheck[];
 }) {
   const rows = contractRows(report);
   const drafts = Object.entries(templates ?? {});
@@ -147,7 +154,66 @@ export function ContractReportView({
           ))}
         </div>
       )}
+      {audiences && audiences.length > 0 && <AudienceChecks checks={audiences} />}
     </div>
+  );
+}
+
+const BASIS_WORD: Record<string, string> = {
+  containers: "by container",
+  values: "by audience value",
+  "containers+values": "by container and audience value",
+  "configured container": "whole, through the incident repository",
+  "not covered": "not read",
+};
+
+/** Each private namespace's audience: whether it serves, what admits each private table's
+ *  rows, the declared containers no row carries, and what could not be checked. */
+export function AudienceChecks({ checks }: { checks: TrackerAudienceCheck[] }) {
+  return (
+    <ul className="space-y-2" aria-label="Private namespaces' audiences">
+      {checks.map((c) => (
+        <li key={c.namespace} className="text-xs space-y-0.5">
+          <div className="flex items-start gap-2">
+            <Icon
+              name={c.ok ? "check-in-circle" : "cross"}
+              size="xs"
+              color={c.ok ? SUCCESS : DANGER}
+              aria-hidden="true"
+              className="shrink-0 mt-0.5"
+            />
+            <span className="font-mono text-text shrink-0">{c.namespace}</span>
+            {c.ok ? (
+              <span className="text-text-muted">
+                {c.containers} {c.containers === 1 ? "container" : "containers"}, {c.values}{" "}
+                {c.values === 1 ? "value" : "values"}
+              </span>
+            ) : (
+              <span className="text-danger min-w-0 break-words">{c.problem}</span>
+            )}
+          </div>
+          {Object.keys(c.tables).length > 0 && (
+            <p className="pl-5 text-text-muted break-words">
+              {Object.entries(c.tables)
+                .map(([t, basis]) => `${t}: ${BASIS_WORD[basis] ?? basis}`)
+                .join(" · ")}
+            </p>
+          )}
+          {c.unmatched_count > 0 && (
+            <p className="pl-5 text-warn break-words">
+              {c.unmatched_containers.length
+                ? `No row carries: ${c.unmatched_containers.join(", ")}`
+                : `${c.unmatched_count} declared ${c.unmatched_count === 1 ? "container" : "containers"} no row carries`}
+            </p>
+          )}
+          {c.notes.map((n) => (
+            <p key={n} className="pl-5 text-text-muted break-words">
+              {n}
+            </p>
+          ))}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -186,6 +252,8 @@ const EMPTY: TrackerSourceForm = {
   repos: [],
   restricted: false,
   join_policy: "open",
+  audience_containers: "",
+  audience_values: "",
 };
 
 /** The gate a refusal belongs to, by its code, so it lands beside that check. */
@@ -1035,6 +1103,14 @@ function ConnectStep({
                 { value: "private", label: "Private — approval, and a token must name it" },
               ]}
             />
+            {form.restricted && (
+              <AudienceFields
+                containers={form.audience_containers}
+                values={form.audience_values}
+                onContainers={(v) => set("audience_containers", v)}
+                onValues={(v) => set("audience_values", v)}
+              />
+            )}
           </div>
         )}
       </div>
@@ -1538,6 +1614,154 @@ export function EditMappingDialog({
             <ErrorNote>{checked.contract.summary}</ErrorNote>
           )}
           {checked.contract.capabilities && <Capabilities caps={checked.contract.capabilities} />}
+        </div>
+      )}
+    </DialogFrame>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// A private namespace's audience
+// ---------------------------------------------------------------------------
+
+/** The two text areas of a private namespace's audience. */
+function AudienceFields({
+  containers,
+  values,
+  onContainers,
+  onValues,
+}: {
+  containers: string;
+  values: string;
+  onContainers: (v: string) => void;
+  onValues: (v: string) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-text-muted">
+        A private namespace reads only the private rows its audience names, and nothing until it names one.
+      </p>
+      <TextAreaField
+        label={hinted("Repositories and containers (one per line)", "Org/repo")}
+        value={containers}
+        rows={3}
+        onChange={onContainers}
+      />
+      <TextAreaField label="Audience values (one per line)" value={values} rows={2} onChange={onValues} />
+    </div>
+  );
+}
+
+export function EditAudienceDialog({
+  open,
+  onOpenChange,
+  org,
+  name,
+  namespaces,
+  choices,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  org: string;
+  name: string;
+  /** The source's namespaces, for each one's declared audience. */
+  namespaces: TrackerSourceNamespace[];
+  /** The private namespaces the caller administers (`trackerVerbs(...).audience`). */
+  choices: string[];
+  onSaved: () => void;
+}) {
+  const rowOf = (ns: string) => namespaces.find((n) => n.namespace === ns);
+  const [ns, setNs] = useState(() => choices.find((c) => rowOf(c)?.audience_declared === false) ?? choices[0] ?? "");
+  const [containers, setContainers] = useState(() => (rowOf(ns)?.audience?.containers ?? []).join("\n"));
+  const [values, setValues] = useState(() => (rowOf(ns)?.audience?.values ?? []).join("\n"));
+  const [busy, setBusy] = useState<"check" | "save" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [shown, setShown] = useState<{ check: TrackerAudienceCheck; saved: boolean } | null>(null);
+  const pick = (next: string) => {
+    setNs(next);
+    setContainers((rowOf(next)?.audience?.containers ?? []).join("\n"));
+    setValues((rowOf(next)?.audience?.values ?? []).join("\n"));
+    setShown(null);
+  };
+  const edit = (setter: (v: string) => void) => (v: string) => {
+    setter(v);
+    setShown(null);
+  };
+  const audience = audienceOf(containers, values);
+  // Each Check and Save reads the tracker's database once: never per keystroke
+  const run = async (dryRun: boolean) => {
+    setBusy(dryRun ? "check" : "save");
+    setError(null);
+    try {
+      const out = await setTrackerAudience(org, name, ns, audience, dryRun);
+      setShown({ check: out.check, saved: !dryRun });
+      if (!dryRun) onSaved();
+    } catch (e) {
+      setError(humanizeError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <DialogFrame
+      open={open}
+      onOpenChange={onOpenChange}
+      width={560}
+      title={`Edit audience · ${name}`}
+      description="Which private rows a private namespace reads: the repositories and containers whose private records it sees, and the audience values of the private tables. Check reads the tracker before anything is saved."
+      footer={
+        <>
+          <CancelButton />
+          <Button
+            type="secondary"
+            htmlType="button"
+            loading={busy === "check"}
+            disabled={busy !== null || !ns}
+            onClick={() => void run(true)}
+          >
+            Check
+          </Button>
+          <Button
+            type="primary"
+            htmlType="button"
+            loading={busy === "save"}
+            disabled={busy !== null || !ns}
+            onClick={() => void run(false)}
+          >
+            Save audience
+          </Button>
+        </>
+      }
+    >
+      {choices.length > 1 && (
+        <ChoiceGroup
+          label="Private namespace"
+          value={ns}
+          onChange={pick}
+          options={choices.map((c) => ({
+            value: c,
+            label: rowOf(c)?.audience_declared === false ? `${c} (no audience)` : c,
+          }))}
+        />
+      )}
+      {choices.length === 1 && (
+        <p className="text-sm">
+          Private namespace <span className="font-mono">{ns}</span>
+        </p>
+      )}
+      <AudienceFields
+        containers={containers}
+        values={values}
+        onContainers={edit(setContainers)}
+        onValues={edit(setValues)}
+      />
+      {!audience && <p className="text-xs text-warn">With no entry, {ns} declares no audience and serves nothing.</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
+      {shown && (
+        <div role="status" className="space-y-1">
+          {shown.saved && <p className="text-sm text-success">Saved. Reads follow at once.</p>}
+          <AudienceChecks checks={[shown.check]} />
         </div>
       )}
     </DialogFrame>

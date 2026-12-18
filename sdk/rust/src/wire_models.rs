@@ -2392,6 +2392,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("tracker.contract", true, true, &["org"], &[]),
     ("tracker.source.inspect", true, true, &["org"], &[]),
     ("tracker.source.set_mapping", true, false, &["org"], &[]),
+    (
+        "tracker.source.set_audience",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("tracker.source.add", false, false, &["org"], &[]),
     ("tracker.source.check", true, true, &["org"], &[]),
     ("tracker.source.rotate", false, false, &["org"], &[]),
@@ -3025,6 +3032,7 @@ pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "grants.accept_invite",
     "memory.apply_everywhere",
     "memory.verify",
+    "tracker.source.set_audience",
 ];
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -99656,6 +99664,44 @@ pub enum TrackerSourceNamespaceSpecJoinPolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct Audience {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub containers: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub values: Option<Vec<String>>,
+}
+impl Default for Audience {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Audience {
+    pub fn new() -> Self {
+        Self {
+            containers: None,
+            values: None,
+        }
+    }
+    pub fn containers(mut self, containers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.containers = Some(containers.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn values(mut self, values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.values = Some(values.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TrackerSourceNamespaceSpec {
     pub namespace: String,
     #[serde(
@@ -99676,6 +99722,12 @@ pub struct TrackerSourceNamespaceSpec {
         deserialize_with = "present_nullable"
     )]
     pub join_policy: Option<Option<TrackerSourceNamespaceSpecJoinPolicy>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<Audience>>,
 }
 impl TrackerSourceNamespaceSpec {
     pub fn new(namespace: impl Into<String>) -> Self {
@@ -99684,6 +99736,7 @@ impl TrackerSourceNamespaceSpec {
             repos: None,
             restricted: None,
             join_policy: None,
+            audience: None,
         }
     }
     pub fn repos(mut self, repos: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -99700,6 +99753,14 @@ impl TrackerSourceNamespaceSpec {
     }
     pub fn join_policy_null(mut self) -> Self {
         self.join_policy = Some(None);
+        self
+    }
+    pub fn audience(mut self, audience: Audience) -> Self {
+        self.audience = Some(Some(audience));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
         self
     }
 }
@@ -99802,6 +99863,28 @@ impl TrackerSourceAddInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AudienceCheck {
+    pub namespace: String,
+    pub declared: bool,
+    pub ok: bool,
+    #[serde(default = "default_audience_check_problem")]
+    pub problem: String,
+    #[serde(default = "default_audience_check_containers")]
+    pub containers: Integer,
+    #[serde(default = "default_audience_check_values")]
+    pub values: Integer,
+    #[serde(default = "default_audience_check_tables")]
+    pub tables: std::collections::HashMap<String, String>,
+    #[serde(default = "default_audience_check_unmatched_containers")]
+    pub unmatched_containers: Vec<String>,
+    #[serde(default = "default_audience_check_unmatched_count")]
+    pub unmatched_count: Integer,
+    #[serde(default = "default_audience_check_notes")]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
     pub name: String,
     #[serde(default = "default_tracker_source_check_output_database")]
@@ -99812,6 +99895,8 @@ pub struct TrackerSourceCheckOutput {
     pub contract: std::collections::HashMap<String, Value>,
     #[serde(default = "default_tracker_source_check_output_view_templates")]
     pub view_templates: std::collections::HashMap<String, String>,
+    #[serde(default = "default_tracker_source_check_output_audiences")]
+    pub audiences: Vec<AudienceCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100125,6 +100210,99 @@ impl TrackerSourceRotateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<TrackerSourceRotateOutput>, crate::CallFailure> {
         client.call("tracker.source.rotate", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceSetAudienceOutputAudience {
+    #[serde(default = "default_tracker_source_set_audience_output_audience_containers")]
+    pub containers: Vec<String>,
+    #[serde(default = "default_tracker_source_set_audience_output_audience_values")]
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceSetAudienceOutput {
+    pub name: String,
+    pub namespace: String,
+    #[serde(default = "default_tracker_source_set_audience_output_audience")]
+    pub audience: Option<TrackerSourceSetAudienceOutputAudience>,
+    pub check: AudienceCheck,
+    #[serde(default = "default_tracker_source_set_audience_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_tracker_source_set_audience_output_written")]
+    pub written: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceSetAudienceInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<Audience>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl TrackerSourceSetAudienceInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            name: name.into(),
+            namespace: None,
+            audience: None,
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn audience(mut self, audience: Audience) -> Self {
+        self.audience = Some(Some(audience));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<TrackerSourceSetAudienceOutput>, crate::CallFailure> {
+        client
+            .call("tracker.source.set_audience", &self, options)
+            .await
     }
 }
 
@@ -118327,6 +118505,30 @@ fn default_tracker_source_check_output_view_templates() -> std::collections::Has
 {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_audience_check_problem() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_audience_check_containers() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_audience_check_values() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_audience_check_tables() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_audience_check_unmatched_containers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_audience_check_unmatched_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_audience_check_notes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_check_output_audiences() -> Vec<AudienceCheck> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -118356,6 +118558,22 @@ fn default_tracker_source_rotate_output_contract() -> std::collections::HashMap<
 }
 fn default_tracker_source_rotate_output_rotated_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_set_audience_output_audience_containers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_set_audience_output_audience_values() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_set_audience_output_audience(
+) -> Option<TrackerSourceSetAudienceOutputAudience> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tracker_source_set_audience_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_tracker_source_set_audience_output_written() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_tracker_source_set_mapping_output_contract() -> std::collections::HashMap<String, Value>
 {

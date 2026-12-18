@@ -61,10 +61,10 @@ A tracker is read through **tracker namespaces** (directory rows of `kind = trac
 Each names its source and the `repos` (`Org/repo` prefixes of `source_id`) it may read; a
 repository not listed is never read.
 
-| Kind       | Reads                                                                                                         | Join policy                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| standard   | adds `is_private = 0` to every statement; refuses `core_incidents`, `support_cases`, `slack_threads` outright | `open` (default) or `approval` |
-| restricted | private rows too; every read needs a token that names the namespace plus a live direct grant                  | `approval`                     |
+| Kind       | Reads                                                                                                                                               | Join policy                    |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| standard   | the public rows of its `repos`; refuses the [restricted-only tables](record-contract.md#public-and-private)                                         | `open` (default) or `approval` |
+| restricted | the private rows its declared audience reaches, and nothing without one; every read needs a token that names the namespace plus a live direct grant | `approval`                     |
 
 Readers join with `namespace.join` (`role: "viewer"`): an open namespace admits at once,
 service accounts included. A restricted one takes no join from a reader with no grant or

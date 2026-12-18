@@ -21,6 +21,7 @@ from pydantic import (
 
 from server.core.read_envelope import Coverage
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
+from server.tracker.domain.scope import Audience
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
 # characters, and each is parsed or compared on the request path.
@@ -611,7 +612,9 @@ class TrackerSourceListOutput(BaseModel):
     #                 else an inheriting service account's creator's off a restricted
     #                 namespace; a delegated token's, as its gate admits it, its
     #                 creator's within the token's claim and, on a restricted namespace,
-    #                 at most its own grant; "" for none)}]}]
+    #                 at most its own grant; "" for none),
+    #                 audience_declared (a restricted namespace serves nothing without one),
+    #                 audience: {containers[], values[]} (for an admin of the namespace)}]}]
     sources: list[dict[str, Any]] = Field(default_factory=list)
     # Whether tracker.source.add/rotate/remove answer on this
     # deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the
@@ -634,6 +637,11 @@ class TrackerSourceNamespaceSpec(BaseModel):
     )
     join_policy: Literal["open", "approval"] | None = Field(
         None, description="For a standard namespace: open (default) or approval."
+    )
+    audience: Audience | None = Field(
+        None,
+        description="For a restricted namespace: the containers and audience values its "
+        "readers may see. Without one it serves nothing.",
     )
 
 
@@ -799,6 +807,34 @@ class TrackerSourceCheckInput(BaseModel):
     name: str = Field(..., description="The source name.")
 
 
+class AudienceCheck(BaseModel):
+    """Whether one restricted tracker namespace's audience lets it serve, and what it
+    reaches."""
+
+    # The restricted tracker namespace checked.
+    namespace: str
+    # Whether the namespace declares an audience.
+    declared: bool
+    # Whether it serves: an audience is declared. Unmatched containers are notes.
+    ok: bool
+    # Why it does not serve; "" when it does.
+    problem: str = ""
+    # How many containers and audience values it declares.
+    containers: int = 0
+    values: int = 0
+    # Each restricted table the source provides -> what admits its rows: containers,
+    # values, containers+values, configured container, or not covered.
+    tables: dict[str, str] = Field(default_factory=dict)
+    # Declared containers no row of the source carries; listed for an admin of the
+    # namespace only.
+    unmatched_containers: list[str] = Field(default_factory=list)
+    # How many declared containers no row carries.
+    unmatched_count: int = 0
+    # What the check could not decide, or found inert (values on a table with no
+    # audience column).
+    notes: list[str] = Field(default_factory=list)
+
+
 class TrackerSourceCheckOutput(BaseModel):
     # The source checked, normalised.
     name: str
@@ -810,6 +846,37 @@ class TrackerSourceCheckOutput(BaseModel):
     contract: dict[str, Any] = Field(default_factory=dict)
     # The view drafts for each required table the schema fails on
     view_templates: dict[str, str] = Field(default_factory=dict)
+    # One audience check per restricted namespace that reads the source.
+    audiences: list[AudienceCheck] = Field(default_factory=list)
+
+
+class TrackerSourceSetAudienceInput(BaseModel):
+    """Declare which restricted rows one restricted namespace of a registered tracker
+    source serves. An admin of that namespace may. Without an audience the namespace
+    serves nothing."""
+
+    org: str = Field(..., description="The org.")
+    name: str = Field(..., description="The tracker source's name.")
+    namespace: str = Field(..., description="The restricted tracker namespace.")
+    audience: Audience | None = Field(
+        None, description="Containers and audience values; null removes the audience."
+    )
+    dry_run: bool = Field(False, description="Check and write nothing.")
+
+
+class TrackerSourceSetAudienceOutput(BaseModel):
+    # The tracker source changed.
+    name: str
+    # The restricted tracker namespace whose audience was set.
+    namespace: str
+    # The audience as stored (normalised); null when removed.
+    audience: Audience | None = None
+    # The namespace's audience check under the new audience.
+    check: AudienceCheck
+    # True when the call only checked.
+    dry_run: bool = False
+    # True when the audience was stored; False on a dry run.
+    written: bool = True
 
 
 class TrackerSourceRotateInput(BaseModel):

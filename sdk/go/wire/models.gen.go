@@ -351,6 +351,26 @@ type AssistantMessage struct {
 	Content string `json:"content"`
 }
 
+// Audience is a model used by Loom operations.
+type Audience struct {
+	Containers *[]string `json:"containers,omitempty"`
+	Values     *[]string `json:"values,omitempty"`
+}
+
+// AudienceCheck is a model used by Loom operations.
+type AudienceCheck struct {
+	Namespace           string             `json:"namespace"`
+	Declared            bool               `json:"declared"`
+	Ok                  bool               `json:"ok"`
+	Problem             *string            `json:"problem,omitempty"`
+	Containers          *int64             `json:"containers,omitempty"`
+	Values              *int64             `json:"values,omitempty"`
+	Tables              *map[string]string `json:"tables,omitempty"`
+	UnmatchedContainers *[]string          `json:"unmatched_containers,omitempty"`
+	UnmatchedCount      *int64             `json:"unmatched_count,omitempty"`
+	Notes               *[]string          `json:"notes,omitempty"`
+}
+
 // AuditListInput is the request to audit.list.
 type AuditListInput struct {
 	Org            string             `json:"org"`
@@ -22370,6 +22390,7 @@ type TrackerSourceCheckOutput struct {
 	Reachable     *bool                       `json:"reachable,omitempty"`
 	Contract      *map[string]json.RawMessage `json:"contract,omitempty"`
 	ViewTemplates *map[string]string          `json:"view_templates,omitempty"`
+	Audiences     *[]AudienceCheck            `json:"audiences,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.
@@ -22416,10 +22437,11 @@ type TrackerSourceListOutput struct {
 
 // TrackerSourceNamespaceSpec is a model used by Loom operations.
 type TrackerSourceNamespaceSpec struct {
-	Namespace  string           `json:"namespace"`
-	Repos      *[]string        `json:"repos,omitempty"`
-	Restricted *bool            `json:"restricted,omitempty"`
-	JoinPolicy Optional[string] `json:"join_policy,omitempty"`
+	Namespace  string             `json:"namespace"`
+	Repos      *[]string          `json:"repos,omitempty"`
+	Restricted *bool              `json:"restricted,omitempty"`
+	JoinPolicy Optional[string]   `json:"join_policy,omitempty"`
+	Audience   Optional[Audience] `json:"audience,omitempty"`
 }
 
 // TrackerSourceRemoveInput is the request to tracker.source.remove.
@@ -22458,6 +22480,29 @@ type TrackerSourceRotateOutput struct {
 	Name        string                      `json:"name"`
 	Contract    *map[string]json.RawMessage `json:"contract,omitempty"`
 	RotatedAt   *string                     `json:"rotated_at,omitempty"`
+}
+
+// TrackerSourceSetAudienceInput is the request to tracker.source.set_audience.
+type TrackerSourceSetAudienceInput struct {
+	Org       string             `json:"org"`
+	Name      string             `json:"name"`
+	Namespace string             `json:"namespace"`
+	Audience  Optional[Audience] `json:"audience,omitempty"`
+	DryRun    *bool              `json:"dry_run,omitempty"`
+}
+
+// TrackerSourceSetAudienceOutput is the response from tracker.source.set_audience.
+type TrackerSourceSetAudienceOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	Namespace   string             `json:"namespace"`
+	Audience    Optional[Audience] `json:"audience,omitempty"`
+	Check       AudienceCheck      `json:"check"`
+	DryRun      *bool              `json:"dry_run,omitempty"`
+	Written     *bool              `json:"written,omitempty"`
 }
 
 // TrackerSourceSetMappingInput is the request to tracker.source.set_mapping.

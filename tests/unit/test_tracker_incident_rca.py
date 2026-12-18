@@ -14,6 +14,7 @@ import server.tracker.app.router as router
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.settings import settings
+from server.tracker.domain.errors import AudienceRequired
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 ORG, PUB, PRIV = "clickhouse", "tracker-clickhouse", "tracker-example-private"
@@ -29,7 +30,11 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV),
+        tracker_sources_json(
+            f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
+            restricted=PRIV,
+            audience={"containers": [PREPO, "acme/core-incidents", "acme/escalations"]},
+        ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -146,7 +151,11 @@ async def test_a_number_names_the_record_in_the_configured_repository(monkeypatc
     monkeypatch.setattr(settings, "tracker_restricted_repos_json", "")
     sids.clear()
     assert await s.escalation_context(ORG, PRIV, number=8676) == {}
-    assert await s.incident_context(ORG, PRIV, number=2124) == {}
+    # no incident repository, and no audience column to admit the lifecycle table by:
+    # nothing the audience reaches, said as such rather than as no incident
+    with pytest.raises(AudienceRequired) as refused:
+        await s.incident_context(ORG, PRIV, number=2124)
+    assert refused.value.lacking == ["audience:slack_incidents"]
     assert sids == []
 
 

@@ -36,7 +36,11 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV),
+        tracker_sources_json(
+            f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
+            restricted=PRIV,
+            audience={"containers": [PREPO]},
+        ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -133,8 +137,10 @@ async def test_restricted_namespace_needs_private_credential_and_restricted_row(
     monkeypatch.setattr(ncls, "is_restricted", _restricted)
     await src.TrackerSource(ORG, PRIV).items_by_number(ORG, PRIV, [5])
     assert len(up.calls) == 2
-    for sql, _, cred in up.calls:
-        assert cred == "qa" and "is_private = 0" not in sql
+    for sql, params, cred in up.calls:
+        # the private rows of its repositories, in the containers its audience declares
+        assert cred == "qa" and "(is_private = 0 OR " in sql
+        assert params["scope_repos"] == params["scope_containers"] == [PREPO]
 
     async def _standard(org, ns):
         return False
@@ -269,7 +275,10 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
     assert "from_id IN {ids:Array(UUID)} OR to_id IN {ids:Array(UUID)}" in calls[0]
     assert "FROM qa_intelligence.github_issues" not in calls[0]  # no lookup of our own end
     # the other ends resolve in the tables their types name, with the privacy predicate
-    assert "is_private = 0 AND id IN {ids:Array(UUID)}" in calls[1]
+    assert (
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} "
+        "AND id IN {ids:Array(UUID)}"
+    ) in calls[1]
     # every other end here is typed github_issue: one table read, not five
     assert calls[1].count("UNION ALL") == 0 and "github_prs" not in calls[1]
 
@@ -287,7 +296,7 @@ async def test_flaky_and_component_reads_scope_to_the_namespace_repos(monkeypatc
     )
     assert params["t1"] == ["KEEPER", "Keeper", "keeper"] and params["t0"] == ["02345"]
     assert "hasAllTokens" not in sql and "lower(title)" not in sql
-    assert params["repos"] == [REPO] and params["limit"] == 50 and "is_flaky_test = 1" in sql
+    assert params["scope_repos"] == [REPO] and params["limit"] == 50 and "is_flaky_test = 1" in sql
     assert await s.open_issues_by_component(ORG, PUB, "MergeTree") == []
     sql, params, _ = up.calls[-1]
     assert "closed_at <= toDateTime64(0, 3)" in sql and params["component"] == "MergeTree"

@@ -45,13 +45,11 @@ class PrReads(SourceBase):
             f"""
             SELECT pr_number, arraySlice(affected_file_paths, 1, {{cap:UInt32}}) AS paths
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}pr_number IN {{nums:Array(Int64)}}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
+            WHERE {self._item_scope()}pr_number IN {{nums:Array(Int64)}}
             LIMIT {{lim:UInt32}}
             """,
             {
                 "nums": nums,
-                "repos": repos,
                 "cap": max(1, min(int(max_paths), 200)),
                 "lim": len(nums),
             },
@@ -83,7 +81,7 @@ class PrReads(SourceBase):
                    closed_at, merged_at,
                    arrayDistinct(extractAll(diff, {{hunk_re:String}})) AS hunk_contexts
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}source_id IN {{refs:Array(String)}}
+            WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}
             LIMIT 1
         """
         # a keyed row, but the hunk extraction runs over a diff of up to 512 KB
@@ -145,7 +143,7 @@ class PrReads(SourceBase):
                        )
                    ) AS sections
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}source_id IN {{refs:Array(String)}}
+            WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}
             LIMIT 1
         """
         rows = await self._rows(
@@ -181,7 +179,7 @@ class PrReads(SourceBase):
                    arrayFilter(s -> position(diff, s) > 0, {{names:Array(String)}})
                        AS matched_symbols
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}source_id IN {{refs:Array(String)}}
+            WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}
         """
         # with names the read touches `diff` (6.7 GB uncompressed): 64 keyed rows
         # pulled 894 MB through the granules in 136 ms warm (live) and
@@ -236,13 +234,12 @@ class PrReads(SourceBase):
                    arrayFilter(x -> has({{nums:Array(UInt32)}}, x) AND x != pr_number,
                                arrayDistinct({refs})) AS names
             FROM {self.db}.github_prs
-            WHERE {self._privacy()}is_merged = 1 AND merged_at >= {{since:String}}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
+            WHERE {self._item_scope()}is_merged = 1 AND merged_at >= {{since:String}}
               AND multiSearchAny(body, {{needles:Array(String)}})
               AND hasAny({refs}, {{nums:Array(UInt32)}})
             LIMIT 50
             """,
-            {"re": CAUSE_RE, "since": since, "repos": repos, "needles": needles, "nums": wanted},
+            {"re": CAUSE_RE, "since": since, "needles": needles, "nums": wanted},
             cache_key=["cause_statements", wanted, repos, since],
             budget_ms=self._text_budget(),
         )
@@ -259,11 +256,10 @@ class PrReads(SourceBase):
             f"""
             SELECT arrayMap(x -> toUInt32OrZero(x), extractAll(body, {{re:String}})) AS names
             FROM {self.db}.github_prs
-            WHERE {self._privacy()}pr_number = {{n:UInt32}}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
+            WHERE {self._item_scope()}pr_number = {{n:UInt32}}
             LIMIT 1
             """,
-            {"re": CAUSE_RE, "n": int(number), "repos": repos},
+            {"re": CAUSE_RE, "n": int(number)},
             cache_key=["causes_named_by", int(number), repos],
             budget_ms=self._text_budget(),
         )
@@ -290,7 +286,7 @@ class PrReads(SourceBase):
             SELECT source_id, pr_number, title, url, base_branch, minor_version, is_merged,
                    is_backport_pr, is_cherrypick_pr, closed_at
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}id IN (
+            WHERE {self._item_scope()}id IN (
                 SELECT from_id FROM {self.db}.edges
                 WHERE rel_type = 'fixes' AND to_id IN {{ids:Array(UUID)}}
             )
@@ -357,7 +353,7 @@ class PrReads(SourceBase):
                 SELECT id, pr_number, title, state, base_branch, minor_version, is_merged,
                        is_backport_pr, closed_at
                 FROM {self.db}.github_prs FINAL
-                WHERE {self._privacy()}id IN (
+                WHERE {self._item_scope()}id IN (
                     SELECT from_id FROM {self.db}.edges
                     WHERE rel_type = 'fixes' AND to_id IN {{ids:Array(UUID)}}
                 )
@@ -407,9 +403,8 @@ class PrReads(SourceBase):
             SELECT source_id, pr_number, title, url, base_branch, minor_version, is_merged,
                    state, closed_at, merged_at
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_backport_pr = 1
+            WHERE {self._item_scope()}is_backport_pr = 1
               AND (upstream_pr_number = {{n:UInt32}} OR startsWith(title, {{prefix:String}}))
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY base_branch, pr_number
             LIMIT 64
         """
@@ -419,7 +414,7 @@ class PrReads(SourceBase):
         rows = await self._rows(
             "backports_of",
             sql,
-            {"n": n, "prefix": f"Backport #{n} ", "repos": repos},
+            {"n": n, "prefix": f"Backport #{n} "},
             cache_key=[n, repos],
             budget_ms=self._text_budget(),
         )
@@ -460,17 +455,16 @@ class PrReads(SourceBase):
         sql = f"""
             SELECT pr_number
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND backport_required = 1
+            WHERE {self._item_scope()}is_merged = 1 AND backport_required = 1
               AND is_backport_pr = 0 AND is_cherrypick_pr = 0
               AND merged_at >= {{since:DateTime64(3)}}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY pr_number DESC
             LIMIT 5000
         """
         rows = await self._rows(
             "backport_wanted",
             sql,
-            {"since": since, "repos": repos},
+            {"since": since},
             cache_key=[repos, since],
             budget_ms=self._text_budget(),
         )
@@ -486,7 +480,7 @@ class PrReads(SourceBase):
             return []
         toks = text_tokens(term)
         lim = max(1, min(int(limit), 100))
-        params: dict[str, Any] = {"v": version, "repos": repos, "limit": lim}
+        params: dict[str, Any] = {"v": version, "limit": lim}
         term_cond = (
             f"AND ({all_tokens('changelog_entry', toks, params)}"
             f" OR {all_tokens('title', toks, params)})"
@@ -497,9 +491,9 @@ class PrReads(SourceBase):
             SELECT source_id, pr_number, url, title, author, changelog_category,
                    substring(changelog_entry, 1, 400) AS changelog_entry, has_test, closed_at
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND minor_version = {{v:String}}
+            WHERE {self._item_scope()}is_merged = 1 AND minor_version = {{v:String}}
               AND changelog_category NOT IN ('', 'not_for_changelog', 'ci', 'build')
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}} {term_cond}
+              {term_cond}
             ORDER BY changelog_category, closed_at DESC
             LIMIT {{limit:UInt32}}
         """
@@ -531,22 +525,22 @@ class PrReads(SourceBase):
     ) -> dict[str, Any]:
         """What one GitHub login merged, was asked to review, and opened in
         the window; escalations they authored when the namespace is
-        restricted."""
+        restricted, left out and named under `not_provided` when its audience
+        does not reach them."""
         repos = self.repos()
         if not repos or not login:
             return {}
         lim = max(1, min(int(limit), 100))
-        params = {"login": login, "days": self._window(days), "repos": repos, "limit": lim}
+        params = {"login": login, "days": self._window(days), "limit": lim}
         merged, reviewing, opened = await asyncio.gather(
             self._rows(
                 "person_merged",
                 f"""
                 SELECT source_id, pr_number, url, title, has_test, minor_version, closed_at
                 FROM {self.db}.github_prs FINAL
-                WHERE {self._privacy()}is_merged = 1 AND author = {{login:String}}
+                WHERE {self._item_scope()}is_merged = 1 AND author = {{login:String}}
                   AND {ORIGINAL_PR_PRED}
                   AND closed_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
-                  AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
                 ORDER BY closed_at DESC LIMIT {{limit:UInt32}}""",
                 params,
                 cache_key=["m", params],
@@ -556,9 +550,8 @@ class PrReads(SourceBase):
                 f"""
                 SELECT source_id, pr_number, url, title, author, state, closed_at, updated_at
                 FROM {self.db}.github_prs FINAL
-                WHERE {self._privacy()}has(reviewers, {{login:String}}) AND {ORIGINAL_PR_PRED}
+                WHERE {self._item_scope()}has(reviewers, {{login:String}}) AND {ORIGINAL_PR_PRED}
                   AND updated_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
-                  AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
                 ORDER BY updated_at DESC LIMIT {{limit:UInt32}}""",
                 params,
                 cache_key=["r", params],
@@ -569,9 +562,8 @@ class PrReads(SourceBase):
                 SELECT source_id, url, title, severity_level, primary_component, created_at,
                        closed_at
                 FROM {self.db}.github_issues FINAL
-                WHERE {self._privacy()}author = {{login:String}}
+                WHERE {self._item_scope()}author = {{login:String}}
                   AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
-                  AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
                 ORDER BY created_at DESC LIMIT {{limit:UInt32}}""",
                 params,
                 cache_key=["i", params],
@@ -604,17 +596,21 @@ class PrReads(SourceBase):
             "opened_issues": [doc_row(r, "github_issue") for r in opened],
         }
         assert self.cfg is not None
-        if self.cfg.restricted:
-            esc = await self._rows(
-                "person_escalations",
-                f"""
-                SELECT source_id, url, title, severity_level, org_name, created_at, closed_at
-                FROM {self.db}.support_cases FINAL
-                WHERE author = {{login:String}}
-                  AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
-                ORDER BY created_at DESC LIMIT {{limit:UInt32}}""",
-                params,
-                cache_key=["e", params],
-            )
-            out["escalated"] = [doc_row(r, "support_case") for r in esc]
+        if not self.cfg.restricted:
+            return out
+        scope = self._restricted_scope_or_none("support_cases")
+        if scope is None:
+            return {**out, "not_provided": {"escalated": ["audience:support_cases"]}}
+        esc = await self._rows(
+            "person_escalations",
+            f"""
+            SELECT source_id, url, title, severity_level, org_name, created_at, closed_at
+            FROM {self.db}.support_cases FINAL
+            WHERE {scope} AND author = {{login:String}}
+              AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
+            ORDER BY created_at DESC LIMIT {{limit:UInt32}}""",
+            params,
+            cache_key=["e", params],
+        )
+        out["escalated"] = [doc_row(r, "support_case") for r in esc]
         return out

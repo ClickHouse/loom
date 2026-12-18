@@ -38,6 +38,33 @@ export interface TrackerSourceNamespace {
    *  also at most its own grant, and none without one; `authz.delegated_role`).
    *  Absent from a server that predates it, which reads as `member_role`. */
   held_role?: TrackerMemberRole;
+  /** A private namespace serves nothing until it declares an audience. */
+  audience_declared?: boolean;
+  /** The declared audience, sent only to an admin of the namespace. */
+  audience?: TrackerAudience;
+}
+
+/** Which private rows a private namespace reads: the containers (the part of a record's
+ *  id before `#`, such as `Org/repo`) and the values of the private tables' audience column. */
+export interface TrackerAudience {
+  containers: string[];
+  values: string[];
+}
+
+/** One private namespace's audience, checked against the source (`AudienceCheck`). */
+export interface TrackerAudienceCheck {
+  namespace: string;
+  declared: boolean;
+  ok: boolean;
+  problem: string;
+  containers: number;
+  values: number;
+  /** table → what admits its rows: containers, values, both, the configured container, or not covered. */
+  tables: Record<string, string>;
+  /** Declared containers no row carries: named for an admin of the namespace only. */
+  unmatched_containers: string[];
+  unmatched_count: number;
+  notes: string[];
 }
 
 export interface TrackerContract {
@@ -216,6 +243,9 @@ export interface TrackerVerbs {
   manage: boolean;
   /** Why they are not offered, in words; "" when they are. */
   reason: string;
+  /** The private namespaces whose audience the caller may set (`tracker.source.set_audience`
+   *  needs admin of that namespace only). */
+  audience: string[];
 }
 
 const ADMIN_ROLES = new Set(["admin", "org_admin", "platform_admin"]);
@@ -236,7 +266,10 @@ export function trackerVerbs(
   const administers = (n: TrackerSourceNamespace) =>
     heldRole(n) === "admin" && (n.classification !== "restricted" || adminToken);
   const manage = source.namespaces.length > 0 && source.namespaces.every(administers);
-  if (manage) return { manage, reason: "" };
+  const audience = source.namespaces
+    .filter((n) => n.classification === "restricted" && administers(n))
+    .map((n) => n.namespace);
+  if (manage) return { manage, reason: "", audience };
   // The token is the reason only when the session administers every namespace.
   const blockedPrivate =
     !adminToken &&
@@ -244,6 +277,7 @@ export function trackerVerbs(
     source.namespaces.some((n) => n.classification === "restricted");
   return {
     manage,
+    audience,
     reason: blockedPrivate
       ? "A private namespace of this tracker needs an admin-role token of this org; this session's token is not one."
       : "You do not administer every namespace of this tracker.",
@@ -292,13 +326,22 @@ export interface TrackerSourceForm {
   repos: string[];
   restricted: boolean;
   join_policy: "open" | "approval";
+  /** A private namespace's audience, one entry per line, as typed. */
+  audience_containers: string;
+  audience_values: string;
 }
 
 export interface TrackerSourceAddResult {
   name: string;
   host: string;
   database: string;
-  namespaces: { namespace: string; repos: string[]; classification: TrackerClassification; join_policy: JoinPolicy }[];
+  namespaces: {
+    namespace: string;
+    repos: string[];
+    classification: TrackerClassification;
+    join_policy: JoinPolicy;
+    audience?: TrackerAudience;
+  }[];
   contract: TrackerContractReport;
   roles: string[];
   my_role: string;
@@ -314,6 +357,28 @@ export interface TrackerSourceCheckResult {
   reachable: boolean;
   contract: TrackerContractReport;
   view_templates?: Record<string, string>;
+  /** One per private namespace of the source; absent from a server that predates them. */
+  audiences?: TrackerAudienceCheck[];
+}
+
+export interface TrackerAudienceResult {
+  name: string;
+  namespace: string;
+  audience: TrackerAudience | null;
+  check: TrackerAudienceCheck;
+  dry_run: boolean;
+  written: boolean;
+}
+
+/** The entries of a one-per-line text area: trimmed, each once, the empty lines dropped. */
+export function entriesOf(text: string): string[] {
+  return [...new Set(text.split("\n").map((l) => l.trim()))].filter(Boolean);
+}
+
+/** The audience two text areas declare; null when both are empty, which declares none. */
+export function audienceOf(containers: string, values: string): TrackerAudience | null {
+  const a = { containers: entriesOf(containers), values: entriesOf(values) };
+  return a.containers.length || a.values.length ? a : null;
 }
 
 /** The server's rules (`server/tracker/app/sources.py`), said before the round trip. */
@@ -376,6 +441,8 @@ export function sourceAddBody(
         repos: f.repos,
         restricted: f.restricted,
         join_policy: f.restricted ? null : f.join_policy,
+        // A private namespace without one is added, and serves nothing until one is declared
+        ...(f.restricted ? { audience: audienceOf(f.audience_containers, f.audience_values) } : {}),
       },
     ],
     dry_run: dryRun,
