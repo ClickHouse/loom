@@ -244,7 +244,7 @@ reads.
 
 ## Memory search's text indexes
 
-Migration 273 adds a text index on each of the lowercase, stem and lemma excerpt columns
+Migration 275 adds a text index on each of the lowercase, stem and lemma excerpt columns
 of `loom.memory_embeddings` (`content_excerpt_text`, `content_excerpt_stem_text`,
 `content_excerpt_lemma_text`), which `memory.search`'s lexical pool reads
 ([text indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). It changes

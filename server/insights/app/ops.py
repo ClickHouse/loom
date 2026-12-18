@@ -415,7 +415,7 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
         )
 
 
-# Memory search's text indexes (migration 273). Parts written before it lack them until
+# Memory search's text indexes (migration 275). Parts written before it lack them until
 # scripts/ops/materialize_partitions.py builds them.
 MEMORY_TEXT_INDEXES = {
     "content_excerpt_text": "content_excerpt_lc",
@@ -439,7 +439,7 @@ async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
             name="memory_text_indexes",
             status="fail",
             detail=_probe_error("memory_text_indexes", e),
-            repair="check SELECT on loom.memory_embeddings and migration 273",
+            repair="check SELECT on loom.memory_embeddings and migration 275",
         )
     gaps = {name: n for name, n in lacking.items() if n}
     return OpsHealthCheck(
