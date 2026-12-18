@@ -12,10 +12,12 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import to_naive_utc_second
+from server.core.tag_sql import excluded_where, required_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain.passage_trim import trim_chunk_excerpt
 from server.memory.domain.search_parsing import _iso_date
+from server.memory.domain.search_sql import hard_tag_filter, read_bounds
 from server.memory.domain.search_types import (
     SearchHit,
     SearchQuery,
@@ -123,9 +125,6 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     heads beside them (`_ParentHeads`), and the predicate holds the tag filter alone: the
     required tags' semi-join and the excluded keys' anti-join, over the mirror's tags.
     """
-    from server.core.tag_sql import excluded_where, required_where
-    from server.memory.domain.search_sql import hard_tag_filter, read_bounds
-
     identity, state = _chunk_parent_state(q, params)
     parent = "" if pg.enabled() else _unserved_parent_pred(identity, state, chunks)
     hard = hard_tag_filter(q)
@@ -664,8 +663,6 @@ def _chunk_identity_pred(q: SearchQuery, params: dict[str, Any]) -> str:
     the caller's session pick) holds here as on the fact leg; session_id
     leads the chunk table's sort key after the namespace, so it also prunes
     the scan."""
-    from server.memory.domain.search_sql import read_bounds
-
     terms: list[str] = []
     if q.scope == "private" and q.agent not in ("*", "-"):
         terms.append("AND c.agent = {agent:String}")

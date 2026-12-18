@@ -342,10 +342,23 @@ async def test_a_page_keeps_its_first_pages_tag_filter(world: _World) -> None:
         with pytest.raises(ValidationError, match=changed):
             await _search(top_k=2, page=first.next_page, **other)
     unfiltered = await _search(top_k=2, paging=True)
-    with pytest.raises(ValidationError, match=changed):
-        await _search(top_k=2, page=unfiltered.next_page, exclude_tags=["wip"])
+    for added in ({"exclude_tags": ["wip"]}, {"tags": ["x"]}):
+        with pytest.raises(ValidationError, match=changed):
+            await _search(top_k=2, page=unfiltered.next_page, **added)
     # A soft `tags` is a boost, not a filter: it asks nothing of the parked tail.
     assert _keys(await _search(top_k=2, page=unfiltered.next_page, tags=["x"], tags_soft=True))
+
+
+async def test_a_page_reads_its_tag_filter_by_the_rows_it_keeps(world: _World) -> None:
+    """Fails when a page call is refused for a tag filter spelled otherwise than the first
+    page's that keeps the same rows: a repeated tag, or every one of a single tag."""
+    for i in range(4):
+        world.row(f"row-{i}", 0.9 - i / 10, valid_at=SAID, tags=("kind:decision",))
+    first = await _search(top_k=2, paging=True, tags=["kind:decision", "kind:decision"])
+    assert first.next_page
+    for same in ({}, {"tags_every": True}):
+        again = await _search(top_k=2, page=first.next_page, tags=["kind:decision"], **same)
+        assert _keys(again) == ["row-2", "row-3"]
 
 
 async def test_a_page_parked_by_the_previous_build_keeps_its_plain_tags(world: _World) -> None:

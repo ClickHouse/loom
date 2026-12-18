@@ -64,12 +64,15 @@ log = logging.getLogger(__package__)
 
 
 def _parked_tag_filter(input: MemorySearchInput) -> list[Any] | None:
-    """The request's hard tag filter as a parked page stores it, `[tags, match, exclude]`
-    with each list sorted, since neither match depends on order; None without one."""
+    """The request's hard tag filter as a parked page stores it, `[tags, match, exclude]`,
+    in one spelling per set of rows kept: each list sorted without repeats, and every one
+    of a single tag read as any one; None without one."""
     tag_filter = hard_tag_filter(input)
     if tag_filter is None:
         return None
-    return [sorted(tag_filter.tags), tag_filter.match, sorted(tag_filter.exclude)]
+    tags = sorted(set(tag_filter.tags))
+    match = tag_filter.match if len(tags) > 1 else "exact_any"
+    return [tags, match, sorted(set(tag_filter.exclude))]
 
 
 def _tag_filter_changed(asked: list[Any] | None, payload: dict[str, Any]) -> bool:
@@ -80,10 +83,10 @@ def _tag_filter_changed(asked: list[Any] | None, payload: dict[str, Any]) -> boo
     if "tag_filter" in payload:
         return bool(asked != payload["tag_filter"])
     # Parked by N-1, which stores no filter and applied a hard `tags` as any one of them
-    # (rolling upgrades, rule 499): only `tags_every` over two tags or more, or
-    # `exclude_tags`, asks for rows that tail may not have been kept by.
-    tags, match, exclude = asked
-    return bool(exclude) or (match == "exact_all" and len(tags) > 1)
+    # (rolling upgrades, rule 499). N cannot tell which tags kept that tail, so it serves
+    # any plain `tags`, as N-1 does, and refuses only what N-1 never applied.
+    _tags, match, exclude = asked
+    return bool(exclude) or match == "exact_all"
 
 
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:

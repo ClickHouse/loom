@@ -151,7 +151,9 @@ another writer's row under the same key decides for it too. Records, entity summ
 `derived_aggregate` carry no tags to check, so a search with a hard tag filter serves none
 of them. A session digest is written from a session's turns, not from memory rows, and is
 served as without the filter. A `page` call reads the rows the first page's filter kept: one
-that sends `tags`, `tags_every` or `exclude_tags` other than the first page's answers 422.
+whose hard tag filter (`tags` without `tags_soft`, with or without `tags_every`, and
+`exclude_tags`) keeps other rows than the first page's answers 422, and one that sends none
+reads the page as parked.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
