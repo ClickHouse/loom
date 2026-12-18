@@ -390,7 +390,8 @@ def _storage_series_from_rows(
 # How far behind Slack's deletions and edits the active Slack sources are: each one's
 # oldest finished walk and its recent reply round's served time, from its sync state. A
 # removed source keeps its state until `knowledge_sources.retire`, so only active rows
-# count; a Slack row's `kind` is empty, its `source_kind` names it.
+# count; a Slack row's `kind` is empty, its `source_kind` names it. ClickHouse-only: under
+# the Postgres authority both tables' rows are the first boot's frozen copy.
 _SLACK_FOLLOW_SQL = """
         SELECT JSONExtractString(detail, 'slack_changes_reflected_at') AS walked,
                JSONExtractString(detail, 'slack_reply_edits_reflected_at') AS replies
@@ -423,10 +424,37 @@ def _slack_follow_series(
     return [(max(found), {"check": check}) for check, found in lags.items() if found]
 
 
+# Under the Postgres authority, the follow times the source sync worker read after its
+# last pass (`hold_slack_follow`), with when it read them.
+_slack_follow: tuple[list[tuple[str, str]], float] | None = None
+
+
+def hold_slack_follow(rows: list[tuple[str, str]]) -> None:
+    """Under the Postgres authority, the active Slack sources' follow times, each (walk,
+    recent replies), as the source sync worker read them from Postgres after a pass."""
+    global _slack_follow
+    _slack_follow = (rows, time.monotonic())
+
+
+def _slack_follow_read() -> list[tuple[str, str]] | None:
+    """The worker's last reading while it is fresh: no older than two of the longest gaps
+    between the ends of two passes, an idle sleep and a whole pass. None otherwise."""
+    held = _slack_follow
+    gap = max(
+        settings.knowledge_source_sync_interval_seconds,
+        settings.knowledge_source_sync_idle_interval_seconds,
+    )
+    gap += settings.knowledge_source_sync_max_pass_seconds
+    return held[0] if held is not None and time.monotonic() - held[1] <= 2 * gap else None
+
+
 def _probe_slack_follow(client: Any, now: Any) -> list[tuple[float, dict[str, str]]]:
-    """`loom.knowledge.slack_follow_lag_seconds`; nothing while source sync is off."""
+    """`loom.knowledge.slack_follow_lag_seconds`; nothing while source sync is off, nor
+    under the Postgres authority without a fresh reading of the worker's."""
     if not settings.knowledge_source_sync_enabled:
         return []
+    if pg.enabled():
+        return _slack_follow_series(_slack_follow_read() or [], now)
     return _slack_follow_series(list(client.query(_SLACK_FOLLOW_SQL).result_rows), now)
 
 

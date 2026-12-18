@@ -859,6 +859,78 @@ def test_the_follow_gauge_reads_the_oldest_time_of_each_check(
     assert _Client.sql == ""
 
 
+def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the gauge reads ClickHouse under the Postgres authority, whose sources and
+    sync state rows there are the first boot's frozen copy, when a pass leaves the reading
+    unread, or when the gauge exports a reading no pass refreshes."""
+    from datetime import UTC
+
+    from server.core import pg, pg_cursors
+    from server.knowledge.store import pg_sources
+    from server.knowledge.workers import source_sync as sync_worker
+    from server.observability import otel_probes
+
+    now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+    class _Frozen:
+        def query(self, sql: str) -> Any:
+            raise AssertionError(f"a read of ClickHouse's frozen copy: {sql}")
+
+    async def _details(*, limit: int) -> list[str]:
+        times = {
+            "slack_changes_reflected_at": "2026-12-14T12:00:00+00:00",
+            "slack_reply_edits_reflected_at": "2026-12-15T11:00:00+00:00",
+        }
+        return [json.dumps(times), "not an object"]
+
+    async def _copied(record: str) -> None:
+        return None
+
+    async def _sync() -> source_sync.PassResult:
+        return source_sync.PassResult()
+
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_cursors, "require_done", _copied)
+    monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
+    monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    monkeypatch.setattr(otel_probes, "_slack_follow", None)
+    assert otel_probes._probe_slack_follow(_Frozen(), now) == []
+    assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
+    assert otel_probes._probe_slack_follow(_Frozen(), now) == [
+        (86400.0, {"check": "walk"}),
+        (3600.0, {"check": "recent_replies"}),
+    ]
+    held = otel_probes._slack_follow
+    assert held is not None
+    monkeypatch.setattr(otel_probes, "_slack_follow", (held[0], held[1] - 10**6))
+    assert otel_probes._probe_slack_follow(_Frozen(), now) == []
+
+
+def test_under_postgres_a_failed_follow_read_does_not_fail_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the gauge's follow times fails the sync pass."""
+    from server.core import pg, pg_cursors
+    from server.knowledge.workers import source_sync as sync_worker
+    from server.observability import otel_probes
+
+    async def _sync() -> source_sync.PassResult:
+        return source_sync.PassResult()
+
+    async def _away(record: str) -> None:
+        raise RuntimeError("postgres is away")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_cursors, "require_done", _away)
+    monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    monkeypatch.setattr(otel_probes, "_slack_follow", None)
+    assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
+    assert otel_probes._slack_follow is None
+
+
 # ---- the rotation and the walk across turns ---------------------------------------------
 
 

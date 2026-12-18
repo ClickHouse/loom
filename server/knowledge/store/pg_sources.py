@@ -22,7 +22,7 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
 from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
-from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, SYNC_STATE_CONSUMER
 
 TABLE = "loom.knowledge_sources"
 
@@ -145,6 +145,19 @@ async def configs(org: str, namespace: str) -> list[str]:
         f"SELECT config_json FROM {TABLE} WHERE org = $1 AND namespace = $2", org, namespace
     )
     return [str(r["config_json"]) for r in found]
+
+
+async def slack_follow_details(*, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most: one walk of
+    the active sources' index, each row joined to its `loom.cursors` head by key."""
+    found = await pg.fetch(
+        f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
+        " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
+        " WHERE s.active AND s.source_kind = 'slack' LIMIT $2",
+        SYNC_STATE_CONSUMER,
+        limit,
+    )
+    return [str(r["detail"]) for r in found]
 
 
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
