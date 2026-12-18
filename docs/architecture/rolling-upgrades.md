@@ -10321,3 +10321,8 @@ behind does not check:
      position. An N-1 `loom code backfill` ignores the pinned commit: it resumes N's cursor
      on the tip's files, so files before the cursor that changed or were added since the
      pin keep their pinned content or stay out until content reconciliation re-ingests them.
+     A cursor N-1 left with no pin counted a tree no row names: N's worker and N's
+     `loom code backfill` start that first index over at the tip rather than resume it.
+     While both builds serve, an N-1 slice beside N's pin still advances the cursor on
+     the tip's files; files it leaves out of the pinned tree are re-ingested by content
+     reconciliation after the watermark.

@@ -602,14 +602,15 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     branch contains it. The cursor and the edge pass count files of one tree, and a tree
     that grew with the branch could restart the edge pass for ever. After a force-push
     dropped the commit, `tip` takes its place and the index starts over: the files the
-    cursor passed are those of another tree. A first pin keeps the cursor, which only
-    an N-1 build, which knows no pin, can have moved. A pin with no
-    cursor beside it counts no file and is replaced by the tip."""
+    cursor passed are those of another tree. A cursor with no pin beside it, left by an
+    N-1 build, counted the files of a tree no row names, so it starts over too. A pin
+    with no cursor beside it counts no file and is replaced by the tip."""
     from server.code.app.index import gitrepo
 
     org, ns = cfg.org, cfg.namespace
     pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
-    if not await repo.get_state(org, ns, CURSOR_KEY):
+    cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    if not cursor:
         pinned = ""  # it counts no file: a sample run or a stopped one left it
     contained = await gitrepo.is_ancestor(cfg.git_dir, pinned, tip) if pinned else False
     if contained:
@@ -618,7 +619,7 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
         # git could not answer for a commit the mirror holds: the next pass asks again
         raise RuntimeError(f"cannot tell whether the branch still contains {pinned[:12]}")
     await owe_edge_pass(repo, org, ns)
-    if pinned:
+    if cursor:
         await repo.set_state(org, ns, CURSOR_KEY, "")
     await repo.set_state(org, ns, HEAD_KEY, tip)
     return tip

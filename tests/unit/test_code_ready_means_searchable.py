@@ -455,7 +455,7 @@ def test_a_first_index_stays_at_its_commit_while_the_branch_contains_it(
     assert asyncio.run(bs.first_index_head(_cfg(), repo, "a" * 40)) == "a" * 40
     repo.state |= {bs.HEAD_KEY: "", bs.CURSOR_KEY: "3"}  # an N-1 slice, at no pinned commit
     assert asyncio.run(bs.first_index_head(_cfg(), repo, "a" * 40)) == "a" * 40
-    assert repo.state[bs.CURSOR_KEY] == "3"
+    assert repo.state[bs.CURSOR_KEY] == ""  # it counted a tree no row names
     owed = "first-index:7:5:0:0:"
     repo.state |= {edge_pass.EDGES_OWED_KEY: owed, bs.CURSOR_KEY: "9"}
     head = asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40))
@@ -463,6 +463,53 @@ def test_a_first_index_stays_at_its_commit_while_the_branch_contains_it(
     # Another tree: the cursor and the position counted files of the one that is gone.
     assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if contained else "first-index")
     assert repo.state[bs.CURSOR_KEY] == ("9" if contained else "")
+
+
+def test_a_cursor_an_older_build_left_starts_the_first_index_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An N-1 slice indexed `b.cpp` at a commit no row names, then the branch gained
+    `a.cpp` before it: resumed at its cursor, the index would take `a.cpp`'s edges alone
+    and set a watermark with no rows for it."""
+    calls = _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "1"
+    for _ in range(2):
+        head = asyncio.run(bs.first_index_head(_cfg(), repo, "f" * 40))
+        asyncio.run(bs.index_slice(_cfg(), repo, head))
+        if "git_head" in repo.state:
+            break
+    assert _passes(calls) == (["a.cpp", "b.cpp"], ["a.cpp", "b.cpp"])
+    assert repo.state["git_head"] == "f" * 40
+
+
+def test_a_walk_that_spends_the_budget_still_resolves_a_round_each_slice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding the files below rewritten classes reads from the first page in every
+    slice; a walk that alone outlasts the budget must not stop every slice before its
+    first file."""
+    paths = ["a.py", "b.py", "c.py"]
+    calls = _wire(monkeypatch, paths, _Real())
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "3", edge_pass.EDGES_OWED_KEY: "first-index:3:5:0:0:"}
+
+    def below(_n: int) -> list[str]:
+        clock[0] = 6.0  # the walk takes six seconds of a five-second budget
+        owed = repo.state[edge_pass.EDGES_OWED_KEY].split(":")
+        return ["b.py", "c.py"] if owed[3] == "0" else []
+
+    _python(monkeypatch, repo, paths, below)
+    for _ in range(3):
+        clock[0] = 0.0  # the next pass
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
+        if "git_head" in repo.state:
+            break
+    assert _passes(calls)[1] == ["b.py", "c.py"]  # one round a slice
+    assert repo.state["git_head"] == "f" * 40
 
 
 def test_a_pass_that_starts_a_first_index_over_counts_its_files_from_the_start(

@@ -278,7 +278,8 @@ def test_a_run_sized_from_the_host_gains_no_edge_pass(
 ) -> None:
     """Workers write batches side by side, which owes the pass; one process does not."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
-    store.state["backfill_cursor:index"] = cursor
+    # a run of this build pins the commit its cursor counts
+    store.state |= {"backfill_cursor:index": cursor, "backfill_head:index": "f" * 40}
     counts = _sized_host(monkeypatch)
     assert _backfill(workers=None, **run) == 0
     assert counts == [1] and plan["edges"] == 0
@@ -396,6 +397,16 @@ def test_a_run_restarts_a_first_index_in_the_namespace_it_addresses(
     monkeypatch.setattr(bootstrap, "first_index_head", first_index_head)
     assert _backfill() == 0
     assert addressed == [("acme", "code-x")]
+
+
+def test_a_run_starts_over_a_first_index_an_older_build_left_unpinned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Its cursor counted the files of a tree no row names."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state["backfill_cursor:index"] = "226"
+    assert _backfill() == 0
+    assert plan["batches"] == _ALL and store.state["git_head"] == "f" * 40
 
 
 def test_a_first_index_the_run_leaves_unfinished_is_pinned_at_its_commit(

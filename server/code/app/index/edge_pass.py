@@ -173,19 +173,20 @@ class _Resolver:
     def expired(self) -> bool:
         return self.stop_after is not None and time.monotonic() >= self.stop_after
 
-    async def run(self, paths: list[str]) -> int:
-        """How many of `paths`, in order, were taken on before the budget."""
-        attempted = await self._rounds(paths)
+    async def run(self, paths: list[str], *, budget: bool = True) -> int:
+        """How many of `paths`, in order, were taken on before the budget (none with
+        `budget` off)."""
+        attempted = await self._rounds(paths, budget)
         if again := self.failed:
             self.failed = []
-            tried = await self._rounds(again)
+            tried = await self._rounds(again, budget)
             untried = len(again) - tried  # the budget ran out before them
             self.errors += len(self.failed) + untried
             self.failed = []
         self.resolved += attempted
         return attempted
 
-    async def _rounds(self, paths: list[str]) -> int:
+    async def _rounds(self, paths: list[str], budget: bool) -> int:
         from server.code.app.index.bootstrap import _slice_rounds
 
         attempted, _ = await _slice_rounds(
@@ -196,7 +197,7 @@ class _Resolver:
             source=edge_source(self.cfg.git_dir, self.head, self.sem),
             one=self._one,
             denylist=self.denylist,
-            stop_after=self.stop_after,
+            stop_after=self.stop_after if budget else None,
             edges_only=True,
         )
         return attempted
@@ -275,11 +276,15 @@ async def edges_slice(
 async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit: int) -> bool:
     """Resolve again the Python files below a class whose `inherits` rows the pass wrote,
     as the backfill does (`_rebind_subclasses`), within what the slice has left of `limit`
-    and of its budget; True once no round is left."""
+    and of its budget; True once no round is left. The walk that finds them reads from
+    its first page in every slice: one that used up a budget it started with still takes
+    a round of files, so every slice gets further than the last."""
+    from server.code.app.index.round_reads import round_size
     from server.code.store.index import version_now
 
     repo, org, ns = files.repo, files.cfg.org, files.cfg.namespace
     python = set(paths) & set(await repo.live_paths_for_lang(org, ns, "python"))
+    owed_round = not files.expired()
     while python and at.round < REBIND_ROUNDS:
         stamp = at.stamp or version_now()
         found = await below_rewritten_classes(repo, org, ns, python, at.since)
@@ -287,10 +292,14 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
         if not below and not at.stamp:
             break
         left = limit - files.resolved
-        if below and (left <= 0 or files.expired()):
+        past = owed_round and files.expired()
+        if below and (left <= 0 or (files.expired() and not past)):
             return False
+        take = below[:left]
+        if past:
+            owed_round, take = False, take[: round_size() or 1]
         with sequential_reads():
-            took = await files.run(below[:left])
+            took = await files.run(take, budget=not past)
         if took < len(below):
             at = replace(at, stamp=stamp, after=below[took - 1] if took else at.after)
         else:

@@ -1218,16 +1218,17 @@ async def _first_index_commit(
     """The commit a run builds a first index at, pinned so that a worker resumes the
     cursor on the tree it counted. A cursor beside another pin resumes at that commit
     while the branch contains it, and the index starts over at the tip after a
-    force-push (`bootstrap.first_index_head`); a commit the run was given (`chosen`)
-    starts it over there. A pin with no cursor beside it counts no file, and one beside
-    a watermark is one a finished index left: neither is read."""
+    force-push (`bootstrap.first_index_head`). A cursor that counted another tree (one
+    an N-1 build left with no pin, or another pin's on a commit the run was given)
+    starts it over at `head`. A pin with no cursor beside it counts no file, and one
+    beside a watermark is one a finished index left: neither is read."""
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
     if await repo.get_state(org, ns, "git_head"):
         return head
     pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
-    if pinned not in ("", head) and await repo.get_state(org, ns, CURSOR_KEY):
-        if not chosen:
+    if pinned != head and await repo.get_state(org, ns, CURSOR_KEY):
+        if pinned and not chosen:
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)
             return await first_index_head(addressed, repo, head)
