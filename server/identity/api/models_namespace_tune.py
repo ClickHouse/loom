@@ -19,9 +19,9 @@ from server.identity.api.models_findings import FindingEvidence
 # instructions, the only place they live per writer: the operator extraction policy
 # overrides every other instruction and turns off extraction's recovery passes, so it is
 # never a draft's target. Documents are cut and routed by deployment settings, the only
-# place either lives: the chunk size and stride (live, set by a platform admin) and the
-# extractor routes (read at startup). The entity types and relation verbs extraction
-# offers are the namespace's accepted ontology entries.
+# place either lives: the window of each content class (`knowledge_window_tokens_<class>`,
+# live, set by a platform admin) and the extractor routes (read at startup). The entity
+# types and relation verbs extraction offers are the namespace's accepted ontology entries.
 TuneTarget = Literal[
     "extraction_instructions.request",
     "namespace.category",

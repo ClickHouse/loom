@@ -385,6 +385,23 @@ def _original_of(prior: DocumentRow | None, author: dict[str, str]) -> DocumentR
     return prior
 
 
+def _original_names(
+    body: KnowledgeAddInput | _KnowledgeBulkEntry, carried: DocumentRow | None
+) -> tuple[str, str]:
+    """The media type and file name a version of `body` stores for its original: the sent
+    ones, and with no fresh bytes each one left empty taken from the original it carries
+    from `carried` (`_original_of`), when that one is served. A bulk entry sends none."""
+    if not isinstance(body, KnowledgeAddInput):
+        media, name = "", ""
+    else:
+        media, name = (body.blob_content_type or "").strip(), body.original_filename or ""
+        if body.original_bytes_b64:
+            return media, name
+    if carried is None or not documents_repo.serves_original(carried):
+        return media, name
+    return media or carried.blob_content_type or "", name or carried.original_filename or ""
+
+
 async def _resolve_blob(
     input: KnowledgeAddInput, prior: DocumentRow | None, *, uploader: str
 ) -> tuple[str, int, str, str]:
@@ -396,13 +413,9 @@ async def _resolve_blob(
     and an erased one's is gone (carrying it would answer 410 or be residue).
     `uploader` is the writing user's id (`authorship`), recorded with fresh
     bytes. Returns (blob_path, blob_size, blob_content_type, original_filename)."""
-    from server.knowledge.store.documents import serves_original
-
     blob_path = ""
     blob_size = 0
-    blob_content_type = (input.blob_content_type or "").strip()
-    original_filename = input.original_filename or ""
-
+    blob_content_type, original_filename = _original_names(input, prior)
     if input.original_bytes_b64:
         try:
             raw = base64.b64decode(input.original_bytes_b64, validate=True)
@@ -412,11 +425,9 @@ async def _resolve_blob(
 
         blob_path = await blobs.put(input.org, input.namespace, raw, uploader=uploader)
         blob_size = len(raw)
-    elif prior is not None and serves_original(prior):
+    elif prior is not None and documents_repo.serves_original(prior):
         blob_path = prior.blob_path
         blob_size = prior.blob_size or 0
-        blob_content_type = blob_content_type or (prior.blob_content_type or "")
-        original_filename = original_filename or (prior.original_filename or "")
     return blob_path, blob_size, blob_content_type, original_filename
 
 
@@ -438,37 +449,20 @@ def embedding_texts(chunks: Sequence[Chunk]) -> list[str]:
 _NO_SHAPE: TextShape = TextShape()
 
 
-def shape_of(body: KnowledgeAddInput | _KnowledgeBulkEntry, prior: DocumentRow | None) -> TextShape:
-    """The shape a write of `body` over `prior` windows by: its title and description; its
-    media type and file name, else the prior's when it carries the prior's original, else
-    its source_uri for a name; the discussion kind of its metadata."""
-    sent = (
-        (body.blob_content_type, body.original_filename)
-        if isinstance(body, KnowledgeAddInput)
-        else ("", "")
-    )
-    carried = (
-        (prior.blob_content_type or "", prior.original_filename or "")
-        if prior is not None and documents_repo.serves_original(prior)
-        else ("", "")
-    )
+def shape_of(
+    body: KnowledgeAddInput | _KnowledgeBulkEntry, carried: DocumentRow | None
+) -> TextShape:
+    """The shape a write of `body` windows by, as `window_settings.stored_shape` reads the
+    version it stores: its title and description, the media type and file name it stores
+    for its original (`_original_names`, `carried` the row whose original it carries),
+    else its source_uri for a name, and the discussion kind of its metadata."""
+    media, name = _original_names(body, carried)
     return TextShape(
         title=body.title,
         description=body.description,
-        mime_type=sent[0] or carried[0],
-        name=sent[1] or carried[1] or body.source_uri,
+        mime_type=media,
+        name=name or body.source_uri,
         kind=discussion_kind(body.metadata),
-    )
-
-
-def row_shape(row: DocumentRow) -> TextShape:
-    """The shape a stored document's text windows by, as `shape_of` reads a write."""
-    return TextShape(
-        title=row.title,
-        description=row.description,
-        mime_type=row.blob_content_type or "",
-        name=row.original_filename or row.source_uri,
-        kind=discussion_kind(json_object(row.metadata)),
     )
 
 
@@ -487,17 +481,16 @@ def chunk_text(
     caller uses `plan_text`.
     More chunks than `knowledge_ingest_max_chunks` refuse the write (422, reason
     `too_large`, the message naming `what`) before anything is embedded or stored, as the
-    ingest job refuses them."""
+    ingest job refuses them; planning stops at the first chunk past the cap."""
     spec = window_settings.window_spec(content, shape, counter or get_embedder())
     apart = marks.ranges() if marks is not None else ()
-    chunks = chunk_document(content, spec=spec, apart=apart, turns=shape.turns)
     cap = settings.knowledge_ingest_max_chunks
+    chunks = chunk_document(content, spec=spec, apart=apart, turns=shape.turns, max_chunks=cap)
     if len(chunks) > cap:
         raise ValidationError(
-            f"{what} makes {len(chunks)} chunks, more than the {cap} one source may "
-            "hold (knowledge_ingest_max_chunks); split it into several sources",
+            f"{what} makes more than the {cap} chunks one source may hold "
+            "(knowledge_ingest_max_chunks); split it into several sources",
             reason="too_large",
-            chunks=len(chunks),
             limit=cap,
         )
     return chunks
@@ -509,10 +502,14 @@ async def plan_text(
     what: str = "the content",
     marks: hidden_text.HiddenMarks | None = None,
     shape: TextShape = _NO_SHAPE,
+    counter: TokenCounter | None = None,
 ) -> list[Chunk]:
     """`chunk_text` in a worker thread: counting a large text's tokens must not hold the
-    event loop."""
-    return await asyncio.to_thread(chunk_text, content, what=what, marks=marks, shape=shape)
+    event loop. A caller that embeds the chunks passes its embedder as `counter`, so they
+    are counted by the one that embeds them."""
+    return await asyncio.to_thread(
+        chunk_text, content, what=what, marks=marks, shape=shape, counter=counter
+    )
 
 
 async def _storable_and_admitted(
@@ -673,9 +670,13 @@ class _Embedded:
 async def _embedded(embedder: Embedder, chunks: list[Chunk]) -> _Embedded:
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(chunks)):
         vectors = await _embed_inline_batch(embedder, embedding_texts(chunks))
-    if chunks:  # one document, one content class
-        metrics.record_knowledge_windows(chunks[0].content_class, len(chunks))
     return _Embedded(chunks, vectors)
+
+
+def _count_windows(chunks: Sequence[Chunk]) -> None:
+    """loom.knowledge.windows for a version whose row is in: one document, one class."""
+    if chunks:
+        metrics.record_knowledge_windows(chunks[0].content_class, len(chunks))
 
 
 def _version_rows(
@@ -866,16 +867,20 @@ async def prepare_text(
     # Refused or held before anything is written, the original's bytes included.
     admission = await _storable_and_admitted(body, plan.author)
     await org_quota.refuse(body.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
+    carried = _original_of(prior, plan.author) if carry_original else None
     with traced("chunk.text", content_len=len(body.content)):
         chunks = await plan_text(
-            body.content, marks=_marks(hidden, prior, body.content), shape=shape_of(body, prior)
+            body.content,
+            marks=_marks(hidden, prior, body.content),
+            shape=shape_of(body, carried),
+            counter=embedder,
         )
     # New bytes are stored now, content-addressed; without them the prior's original
     # carries forward, so a metadata-only edit keeps the user's download.
     async with commit_guard() if commit_guard is not None else nullcontext():
         original = await _resolve_blob(
             body,
-            _original_of(prior, plan.author) if carry_original else None,
+            carried,
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
         )
     text = await _embedded(embedder, chunks)
@@ -1164,8 +1169,10 @@ async def commit_text(
             raise
         return await _settled_after_head_moved(org, ns, uri)
     except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
+        _count_windows(p.text.chunks)
         await discussion_writes.record_turn_map(doc_row, turn_map)
         raise
+    _count_windows(p.text.chunks)
     await discussion_writes.record_turn_map(doc_row, turn_map)
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, head.hidden_visible if head else ())
@@ -2560,6 +2567,7 @@ class _BulkStored:
     # The version of the head it is written over; 0 for none.
     over: int
     built_from: str
+    chunks: list[Chunk]  # the windows `chunk_rows` were built from
 
 
 def _entry_outcome(
@@ -2805,11 +2813,15 @@ async def _hold_drafts(
 
 
 async def _embed_entries(
-    entries: list[_KnowledgeBulkEntry], embedder: Embedder, priors: Mapping[str, DocumentRow]
+    entries: list[_KnowledgeBulkEntry],
+    embedder: Embedder,
+    priors: Mapping[str, DocumentRow],
+    plans: Mapping[str, _Plan],
 ) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
     batch, then embedded, before any version is stamped. An entry that sends its head's
-    text keeps its hidden passages apart (`_marks`)."""
+    text keeps its hidden passages apart (`_marks`), and is windowed by the original it
+    carries (`_bulk_version`)."""
     cut: list[list[Chunk]] = []
     for i, entry in enumerate(entries):
         prior = priors.get(entry.source_uri)
@@ -2818,7 +2830,8 @@ async def _embed_entries(
                 entry.content,
                 what=f"entries[{i}] ({entry.source_uri})",
                 marks=_marks(None, prior, entry.content),
-                shape=shape_of(entry, prior),
+                shape=shape_of(entry, _original_of(prior, plans[entry.source_uri].author)),
+                counter=embedder,
             )
         )
     return [
@@ -2854,7 +2867,7 @@ def _bulk_version(
         now=b.now,
         marks=_marks(None, head, entry.content),
     )
-    return _BulkStored(entry, doc_row, chunk_rows, over, _live_id(head))
+    return _BulkStored(entry, doc_row, chunk_rows, over, _live_id(head), text.chunks)
 
 
 def _rebuilds_entry(b: _Bulk, uri: str) -> bool:
@@ -2984,6 +2997,8 @@ async def _insert_bulk(
         await _commit_bulk_rows(b, pending)
     except BaseException as e:  # re-raised: the chunks of a write that did not land go first
         if isinstance(e, PublicationPending | documents_repo.OlderNotRetired):  # rows in
+            for s in pending:
+                _count_windows(s.chunks)
             await discussion_writes.record_turn_maps(_carried_pairs(pending, carried))
         if not published_anyway(e):
             own = [(s.entry.source_uri, int(s.doc_row["version"])) for s in pending]
@@ -2994,6 +3009,8 @@ async def _insert_bulk(
             )
         raise
     # After the try: the rows are in, so nothing past here takes their chunks back.
+    for s in pending:
+        _count_windows(s.chunks)
     await discussion_writes.record_turn_maps(_carried_pairs(pending, carried))
     return pending
 
@@ -3092,7 +3109,7 @@ async def handle_knowledge_bulk_add(
     ]
     new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
     await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
-    embedded = await _embed_entries(writing, embedder, priors)
+    embedded = await _embed_entries(writing, embedder, priors, plans)
     now = datetime.now(UTC).replace(tzinfo=None)
     b = _Bulk(input, stamp, embedder, now, priors, plans, admission, outcomes, links)
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]

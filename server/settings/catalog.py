@@ -5295,8 +5295,9 @@ class NamespaceSettings(BaseModel):
     # Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and
     # curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash.
     namespace_report_hash_max_bytes: Annotated[int, LIVE] = Field(default=65536, ge=0, le=2**32 - 1)
-    # Most live documents namespace.tune re-chunks in process to judge the chunk size and
-    # stride, picked by a hash of their source_uri; the report states the cap.
+    # Most live documents namespace.tune re-chunks in process to judge the window of the
+    # documents' main content class, picked by a hash of their source_uri; the report
+    # states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
     # Seconds namespace.tune waits for the model that drafts entity types
     # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the

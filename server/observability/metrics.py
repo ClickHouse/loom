@@ -185,6 +185,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
         _init_egress_instruments(meter)
@@ -680,7 +681,7 @@ def _init_embed_input_instruments(meter: Any) -> None:
     """The embedding input-limit instruments: every input past its embedder's limit is
     either cut with the truncation mark (by who sent it) or refused (by model), never cut
     silently."""
-    global _embed_inputs_cut, _embed_inputs_refused, _knowledge_windows
+    global _embed_inputs_cut, _embed_inputs_refused
     _embed_inputs_cut = meter.create_counter(
         name="loom.embed.inputs_cut",
         description="Embedding inputs cut to the embedder's limit with a mark, by path",
@@ -691,9 +692,15 @@ def _init_embed_input_instruments(meter: Any) -> None:
         description="Embedding inputs refused past the embedder's limit, by model",
         unit="1",
     )
+
+
+def _init_knowledge_window_instruments(meter: Any) -> None:
+    """How documents are cut: the windows of each stored document version, by the content
+    class they were sized by."""
+    global _knowledge_windows
     _knowledge_windows = meter.create_counter(
         name="loom.knowledge.windows",
-        description="Document windows embedded, by content class",
+        description="Document windows of each stored document version, by content class",
         unit="1",
     )
 
@@ -2003,8 +2010,8 @@ def record_embed_input_cut(path: str) -> None:
 
 @public_only
 def record_knowledge_windows(content_class: str, n: int) -> None:
-    """`n` windows of one document written or published, by its content class (one of
-    `content_class.CONTENT_CLASSES`)."""
+    """`n` document windows of one stored document version, by the content class they were
+    sized by (one of `content_class.CONTENT_CLASSES`)."""
     if _knowledge_windows is None:
         return
     try:

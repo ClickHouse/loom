@@ -1,14 +1,15 @@
 """namespace.tune's document drafts against a live Loom + ClickHouse.
 
-Six text documents whose sections are longer than the chunk size, and a Parquet file
+Six prose documents whose sections are longer than the prose window, and a Parquet file
 ingested through the wire whose job runs in this process with no extractor configured, as a
 knowledge_ingest worker pass runs one, so it fails `format_unavailable` as production fails
 it on a deployment with no extractor for Parquet.
-Tune cuts the documents again in process and reports the cut: every section is cut, and
-since the test embedder states its input limit, the nearest larger size that cuts at most
-the rule's share of sections, with every input under the limit, is drafted. The Parquet file is named in `skipped` with no route drafted: as a source to
-upload again when the server's extractor declares Parquet, else as one no configured
-extractor declares. Decision extraction is said to take no instructions, the same sample
+Tune cuts the documents again in process and reports the cut of their content class:
+every section is cut, and since the test embedder states its input limit, the nearest
+larger prose window that cuts at most the rule's share of sections, within the limit less
+the margin, is drafted. The Parquet file is named in `skipped` with no route drafted: as
+a source to upload again when the server's extractor declares Parquet, else as one no
+configured extractor declares. Decision extraction is said to take no instructions, the same sample
 comes back on a second call, and nothing is written: the document rows and chunks are as
 they were.
 """

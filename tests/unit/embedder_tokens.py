@@ -94,10 +94,10 @@ def set_windows(
 ) -> None:
     """Every class's window setting at `tokens`, and the stride share at `stride_share`
     when one is given, for the test."""
-    from server.knowledge.app.window_settings import window_values
+    from server.knowledge.app.window_settings import WINDOW_SETTINGS
     from server.settings import settings
 
-    for name in window_values():
+    for name in WINDOW_SETTINGS:
         monkeypatch.setattr(settings, name, tokens)
     if stride_share is not None:
         monkeypatch.setattr(settings, "knowledge_window_stride_share", stride_share)

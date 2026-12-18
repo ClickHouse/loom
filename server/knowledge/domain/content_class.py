@@ -21,7 +21,7 @@ import re
 from collections.abc import Mapping
 from typing import Final, Literal
 
-from server.core.document_formats import format_of, media_type_of
+from server.core.document_formats import extension_of, format_of, media_type_of
 
 ContentClass = Literal["prose", "code", "tables", "chat", "transcript", "cjk"]
 CONTENT_CLASSES: Final[tuple[ContentClass, ...]] = (
@@ -57,11 +57,6 @@ def _format(name: str, mime_type: str) -> str:
         return format_of(name, mime_type)
     except ValueError:  # a legacy Office name: no format to judge by
         return ""
-
-
-def _extension(name: str) -> str:
-    base = name.rsplit("/", 1)[-1]
-    return base.rsplit(".", 1)[-1].lower() if "." in base else ""
 
 
 def _json_shaped(sample: str, text: str) -> bool:
@@ -100,7 +95,7 @@ def structural_class(
         return "tables"
     if (
         fmt in _CODE_FORMATS
-        or _extension(name) in _CODE_EXTENSIONS
+        or extension_of(name) in _CODE_EXTENSIONS
         or _CODE_MEDIA.fullmatch(media_type_of(mime_type))
     ):
         return "code"

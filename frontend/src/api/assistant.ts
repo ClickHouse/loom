@@ -225,9 +225,10 @@ export interface TuneApply {
 /** A document sample's content class cut at one window and stride share, in the
  *  embedder's tokens (server: ChunkStats). */
 export interface ChunkStats {
-  content_class: string;
-  window_tokens: number;
-  stride_share: number;
+  /** The class, window and stride share are absent from a server a release behind. */
+  content_class?: string;
+  window_tokens?: number;
+  stride_share?: number;
   chunks: number;
   min_chars: number;
   median_chars: number;

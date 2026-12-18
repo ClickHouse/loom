@@ -449,10 +449,8 @@ async def _document_problems(
     from the bundle or changed since the export; each live one counted in `landing`."""
     from server.core import org_quota
     from server.core.errors import ValidationError
+    from server.knowledge.app.window_settings import stored_shape
     from server.knowledge.app.writes import chunk_text
-    from server.knowledge.domain.chunking import TextShape
-    from server.knowledge.domain.discussion import discussion_kind
-    from server.knowledge.domain.sources import json_object
     from server.knowledge.store.documents import check_storable
 
     async for doc in bundle.arecords("documents"):
@@ -464,14 +462,7 @@ async def _document_problems(
             check_storable([{**doc, "org": into.target_org, "namespace": into.target}])
             # The apply chunks and embeds it again, in this deployment's windows and under
             # its chunk cap.
-            shape = TextShape(
-                title=str(doc.get("title") or ""),
-                description=str(doc.get("description") or ""),
-                mime_type=str(doc.get("blob_content_type") or ""),
-                name=str(doc.get("original_filename") or doc["source_uri"]),
-                kind=discussion_kind(json_object(str(doc.get("metadata") or ""))),
-            )
-            chunk_text(str(doc.get("content") or ""), shape=shape)
+            chunk_text(str(doc.get("content") or ""), shape=stored_shape(doc))
         except ValidationError as e:
             p.problems.append(
                 f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: the target "

@@ -30,11 +30,12 @@ Pure and I/O-free.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, TypedDict
 
-from server.core.token_counter import TokenCounter, fit_text
+from server.core.token_counter import TokenCounter, fit_text, longest_fit
 from server.knowledge.domain.content_class import ContentClass
 from server.knowledge.domain.hidden_text import blank_ranges
 from server.knowledge.domain.section_split import (
@@ -190,40 +191,6 @@ def _segments(
     return out
 
 
-def _longest_fit(fits: Callable[[int], bool], lo: int, hi: int, guess: int) -> int:
-    """The largest end in [lo, hi] a count proves to fit, `lo` taken to fit: a probe at
-    `guess`, a gallop away from it, then a bisection. Counts are not monotone under
-    subword merges, so the answer is an end a count proved, never one inferred from its
-    neighbours; `lo` when none is."""
-    k = min(max(guess, lo + 1), hi)
-    if k <= lo:
-        return lo
-    good, bad, step = lo, hi + 1, max(1, (k - lo) // 16)
-    if fits(k):
-        good = k
-        while good < hi:  # gallop up to the first end too long
-            k = min(hi, good + step)
-            if not fits(k):
-                bad = k
-                break
-            good, step = k, step * 2
-    else:
-        bad = k
-        while bad - good > 1:  # gallop down to the first end that fits
-            k = max(good + 1, bad - step)
-            if fits(k):
-                good = k
-                break
-            bad, step = k, step * 2
-    while bad - good > 1:
-        mid = (good + bad) // 2
-        if fits(mid):
-            good = mid
-        else:
-            bad = mid
-    return good
-
-
 def _snap_back(seg: str, start: int, end: int) -> int:
     """`end` moved back to just past the best boundary within SNAP_SHARE of the window's
     length before it (`_BOUNDARIES`, in order); `end` with none."""
@@ -244,9 +211,16 @@ def _past_word(seg: str, start: int, limit: int, reach: int) -> int:
 
 
 def _plain(
-    seg: str, base: int, header: str, counter: TokenCounter, budget: int, share: float
+    seg: str,
+    base: int,
+    header: str,
+    counter: TokenCounter,
+    budget: int,
+    share: float,
+    max_windows: int,
 ) -> list[Window]:
-    """The windows of `seg`, which starts at `base` of the planned text."""
+    """The windows of `seg`, which starts at `base` of the planned text; at most one past
+    `max_windows`."""
 
     def count(end: int) -> int:
         tokens = counted[end] = counter.count_tokens(embedding_text(header, seg[start:end]))
@@ -261,12 +235,14 @@ def _plain(
     while start < n:
         counted: dict[int, int] = {}
         guess = start + int((budget - head) * per_token)
-        end = _longest_fit(fits, start + 1, min(n, start + budget * MAX_CHARS_PER_TOKEN), guess)
+        reach = min(n, start + budget * MAX_CHARS_PER_TOKEN)
+        # One character is taken to fit: the context holds at most half the window.
+        end = longest_fit(fits, start + 1, reach + 1, guess)
         if end < n and (snapped := _snap_back(seg, start, end)) != end and fits(snapped):
             end = snapped
         tokens = counted[end] if end in counted else count(end)
         out.append(Window(base + start, base + end, header, tokens))
-        if end >= n:
+        if end >= n or len(out) > max_windows:
             break
         per_token = (end - start) / max(1, tokens - head)
         step = max(1, int((end - start) * share))
@@ -284,24 +260,29 @@ def window_plan(
     apart: Sequence[tuple[int, int]] = (),
     turns: Sequence[TurnSpan] = (),
     header: str = "",
+    max_windows: int = sys.maxsize,
 ) -> list[Window]:
     """`text` in windows of at most `budget_tokens` by `counter`, each counted with
     `header` before it (cut first to at most half a window, `fit_header`), covering the
     text with no gap. A window's next one starts `stride_share` (0.5 to 1.0) of its length
     after it, so 1.0 leaves no overlap. A passage of `apart` (sorted, disjoint spans) is
     windowed on its own. `content_class` and `turns` (a chat's or a transcript's turn
-    spans) leave plain windows unchanged. ValueError for a budget under MIN_WINDOW_TOKENS
-    or a share out of range."""
+    spans) leave plain windows unchanged. Planning stops at the first window past
+    `max_windows`: a caller that refuses a text for its window count plans no more of it.
+    ValueError for a budget under MIN_WINDOW_TOKENS or a share out of range."""
     if budget_tokens < MIN_WINDOW_TOKENS:
         raise ValueError(f"a window holds at least {MIN_WINDOW_TOKENS} tokens, not {budget_tokens}")
     if not 0.5 <= stride_share <= 1.0:
         raise ValueError(f"a window's stride share is from 0.5 to 1.0, not {stride_share}")
     header = fit_header(header, counter, budget_tokens)
-    return [
-        w
-        for base, seg in _segments(text, 0, len(text), apart)
-        for w in _plain(seg, base, header, counter, budget_tokens, stride_share)
-    ]
+    out: list[Window] = []
+    for base, seg in _segments(text, 0, len(text), apart):
+        if len(out) > max_windows:
+            break
+        out += _plain(
+            seg, base, header, counter, budget_tokens, stride_share, max_windows - len(out)
+        )
+    return out
 
 
 def _windowed(
@@ -312,8 +293,10 @@ def _windowed(
     spec: WindowSpec,
     apart: Sequence[tuple[int, int]],
     turns: Sequence[TurnSpan],
+    max_chunks: int,
 ) -> None:
-    """Appends the chunks of `text[span]`, under section `sec` (None: no section)."""
+    """Appends the chunks of `text[span]`, under section `sec` (None: no section); at most
+    one past `max_chunks` in all."""
     start, end = span
     path = sec.path if sec is not None else ()
     windows = window_plan(
@@ -329,6 +312,7 @@ def _windowed(
             if t.char_start < end and t.char_end > start
         ],
         header=chunk_context(spec.title, spec.description, SEPARATOR.join(path)),
+        max_windows=max_chunks - len(chunks),
     )
     chunks += [
         Chunk(
@@ -352,6 +336,7 @@ def chunk_document(
     spec: WindowSpec,
     apart: Sequence[tuple[int, int]] = (),
     turns: Sequence[TurnSpan] = (),
+    max_chunks: int = sys.maxsize,
 ) -> list[Chunk]:
     """Chunk a document: split on headings, then window inside each section by `spec`.
     A document without headings is windowed over its whole text, and so is one of
@@ -359,7 +344,9 @@ def chunk_document(
     offsets kept: they are instructions, not text. `apart`: spans (sorted, apart) the
     original hid, each chunked on its own and never read for headings
     (`hidden_text.blank_ranges`): a chunk is wholly inside one or wholly outside all.
-    `turns`: the text's turn spans. Chunk indices are dense and in document order."""
+    `turns`: the text's turn spans. Chunk indices are dense and in document order.
+    Chunking stops at the first chunk past `max_chunks`, which a caller that refuses such
+    a document passes so as not to plan the rest of it."""
     text = blank_markers(content)
     shape = blank_ranges(text, apart)
     sections = detect_sections(shape)
@@ -370,20 +357,22 @@ def chunk_document(
         head = shape.rfind("\n", 0, len(shape) - len(shape.lstrip())) + 1
         sections.insert(0, Section(path=(), depth=0, start=0, end=head))
     for sec in sections:
+        if len(chunks) > max_chunks:
+            break
         body = text[sec.start : min(sec.end, len(text))]
         # Strip the blank padding around a section body but keep offsets honest.
         lead = len(body) - len(body.lstrip("\n"))
         body = body.strip("\n")
         if body.strip():
             start = sec.start + lead
-            _windowed(chunks, text, (start, start + len(body)), sec, spec, apart, turns)
+            _windowed(chunks, text, (start, start + len(body)), sec, spec, apart, turns, max_chunks)
     if not chunks:  # no headings, or headings and no body: the whole text
-        _windowed(chunks, text, (0, len(text)), None, spec, apart, turns)
+        _windowed(chunks, text, (0, len(text)), None, spec, apart, turns, max_chunks)
     if not chunks:  # empty: one empty chunk, which still carries its context
         header = fit_header(
             chunk_context(spec.title, spec.description, ""), spec.counter, spec.budget_tokens
         )
-        tokens = spec.counter.count_tokens(header)
+        tokens = spec.counter.count_tokens(embedding_text(header, text))
         return [Chunk(0, text, context=header, tokens=tokens, content_class=spec.content_class)]
     return chunks
 

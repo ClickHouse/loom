@@ -190,6 +190,35 @@ def test_a_text_only_write_carries_a_blob_only_from_a_live_document(
     assert path == carried and size == (7 if carried else 0)
 
 
+@pytest.mark.parametrize(
+    ("body", "prior", "shape"),
+    [
+        # a text-only write carries the live prior's original, and is classed by it
+        ({}, {}, ("application/pdf", "a.pdf")),
+        # another user's write carries no end user's original, nor is classed by it
+        ({}, {"user_id": "u-1"}, ("", "doc-a")),
+        ({}, {"blob_erased_at": "2026-01-01"}, ("", "doc-a")),
+        # fresh bytes carry nothing: the names sent are the ones stored
+        ({"original_bytes_b64": "eA=="}, {}, ("", "doc-a")),
+        ({"original_filename": "rows.csv"}, {}, ("application/pdf", "rows.csv")),
+    ],
+)
+def test_a_write_is_classed_by_the_original_it_stores(
+    store, body: dict[str, str], prior: dict[str, object], shape: tuple[str, str]
+) -> None:
+    """The media type and file name a write is windowed by are the ones its version stores
+    for its original, so a stored row's shape (`stored_shape`) matches its write's."""
+    from server.knowledge.app.window_settings import stored_shape
+
+    sent = KnowledgeAddInput(org="o", namespace="n", source_uri="doc-a", content="x", **body)
+    carried = kh._original_of(_prior(**prior), {"user_id": "u-2"})
+    got = kh.shape_of(sent, carried)
+    assert (got.mime_type, got.name) == shape
+    _, _, media, name = asyncio.run(kh._resolve_blob(sent, carried, uploader="u-2"))
+    stored = {"source_uri": "doc-a", "blob_content_type": media, "original_filename": name}
+    assert stored_shape(stored) == got
+
+
 def test_delete_and_bulk_delete_supersede_without_touching_the_originals(
     monkeypatch, store
 ) -> None:

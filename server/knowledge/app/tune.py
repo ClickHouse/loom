@@ -59,10 +59,8 @@ from server.knowledge.app import copy_freshness, extractors, window_settings
 from server.knowledge.app.ingest_run import JOB_LEASE_S, render_text
 from server.knowledge.domain.chunking import TextShape, WindowSpec, chunk_document
 from server.knowledge.domain.content_class import ContentClass, content_class
-from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.extract import Artifact, parse_artifact
 from server.knowledge.domain.extract.structural import chunk_artifact
-from server.knowledge.domain.sources import json_object
 from server.knowledge.store import blobs
 from server.knowledge.store import inspect as inspect_store
 from server.knowledge.store import tune as store
@@ -79,9 +77,13 @@ Guarded = Callable[[str, Callable[[], Awaitable[Any]], Any], Awaitable[Any]]
 MAX_DOCUMENT_CHARS = 2_000_000  # not a setting: bounds one request's memory
 MAX_ARTIFACT_BYTES = 8 * 1024 * 1024  # not a setting: bounds one request's memory
 # The most the whole sample loads: characters of text plus bytes of artifact. It bounds
-# one call's memory and the CPU of its cuts (each loaded character is cut and counted up
-# to six times); a document past it counts as `unread`.
-MAX_SAMPLE_CHARS = 8 * 1024 * 1024  # not a setting: bounds one viewer call's memory and CPU
+# one call's memory and the CPU of its cuts: each window tried (the current one, the
+# largest allowed and up to four candidates) counts each loaded character about a dozen
+# times in the embedder's tokens. At this cap one call counts for about 10 s of one core
+# with the default local model's tokenizer at the default windows and 25 s at the
+# smallest, under a second with a hosted embedder's estimate. A document past it counts
+# as `unread`.
+MAX_SAMPLE_CHARS = 1024 * 1024  # not a setting: bounds one viewer call's memory and CPU
 # The sections-cut rule: a window cutting more than this share of the sampled sections
 # drafts a larger one, which must cut at most this share. A change is a new rule version.
 CUT_SHARE = 0.25  # not a setting: the rule's threshold, versioned with it
@@ -144,26 +146,32 @@ class _Doc:
     text: str = ""
     artifact: Artifact | None = None
     content_class: ContentClass = "prose"
-    # Chunks per section at the largest window allowed; set on the first cut.
-    whole: Counter[Hashable] | None = None
+    # The cut at each window tried, by its tokens (`_cut`); one call's counter and share.
+    cuts: dict[int, list[tuple[Hashable, int, int]]] = field(default_factory=dict)
 
 
 def _cut(
     doc: _Doc, counter: TokenCounter, budget: int, share: float
 ) -> list[tuple[Hashable, int, int]]:
     """(section, characters, tokens) per chunk, as the document's write path cuts it at a
-    window of `budget` tokens."""
+    window of `budget` tokens; cut once per window, so a candidate at the largest window
+    allowed reuses the cut its sections are judged by."""
+    if (cut := doc.cuts.get(budget)) is not None:
+        return cut
     spec = WindowSpec(
         counter, budget, share, doc.content_class, doc.shape.title, doc.shape.description
     )
     if doc.artifact is not None:
-        return [
+        cut = [
             (c.section_path, len(c.text), c.tokens) for c in chunk_artifact(doc.artifact, spec=spec)
         ]
-    return [
-        (c.section_idx, len(c.text), c.tokens)
-        for c in chunk_document(doc.text, spec=spec, turns=doc.shape.turns)
-    ]
+    else:
+        cut = [
+            (c.section_idx, len(c.text), c.tokens)
+            for c in chunk_document(doc.text, spec=spec, turns=doc.shape.turns)
+        ]
+    doc.cuts[budget] = cut
+    return cut
 
 
 def _classify(docs: list[_Doc], budgets: dict[ContentClass, int]) -> None:
@@ -198,12 +206,11 @@ def _measure(
     sections = cut_sections = max_tokens = 0
     cut_docs: list[str] = []
     for d in docs:
-        if d.whole is None:
-            d.whole = Counter(s for s, _, _ in _cut(d, counter, whole, share))
+        most = Counter(s for s, _, _ in _cut(d, counter, whole, share))
         chunks = _cut(d, counter, budget, share)
         per = Counter(s for s, _, _ in chunks)
-        cut_here = sum(1 for s, n in per.items() if n > d.whole.get(s, 0))
-        sections += len(d.whole)
+        cut_here = sum(1 for s, n in per.items() if n > most.get(s, 0))
+        sections += len(most)
         cut_sections += cut_here
         if cut_here:
             cut_docs.append(d.uri)
@@ -235,15 +242,7 @@ async def _load(org: str, namespace: str, rows: list[dict[str, Any]]) -> tuple[l
     docs: list[_Doc] = []
     unread = loaded = 0
     for r in rows:
-        uri = str(r["source_uri"])
-        shape = TextShape(
-            title=str(r["title"]),
-            description=str(r["description"]),
-            mime_type=str(r["blob_content_type"]),
-            name=str(r["original_filename"]) or uri,
-            kind=discussion_kind(json_object(str(r["metadata"]))),
-        )
-        doc = _Doc(uri, shape)
+        doc = _Doc(str(r["source_uri"]), window_settings.stored_shape(r))
         sha = str(r["artifact_sha256"])
         if not sha:
             chars, doc.text = int(r["chars"]), str(r["text"])
@@ -346,7 +345,7 @@ async def _chunking(
         load_cap=MAX_SAMPLE_CHARS,
         embedder_model=model,
         input_token_limit=input_token_limit(embedder),
-        classes={c: n for c, n in classes.items()},
+        classes=dict(classes.items()),
         current=before.stats,
     )
     cur = before.stats

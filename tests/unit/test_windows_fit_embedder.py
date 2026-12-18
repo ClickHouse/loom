@@ -1,12 +1,17 @@
 """Every window a document write or an ingest makes fits the serving embedder's limit by
 the embedder's own count, its context included: none is cut or refused when it is
-embedded, whatever the content class and whatever the window settings say."""
+embedded, whatever the content class and whatever the window settings say.
+
+The local models' cases (`local_model`) count with each model's own tokenizer: they skip
+where the tokenizer library or a model's pinned tokenizer files are absent, and fail
+instead under LOOM_TEST_REQUIRE_LOCAL_MODEL=1 (CI's local-model job, which fetches them)."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -19,7 +24,6 @@ from server.knowledge.domain.chunking import TextShape, embedding_text
 from server.knowledge.domain.content_class import CONTENT_CLASSES
 from server.knowledge.domain.extract import parse_artifact, structural
 from server.settings import settings
-from server.settings.catalog import DEFAULT_LOCAL_EMBEDDING_MODEL
 from tests.unit.embedder_tokens import TokenEmbedder, count_embed_inputs, set_windows
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "windows"
@@ -117,16 +121,24 @@ def test_settings_past_the_bound_cut_no_window_past_the_limit(
     assert max(c.tokens for c in chunks) <= window_settings.bound(embedder) == 115
 
 
-def _local_counter() -> TokenCounter:
-    """The default local model's tokenizer, as the local embedder counts with it; the
-    test skips when the tokenizer or its pinned files are not on this machine, and never
-    fetches them."""
-    tokenizers = pytest.importorskip("tokenizers")
-    alias = DEFAULT_LOCAL_EMBEDDING_MODEL
+def _absent(why: str) -> NoReturn:
+    if os.environ.get("LOOM_TEST_REQUIRE_LOCAL_MODEL") == "1":
+        pytest.fail(why)
+    pytest.skip(why)
+
+
+def _local_counter(alias: str) -> TokenCounter:
+    """Local model `alias`'s tokenizer, as the local embedder counts with it. The test
+    never fetches the files (`_absent` when they are not on this machine), and the files
+    found are checked against their pins."""
+    try:
+        import tokenizers
+    except ImportError:
+        _absent("the tokenizer library is not installed (the local-embedder extra)")
     pinned = local_models.PINNED[alias]
     where = Path(settings.local_embedding_model_dir).expanduser() / alias / pinned.revision
     if not all((where / f).exists() for f in local_models.TOKENIZER_FILES):
-        pytest.skip(f"the tokenizer files of local:{alias} are not in {where}")
+        _absent(f"the tokenizer files of local:{alias} are not in {where}")
     tok = tokenizers.Tokenizer.from_file(str(local_models.tokenizer_dir(alias) / "tokenizer.json"))
     tok.no_truncation()
     tok.no_padding()
@@ -135,9 +147,11 @@ def _local_counter() -> TokenCounter:
     )
 
 
+@pytest.mark.local_model
+@pytest.mark.parametrize("alias", sorted(local_models.PINNED))
 @pytest.mark.parametrize("name", sorted(SHAPES))
-def test_the_local_models_windows_fit_its_own_tokenizer(name: str) -> None:
-    counter = _local_counter()
+def test_the_local_models_windows_fit_their_own_tokenizers(name: str, alias: str) -> None:
+    counter = _local_counter(alias)
     most = window_settings.bound(counter)
     assert most is not None
     shape, _ = SHAPES[name]

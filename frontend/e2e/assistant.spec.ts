@@ -591,7 +591,7 @@ const TUNE = {
     population: 6,
     documents: 6,
     unread: 0,
-    load_cap: 8 * 1024 * 1024,
+    load_cap: 1024 * 1024,
     embedder_model: "gemini-embedding-001",
     input_token_limit: 1638,
     classes: { prose: 6 },

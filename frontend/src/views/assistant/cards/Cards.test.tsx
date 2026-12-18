@@ -2416,7 +2416,7 @@ const SAMPLE = {
   population: 30,
   documents: 30,
   unread: 0,
-  load_cap: 8 * 1024 * 1024,
+  load_cap: 1024 * 1024,
   embedder_model: "text-embedding-3-small",
   input_token_limit: 8191,
   classes: { prose: 30 },
@@ -2479,6 +2479,28 @@ describe("Assistant: document drafts", () => {
     expect(within(stats).getByText("Sections cut by the window").closest("tr")).toHaveTextContent("6 of 40");
     expect(within(stats).getByText("Content class").closest("tr")).toHaveTextContent("prose");
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a dash for the window measures a server a release behind does not send", async () => {
+    const older = {
+      ...STATS(400, 120, 6, 398),
+      content_class: undefined,
+      window_tokens: undefined,
+      stride_share: undefined,
+    };
+    tuneNamespace.mockResolvedValueOnce({
+      ...TUNE,
+      proposals: [],
+      chunking: { ...SAMPLE, current: older },
+      skipped: [...TUNE.skipped, DECISIONS_SKIPPED],
+    });
+    await renderCards();
+    await userEvent.click(screen.getByRole("button", { name: "What could be improved here?" }));
+    const review = await screen.findByTestId("assistant-review");
+    const stats = within(review).getByRole("table", { name: "The document sample at the current values" });
+    expect(within(stats).getByText("Content class").closest("tr")).toHaveTextContent("—");
+    expect(within(stats).getByText("Window (tokens) / stride share").closest("tr")).toHaveTextContent("— / —");
+    expect(within(stats).getByText("Largest window (tokens)").closest("tr")).toHaveTextContent("398");
   });
 
   it("shows an extractor route set in the environment, with its placeholders to fill in and the restart", async () => {

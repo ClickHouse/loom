@@ -33,6 +33,13 @@ def test_other_names_keep_their_formats() -> None:
         df.format_of("call.vtt", "", "webvtt")
 
 
+def test_an_extension_is_read_from_the_base_name() -> None:
+    assert df.extension_of("src/Inventory.PY") == "py"
+    assert df.extension_of("archive.v2/README") == ""
+    assert df.extension_of("notes") == ""
+    assert df.format_of("archive.v2/report") == df.DEFAULT_FORMAT
+
+
 def test_no_extractor_route_names_a_transcript() -> None:
     assert df.route_key("transcript") == ""
     assert df.route_key("text/vtt") == ""

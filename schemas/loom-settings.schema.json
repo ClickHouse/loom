@@ -6775,7 +6775,7 @@
           "maximum": 1000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap."
+          "description": "Most live documents namespace.tune re-chunks in process to judge the window of the documents' main content class, picked by a hash of their source_uri; the report states the cap."
         },
         "namespace_tune_types_timeout_s": {
           "default": 20.0,

@@ -15,10 +15,11 @@ from server.knowledge.domain.chunking import (
     HEADER_MAX_SHARE,
     MIN_WINDOW_TOKENS,
     Window,
+    chunk_document,
     embedding_text,
     window_plan,
 )
-from tests.unit.embedder_tokens import TokenEmbedder
+from tests.unit.embedder_tokens import TokenEmbedder, window_spec
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "windows"
 NAMES = sorted(p.name for p in FIXTURES.iterdir())
@@ -156,6 +157,43 @@ def test_a_window_costs_a_bounded_number_of_counts() -> None:
     counter = _Counting()
     windows = window_plan(text, "prose", counter, budget_tokens=64, stride_share=0.82)
     assert counter.counts <= 12 * len(windows), (counter.counts, len(windows))
+
+
+def test_planning_stops_at_the_first_window_past_the_most() -> None:
+    """A caller that refuses a text past a window count plans only one window past it,
+    across sections and hidden passages alike."""
+    text = (FIXTURES / "prose.md").read_text(encoding="utf-8") * 4
+    whole, capped = _Counting(), _Counting()
+    windows = window_plan(text, "prose", whole, budget_tokens=64, stride_share=0.82)
+    stopped = window_plan(text, "prose", capped, budget_tokens=64, stride_share=0.82, max_windows=3)
+    assert stopped == windows[:4] and len(windows) > 20
+    assert capped.counts < whole.counts / 4
+    apart = [(len(text) // 2, len(text) // 2 + 400)]
+    split = window_plan(
+        text,
+        "prose",
+        TokenEmbedder(),
+        budget_tokens=64,
+        stride_share=0.82,
+        apart=apart,
+        max_windows=3,
+    )
+    assert len(split) == 4
+
+
+def test_chunking_stops_at_the_first_chunk_past_the_most() -> None:
+    text = (FIXTURES / "prose.md").read_text(encoding="utf-8")
+    spec = window_spec(64)
+    chunks = chunk_document(text, spec=spec)
+    assert len({c.section_idx for c in chunks}) > 2 and len(chunks) > 6
+    stopped = chunk_document(text, spec=spec, max_chunks=5)
+    assert stopped == chunks[:6]
+
+
+def test_an_empty_document_counts_the_input_it_embeds() -> None:
+    (chunk,) = chunk_document("", spec=window_spec(64, title="Runbook"))
+    assert chunk.context == "Runbook" and chunk.text == ""
+    assert chunk.tokens == TokenEmbedder().count_tokens(embedding_text(chunk.context, ""))
 
 
 def test_an_empty_text_has_no_window() -> None:

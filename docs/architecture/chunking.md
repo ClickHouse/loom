@@ -10,7 +10,9 @@ happens when the embedder changes.
 
 A document's class is judged once per write from its discussion kind, its format, its
 file name, its media type and the first 20,000 characters of its text
-(`server/knowledge/domain/content_class.py`):
+(`server/knowledge/domain/content_class.py`). The file name and media type are the ones
+the version stores for its original, else its `source_uri` stands as the name, so a write,
+an ingest, a re-cut and `namespace.tune` give one stored document the same class:
 
 | Class        | A document is in it when                                                                                             |
 | ------------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -68,7 +70,7 @@ window is planned with `window_plan`.
 **What a chunk records.** Each chunk stores its context and text apart, and its
 `chunk_metadata` carries its `content_class` and its `tokens` (the count of its context
 and text), beside its section path, depth and ordinal. `loom.knowledge.windows` counts
-the windows written or published, by `content_class`
+the windows of each stored document version, by `content_class`, once its row is in
 ([telemetry](../features/observability/telemetry.md)).
 
 ## Settings
@@ -111,7 +113,9 @@ once the rollout is done.
 ## Limits
 
 - CJK text holds more tokens per character, so a CJK document makes more windows than
-  prose of the same length and reaches `knowledge_ingest_max_chunks` sooner.
+  prose of the same length and reaches `knowledge_ingest_max_chunks` sooner. A text
+  write stops planning at the first window past that cap and is refused (422,
+  `too_large`), so a text that cannot be stored costs no more counting.
 - A window fits by Loom's count with the embedder's tokenizer, or by the count a hosted
   embedder is sized with ([input limits](llm-architecture.md#input-limits)); the 10%
   margin and that embedder's own margin cover the difference. Without the tokenizer
@@ -131,13 +135,13 @@ once the rollout is done.
 
 ## Source entry points
 
-| What                        | Where                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------- |
-| Content classes             | `server/knowledge/domain/content_class.py` (`content_class`, `structural_class`)      |
-| Window planning             | `server/knowledge/domain/chunking.py` (`window_plan`, `chunk_document`, `fit_header`) |
-| Extracted files             | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                    |
-| Settings and their bound    | `server/knowledge/app/window_settings.py` (`window_spec`, `refuse_past_limit`)        |
-| Text writes                 | `server/knowledge/app/writes.py` (`chunk_text`, `plan_text`)                          |
-| Ingest                      | `server/knowledge/app/ingest_run.py`                                                  |
-| The refusal at settings.set | `server/insights/app/settings_changes.py` (`change`)                                  |
-| The window draft            | `server/knowledge/app/tune.py`                                                        |
+| What                        | Where                                                                                          |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| Content classes             | `server/knowledge/domain/content_class.py` (`content_class`, `structural_class`)               |
+| Window planning             | `server/knowledge/domain/chunking.py` (`window_plan`, `chunk_document`, `fit_header`)          |
+| Extracted files             | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                             |
+| Settings and their bound    | `server/knowledge/app/window_settings.py` (`window_spec`, `stored_shape`, `refuse_past_limit`) |
+| Text writes                 | `server/knowledge/app/writes.py` (`chunk_text`, `plan_text`)                                   |
+| Ingest                      | `server/knowledge/app/ingest_run.py`                                                           |
+| The refusal at settings.set | `server/insights/app/settings_changes.py` (`change`)                                           |
+| The window draft            | `server/knowledge/app/tune.py`                                                                 |

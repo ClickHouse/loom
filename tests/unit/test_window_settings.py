@@ -27,8 +27,12 @@ def embedder(monkeypatch: pytest.MonkeyPatch) -> TokenEmbedder:
 
 def test_the_settings_are_the_window_fields_one_per_class() -> None:
     fields = {n for n in Settings.model_fields if n.startswith("knowledge_window_tokens_")}
-    assert set(window_settings.window_values()) == fields
+    assert set(window_settings.WINDOW_SETTINGS) == set(window_settings.window_values()) == fields
     assert {window_settings.setting_name(cls) for cls in CONTENT_CLASSES} == fields
+    assert all(
+        window_settings.setting_name(cls) == name
+        for name, cls in window_settings.WINDOW_SETTINGS.items()
+    )
 
 
 def test_each_class_reads_its_own_setting(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,6 +78,22 @@ def test_a_window_spec_takes_the_class_budget_share_and_shape(
     spec = window_settings.window_spec("def f():\n    return 1\n", shape, counter)
     assert (spec.content_class, spec.budget_tokens, spec.stride_share) == ("code", 300, 0.9)
     assert (spec.title, spec.description, spec.counter) == ("Inventory", "The model", counter)
+
+
+def test_a_stored_document_is_windowed_by_the_original_it_stores() -> None:
+    row = {
+        "source_uri": "docs/orders",
+        "title": "Orders",
+        "description": "Weekly",
+        "blob_content_type": "text/csv",
+        "original_filename": "orders.csv",
+        "metadata": '{"source_kind": "slack"}',
+    }
+    assert window_settings.stored_shape(row) == TextShape(
+        title="Orders", description="Weekly", mime_type="text/csv", name="orders.csv", kind="chat"
+    )
+    bare = {"source_uri": "docs/orders", "original_filename": "", "metadata": ""}
+    assert window_settings.stored_shape(bare) == TextShape(name="docs/orders")
 
 
 def test_a_value_past_the_bound_is_refused_naming_the_embedder_and_both_numbers(

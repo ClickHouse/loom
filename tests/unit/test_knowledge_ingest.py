@@ -1040,11 +1040,11 @@ def test_a_pending_job_cancels_at_once_and_a_running_one_before_it_publishes(wor
     running = _ingest(world, _upload(world))
     real_vectors = ingest_run._vectors
 
-    async def cancel_while_embedding(job: dict[str, Any], inputs: list[str]) -> Any:
+    async def cancel_while_embedding(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
         await ingest.handle_knowledge_ingest_cancel(
             KnowledgeIngestCancelInput(org="o", namespace="ns", ingestion_id=running)
         )
-        return await real_vectors(job, inputs)
+        return await real_vectors(job, inputs, embedder)
 
     ingest_run._vectors = cancel_while_embedding  # type: ignore[assignment]
     try:
@@ -2684,7 +2684,7 @@ def test_under_postgres_a_run_that_lost_its_job_retires_nothing_of_the_run_that_
     so that version stays."""
     job_id = _ingest(world, _upload(world))
 
-    async def taken_meanwhile(job: dict[str, Any], inputs: list[str]) -> Any:
+    async def taken_meanwhile(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
         taker = world.held[job_id]
         taker["token"] += 1
         taker["row"] = {**taker["row"], "doc_version": 777}  # the taker's chunk version

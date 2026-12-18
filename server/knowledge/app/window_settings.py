@@ -1,12 +1,14 @@
 """The window settings, one per content class, and the bound the serving embedder sets on
 them: its input limit less `WINDOW_MARGIN`. A change past the bound is refused when it
 is set; a value stored before the embedder changed is used at the bound, with a warning
-at startup."""
+at startup. Also how a text is windowed under them (`window_spec`), and the shape a
+stored document's text is windowed by (`stored_shape`)."""
 
 from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from typing import Any, Final
 
 from server.core.error_summary import error_summary
@@ -20,11 +22,16 @@ from server.knowledge.domain.chunking import (
     WindowSpec,
 )
 from server.knowledge.domain.content_class import CONTENT_CLASSES, ContentClass, content_class
+from server.knowledge.domain.discussion import discussion_kind
+from server.knowledge.domain.sources import json_object
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 _PREFIX: Final = "knowledge_window_tokens_"
+# Each window setting's name and its class. Their values are read by name in
+# `window_values`, where the settings checks find each read.
+WINDOW_SETTINGS: Final[Mapping[str, ContentClass]] = {_PREFIX + c: c for c in CONTENT_CLASSES}
 
 
 def bound(counter: TokenCounter) -> int | None:
@@ -40,7 +47,7 @@ def setting_name(cls: ContentClass) -> str:
 
 
 def window_values() -> dict[str, int]:
-    """Every window setting's value in force, by its name (`setting_name`)."""
+    """Every window setting's value in force, by its name (`WINDOW_SETTINGS`)."""
     return {
         "knowledge_window_tokens_prose": settings.knowledge_window_tokens_prose,
         "knowledge_window_tokens_code": settings.knowledge_window_tokens_code,
@@ -83,6 +90,20 @@ def window_spec(text: str, shape: TextShape, counter: TokenCounter) -> WindowSpe
         cls,
         shape.title,
         shape.description,
+    )
+
+
+def stored_shape(row: Mapping[str, Any]) -> TextShape:
+    """The shape a stored document's text is windowed by, from its columns: its title and
+    description, the media type and file name it stores for its original (the ones its
+    write was classed by), else its source_uri for a name, and the discussion kind of its
+    metadata (a JSON object)."""
+    return TextShape(
+        title=str(row.get("title") or ""),
+        description=str(row.get("description") or ""),
+        mime_type=str(row.get("blob_content_type") or ""),
+        name=str(row.get("original_filename") or row["source_uri"]),
+        kind=discussion_kind(json_object(str(row.get("metadata") or ""))),
     )
 
 
@@ -132,9 +153,11 @@ def warn_past_limit() -> list[str]:
 
 
 __all__ = [
+    "WINDOW_SETTINGS",
     "bound",
     "refuse_past_limit",
     "setting_name",
+    "stored_shape",
     "warn_past_limit",
     "window_budget",
     "window_budgets",

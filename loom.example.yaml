@@ -6028,8 +6028,9 @@ settings:
   # hash. [live]
   # namespace_report_hash_max_bytes: 65536
 
-  # Most live documents namespace.tune re-chunks in process to judge the chunk size and
-  # stride, picked by a hash of their source_uri; the report states the cap. [live]
+  # Most live documents namespace.tune re-chunks in process to judge the window of the
+  # documents' main content class, picked by a hash of their source_uri; the report
+  # states the cap. [live]
   # namespace_tune_document_sample: 50
 
   # Seconds namespace.tune waits for the model that drafts entity types

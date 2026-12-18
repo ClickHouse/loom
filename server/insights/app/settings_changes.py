@@ -41,7 +41,7 @@ async def change(
     from server.knowledge.app import copy_bounds, window_settings
 
     await setting_gates.refuse_early(name, value, clear=clear, ch=ch)
-    if not clear and name in window_settings.window_values():
+    if not clear and name in window_settings.WINDOW_SETTINGS:
         window_settings.refuse_past_limit(name, settings_overrides.check_field(name, value))
     before, row = await settings_overrides.change(
         name, value, clear=clear, expected=expected, ch=ch

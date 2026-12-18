@@ -136,9 +136,15 @@ function SampleNote({ sample: s }: { sample: ChunkingSample }) {
   );
 }
 
+// What a measure a server a release behind does not send shows.
+const NOT_SENT = "—";
+
 const PREVIEW_ROWS: Array<[string, (s: ChunkStats) => string]> = [
-  ["Content class", (s) => s.content_class],
-  ["Window (tokens) / stride share", (s) => `${fmtInt(s.window_tokens)} / ${s.stride_share}`],
+  ["Content class", (s) => s.content_class ?? NOT_SENT],
+  [
+    "Window (tokens) / stride share",
+    (s) => `${s.window_tokens == null ? NOT_SENT : fmtInt(s.window_tokens)} / ${s.stride_share ?? NOT_SENT}`,
+  ],
   ["Chunks", (s) => fmtInt(s.chunks)],
   [
     "Characters per chunk (min / median / p90 / max)",
