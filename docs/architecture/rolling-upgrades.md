@@ -10467,7 +10467,16 @@ in ClickHouse as before.
      the ID alone, so a batch of that commit that applies after an N-1 move reads as not
      late. N writes a retired compiler row at the commit of the build that retired it, where
      N-1 keeps the row's own commit, so a late N batch does not see an edge only an N-1
-     build retired and can restore it. N's apply of a compiler delta writes, retires and
+     build retired and can restore it. N's apply of a file whose rows it finds unchanged
+     writes one of them again at its commit, which N-1 reads as the row it was, and an N late
+     batch also reads the newest row of each symbol key its files hold, at any path: a file
+     only an N-1 build listed unchanged reads as that build's by its other rows alone, and
+     the late batch can replace its answers. An N batch whose base is not the commit its
+     tier's watermark holds marks stale at its commit the files of its tier whose bytes
+     differ between the two and that it does not list, where N-1 marks none. N refuses a
+     batch's parts that are a delta of another commit than its record names, where N-1
+     applies them as that record's, and leaves a batch whose order it cannot read pending,
+     where N-1 applies it as not late. N's apply of a compiler delta writes, retires and
      marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
      path the delta names, so an N-1 upload whose producer names no tier, applied for the
      C++ tier, can write or retire another tier's rows. N keeps the rows of a file a delta
