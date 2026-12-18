@@ -21,7 +21,7 @@ Do not pick it for a requirements register that must be signed off and versioned
 
 ## A refuted premise, from hypothesis to settled note
 
-The example follows one assumption through the team namespace `team-ledger`. Bob records it with a decision and a requirement that rest on it; two days later Alice's load test refutes it, and she settles the decision's note. Each person calls with their own token, which names them as the author of the links they write ([team namespaces](team-namespaces.md)). On the single-user [quickstart](../getting-started/quickstart.md) server the same calls run without tokens, and the sentences name no author.
+The example follows one assumption through the team namespace `team-ledger`. Bob records it, a decision that rests on it and a requirement that rests on the decision; two days later Alice's load test refutes it, and she settles the decision's note. Each person calls with their own token, which names them as the author of the links they write ([team namespaces](team-namespaces.md)). On the single-user [quickstart](../getting-started/quickstart.md) server the same calls run without tokens, and the sentences name no author.
 
 ```python
 from loom import Agent
@@ -115,7 +115,7 @@ The requirement shows no note: a note reaches only the rows that rest on the cha
 
 On 15 Dec, Alice reads the experiment and decides what it means for the decision. Either answer settles the note.
 
-**The decision still holds**, for example because the new tables are read without `FINAL`. The note's `keep_call` writes the link again (**Still holds after this change** in the tab), and the requirement never hears of the refutation:
+**The decision still holds**, for example because the ledger's read budget is 100 ms, so 80 ms with `FINAL` is still inside it. The note's `keep_call` writes the link again (**Still holds after this change** in the tab), and the requirement never hears of the refutation:
 
 ```python
 call = note["keep_call"]
@@ -155,7 +155,7 @@ The decision is served as `(set aside: a premise changed, "hyp:ledger-latency", 
 Rests on "Ledger storage. Decided move the ledger to ReplacingMergeTree tables read with…", set aside on 15 Dec (a premise changed), though it may still be right. Is this still needed?
 ```
 
-The requirement's owner settles that note the same way, one link further. If the decision turns out to hold after all, `memory.set_aside` with `restore: true` brings it back and clears the note on the requirement.
+The requirement's owner settles that note the same way, one link further. If the decision turns out to hold after all, `memory.set_aside` with `restore: true` brings it back and clears the note on the requirement. The decision's own note on the refuted hypothesis shows again, and its `keep_call` settles it.
 
 ### 5. Read why
 
@@ -181,7 +181,7 @@ An agent asked why the requirement's premise changed reads the same chain with `
 
 ## Let a coding session suggest them
 
-With [link and kind suggestions](../features/memory/link-suggestions.md) switched on (`LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED=true`), a coding session that states the assumption and the load test's result can have these rows and links suggested rather than recorded by hand. After its capture, Loom can suggest that one memory is a hypothesis, that another is an experiment that refutes it, and that the decision rests on the hypothesis, and at a later Stop the session offers them for review ("review Loom memories"). A suggestion is no link and sets no status until a person accepts it; accepting gives the same status and notes as the calls above.
+With [link and kind suggestions](../features/memory/link-suggestions.md) switched on (`LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED=true`), a coding session that states the assumption and the load test's result can have these rows and links suggested rather than recorded by hand. After its capture, Loom can suggest that one memory is a hypothesis, that another is an experiment that refutes it, and that the decision rests on the hypothesis, and at a natural break the session offers them for review ("review Loom memories"). A suggestion is no link and sets no status until a person accepts it; accepting gives the same status and notes as the calls above.
 
 ## Start
 

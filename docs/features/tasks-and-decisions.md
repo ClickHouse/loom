@@ -559,8 +559,8 @@ and that row's key as its note, which is what the dashboard's **Set this aside t
 
 A set-aside decision stays findable and ranks below current rows of equal relevance. `memory.for_file` prints it on
 one capped line and never marks it `binding`, and the session primer leaves it out
-([labels](../concepts/memory.md#labels)). Every row resting on it through `depends_on` gets a `set_aside` upstream
-note. The reasons, who may set a row aside and what its note may hold are in
+([labels](../concepts/memory.md#labels)). Every row resting on it through `depends_on` or `derived_from` gets a
+`set_aside` upstream note. The reasons, who may set a row aside and what its note may hold are in
 [set aside, not refuted](../concepts/memory.md#set-aside-not-refuted).
 
 ### How a decision was answered

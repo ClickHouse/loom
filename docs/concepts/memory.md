@@ -249,12 +249,12 @@ was made, what showed its premise wrong, and what rests on a row before changing
 [Development knowledge](../use-cases/development-knowledge.md) follows one example from a
 hypothesis to a settled note.
 
-| Kind          | Holds                                                                                                                  | Status                              | Written by           |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | -------------------- |
-| `requirement` | What is required, why, where it comes from (a customer, a regulation, the team, a document) and when it does not apply | none: current until it is set aside | `requirement.record` |
-| `hypothesis`  | A claim the team expects to test, what would show it wrong, and why it should hold                                     | `open`, `supported` or `refuted`    | `hypothesis.record`  |
-| `experiment`  | What was tried, under which conditions, the result, and each hypothesis it tests with its outcome                      | `planned` or `done`                 | `experiment.record`  |
-| `decision`    | A choice, its reasons and the options rejected ([decisions](../features/tasks-and-decisions.md#decisions))             | its stage, `proposed` or `decided`  | `decision.record`    |
+| Kind          | Holds                                                                                                                  | Status                                                                                          | Written by           |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------- |
+| `requirement` | What is required, why, where it comes from (a customer, a regulation, the team, a document) and when it does not apply | none: current until it is set aside                                                             | `requirement.record` |
+| `hypothesis`  | A claim the team expects to test, what would show it wrong, and why it should hold                                     | `open`, `supported` or `refuted`                                                                | `hypothesis.record`  |
+| `experiment`  | What was tried, under which conditions, the result, and each hypothesis it tests with its outcome                      | `planned` or `done`                                                                             | `experiment.record`  |
+| `decision`    | A choice, its reasons and the options rejected ([decisions](../features/tasks-and-decisions.md#decisions))             | `proposed` or `decided` (`kind_state.status`; the row's `stage` reads `undecided` or `decided`) | `decision.record`    |
 
 An assumption nobody has tested yet is a hypothesis. An approach the team tries is a
 decision: `proposed` while it is tried, `decided` once it is adopted. The fields of each
@@ -266,9 +266,9 @@ A read serves a row's kind and state as `kind_state` on `memory.get`, `memory.ge
 `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`, `context.pack` and
 `namespace.worklist`: `kind`, `status`, `status_by` and `status_on` (what set a
 hypothesis's status, and the day), and `set_aside` with its reason, note and day while the
-row is set aside. A decision carries `kind_state` only while it is set aside, and its stage
-stays in `stage`. A row of no kind carries none, so a namespace that records no kinds
-serves no `kind_state` at all.
+row is set aside. A decision carries `kind_state` only while it is set aside; its stage
+stays in `stage`, which reads `undecided` for a proposed decision. A row of no kind
+carries none, so a namespace that records no kinds serves no `kind_state` at all.
 
 Three questions are kept apart, and only the third ever moves from one row to another:
 
@@ -307,7 +307,7 @@ Only a hypothesis is ever refuted.
 
 A row the team stopped pursuing is set aside, not refuted and not deleted: an approach
 dropped for its cost while it still worked, a requirement out of scope, a decision whose
-premise failed. `memory.set_aside` takes `memory_key`, a `reason` and a `note` of one line
+premise changed. `memory.set_aside` takes `memory_key`, a `reason` and a `note` of one line
 (cut to 300 characters), and `memory.set_aside` with `restore: true` takes the row back.
 The status stays beside the set-aside, and a restore removes only the set-aside.
 Recording the row again never restores it.
@@ -348,8 +348,9 @@ with the lines says what each label asks of the reader:
   right: don't treat it as current, and ask the user before reviving it".
 
 A refuted or set-aside row's `use_guidance` is `inspect_only`, with reason
-`evidence_refuted` or `not_pursued`. A search serves it below current rows of equal relevance, moved as a memory whose code
-changed is (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
+`evidence_refuted` or `not_pursued`. A search serves it below current rows of equal
+relevance, moved as a memory whose code changed is
+(`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
 Session start, with a query or without, both sections of `memory.stack` (pinned rows
 included), profiles, the lessons a code read shows and the rows a review brief lists leave
 it out; `memory.for_file` prints a refuted or set-aside decision or constraint on one
@@ -379,9 +380,11 @@ set aside for that premise stays set aside until someone restores it.
 The state is server-owned tags on the row. `kind-status:`, `kind-status-by:` and
 `kind-status-on:` hold a status, what set it and its day; `set-aside:`, `set-aside-on:`
 and `set-aside-note:` hold a set-aside's reason, day and note. Only the record ops, a
-status recompute, `memory.set_aside` and an accepted suggestion write them. Every other
-write keeps the stored row's tags under those prefixes and drops a caller's tag under one,
-in any case, so a row that holds such a tag from a client loses it at its next write.
+status recompute, `memory.set_aside`, an accepted suggestion and `memory.move` (which
+carries the row's own state) write them. Every other write keeps the stored row's tags
+under those prefixes, in exact case, and drops a caller's tag under one in any case. A
+stored tag under one in another case (`Kind-Status:refuted`) reads as nothing and goes at
+the row's next write.
 
 - **A move.** `memory.move` carries a row's state to its new key. A moved hypothesis keeps
   its status, while the evidence links into it stay at the old key, so a chain read from
@@ -389,9 +392,9 @@ in any case, so a row that holds such a tag from a client loses it at its next w
 - **A row typed by `memory.set`.** A row `memory.set` types `hypothesis` or `experiment` is
   a kind too: a hypothesis with no stated status reads its key's evidence, else `open`, and
   an experiment reads `done`. An open hypothesis or a done experiment gains no label and
-  keeps its rank. Like a recorded one,
-  a row typed `requirement`, `hypothesis` or `experiment` is judged against no row under
-  another key, and conflicts only through a `contradicts` link
+  keeps its rank. Like a recorded one, a row typed `requirement`, `hypothesis` or
+  `experiment` is judged against no row under another key, and conflicts only through a
+  `contradicts` link
   ([conflicts and refusal](../features/memory/conflicts-and-refusal.md#how-a-write-is-judged)).
 
 ### The model behind it
@@ -560,9 +563,9 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   `set-aside-on:` and `set-aside-note:` hold a development-knowledge row's state, and only
   the server writes them: a caller's tag under one is dropped
   ([how the state is stored](#how-the-state-is-stored)).
-- A `kind:<name>` tag names the row's kind, which is not a development-knowledge kind (that
-  is the row's `memory_type`). `memory.search` can serve the named kinds
-  first (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
+- A `kind:<name>` tag names a search kind (`kind:summary`), not a development-knowledge
+  kind, which is the row's `memory_type`. `memory.search` can serve the named kinds first
+  (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
   [kinds](../features/memory/search-and-ask.md#kinds).
 - `entities` are the named things the value mentions, stored in the canonical form search
   reads them in (lowercased; articles, possessives and punctuation dropped; the head noun
