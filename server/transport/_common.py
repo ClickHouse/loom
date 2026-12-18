@@ -444,8 +444,9 @@ def begin_request() -> RequestWork:
 def begin_call() -> None:
     """`begin_request` for one MCP `tools/call`, and the request-scoped state a
     batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run and budget shape would otherwise ride
+    entry's hint, traffic class, run, budget shape and source would otherwise ride
     every later row. Each HTTP request runs in its own context."""
+    from server.core import source_context
     from server.observability.budget_shape import note_budget_shape
     from server.observability.ledger import set_hint_context
     from server.observability.run_context import set_ledger_run, set_session_run
@@ -458,6 +459,7 @@ def begin_call() -> None:
     set_ledger_run("")
     set_session_run("")
     note_budget_shape("")
+    source_context.note("")
 
 
 async def emit_budget_violation(

@@ -73,7 +73,8 @@ class AssistantSettings(BaseModel):
     assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
     # UTF-8 bytes of the complete context, tools and messages included.
     assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)
-    # Characters allowed in one tool result; oversize results refuse.
+    # Characters allowed in one tool result; oversize results refuse, and an assistant
+    # connection's worklist answer drops rows to fit.
     assistant_max_tool_result_chars: int = Field(default=20000, ge=1000, le=100000)
     # Characters of provisional answer text allowed across all model turns.
     assistant_max_output_chars: int = Field(default=20000, ge=1000, le=100000)
@@ -2898,11 +2899,27 @@ class KnowledgeSettings(BaseModel):
     # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters
     # scan merged parts (false). Applied by `loom migrate`; set it the same on every process.
     knowledge_text_index_merges: bool = False
-    # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns
-    # the HNSW index off for the deployment: no search uses an index and the index
-    # worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty
-    # before a rollback to a build without the index.
-    knowledge_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=4, ge=0)
+    # Bytes of each ClickHouse replica's vector index cache that every vector index graph
+    # of the deployment may take, counted as loaded: the cache's growth when a build
+    # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
+    # vector_similarity_index_cache_size. 0 turns every index off: no search reads one,
+    # no write copies a vector into one and the index workers drop every partition. Set
+    # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
+    # rollback to a build without the indexes.
+    vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
+    # Share, 0.01 to 1.0, of that budget one org's graphs may take; past it the org's own
+    # builds are held. 1.0 = no per-org share.
+    vector_index_memory_org_share_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
+    # Builds of a vector index that has never been ready running at once in the
+    # deployment, 1 to 32, as each index's pass counts them when it begins; the others
+    # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
+    vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
+    # Of those, builds of one org at once, 1 to 32.
+    vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
+    # Active parts one vector index table may take, 10 to 10,000, as the part counts
+    # check it; on a managed service, whose part limit counts every table, the service's
+    # active parts within 4 times this. No build of this release reads it.
+    vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
@@ -2947,16 +2964,6 @@ class KnowledgeSettings(BaseModel):
     # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped
     # at its budget with postings left to write (1 to 60).
     knowledge_chunk_terms_behind_interval_seconds: int = Field(default=10, ge=1, le=60)
-    # Namespaces of one org whose memory search vectors get an HNSW index in
-    # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
-    # copies a vector into it and the index worker drops every partition. Set 0 and
-    # wait for loom.memory_vectors to empty before a rollback to a build without the
-    # index.
-    memory_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=0, ge=0)
-    # loom.memory_embeddings rows a namespace must hold before its memory vectors are
-    # indexed: past the largest read set the exact scan was measured at. An indexed
-    # namespace keeps its index until it holds fewer than half as many.
-    memory_vector_index_min_rows: Annotated[int, LIVE] = Field(default=600_000, ge=0)
 
     # ---- decision lineage ----
     # Runs the cascade of decision_cascade: decisions mined from a document that left every
@@ -6671,6 +6678,17 @@ class RuntimeSettings(BaseModel):
     default_daily_user_cost_cap_usd: Annotated[float, LIVE] = Field(default=0.0, ge=0)
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)
+    # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
+    # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
+    cost_unit_price_storage_gib_month: Annotated[float | None, LIVE] = Field(default=None, ge=0)
+    # Estimated price of one GiB-month of loaded vector index memory, USD, for
+    # cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
+    cost_unit_price_index_memory_gib_month: Annotated[float | None, LIVE] = Field(
+        default=None, ge=0
+    )
+    # Estimated price of one ClickHouse CPU second, USD, for cost.summary's
+    # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
+    cost_unit_price_cpu_s: Annotated[float | None, LIVE] = Field(default=None, ge=0)
     # Seconds a namespace's caps and spend, read in one statement, answer this process's
     # cost checks before they are read again; also the longest a failed read backs off
     # before the next. 0 reads on every check.
@@ -9017,7 +9035,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # at most 31 days, grouped by the id with an op map per group, at most 5,000 groups.
     # 420 calls over 31 days of 10,000 request rows a day (62,000 turns, so every answer
     # held 5,000 groups) measured p50 356 ms and p99 542 ms, the statement's p99 357 ms.
-    "cost.summary": {"turns": 1000},
+    # "measures": a summary that also reads storage (every org-keyed table's namespace
+    # column over the org's key range, with each table's active parts), index memory (the
+    # vector build rows) or compute (every replica's query log over the window), the reads
+    # side by side.
+    # For an org of 1 million calls in 30 days beside a query log of 10.3 million rows, each
+    # statement read on one thread, the Usage page's org-wide 7-day compute read by
+    # namespace measured 1.9 s (3 million rows, 0.72 GB, 97 MB of memory), and storage over
+    # the ledger's 1 million rows 0.08 s. Compute grows with the log's rows in the window:
+    # 30 days measured 9 to 10 s (11.3 million rows, 3.1 GB, 360 MB).
+    "cost.summary": {"turns": 1000, "measures": 5000},
     # "namespaces": precedents of named namespaces too, one more search a namespace, run
     # side by side. Not measured.
     "decision.precedents": {"namespaces": 1200},

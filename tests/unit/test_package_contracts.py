@@ -73,6 +73,7 @@ CORE_IO = (
     "server.core.vectors.index.state",
     "server.core.vectors.index.pg_state",
     "server.core.vectors.index.build",
+    "server.core.vectors.index.budget",
     "server.core.vectors.index.methods",
 )
 

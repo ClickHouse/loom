@@ -183,6 +183,7 @@ async def _tune_artifacts(mp: pytest.MonkeyPatch) -> Any:
     mp.setattr(tune.blobs, "locate", _boom)
     row = {
         "source_uri": "u",
+        "revision": 1,
         "title": "t",
         "description": "",
         "metadata": "{}",

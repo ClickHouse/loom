@@ -1,4 +1,4 @@
-// The Library's filters as a wider page draws them: one Filters menu at the end of the toolbar.
+// The Library's filters as a wider page draws them: one Filters menu in the figures line.
 import userEvent from "@testing-library/user-event";
 import { screen, within } from "./rtl";
 

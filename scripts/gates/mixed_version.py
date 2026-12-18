@@ -123,6 +123,10 @@ Then it writes from each build and reads from the other, and checks:
   declared no turn, as the undeclared group `''`, and N lists the turn values in
   `group_by_values`; N-1 refuses the value with a 422 and its answers list none (skipped
   where N-1 serves the turn groupings);
+- `cost.summary` with `measures` answers N's storage measure, and a base build that
+  does not know the field serves the summary without it, names it in `ignored_args` and
+  so makes the Python SDK raise `NotAppliedError`; grouped by `bot`, N answers and such a
+  base build refuses the value with a 422 (a base build that knows both answers as N);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -630,6 +634,7 @@ class Scenario:
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
+        self.cost_measures_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -2735,6 +2740,54 @@ class Scenario:
             groups == [("", 1)] and "prompt_id" in out["group_by_values"],
             f"N reads the op N-1 served as the undeclared turn and lists the values ({groups})",
         )
+
+    def cost_measures_across(self) -> None:
+        """`cost.summary` with the storage measure, and grouped by `bot`. N answers both. A
+        base build that does not know them serves the summary without the measure, names
+        `measures` in `ignored_args`, which the Python SDK raises as `NotAppliedError`, and
+        refuses the `group_by` value its list lacks with a 422. A base build that knows
+        them answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "insights" / "api" / "models_cost.py"
+        base_knows = "measures" in models.read_text()
+        today = datetime.now(UTC).date().isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        window = {**scope, "from_date": today, "to_date": today}
+        measured = {**window, "group_by": ["namespace"], "measures": ["storage"]}
+        for label in self.builds:
+            out = self.call(label, "cost.summary", measured)
+            ignored = "measures" in (out.get("ignored_args") or [])
+            sized = out.get("total_storage_bytes") is not None
+            if label == "N" or base_knows:
+                self.check(sized and not ignored, f"{label} answers cost.summary's storage measure")
+            else:
+                self.check(
+                    ignored and not sized,
+                    "N-1 serves cost.summary without the measure and names it in ignored_args",
+                )
+        if not base_knows:
+            self.check(
+                asyncio.run(self.measures_not_applied()),
+                "the Python SDK raises NotAppliedError for the measure N-1 did not apply",
+            )
+        by_bot = {**window, "group_by": ["bot"]}
+        for label in self.builds:
+            want = 200 if label == "N" or base_knows else 422
+            got = self.refusal(label, "cost.summary", by_bot)[0]
+            self.check(got == want, f"{label} answers cost.summary grouped by bot with {got}")
+
+    async def measures_not_applied(self) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` for `measures` sent to N-1."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        today = datetime.now(UTC).date()
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            try:
+                await agent.cost.summary(from_date=today, to_date=today, measures=["storage"])
+            except NotAppliedError:
+                return True
+        return False
 
     def newer_ledger_warns(self) -> None:
         sql(
